@@ -1975,6 +1975,20 @@ internal sealed partial class ValueChecker
         int restStart = start + initArity;
         int rest = length - initArity;
 
+        // A full reduction goes to the end of the chain in one step.
+        if (fuseFull && rest != 0 && _scratchDepth == 0 && TryChainEnd(target, initStruct, initField, rest, out uint end))
+        {
+            skipDeltaMemo = true;
+            if (!wanted.IsAnonymous && _store.Nodes[end].Kind == ValKind.Lam
+                && TryAppliedField(end, restStart, rest, wanted, wantedField, out result))
+            {
+                isField = true;
+                return true;
+            }
+            result = ApplySpineFromPool(end, restStart, rest);
+            return true;
+        }
+
         if (TryExtractProjectedField(target, initStruct, initField, allowDef: fuseFull || rest > 0, allowWhnf: fuseFull, ref restStart, ref rest, out uint fieldVal, out bool usedWhnf))
         {
             if (usedWhnf) skipDeltaMemo = true;

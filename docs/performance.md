@@ -1,5 +1,82 @@
 # Speed, against Lean's own kernel
 
+## Round 35, not yet released
+
+Eight areas, each changed and measured alone against the source of 1.4.0
+without its last check for nested families, then combined. Counts are whole
+native runs over Lean 4.38.0-rc1 exports, in user mode. Runs of both builds
+alternate. The table gives medians, and the reduction of the means with two
+standard errors where there are several runs.
+
+| Input | Workers | Runs | Before | Combined | Reduction | Peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 8 | 3 | 169.06 billion | 147.86 billion | 12.61% ± 0.41 | 6.53 to 6.26 GB |
+| Mathlib | 1 | 1 | 157.82 billion | 142.26 billion | 9.86% | 4.73 to 4.54 GB |
+| First 100,000 declarations | 8 | 6 | 18.24 billion | 15.64 billion | 14.17% ± 0.18 | 1.70 to 1.65 GB |
+| 480 small Arena inputs together | 1 | 1 | 288.19 billion | 125.31 billion | 56.52% | |
+
+With one worker a count repeats to about 0.01%. With eight workers the
+collector's share follows the load of the host, so the next table gives the
+reduction outside the collector for eight workers and in total for one. The
+gains overlap a little, and the rows do not add up.
+
+| Change | Mathlib, 1 worker | Mathlib, 8 workers |
+| --- | ---: | ---: |
+| Reduce `Decidable.decide` with values, remember where a chain of projections ends, and reduce in one go when the other side is finished | 5.01%, and 0.23% more on the others | 4.87% ± 0.07 without the last part |
+| Check what the admissions need in ascending places, give the first thread more of the short rounds, and read shared levels without a call | none | 2.67% ± 0.08 |
+| Work out each variable mask once while reading, and number terms in a tighter loop | 2.00% | 1.95% ± 0.06 |
+| Read captured values eight at a time | 1.15% | 1.19% ± 0.05 |
+| Keep the workers' tables out of the heap of large objects | 0.54% | none outside the collector, whose share fell from 9.5 to 3.0 billion |
+| Count a step over syntax without comparing the count | 0.49% | 0.54% ± 0.12 |
+| Remember functions made while a compiled plan runs | 0.21% | 0.19% ± 0.04 |
+
+The [design notes](design.md) say what is remembered, under which key, and why
+no answer can change.
+
+**What it costs.**
+
+* `magma-list-pair-n21` peaks at about 2 GB in place of 0.35 GB, because a
+  long nest of decisions now keeps its values until the outer one ends. Its
+  instructions fall from 33.5 to 9.9 billion. Two attempts to lower the peak
+  gave no memory back.
+* With `--arena-export` a check takes fewer instructions and more time. The
+  first thread now does alone what several threads shared before the last
+  round. Medians on a loaded host, before, combined, and combined without this
+  one change: 31.6, 36.9 and 35.4 seconds for Mathlib, and 5.4, 7.6 and 6.4
+  for the first 100,000 declarations. An earlier pair of measurements gave
+  38.3, 40.1 and 38.8, and 6.5, 6.9 and 5.5. Without the change the reductions
+  are 9.9% and 5.3%. `--check-export` shares every round from its start, as
+  before.
+* A run over a small file asks for 512 MB of address space that it never
+  touches. Without it the 480 small inputs take 238 billion instructions
+  together, with it 136 billion (measured before the last change).
+
+**Tried and dropped.**
+
+* A compiled comparison program for each pair of argument type and expected
+  type cost 4.2% at 100,000 declarations. Half of the types it was meant to
+  avoid are built later anyway. Its first versions also took two open `let`
+  terms for equal without comparing their captured values, which an existing
+  test found.
+* Sharing proven equalities of closed values between workers saved 0.4% alone
+  and nothing on top of the other changes, for 2% more memory. Its first
+  versions could read an entry while another thread replaced it.
+* Comparing two function bodies as syntax before evaluating them cost 1.5% to
+  3.4%. More than half of the pairs do end in one value, but those are the
+  cheap ones.
+* Reducing at once also when the finished side is a local variable made three
+  tests with sums run into the step ceiling.
+* Longer sessions for all workers saved another 1.4% and raised the peak from
+  6.4 to 8.7 GB.
+* Sharing the longest of the early rounds between four threads, or letting the
+  other workers go ahead during them, was slower as well as dearer.
+* Looking for a stop request every 256 steps broke the promise of 32.
+* A memo of parts of compiled plans, of exact pattern matches, of trimmed
+  environments, and plans copied for renamed terms saved at most 0.05% each.
+* A larger memory budget for the young generation, or none of the induced
+  collections, gained nothing or cost up to three times as much on inputs with
+  deep stacks.
+
 ## Diesis 1.4.0
 
 Since 1.3.2 the Arena counts a whole native run with eight workers, from start

@@ -197,6 +197,7 @@ internal sealed partial class ValueChecker
             uint whnfVal = Whnf(val);
             _readbackLocalDepth.Clear();
             ExprId result = ReadbackVal(whnfVal, readbackDepth: 0);
+            CompareTraverseCeiling();
             ok = true;
             return result;
         }
@@ -242,6 +243,7 @@ internal sealed partial class ValueChecker
             uint tyVal = Infer(expr, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
             _readbackLocalDepth.Clear();
             ExprId result = ReadbackVal(tyVal, readbackDepth: 0);
+            CompareTraverseCeiling();
             ok = true;
             return result;
         }
@@ -290,6 +292,7 @@ internal sealed partial class ValueChecker
             uint vx = Eval(x, envId, ValueStore.EmptySub);
             uint vy = Eval(y, envId, ValueStore.EmptySub);
             bool eq = IsDefEq(vx, vy);
+            CompareTraverseCeiling();
             ok = true;
             return eq;
         }

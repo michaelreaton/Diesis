@@ -298,24 +298,39 @@ public sealed class ExprArena
     internal ReadOnlySpan<LevelId> LevelList(int index)
     {
         // The pools are append-only, so a slice is stable.
-        int own = index - _forkLevelLists;
-        if ((uint)own < (uint)_levelListsUsed)
+        if ((uint)index < (uint)_lowLevelListCount)
         {
-            ulong range = _levelLists[own];
-            return new ReadOnlySpan<LevelId>(_levelPool, (int)(uint)range, (int)(range >> 32));
+            ulong range = _lowLevelLists[index];
+            return new ReadOnlySpan<LevelId>(_lowLevelPool, (int)(uint)range, (int)(range >> 32));
         }
 
-        return InheritedLevelList(index);
+        return OwnLevelListOfFork(index);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ReadOnlySpan<LevelId> InheritedLevelList(int index)
+    private ReadOnlySpan<LevelId> OwnLevelListOfFork(int index)
     {
-        // Only a fork has lists below its own. Anything else names no list of this arena.
-        if ((uint)index >= (uint)_forkLevelLists)
+        // Only a fork has lists above the low ones. Anything else names no list of this arena.
+        int own = index - _forkLevelLists;
+        if (_baseLevelLists is null || (uint)own >= (uint)_levelListsUsed)
             throw new ArgumentOutOfRangeException(nameof(index), index, "The universe list is not in this arena.");
-        ulong range = _baseLevelLists![index];
-        return new ReadOnlySpan<LevelId>(_baseLevelPool, (int)(uint)range, (int)(range >> 32));
+        ulong range = _levelLists[own];
+        return new ReadOnlySpan<LevelId>(_levelPool, (int)(uint)range, (int)(range >> 32));
+    }
+
+    // The lists that an index reaches directly: for a fork the ones it started with, which are
+    // most of those it reads and never change, and for any other arena its own.
+    private LevelId[] _lowLevelPool = [];
+    private ulong[] _lowLevelLists = [];
+    private int _lowLevelListCount;
+
+    // Called wherever the lists of an arena or the arrays that hold them have changed.
+    private void SyncLowLevelLists()
+    {
+        if (_baseLevelLists is not null) return;
+        _lowLevelPool = _levelPool;
+        _lowLevelLists = _levelLists;
+        _lowLevelListCount = _levelListsUsed;
     }
 
     private const int NodeBytes = 20;
@@ -417,6 +432,8 @@ public sealed class ExprArena
         _firstConstants = parent._firstConstants;
         _firstConstantsKnown = parent._firstConstantsKnown;
         _shapeNumbers = parent._shapeNumbers;
+        _maskWords = parent._maskWords;
+        _masked = parent._masked;
         _forkOf = parent;
         _forkOfCount = parent._count;
         _forkOfEpoch = parent.Epoch;
@@ -431,6 +448,9 @@ public sealed class ExprArena
         _baseLiteralIntern = parent._literalIntern;
         _forkLiterals = parent._literals.Count;
         _forkLevelLists = parent._levelListsUsed;
+        _lowLevelPool = _baseLevelPool;
+        _lowLevelLists = _baseLevelLists;
+        _lowLevelListCount = _forkLevelLists;
         _forkLevelPool = parent._levelPoolUsed;
     }
 
@@ -670,7 +690,7 @@ public sealed class ExprArena
             if (_bulkLevels is not null)
                 levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
             levelSideTableBytes += (long)_firstConstants.Length * UIntBytes;
-            levelSideTableBytes += (long)_shapeNumbers.Length * sizeof(ulong);
+            levelSideTableBytes += (long)Math.Max(_shapeNumbers.Length, _maskWords.Length) * sizeof(ulong);
 #endif
             long literalSideTableBytes = checked(
                 (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
@@ -1027,6 +1047,44 @@ public sealed class ExprArena
     /// </summary>
     internal ulong[] LoadedShapes => _shapeNumbers;
 
+    // The support masks of the first _masked terms are in the high halves of these words, and
+    // those of all others in the blocks. The words are made together with the storage for the
+    // terms, by the reader for the terms it enters itself and by MaskTo for the rest, and
+    // become _shapeNumbers. Only the first _masked words mean anything before that.
+    private ulong[] _maskWords = [];
+    private int _masked;
+
+    /// <summary>
+    /// The words for a reader that enters terms in the contiguous storage itself, with the masks
+    /// of all terms so far, or none. It says with <see cref="Masked"/> how many it has written.
+    /// </summary>
+    internal ulong[] BulkMaskWords(int count)
+    {
+        MaskTo(count);
+        return _maskWords;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Masked(int count) => _masked = count;
+
+    // Called wherever the count goes down. Other terms may be entered at the places above it, so
+    // nothing that is known of those may stay, and nobody may be naming them.
+    private void ForgetMasks(int count)
+    {
+        _follower?.Stop();
+        _follower = null;
+        if (_bulkLoading) _masked = Math.Min(_masked, count);
+    }
+
+    // Terms that anything but the reader's run has written get their masks in the words here.
+    private void MaskTo(int count)
+    {
+        int to = Math.Min(count, _maskWords.Length);
+        if (_masked >= to) return;
+        ShapeNumbers.Supports(_bulkContiguous.AsSpan(0, to), _masked, _maskWords);
+        _masked = to;
+    }
+
     // Called by the reader once the loaded array is complete. A checker names the few terms of a
     // small file on demand, which costs less than the tables. It can do so for any file, so
     // without room for the words nothing is lost but time. A budgeted run never compacts its
@@ -1047,17 +1105,18 @@ public sealed class ExprArena
         {
             if (slots >= _loaded.Length && follower is not null)
             {
-                words = follower.Finish(_loaded);
+                words = follower.Finish(_loaded, _masked);
             }
             else
             {
                 if (slots < _loaded.Length) slots = ShapeNumbers.SlotsFor(_loaded.Length);
                 if (!MayNumber(_loaded.Length)) return false;
-                words = ShapeNumbers.Number(_loaded, slots);
+                words = ShapeNumbers.Number(_loaded, _maskWords, _masked, slots);
             }
         }
         catch (OutOfMemoryException) { return false; }
-        _shapeNumbers = words;
+        _shapeNumbers = _maskWords = words;
+        _masked = Math.Min(words.Length, _loaded.Length);
         // Each word holds the mask of its term, so the masks need not be kept twice. They go only
         // once every loaded term has its word.
         if (words.Length >= _loaded.Length) Array.Clear(_supportBlocks, 0, _loaded.Length >> _blockShift);
@@ -1068,13 +1127,13 @@ public sealed class ExprArena
     // do not hold them or no term of the block needs one. Only an explicit mark asks for it.
     private uint[]? SupportFromWords(int block, int count)
     {
-        if (_shapeNumbers.Length == 0) return _supportBlocks[block];
+        if (_masked == 0) return _supportBlocks[block];
         uint[]? dense = null;
         int from = block << _blockShift;
         for (int i = 0; i < count; i++)
         {
             if (((ushort)_loaded[from + i].Flags & 0x83E0) != 0x83E0) continue;
-            (dense ??= new uint[_blockSize])[i] = (uint)(_shapeNumbers[from + i] >> 32);
+            (dense ??= new uint[_blockSize])[i] = OverflowSupport((uint)(from + i));
         }
         return dense;
     }
@@ -1084,8 +1143,8 @@ public sealed class ExprArena
     internal void NumberWhileLoading()
     {
         RequireWritable();
-        if (!_bulkLoading || _count != 0 || _follower is not null || _bulkContiguous is not { } terms || !MayNumber(terms.Length)) return;
-        try { _follower = new ShapeNumbers.Follower(terms); }
+        if (!_bulkLoading || _count != 0 || _follower is not null || _bulkContiguous is not { } terms || _maskWords.Length != terms.Length) return;
+        try { _follower = new ShapeNumbers.Follower(terms, _maskWords); }
         catch (Exception e) when (e is OutOfMemoryException or System.Threading.ThreadStartException) { }
     }
 
@@ -1131,12 +1190,13 @@ public sealed class ExprArena
     internal void BeginBulkLoad(long expectedNodes)
     {
         BeginBulkLoad();
+        if (_resourceBudget is null && expectedNodes < LargePages.TermsThatMakeRoom) LargePages.EnsurePinnedRoom();
         if (_resourceBudget is not null || _blockShift != 18 || expectedNodes < _blockSize)
             return;
 
         // An export has about one name for every seventeen terms. Where that is too few, the
         // table grows.
-        _firstConstants = new uint[(int)Math.Min(expectedNodes / 16, 1 << 24)];
+        _firstConstants = LargePages.NewArray<uint>((int)Math.Min(expectedNodes / 16, 1 << 24));
 
         int maxBlocks = Array.MaxLength >> 18;
         int preBlocks = (int)Math.Min(expectedNodes >> 18, maxBlocks);
@@ -1159,6 +1219,12 @@ public sealed class ExprArena
             Array.Resize(ref _supportBlocks, newCap);
         }
         _bulkContiguous = contig;
+        if (MayNumber(preLen))
+        {
+            // Without them the masks are kept in blocks, as in a small file.
+            try { _maskWords = LargePages.AllocateUninitialized<ulong>(preLen); }
+            catch (OutOfMemoryException) { }
+        }
         _expectedTerms = preLen;
         _bulkContiguousBlocks = preBlocks;
         _bulkCurBlock = 0;
@@ -1179,6 +1245,7 @@ public sealed class ExprArena
 #if DIESIS_V5
         // The storage that it reads is about to be moved.
         _follower?.Stop();
+        MaskTo(_count);
 #endif
         _bulkLoading = false;
 #if DIESIS_V5
@@ -1207,7 +1274,11 @@ public sealed class ExprArena
                     Node[] tailBlock = LargePages.Allocate<Node>(_blockSize);
                     Array.Copy(contig, fullLen, tailBlock, 0, tail);
                     _blocks[fullBlocks] = tailBlock;
+                    // The words are for the loaded array, so these terms keep their masks here.
+                    if (_masked > fullLen) _supportBlocks[fullBlocks] = MasksOf(tailBlock, tail, fullLen);
                 }
+                _masked = Math.Min(_masked, fullLen);
+                if (_masked == 0) _maskWords = [];
                 LargePages.DiscardRange(contig, fullLen, contig.Length - fullLen);
             }
         }
@@ -1217,6 +1288,20 @@ public sealed class ExprArena
         _bulkCurSupport = null;
         _internOrigin = (uint)_count;
     }
+
+#if DIESIS_V5
+    // The masks of so many terms from the one given on as a block, or null if none needs one.
+    private uint[]? MasksOf(Node[] terms, int count, int from)
+    {
+        uint[]? masks = null;
+        for (int i = 0; i < count; i++)
+        {
+            if (((ushort)terms[i].Flags & 0x83E0) != 0x83E0) continue;
+            (masks ??= LoadedMasks(_blockSize))[i] = OverflowSupport((uint)(from + i));
+        }
+        return masks;
+    }
+#endif
 
     // Called only after the reader has finished and dropped its temporary index tables.
     // A partial last block must stay writable. Never charge a budgeted run for a second
@@ -1289,7 +1374,8 @@ public sealed class ExprArena
             supports[b] = SupportFromWords(b, Math.Min(_blockSize, keep - (b << _blockShift)));
         _supportBlocks = supports;
         // The words go with the first loaded term that is taken back.
-        _shapeNumbers = [];
+        _shapeNumbers = _maskWords = [];
+        _masked = 0;
 #endif
         _blocks = restored;
         BlocksAllocated += surviving;
@@ -1496,6 +1582,7 @@ public sealed class ExprArena
                 {
                     if (block >= 16 && (_count & 0x3FFFF) == 0)
                         PackSupportBlock(block - 16);
+                    MaskTo(block << 18);
                     _follower?.Completed(block << 18);
                     _bulkCurBlock = block;
                     _bulkCurNodes = null;
@@ -1523,6 +1610,9 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void CommitBulk(int count)
     {
+#if DIESIS_V5
+        if (count < _count) ForgetMasks(count);
+#endif
         _count = count;
     }
 
@@ -1798,6 +1888,7 @@ public sealed class ExprArena
         int block = _count >> _blockShift;
         Append(node, 0u, support);
 #if DIESIS_V5
+        MaskTo(block << _blockShift);
         _follower?.Completed(block << _blockShift);
 #endif
         _bulkCurBlock = block;
@@ -2815,13 +2906,9 @@ public sealed class ExprArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint OverflowSupport(uint raw)
+    internal uint OverflowSupport(uint raw)
     {
-        if (raw < (uint)_loaded.Length)
-        {
-            ulong[] words = _shapeNumbers;
-            if (raw < (uint)words.Length) return (uint)(words[raw] >> 32);
-        }
+        if (raw < (uint)_masked) return Unsafe.Add(ref Unsafe.As<ulong, uint>(ref _maskWords[raw]), 1);
 #else
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
@@ -2889,6 +2976,14 @@ public sealed class ExprArena
         if (_supportBlocks[block] is not { } dense || dense.Length != _blockSize) return;
         int directory = (_blockSize >> 5) * 2;
 #if DIESIS_V5
+        if ((block + 1) << _blockShift <= _masked)
+        {
+            // The words have them all.
+            Array.Clear(dense);
+            _supportBlocks[block] = null;
+            _spareSupport.Push(dense);
+            return;
+        }
         // A boundary can be crossed by either the reader cursor or a normal
         // append. Size from the completed block itself, before clearing it.
         int length = directory + (dense.Length - dense.AsSpan().Count(0u));
@@ -3317,8 +3412,7 @@ public sealed class ExprArena
             Array.Clear(_bulkLevels);
         // A loaded term may go, and another take its id with a constant that was first seen later.
         if (_bulkLoading || (uint)mark.Nodes < _internOrigin) ForgetFirstConstants();
-        _follower?.Stop();
-        _follower = null;
+        ForgetMasks(mark.Nodes);
 #endif
         if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
 
@@ -3476,9 +3570,13 @@ public sealed class ExprArena
         for (int i = _levelListsUsed - 1; i >= keptLevelLists; i--) ForgetLevelList(i);
         _levelListsUsed = keptLevelLists;
         _levelPoolUsed = keptLevelPool;
+        SyncLowLevelLists();
 
         if (largeRollback)
+        {
             TrimSideTables();
+            SyncLowLevelLists();
+        }
     }
 
     /// <summary>
@@ -3850,6 +3948,7 @@ public sealed class ExprArena
         levels.CopyTo(_levelPool.AsSpan(start));
         _levelLists[_levelListsUsed++] = (uint)start | ((ulong)levels.Length << 32);
         _levelPoolUsed = end;
+        SyncLowLevelLists();
     }
 
     // The next size of a side array: double, from four, and at least what is asked for.

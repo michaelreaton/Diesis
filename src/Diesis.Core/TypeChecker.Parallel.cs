@@ -239,7 +239,8 @@ public sealed partial class TypeChecker
         ExprId type,
         ExprId? value,
         ReducibilityKind reducibility = ReducibilityKind.Regular,
-        uint? hintHeight = null)
+        uint? hintHeight = null,
+        bool awaited = false)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
         if (_runIdle) EndRun();
@@ -274,6 +275,7 @@ public sealed partial class TypeChecker
         _pendingAtMost++;
 #endif
         _registered.Add(info);
+        if (awaited) _awaited.Add(info);
         UncheckedCount++;
         return info;
     }
@@ -284,6 +286,10 @@ public sealed partial class TypeChecker
     /// <summary>How many of <see cref="_registered"/>, from the first, are known to be
     /// scheduled or checked: <see cref="ScheduleRest"/> starts looking after them.</summary>
     private int _registeredScheduledUpTo;
+
+    /// <summary>The declarations registered since the last admission that some admission can
+    /// reach (<see cref="AdmissionCone"/>), in file order.</summary>
+    private readonly List<ConstantInfo> _awaited = [];
 
     /// <summary>For each term of the file, by id, whether <see cref="ScheduleCone"/> has
     /// been over it since the last withdrawal from the environment.</summary>
@@ -314,6 +320,10 @@ public sealed partial class TypeChecker
     /// is not valid. A withdrawal from the environment frees names to be registered again,
     /// so after one every term is walked afresh.
     /// </para>
+    /// <para>
+    /// The declarations registered as awaited come first, all of them, also those that this
+    /// admission does not reach. Which ones are awaited decides the order of the checks only.
+    /// </para>
     /// </remarks>
     public List<ConstantInfo> ScheduleCone(ReadOnlySpan<ExprId> roots)
     {
@@ -323,6 +333,14 @@ public sealed partial class TypeChecker
 
         var found = new List<ConstantInfo>();
         if (_checkState is null || UncheckedCount == 0) return found;
+
+        // All that some admission waits for goes before this one, needed by it or not. So the
+        // checker that admits goes through places in the file that only ascend, and what it
+        // has found stays good from one declaration to the next.
+        foreach (ConstantInfo c in _awaited)
+            if (Pending(c.Name) is { } due) found.Add(due);
+        _awaited.Clear();
+        int awaited = found.Count;
 
         ulong[] walked = _coneWalked!;
         long walkedLimit = (long)walked.Length * 64;
@@ -385,7 +403,7 @@ public sealed partial class TypeChecker
 
         // One large declaration does not keep its storage for the rest of the run.
         _coneWaiting = waiting.Length <= LevelSubstMemoRetainedSlots ? waiting : new uint[256];
-        found.Sort(static (x, y) => x.Order.CompareTo(y.Order));
+        if (found.Count != awaited) found.Sort(static (x, y) => x.Order.CompareTo(y.Order));
 #if DIESIS_V5
         if (found.Count != 0) _sharedChecks?.Prepare(_a, _env, found);
 #endif

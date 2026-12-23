@@ -1374,6 +1374,121 @@ internal sealed partial class ValueChecker
         }
     }
 
+    // Where a chain of projections ends that starts with one field of a record
+    // and passes its other arguments on unchanged. Many calls differ only in
+    // those arguments. The key is exact. Value ids last for a generation of
+    // the main store, and a scratch store does not come here. An entry is a
+    // reduct of the field once it has at least Needs arguments.
+    private struct ChainEnd
+    {
+        internal uint Source, Field, Generation, Value, Needs;
+        internal NameId Structure;
+    }
+
+    private const int ChainEndCount = 1 << 11;
+    private readonly ChainEnd[] _chainEnds = new ChainEnd[ChainEndCount];
+
+    private bool TryChainEnd(uint source, NameId structure, uint field, int rest, out uint end)
+    {
+        ref ChainEnd slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_chainEnds),
+            (nint)(BitOperations.Crc32C(source, field) & (ChainEndCount - 1)));
+        if (slot.Source == source && slot.Field == field && slot.Generation == _generation && slot.Structure == structure)
+        {
+            end = slot.Value;
+            return slot.Needs <= (uint)rest;
+        }
+        end = FindChainEnd(source, structure, field, rest, out uint needs);
+        if (!_absentRead)
+        {
+            // The reads above can have filled the place in between.
+            slot.Source = source;
+            slot.Field = field;
+            slot.Generation = _generation;
+            slot.Value = end;
+            slot.Needs = needs;
+            slot.Structure = structure;
+        }
+        return true;
+    }
+
+    private uint FindChainEnd(uint source, NameId structure, uint field, int rest, out uint needs)
+    {
+        needs = 0;
+        while (true)
+        {
+            if (!ReadField(source, structure, field, out uint value))
+                value = _store.MkProj(structure, field, source);
+            while (true)
+            {
+                ref readonly ValNode n = ref _store.Nodes[value];
+                if (n.Kind == ValKind.Lam)
+                {
+                    if (!TryPassedOn(value, rest, out uint inner, out uint binders)) return value;
+                    needs = Math.Max(needs, binders);
+                    value = inner;
+                    continue;
+                }
+                if (n.Kind == ValKind.NeuProj || (n.Kind == ValKind.NeuApp && _store.Nodes[n.A].Kind == ValKind.NeuProj))
+                {
+                    uint read = WhnfCore(value, cheapProj: false);
+                    if (read == value) return value;
+                    value = read;
+                    continue;
+                }
+                break;
+            }
+
+            ref readonly ValNode call = ref _store.Nodes[value];
+            if (call.Kind != ValKind.NeuApp) return value;
+            ref readonly ValNode head = ref _store.Nodes[call.A];
+            if (head.Kind != ValKind.NeuConst || FindConstant(new NameId((int)head.A)) is not { IsDeltaCandidate: true } info
+                || _store.LevelListLen[head.B] != info.LevelParams.Length)
+                return value;
+            ProjectionCode code = ProjectionFor(info.Value!.Value, (int)call.C);
+            // With fewer arguments the function is not a projection yet, with more it is one of a chain already followed.
+            if (code.Arity == 0 || (uint)code.Arity != call.C) return value;
+            Burn();
+            source = _store.SpinePool[call.B + (uint)code.Source];
+            structure = code.Structure;
+            field = code.Field;
+        }
+    }
+
+    // A function fun x1 .. xk => g x1 .. xk whose g reads none of the xi is g
+    // as soon as it has k arguments, by k steps of beta.
+    private bool TryPassedOn(uint function, int rest, out uint inner, out uint binders)
+    {
+        inner = 0;
+        binders = 0;
+        ref readonly ValNode lam = ref _store.Nodes[function];
+        ExprId body = new(lam.A);
+        while (_a[body].Tag == ExprKind.Lam)
+        {
+            body = new ExprId(_a[body].B);
+            binders++;
+        }
+        if (binders > (uint)rest || binders > 16) return false;
+        for (uint i = 0; i < binders; i++)
+        {
+            ref readonly Node app = ref _a[body];
+            if (app.Tag != ExprKind.App) return false;
+            ref readonly Node arg = ref _a[new ExprId(app.B)];
+            if (arg.Tag != ExprKind.BVar || arg.A != i) return false;
+            body = new ExprId(app.A);
+        }
+        uint env = lam.B, sub = lam.C;
+        if (_a.LooseBVars(body) == 0) env = ValueStore.EmptyEnv;
+        else
+        {
+            uint support = _a.SupportMask(body);
+            if ((support & (ExprArena.SupportWideBit | ((1u << (int)binders) - 1))) != 0) return false;
+            for (uint i = 0; i < binders; i++) env = _store.EnvPush(env, ValueStore.DummyVal);
+        }
+        Burn();
+        inner = Eval(body, env, sub);
+        return true;
+    }
+
     // The value after every leading projection has been read, whether it is
     // written as one or as a call of a definition that only projects. No other
     // definition at the head is unfolded.
@@ -1423,6 +1538,14 @@ internal sealed partial class ValueChecker
             uint index = code.Field;
             start += arity;
             rest -= arity;
+            if (rest != 0 && _scratchDepth == 0 && TryChainEnd(source, structure, index, rest, out uint end))
+            {
+                val = ApplySpineFromPool(end, start, rest);
+                // The end of a chain that is stuck at a projection stays stuck under arguments.
+                ref readonly ValNode en = ref _store.Nodes[end];
+                if (en.Kind == ValKind.NeuProj || (en.Kind == ValKind.NeuApp && _store.Nodes[en.A].Kind == ValKind.NeuProj)) break;
+                continue;
+            }
             if (!ReadField(source, structure, index, out uint field))
                 field = _store.MkProj(structure, index, source);
             val = rest == 0 ? field : ApplySpineFromPool(field, start, rest);
@@ -1623,7 +1746,11 @@ internal sealed partial class ValueChecker
                 next.Refresh = true;
 #endif
             }
+#if DIESIS_V5
+            else if (_store.IsOpen(tn) ? IsMetOnlyAtTheEnd(sn) : IsIrreducibleWhnf(sn))
+#else
             else if (!_store.IsOpen(tn) && IsIrreducibleWhnf(sn))
+#endif
             {
                 tn = Whnf(tn);
 #if DIESIS_V5
@@ -1652,7 +1779,11 @@ internal sealed partial class ValueChecker
                 next.Refresh = true;
 #endif
             }
+#if DIESIS_V5
+            else if (_store.IsOpen(sn) ? IsMetOnlyAtTheEnd(tn) : IsIrreducibleWhnf(tn))
+#else
             else if (!_store.IsOpen(sn) && IsIrreducibleWhnf(tn))
+#endif
             {
                 sn = Whnf(sn);
 #if DIESIS_V5
@@ -2257,7 +2388,13 @@ internal sealed partial class ValueChecker
             return IsConstVal(natRed, targetConst);
         }
 
-#if DIESIS_V3
+#if DIESIS_V5
+        // Decisions included: values share what a decision computes twice, where
+        // the other machine writes intermediate results back into terms. It keeps
+        // only the comparisons that may be given up, which discard their work.
+        if (_earlyDeadline == long.MaxValue && _store.Nodes[term].Kind == ValKind.NeuApp)
+            return IsConstVal(Whnf(term), targetConst);
+#elif DIESIS_V3
         if (_earlyDeadline == long.MaxValue && UseValueReductionForClosedBool(term))
             return IsConstVal(Whnf(term), targetConst);
 #endif
@@ -2271,7 +2408,7 @@ internal sealed partial class ValueChecker
         return IsConstVal(Whnf(term), targetConst);
     }
 
-#if DIESIS_V3
+#if DIESIS_V3 && !DIESIS_V5
     // A closed checker applied to a proposed first-order result often revisits
     // the same data. Let ordinary reduction share those values within a session.
     // This only selects an evaluator. The Boolean still has to reduce.
@@ -2279,11 +2416,6 @@ internal sealed partial class ValueChecker
     {
         ref readonly ValNode call = ref _store.Nodes[term];
         if (call.Kind != ValKind.NeuApp) return false;
-#if DIESIS_V5
-        // Decisions can discard large proofs, so retain the V3 choice
-        // below for them. Only reduction can establish the result.
-        if (!IsConstVal(call.A, _owner.DecisionOperator)) return true;
-#endif
         if (call.C < 2) return false;
         ref readonly ValNode last = ref _store.Nodes[_store.SpinePool[call.B + call.C - 1]];
         if (last.Kind != ValKind.NeuApp) return false;
@@ -2461,6 +2593,24 @@ internal sealed partial class ValueChecker
         memo[valId] = result;
         return true;
     }
+
+#if DIESIS_V5
+    // Whether an open value can meet this one only in weak head normal form, so
+    // that the comparisons between its steps cannot succeed. A value that can be
+    // a natural number does not count: full reduction of a sum looks below every
+    // successor for a literal, and an open sum has as many as its numeral says.
+    private bool IsMetOnlyAtTheEnd(uint val)
+    {
+        ref readonly ValNode n = ref _store.Nodes[val];
+        if (n.Kind is ValKind.Sort or ValKind.Lam or ValKind.Forall or ValKind.ForallConst or ValKind.ForallLam)
+            return true;
+        ref readonly ValNode head = ref n;
+        if (n.Kind == ValKind.NeuApp) head = ref _store.Nodes[n.A];
+        if (head.Kind != ValKind.NeuConst || FindConstant(new NameId((int)head.A)) is not { } info) return false;
+        return info.Kind == ConstantKind.Inductive
+            || (info.Kind == ConstantKind.Constructor && (_nat is null || (info.Name != _nat.Succ && info.Name != _nat.Zero)));
+    }
+#endif
 
     /// <summary>
     /// True when <paramref name="val"/> is already in weak-head normal form and cannot reduce

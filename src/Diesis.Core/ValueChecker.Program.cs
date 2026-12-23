@@ -28,7 +28,7 @@ internal sealed partial class ValueChecker
 
     private uint _generation = 1;
 #if DIESIS_V5
-    private readonly CallLink[] _links = new CallLink[131072];
+    private readonly CallLink[] _links = LargePages.NewArray<CallLink>(131072);
 #else
     private readonly CallLink[] _links = new CallLink[4096];
 #endif
@@ -275,24 +275,24 @@ internal sealed partial class ValueChecker
 
     // A power of two. Surviving rollbacks lets the table outgrow one
     // session, so the index doubles to keep the chains short.
-    private int[] _teleIndex = new int[65536];
+    private int[] _teleIndex = LargePages.NewArray<int>(65536);
 
     /// <summary>How many telescopes this checker has compiled, including any it later dropped.</summary>
     internal long TelescopesCompiled { get; private set; }
     internal int TelescopeIndexSize => _teleIndex.Length;
-    private TelescopeHeader[] _telescopes = new TelescopeHeader[4096];
+    private TelescopeHeader[] _telescopes = LargePages.NewArray<TelescopeHeader>(4096);
     private int _telescopeCount;
-    private TelescopeBinder[] _teleBinders = new TelescopeBinder[16384];
+    private TelescopeBinder[] _teleBinders = LargePages.NewArray<TelescopeBinder>(16384);
     private int _teleBinderCount;
-    private TelescopeApp[] _teleApps = new TelescopeApp[4096];
+    private TelescopeApp[] _teleApps = LargePages.NewArray<TelescopeApp>(4096);
     private int _teleAppCount;
-    private TelePatNode[] _telePats = new TelePatNode[8192];
+    private TelePatNode[] _telePats = LargePages.NewArray<TelePatNode>(8192);
     private int _telePatCount;
     private TeleWrapper[] _teleWrappers = new TeleWrapper[512];
     private int _teleWrapperCount;
-    private TelePlan[] _telePlans = new TelePlan[4096];
+    private TelePlan[] _telePlans = LargePages.NewArray<TelePlan>(4096);
     private int _telePlanCount;
-    private TeleOp[] _teleOps = new TeleOp[16384];
+    private TeleOp[] _teleOps = LargePages.NewArray<TeleOp>(16384);
     private int _teleOpCount;
     private byte[] _teleArgOps = new byte[8192];
     private int _teleArgOpCount;
@@ -304,13 +304,13 @@ internal sealed partial class ValueChecker
         byte retTag = tele.RetTag;
         if (retTag == (byte)ExprKind.BVar)
         {
-            CountTraverse();
+            CountStep();
             uint p = tele.RetPayload;
             return p >= (uint)revEnv.Length ? LooseArgument(p) : revEnv[revEnv.Length - 1 - (int)p];
         }
         if (retTag == (byte)ExprKind.Sort)
         {
-            CountTraverse();
+            CountStep();
             uint lvl = tele.RetPayload;
             return lvl == 0
                 ? PropVal()
@@ -348,8 +348,8 @@ internal sealed partial class ValueChecker
             uint arg0Reg = packed >> 16;
             if (headReg >= (uint)revEnv.Length) return LooseArgument(headReg);
             if (arg0Reg >= (uint)revEnv.Length) return LooseArgument(arg0Reg);
-            CountTraverse();
-            CountTraverse();
+            CountStep();
+            CountStep();
             uint headVal = revEnv[revEnv.Length - 1 - (int)headReg];
             uint a0 = revEnv[revEnv.Length - 1 - (int)arg0Reg];
             if (_store.Nodes[headVal].Kind == ValKind.Lam)
@@ -364,7 +364,7 @@ internal sealed partial class ValueChecker
         }
         if (retTag == (byte)ExprKind.Const)
         {
-            CountTraverse();
+            CountStep();
             return EvalConst(tele.RetExpr, in _a[tele.RetExpr], piSub);
         }
         {
@@ -375,9 +375,9 @@ internal sealed partial class ValueChecker
             uint len = (uint)revEnv.Length;
             if (headReg >= len || arg0Reg >= len || arg1Reg >= len)
                 return LooseArgument(Math.Max(headReg, Math.Max(arg0Reg, arg1Reg)));
-            CountTraverse();
-            CountTraverse();
-            CountTraverse();
+            CountStep();
+            CountStep();
+            CountStep();
             uint headVal = revEnv[(int)(len - 1 - headReg)];
             uint a0 = revEnv[(int)(len - 1 - arg0Reg)];
             uint a1 = revEnv[(int)(len - 1 - arg1Reg)];
@@ -443,7 +443,7 @@ internal sealed partial class ValueChecker
     {
         int next = _planTempBuf.Length * 2;
         while (next < needed) next *= 2;
-        _planTempBuf = new uint[next];
+        _planTempBuf = LargePages.NewArray<uint>(next);
     }
 
     // A plan depends only on the syntax below its root. The telescope,
@@ -459,7 +459,7 @@ internal sealed partial class ValueChecker
     }
 
     private const uint PlanMemoMask = 32767;
-    private readonly PlanMemo[] _planMemo = new PlanMemo[PlanMemoMask + 1];
+    private readonly PlanMemo[] _planMemo = LargePages.NewArray<PlanMemo>((int)PlanMemoMask + 1);
 
     private int TryCompileExprPlan(ExprId rootExpr)
     {
@@ -491,7 +491,7 @@ internal sealed partial class ValueChecker
     private const int EnvPlanMisses = 8;
     private const int EnvPlanRefused = int.MinValue;
     private const int EnvPlanWidth = 64;
-    private readonly EnvPlan[] _envPlans = new EnvPlan[EnvPlanMask + 1];
+    private readonly EnvPlan[] _envPlans = LargePages.NewArray<EnvPlan>((int)EnvPlanMask + 1);
 
     [InlineArray(EnvPlanWidth)]
     private struct EnvPlanRegisters
@@ -532,7 +532,7 @@ internal sealed partial class ValueChecker
         int count = plan.MinRegs;
         Unsafe.SkipInit(out EnvPlanRegisters registers);
         ref uint first = ref Unsafe.As<EnvPlanRegisters, uint>(ref registers);
-        if (!_store.TryReadBindings(envId, ref first, count))
+        if (!_store.TryReadBindings(envId, ref first, count, EnvPlanWidth))
         {
             result = 0;
             return false;
@@ -2099,7 +2099,7 @@ internal sealed partial class ValueChecker
             RetireThen(ref _telescopes, _telescopes.Length * 2);
         if (_telescopeCount >= _teleIndex.Length && _teleIndex.Length < 1 << 30)
         {
-            int[] wider = new int[_teleIndex.Length * 2];
+            int[] wider = LargePages.NewArray<int>(_teleIndex.Length * 2);
             LinkTelescopes(wider, uint.MaxValue);
             _retired.Add(_teleIndex);
             _teleIndex = wider;
@@ -2848,7 +2848,7 @@ internal sealed partial class ValueChecker
 
     private uint EvalPat(int patIdx, ReadOnlySpan<uint> revEnv, uint sub)
     {
-        CountTraverse();
+        CountStep();
         TelePatNode p = _telePats[patIdx];
         switch (p.Kind)
         {
@@ -2943,7 +2943,7 @@ internal sealed partial class ValueChecker
         uint operand = binder.Operand;
         if (operand >= SortDomain)
         {
-            CountTraverse();
+            CountStep();
             if (operand >= MonoDomain)
                 return _store.MkConstMono(new NameId((int)(operand ^ MonoDomain)));
             uint lvl = _a[binder.Domain].A;
@@ -2973,7 +2973,7 @@ internal sealed partial class ValueChecker
     }
 
     private const int LamPiCheckMask = 4095;
-    private readonly LamPiCheckSlot[] _lamPiSlots = new LamPiCheckSlot[LamPiCheckMask + 1];
+    private readonly LamPiCheckSlot[] _lamPiSlots = LargePages.NewArray<LamPiCheckSlot>(LamPiCheckMask + 1);
 
     // Check an open lambda argument directly against a syntactic ForallE
     // binder domain in the telescope's register slice, avoiding EnvFrame
@@ -3450,12 +3450,12 @@ internal sealed partial class ValueChecker
         {
             if (operand >= MonoDomain)
             {
-                CountTraverse();
+                CountStep();
                 domVal = EvalConst(domExpr, in _a[domExpr], piSub);
             }
             else
             {
-                CountTraverse();
+                CountStep();
                 uint lvl = _a[domExpr].A;
                 domVal = lvl == 0 ? PropVal() : MkSort(EvalLevel(new LevelId((int)lvl), piSub));
             }
@@ -3756,7 +3756,7 @@ internal sealed partial class ValueChecker
     }
 
     private const int ClosedPrefixMask = 65535;
-    private readonly ClosedPrefixSlot[] _closedPrefixes = new ClosedPrefixSlot[ClosedPrefixMask + 1];
+    private readonly ClosedPrefixSlot[] _closedPrefixes = LargePages.NewArray<ClosedPrefixSlot>(ClosedPrefixMask + 1);
     private uint[] _prefixPool = new uint[4096];
     private int _prefixPoolCount;
 
@@ -4003,7 +4003,9 @@ internal sealed partial class ValueChecker
     {
         _retired.Add(array);
         int used = array.Length;
-        Array.Resize(ref array, length);
+        T[] next = LargePages.NewArray<T>(length);
+        Array.Copy(array, next, used);
+        array = next;
         // Zero either way, and unused until the code grows into it.
         LargePages.DiscardRange(array, used, length - used);
     }
@@ -4038,10 +4040,13 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_projections);
         LargePages.Discard(_checkOnly);
         LargePages.Discard(_lamPiSlots);
+        LargePages.Discard(_revLambdas);
         LargePages.Discard(_wide1Slots);
         LargePages.Discard(_notProofSlots);
         LargePages.Discard(_proofArgMaskSlots);
         LargePages.Discard(_prefix);
+        LargePages.Discard(_shifted);
+        LargePages.Discard(_familySlots);
     }
 #endif
 
@@ -4056,7 +4061,9 @@ internal sealed partial class ValueChecker
             Array.Clear(_lamPiSlots);
             Array.Clear(_checkOnly);
             Array.Clear(_substitutedApps);
+            Array.Clear(_revLambdas);
             Array.Clear(_fieldReads);
+            Array.Clear(_chainEnds);
 #endif
             _generation = 1;
         }
@@ -4241,7 +4248,7 @@ internal sealed partial class ValueChecker
         internal ulong Proven;
     }
 
-    private readonly CheckedList[] _checkedLists = new CheckedList[16384];
+    private readonly CheckedList[] _checkedLists = LargePages.NewArray<CheckedList>(16384);
 
     // Only a completed validation can supply the arity. Unchecked calls
     // and direct queries cannot establish a declaration's universe scope.
@@ -4404,7 +4411,7 @@ internal sealed partial class ValueChecker
         internal uint Plan = 0;
 #endif
     }
-    private readonly CallCode[] _calls = new CallCode[16384];
+    private readonly CallCode[] _calls = LargePages.NewArray<CallCode>(16384);
 
 #if DIESIS_V5
     private uint EvalUnfoldBody(ExprId source, CallCode code, ReadOnlySpan<uint> revEnv, uint sub)
@@ -4560,7 +4567,7 @@ internal sealed partial class ValueChecker
 
 #if DIESIS_V5
     private const uint ProgramMask = 65535;
-    private readonly ApplicationCode[] _programs = new ApplicationCode[ProgramMask + 1];
+    private readonly ApplicationCode[] _programs = LargePages.NewArray<ApplicationCode>((int)ProgramMask + 1);
     private uint _programStamp = 1;
 
     // The slot index already checks the low bits of the expression id.
@@ -4568,7 +4575,7 @@ internal sealed partial class ValueChecker
     private uint ProgramKey(ExprId expr) => (expr.Value & ~ProgramMask) | _programStamp;
 #else
 #if DIESIS_V5
-    private readonly ApplicationCode[] _programs = new ApplicationCode[32768];
+    private readonly ApplicationCode[] _programs = LargePages.NewArray<ApplicationCode>(32768);
 #else
     private readonly ApplicationCode[] _programs = new ApplicationCode[4096];
 #endif

@@ -66,7 +66,7 @@ internal sealed partial class ValueChecker
         internal CodeStore(int terms)
         {
             int slots = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(terms / 64, 1 << 10, 1 << 20));
-            _index = new ulong[slots];
+            _index = LargePages.NewArray<ulong>(slots);
             _shift = 32 - BitOperations.Log2((uint)slots);
             // No more than a small part of what the terms themselves take, whatever they are.
             _mostChunks = Math.Min(terms / (4 * ChunkSize) + 1, (int)(Refused >> ChunkBits));
@@ -129,7 +129,7 @@ internal sealed partial class ValueChecker
         private bool TryAddChunk()
         {
             if (_chunkCount == _mostChunks) return false;
-            var chunk = new T[ChunkSize];
+            var chunk = LargePages.NewArray<T>(ChunkSize);
             T[]?[] chunks = _chunks;
             if (_chunkCount == chunks.Length) Array.Resize(ref chunks, chunks.Length * 2);
             chunks[_chunkCount] = chunk;

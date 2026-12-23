@@ -438,7 +438,7 @@ public sealed partial class TypeChecker
     private void PushMatchFrame(ref int top, MatchFrame frame)
     {
         if (top == _matchStack.Length)
-            Array.Resize(ref _matchStack, checked(top * 2));
+            LargePages.Resize(ref _matchStack, checked(top * 2));
         _matchStack[top++] = frame;
     }
 
@@ -447,7 +447,7 @@ public sealed partial class TypeChecker
     {
         int top = _bidirArgTop;
         if (top == _bidirArgBuf.Length)
-            Array.Resize(ref _bidirArgBuf, checked(top * 2));
+            LargePages.Resize(ref _bidirArgBuf, checked(top * 2));
         _bidirArgBuf[top] = e;
         _bidirArgTop = top + 1;
     }
@@ -604,7 +604,7 @@ public sealed partial class TypeChecker
             int prevCount = prevArgs.Length;
             int needed = checked(savedBidirTop + prevCount);
             if (needed > _bidirArgBuf.Length)
-                Array.Resize(ref _bidirArgBuf, Math.Max(needed, checked(_bidirArgBuf.Length * 2)));
+                LargePages.Resize(ref _bidirArgBuf, Math.Max(needed, checked(_bidirArgBuf.Length * 2)));
             prevArgs.CopyTo(_bidirArgBuf.AsSpan(savedBidirTop, prevCount));
             _bidirArgTop = needed;
             int localStart = needed;

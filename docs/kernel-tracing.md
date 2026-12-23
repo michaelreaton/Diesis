@@ -609,6 +609,26 @@ a different workload from the warm meter and have no Arena calibration.
 The [Init comparison](experiment-log.md#round-24-measurement-check-on-the-full-init-export)
 shows how far even an eight-worker cold measurement can miss.
 
+### Run every Arena test before a release
+
+The Arena adds tests between its runs. `arena-tests.py` reads the list it
+publishes and finds each test by its SHA-256, so a new test, a changed one and
+one missing here are all reported. It fails if any test is not held or gets
+another verdict than the expected one. Run it before every release and every
+Arena entry, in all three modes, with the builds in `arena-bin`.
+
+```sh
+python3 scripts/arena-tests.py "$data" sync
+for mode in native managed steps0; do
+  python3 scripts/arena-tests.py "$data" run . "$mode" "$work/$mode"
+done
+```
+
+The Arena offers most tests as one archive. The large libraries and a few
+others have to be built with its `lka.py`. List their folders in
+`$data/extra.txt`. A sync also names the tests that are in the Arena's
+repository but in no published run yet.
+
 ### Audit old verdicts and replay only the failures
 
 Use `verdict-matrix.py` to test competing builds on both good and bad

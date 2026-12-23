@@ -156,7 +156,7 @@ internal sealed partial class ValueChecker
         {
             int index = _binderBase + (int)depth;
             if (index >= _binderDomains.Length)
-                Array.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
+                LargePages.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
             _binderDomains[index] = domain;
             depth = depth == 0 ? 0u : (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
         }
@@ -228,8 +228,8 @@ internal sealed partial class ValueChecker
     }
 
     private const int EnvConstCacheMask = (1 << 14) - 1; // 16,384 slots
-    private readonly NotProofSlot[] _notProofSlots = new NotProofSlot[EnvConstCacheMask + 1];
-    private readonly ProofArgMaskSlot[] _proofArgMaskSlots = new ProofArgMaskSlot[EnvConstCacheMask + 1];
+    private readonly NotProofSlot[] _notProofSlots = LargePages.NewArray<NotProofSlot>(EnvConstCacheMask + 1);
+    private readonly ProofArgMaskSlot[] _proofArgMaskSlots = LargePages.NewArray<ProofArgMaskSlot>(EnvConstCacheMask + 1);
     private uint _envCacheEpoch = 1;
 
     // Snapshot of validated built-in ops as of the current declaration's order
@@ -274,7 +274,7 @@ internal sealed partial class ValueChecker
 #else
     private const int RevMemoMask = 255;
 #endif
-    private readonly RevMemoSlot[] _revMemo = new RevMemoSlot[RevMemoMask + 1];
+    private readonly RevMemoSlot[] _revMemo = LargePages.NewArray<RevMemoSlot>(RevMemoMask + 1);
     private uint _revEpoch;
 
     // Counters forwarded to owner for reporting
@@ -323,8 +323,11 @@ internal sealed partial class ValueChecker
         _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues);
         _maxValues = maxValues;
 #if DIESIS_V5
+        _wideSupport = new WideSupports(_retired);
+#endif
+#if DIESIS_V5
         _compact = compact;
-        _prefix = new PrefixSlot[initCap == 65_536 ? PrefixSlots : CompactPrefixSlots];
+        _prefix = LargePages.NewArray<PrefixSlot>(initCap == 65_536 ? PrefixSlots : CompactPrefixSlots);
 #endif
         _levelStep = Burn;
     }
@@ -532,11 +535,15 @@ internal sealed partial class ValueChecker
             _readbackMemo.Clear();
             _readbackMemo.TrimExcess(256);
         }
+#if DIESIS_V5
+        _wideSupport.Reset();
+#else
         if (_wideSupport.Count > 0)
         {
             _wideSupport.Clear();
             _wideSupport.TrimExcess(256);
         }
+#endif
 #if DIESIS_V5
         if (++_wide1Epoch == 0)
         {
@@ -764,6 +771,7 @@ internal sealed partial class ValueChecker
                 ThrowNoValue(name, kind);
             }
 
+            CompareTraverseCeiling();
             ok = true;
         }
         finally
@@ -883,6 +891,7 @@ internal sealed partial class ValueChecker
                     EnsureSort(types[i], ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
                 if (_fuelBurned == startFuel) Burn();
             }
+            CompareTraverseCeiling();
             ok = true;
         }
         finally
@@ -1003,6 +1012,24 @@ internal sealed partial class ValueChecker
     }
 
     // ---- burn / stack / budget / cancellation ----------------------------
+
+    // A step that only counts, for walking syntax, which ends by itself. What
+    // applies a function burns or uses CountTraverse. Under a ceiling every
+    // Burn compares the total, and CompareTraverseCeiling does before a check
+    // reports success. The total never falls within a check, so the ceiling
+    // declines the same checks.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CountStep()
+#if DIESIS_V5
+        => _traverseSteps++;
+#else
+        => CountTraverse();
+#endif
+
+    private void CompareTraverseCeiling()
+    {
+        if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CountTraverse()
@@ -1833,7 +1860,7 @@ internal sealed partial class ValueChecker
     }
 
     private readonly record struct FamilySlot(uint Epoch, NameId Name, int DataArity);
-    private readonly FamilySlot[] _familySlots = new FamilySlot[4096];
+    private readonly FamilySlot[] _familySlots = LargePages.NewArray<FamilySlot>(4096);
 
     private int DataArity(ConstantInfo indInfo)
     {

@@ -11,7 +11,11 @@ internal sealed partial class ValueChecker
 {
     // Exact arbitrary-width loose-BVar bitsets for expressions with LooseBVars > 31
     // (where ExprArena.SupportMask sets SupportWideBit). Cleared whenever the session resets.
+#if DIESIS_V5
+    private readonly WideSupports _wideSupport;
+#else
     private readonly Dictionary<uint, ulong[]> _wideSupport = new();
+#endif
 #if DIESIS_V5
     private struct Wide1Slot
     {
@@ -20,7 +24,7 @@ internal sealed partial class ValueChecker
         public ulong Mask;
     }
 
-    private readonly Wide1Slot[] _wide1Slots = new Wide1Slot[16384];
+    private readonly Wide1Slot[] _wide1Slots = LargePages.NewArray<Wide1Slot>(16384);
     private uint _wide1Epoch = 1;
 
     // How many prefixes of an application one visit reads through.
@@ -101,7 +105,7 @@ internal sealed partial class ValueChecker
             return (ulong)sm >> shift;
         if (loose <= 64)
             return GetWide1Support(child) >> shift;
-        ulong[] wide = GetWideSupport(child);
+        ReadOnlySpan<ulong> wide = GetWideSupport(child);
         if (shift == 0) return wide.Length > 0 ? wide[0] : 0UL;
         ulong lo = wide.Length > 0 ? wide[0] >> 1 : 0UL;
         if (wide.Length > 1) lo |= wide[1] << 63;
@@ -109,6 +113,77 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+#if DIESIS_V5
+    private ReadOnlySpan<ulong> GetWideSupport(ExprId expr)
+    {
+        if (_wideSupport.TryGet(expr.Value, out ReadOnlySpan<ulong> cached))
+            return cached;
+
+        ref readonly Node node = ref _a[expr];
+        uint loose = node.LooseBVars;
+        if (loose == 0) return default;
+
+        int words = (int)((loose + 63u) >> 6);
+        int start = _wideSupport.Reserve(words);
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+                _wideSupport.Room(start, words)[(int)(node.A >> 6)] |= 1UL << (int)(node.A & 63u);
+                break;
+
+            case ExprKind.App:
+                OrChildSupport(start, words, new ExprId(node.A), shift: 0);
+                OrChildSupport(start, words, new ExprId(node.B), shift: 0);
+                break;
+
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+                OrChildSupport(start, words, new ExprId(node.A), shift: 0);
+                OrChildSupport(start, words, new ExprId(node.B), shift: 1);
+                break;
+
+            case ExprKind.LetE:
+                OrChildSupport(start, words, new ExprId(node.A), shift: 0);
+                OrChildSupport(start, words, new ExprId(node.B), shift: 0);
+                OrChildSupport(start, words, new ExprId(node.C), shift: 1);
+                break;
+
+            case ExprKind.Proj:
+                OrChildSupport(start, words, new ExprId(node.C), shift: 0);
+                break;
+        }
+
+        return _wideSupport.Publish(expr.Value, start, words);
+    }
+
+    private void OrChildSupport(int start, int words, ExprId child, int shift)
+    {
+        uint loose = _a.LooseBVars(child);
+        if (loose <= (uint)shift) return;
+        uint sm = _a.SupportMask(child);
+        if ((sm & ExprArena.SupportWideBit) == 0 && loose <= 31)
+        {
+            _wideSupport.Room(start, words)[0] |= (ulong)sm >> shift;
+            return;
+        }
+
+        ReadOnlySpan<ulong> src = GetWideSupport(child);
+        // The words may have moved while the child's were made.
+        Span<ulong> dst = _wideSupport.Room(start, words);
+        int n = Math.Min(dst.Length, src.Length);
+        if (shift == 0)
+        {
+            for (int i = 0; i < n; i++) dst[i] |= src[i];
+            return;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            ulong w = src[i] >> 1;
+            if (i + 1 < src.Length) w |= src[i + 1] << 63;
+            dst[i] |= w;
+        }
+    }
+#else
     private ulong[] GetWideSupport(ExprId expr)
     {
         if (_wideSupport.TryGetValue(expr.Value, out ulong[]? cached))
@@ -203,6 +278,7 @@ internal sealed partial class ValueChecker
             }
         }
     }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool EnvsAgreeOnExprSupport(ExprId expr, uint envA, uint envB)
@@ -750,7 +826,7 @@ internal sealed partial class ValueChecker
     {
         int n = revEnv.Length;
 #endif
-        ulong[]? wideBits = wide ? GetWideSupport(expr) : null;
+        ReadOnlySpan<ulong> wideBits = wide ? GetWideSupport(expr) : default;
         int count = (int)loose;
         int usedCount = 0;
         int lastUsed = -1;
@@ -759,11 +835,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
             int b = k + bitOffset;
             bool used = wide
-                ? ((b >> 6) < wideBits!.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
+                ? ((b >> 6) < wideBits.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
                 : (((support >> k) & 1u) != 0);
 #else
             bool used = wide
-                ? ((k >> 6) < wideBits!.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
+                ? ((k >> 6) < wideBits.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
                 : (((support >> k) & 1u) != 0);
 #endif
             if (used)
@@ -787,11 +863,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
                 int b = k + bitOffset;
                 bool used = wide
-                    ? ((b >> 6) < wideBits!.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
+                    ? ((b >> 6) < wideBits.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
                     : (((support >> k) & 1u) != 0);
 #else
                 bool used = wide
-                    ? ((k >> 6) < wideBits!.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
+                    ? ((k >> 6) < wideBits.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
                     : (((support >> k) & 1u) != 0);
 #endif
                 if (useSparse)
@@ -1318,7 +1394,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalRev(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
-        CountTraverse();
+        CountStep();
         ref readonly Node node = ref _a[expr];
         if (node.Tag == ExprKind.BVar)
         {
@@ -1327,7 +1403,7 @@ internal sealed partial class ValueChecker
         }
         if (node.Tag == ExprKind.Const)
         {
-            CountTraverse();
+            CountStep();
             return EvalConst(expr, in node, subId);
         }
         return EvalRevCompound(expr, in node, revEnv, subId, revEpoch);
@@ -1575,7 +1651,7 @@ internal sealed partial class ValueChecker
                 if (bn.Tag == ExprKind.BVar && bn.A > 0)
                 {
                     uint domVal = EvalRev(new ExprId(node.A), revEnv, subId, revEpoch);
-                    CountTraverse();
+                    CountStep();
                     if (bn.A > (uint)revEnv.Length) return LooseArgument(bn.A - 1);
                     return _store.MkForallConst(domVal, revEnv[revEnv.Length - (int)bn.A]);
                 }
@@ -1617,11 +1693,67 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    // Asks for a function that was made before, see RevLambda.
+    private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
+    {
+        ulong number = ShapeNumber(expr.Value);
+        uint support = (uint)(number >> 32);
+        // The top bit says that nothing is claimed about the term. A scratch
+        // store numbers its values on its own.
+        if ((long)number < 0 || BitOperations.PopCount(support) > RevLambdaCaptures || namesVariable || _scratchDepth != 0
+            || 32 - BitOperations.LeadingZeroCount(support) > revEnv.Length)
+            return EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
+
+        ulong first = 0, second = 0;
+        if (support != 0)
+        {
+            ref uint last = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length - 1);
+            first = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+            if ((support &= support - 1) != 0)
+            {
+                first |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                if ((support &= support - 1) != 0)
+                {
+                    second = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+                    if ((support &= support - 1) != 0)
+                        second |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                }
+            }
+        }
+        uint rep = (uint)number & ShapeNumbers.Name;
+        ulong function = ((ulong)rep << 32) | _generation;
+        uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
+        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revLambdas), (nint)(hash & RevLambdaMask));
+        if (slot.First == first && slot.Function == function && slot.Second == second && slot.Sub == sub)
+            return slot.Lambda;
+        uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
+        slot = new RevLambda { Function = function, First = first, Second = second, Sub = sub, Lambda = lambda };
+        return lambda;
+    }
+
+    // The value of a loaded function under its captured values, in the order
+    // of its variables, and the substitution, which is empty when it reads no
+    // parameter. Functions with one name in ShapeNumbers differ by a renaming
+    // that keeps this order, so the same values make them the same function.
+    // The name also tells how many values there are. An unused one is zero. A
+    // generation ends with the store that numbered the values.
+    private struct RevLambda
+    {
+        // The name of the shape above the generation, then the values in pairs.
+        internal ulong Function, First, Second;
+        internal uint Sub, Lambda;
+    }
+
+    private const int RevLambdaCaptures = 4;
+    private const int RevLambdaMask = 8191;
+    private readonly RevLambda[] _revLambdas = new RevLambda[RevLambdaMask + 1];
+
     // The function of a loaded term over the registers. A copy of another
     // term reads them into the frame of its representative, which has the
     // layout that Representative gives it. Any other term, and one whose
     // registers do not reach, takes the frame of its own.
-    private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalRevLambdaSlow(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
     {
         if (TryNumbered(expr.Value, out uint rep, out ulong support) && rep != expr.Value && support != 0
             && ReferenceEquals(_store.Shapes, this)
@@ -1875,7 +2007,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Eval(ExprId expr, uint envId, uint subId)
     {
-        CountTraverse();
+        CountStep();
         ref readonly Node node = ref _a[expr];
 #if DIESIS_V5
         if (node.Tag == ExprKind.BVar) return _store.EnvLookup(envId, node.A);
@@ -2128,7 +2260,7 @@ internal sealed partial class ValueChecker
     }
 
     private const int SubstitutedAppCount = 1 << 13;
-    private readonly SubstitutedApp[] _substitutedApps = new SubstitutedApp[SubstitutedAppCount];
+    private readonly SubstitutedApp[] _substitutedApps = LargePages.NewArray<SubstitutedApp>(SubstitutedAppCount);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int SubstitutedAppPlace(uint expr, uint env, uint sub)
@@ -2316,7 +2448,7 @@ internal sealed partial class ValueChecker
             if (bn.LooseBVars == 0) codVal = Eval(bodyExpr, ValueStore.EmptyEnv, subId);
             else if (bn.Tag == ExprKind.BVar)
             {
-                CountTraverse();
+                CountStep();
                 codVal = _store.EnvLookup(envId, bn.A - 1);
             }
             else codVal = Eval(bodyExpr, _store.EnvPush(envId, ValueStore.DummyVal), subId);
@@ -2422,7 +2554,7 @@ internal sealed partial class ValueChecker
             }
             if (an.Tag == ExprKind.Const)
             {
-                checker.CountTraverse();
+                checker.CountStep();
                 return checker.EvalConst(new ExprId(raw), in an, sub);
             }
             return checker.EvalRevCompound(new ExprId(raw), in an, _registers, sub, epoch);
@@ -2655,21 +2787,21 @@ internal sealed partial class ValueChecker
         uint fn;
         if (node.A == node.C)
         {
-            CountTraverse();
+            CountStep();
             fn = EvalConst(head, in headNode, sub);
             return _store.MkApp1(fn, EvalArg(node.B, env, sub));
         }
         ref readonly Node prev = ref _a[new ExprId(node.A)];
         if (prev.A == node.C)
         {
-            CountTraverse();
+            CountStep();
             fn = EvalConst(head, in headNode, sub);
             return _store.MkApp2(fn, EvalArg(prev.B, env, sub), EvalArg(node.B, env, sub));
         }
         ref readonly Node before = ref _a[new ExprId(prev.A)];
         if (before.A == node.C)
         {
-            CountTraverse();
+            CountStep();
             fn = EvalConst(head, in headNode, sub);
             Span<uint> three = stackalloc uint[3];
             three[0] = EvalArg(before.B, env, sub);
@@ -2689,7 +2821,7 @@ internal sealed partial class ValueChecker
             if (current.A == node.C) break;
             current = ref _a[new ExprId(current.A)];
         }
-        CountTraverse();
+        CountStep();
         fn = EvalConst(head, in headNode, sub);
         for (int i = first; i < args.Length; i++) args[i] = EvalArg(args[i], env, sub);
         return _store.MkApp(fn, args[first..]);

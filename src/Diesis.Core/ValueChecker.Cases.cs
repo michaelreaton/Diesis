@@ -1309,7 +1309,7 @@ internal sealed partial class ValueChecker
             return true;
         }
 
-        ulong[] wide = GetWideSupport(expr);
+        ReadOnlySpan<ulong> wide = GetWideSupport(expr);
         for (int w = 0; w < wide.Length; w++)
         {
             ulong bits = wide[w];
@@ -2087,7 +2087,7 @@ internal sealed partial class ValueChecker
         uint mask = _a.SupportAt(expr.Value, n.Flags);
         if ((mask & ExprArena.SupportWideBit) == 0 && loose <= 31)
             return ((mask >> (int)bvar) & 1u) != 0;
-        ulong[] wide = GetWideSupport(expr);
+        ReadOnlySpan<ulong> wide = GetWideSupport(expr);
         int word = (int)(bvar >> 6);
         return word < wide.Length && ((wide[word] >> (int)(bvar & 63u)) & 1UL) != 0;
     }
