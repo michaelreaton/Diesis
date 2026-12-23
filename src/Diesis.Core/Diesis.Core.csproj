@@ -17,6 +17,8 @@
     <DefineConstants Condition="'$(LeanVersion)' == '4.37.0'">$(DefineConstants);LEAN_437_0</DefineConstants>
     <DefineConstants Condition="'$(LeanVersion)' == '4.37.1'">$(DefineConstants);LEAN_437_1</DefineConstants>
     <DefineConstants Condition="'$(LeanVersion)' == '4.38.0-rc1'">$(DefineConstants);LEAN_438_RC1</DefineConstants>
+    <!-- Steers inlining only (NativeCode.cs). -->
+    <DefineConstants Condition="'$(PublishAot)' == 'true'">$(DefineConstants);DIESIS_NATIVE</DefineConstants>
     <RootNamespace>Diesis</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>

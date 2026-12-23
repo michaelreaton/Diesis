@@ -43,7 +43,7 @@ public readonly record struct NameId(int Value)
 /// </remarks>
 public sealed class NameTable
 {
-    private readonly struct Entry
+    internal readonly struct Entry
     {
         public readonly NameId Prefix;
 #if DIESIS_V5
@@ -170,40 +170,33 @@ public sealed class NameTable
     }
 
     /// <summary>
-    /// Fast path for callers (e.g. ExportReader) whose <paramref name="prefix"/> was already
-    /// produced by this <see cref="NameTable"/> and therefore guaranteed in <c>0.._entryCount-1</c>.
-    /// </summary>
-    /// <summary>
-    /// <see cref="StrUtf8Unchecked"/> for a text shorter than 32 bytes, all 32 of them readable
-    /// at <paramref name="source"/> and already loaded in <paramref name="text"/>. Growth, and an
-    /// entry with the same hash, which may be this name, are left to the general method.
+    /// For a reader that enters a few names itself, by the rules of <see cref="StrUtf8Unchecked"/> and
+    /// <see cref="InternPlainNum"/>: how many there is room for in every table, each with 32 bytes
+    /// of text. It writes the entries from <paramref name="next"/> on, and says with
+    /// <see cref="EnteredNames"/> how far it came before anything else is asked of the table.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal NameId InternPlain(NameId prefix, ref byte source, Vector256<byte> text, int length)
+    internal int RoomForNames(out Entry[] entries, out int[] slots, out uint mask, out byte[] slab, out int slabPos, out int next)
     {
-        uint hash = unchecked((uint)prefix.Value * 0x9E3779B1u + (uint)length);
-        ulong word;
-        if (length < 8)
-        {
-            word = Unsafe.ReadUnaligned<ulong>(ref source) & ((1UL << (length << 3)) - 1);
-        }
-        else
-        {
-            for (int i = 0; i + 8 < length; i += 8)
-                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, (nint)(uint)i)));
-            word = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, (nint)(uint)(length - 8)));
-        }
-        hash = BitOperations.Crc32C(hash, word);
-
-        byte[]? slab = _curSlab;
-        int at = _slabPos;
-        if (slab is null || at + 32 > slab.Length || !TryFreeSlot(hash, out int fresh, out nint bucket))
-            return InternUtf8Cold(prefix, ref source, length);
-
-        text.StoreUnsafe(ref MemoryMarshal.GetArrayDataReference(slab), (nuint)(uint)at);
-        _slabPos = at + length;
-        return Enter(new Entry(prefix, hash, length, ((long)_slabIndex << SlabShift) | (uint)at), fresh, bucket);
+        entries = _entries;
+        slots = _slots;
+        mask = _slotMask;
+        slab = _curSlab ?? [];
+        slabPos = _slabPos;
+        next = _entryCount;
+        // A zero mask is a table that is not a power of two, and leaves no room.
+        return Math.Min(Math.Min(entries.Length, (int)(mask >> 1)) - next, (slab.Length - slabPos) >> 5);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnteredNames(int next, int slabPos)
+    {
+        _entryCount = next;
+        _slabPos = slabPos;
+    }
+
+    /// <summary>What an entry keeps for the place of a text in the slab being filled.</summary>
+    internal long SlabOrigin => (long)_slabIndex << SlabShift;
 
     /// <summary><see cref="NumUnchecked"/>, with the rare cases left to it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -246,12 +239,12 @@ public sealed class NameTable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private NameId InternUtf8Cold(NameId prefix, ref byte source, int length)
-        => InternUtf8(prefix, MemoryMarshal.CreateReadOnlySpan(ref source, length));
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private NameId InternNumCold(NameId prefix, long num) => InternNum(prefix, num);
 
+    /// <summary>
+    /// Fast path for callers (e.g. ExportReader) whose <paramref name="prefix"/> was already
+    /// produced by this <see cref="NameTable"/> and therefore guaranteed in <c>0.._entryCount-1</c>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal NameId StrUtf8Unchecked(NameId prefix, ReadOnlySpan<byte> utf8) => InternUtf8(prefix, utf8);
 
@@ -585,7 +578,7 @@ public sealed class NameTable
 
     // Whole words from the start, then the last eight bytes, which may overlap the word before.
     // Fewer than eight bytes are one word, zero above them. Equal hashes only lead to a full compare.
-    // InternPlain computes the same value from text it may read past.
+    // ExportReader.ConsumeNameRun computes the same value from text it may read past.
     private static uint ByteHash(uint seed, ReadOnlySpan<byte> bytes)
     {
         int len = bytes.Length;

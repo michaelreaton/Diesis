@@ -26,6 +26,7 @@ internal sealed partial class ValueChecker
 
     // Read each expression before writing its result to the same word.
     // A suffix miss leaves all later expressions available for ordinary checking.
+    [MethodImpl(NativeCode.Inline)]
     private int PrefixLength(int index, int start, int limit, Span<uint> regs, uint env, uint sub, bool demand)
     {
         ref readonly GroupFact fact = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_facts), index);
@@ -357,6 +358,7 @@ internal sealed partial class ValueChecker
 
     // CheckLevelDeclared as a question. Its steps count as visits too, and a
     // level nested too deeply gets no, so neither time nor stack can grow.
+    [MethodImpl(NativeCode.Inline)]
     private bool IsLevelDeclared(LevelId level, ref int visits, int depth)
     {
         if (depth > 16) return false;
@@ -1796,7 +1798,7 @@ internal sealed partial class ValueChecker
         return MkSort(_lv.Succ(ev));
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint EvalArgSlow(ExprId arg, uint envId, uint subId)
         => Eval(arg, envId, subId);
 
@@ -2815,6 +2817,7 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     private bool IsEagerReduceApp(ExprId term)
     {
         NameId eager = _owner.EagerReduce;

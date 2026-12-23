@@ -666,7 +666,7 @@ internal sealed partial class ValueStore
     private readonly CheckedExprSlot[] _checkedExprSlots;
     private readonly InferOnlySlot[] _inferOnlySlots;
 
-    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0)
+    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0, int sessionValues = 0)
     {
         _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
         int s = Math.Clamp(cacheShift, 0, 5);
@@ -770,11 +770,13 @@ internal sealed partial class ValueStore
         int cap = Math.Max(2_048, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
 #if DIESIS_V5
         bool largeMain = s == 0 && cap >= 65_536;
-        Nodes = LargePages.NewArray<ValNode>(cap);
+        // The size the tables would reach within a session of this many values, taken at once.
+        int room = largeMain ? Math.Max(cap, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(sessionValues, 0, 1 << 20))) : cap;
+        Nodes = LargePages.NewArray<ValNode>(room);
         SetNodesLimit();
-        SpinePool = LargePages.NewArray<uint>(cap * 2);
-        Envs = LargePages.NewArray<EnvNode>(cap);
-        EnvPool = LargePages.NewArray<uint>(largeMain ? cap * 4 : cap * 2);
+        SpinePool = LargePages.NewArray<uint>(room * 2);
+        Envs = LargePages.NewArray<EnvNode>(room);
+        EnvPool = LargePages.NewArray<uint>(largeMain ? room * 4 : cap * 2);
 #else
         Nodes = LargePages.NewArray<ValNode>(cap);
         Memos = new ValMemo[cap];
@@ -789,7 +791,7 @@ internal sealed partial class ValueStore
         Subs = new LevelSubNode[512];
 
 #if DIESIS_V5
-        _valSlots = LargePages.NewArray<ValueSlot>(largeMain ? cap * 4 : cap * 2);
+        _valSlots = LargePages.NewArray<ValueSlot>(largeMain ? room == cap ? cap * 4 : room * 2 : cap * 2);
         SetValueThreshold();
         _constMonoSlots = new Key1EpochSlot[largeMain ? 4096 : 512];
         _constPolySlots = LargePages.NewArray<Key2ValSlot>(largeMain ? 16384 : 1024);
@@ -808,9 +810,9 @@ internal sealed partial class ValueStore
         _evalClosedSlots = LargePages.NewArray<Key2ValSlot>(cap * 2);
 #if DIESIS_GRAPH
 #if DIESIS_V5
-        Graph = LargePages.NewArray<Closure>(largeMain ? cap : 2048);
+        Graph = LargePages.NewArray<Closure>(largeMain ? room : 2048);
         Graph[0] = default;
-        _graphIndex = LargePages.NewArray<int>(largeMain ? cap * 2 : 4096);
+        _graphIndex = LargePages.NewArray<int>(largeMain ? room * 2 : 4096);
         _pushSlots = LargePages.NewArray<Key2ValSlot>(largeMain ? 32768 : 2048);
         SetPushThreshold();
         _agreements = LargePages.NewArray<CaptureAgreement>(s == 0 ? 16384 : 4096);
@@ -1507,6 +1509,7 @@ internal sealed partial class ValueStore
     /// a value over that variable when it is applied. It is a property of the term, so every
     /// call for one term passes the same.
     /// </remarks>
+    [MethodImpl(NativeCode.Inline)]
     public uint MkLam(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable)
     {
         uint hash = Hash4((uint)ValKind.Lam, lamExpr.Value, trimmedEnvId, subId);
@@ -1523,7 +1526,7 @@ internal sealed partial class ValueStore
         return MkLamSlow(lamExpr, trimmedEnvId, subId, namesVariable, hash);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint MkLamSlow(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable, uint hash, bool canonical = false)
     {
         ValueSlot[] slots = _valSlots;
@@ -1637,6 +1640,7 @@ internal sealed partial class ValueStore
             && (mask == 0 || EnvsAgreeOnSupport(env, slot.EnvId, mask)) ? slot.Val : 0;
     }
 
+    [MethodImpl(NativeCode.Inline)]
     internal uint RememberLambda(ExprId expr, uint sub, uint env, uint value)
     {
         _lambdaSlots[(expr.Value + sub) & (uint)(_lambdaSlots.Length - 1)] = new TripleKeySlot
@@ -1685,7 +1689,7 @@ internal sealed partial class ValueStore
         return InternConstPolySlow(keyA, valLevelListId, slot);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint InternConstPolySlow(uint keyA, uint keyB, uint slot)
     {
         uint epoch = _epoch;
@@ -1865,6 +1869,7 @@ internal sealed partial class ValueStore
         => InternSimple(ValKind.NeuProj, Nodes[targetValId].IsOpen, (uint)structName.Value, projIndex, targetValId, 0);
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     public uint MkApp1(uint headValId, uint arg0)
     {
 #if DIESIS_V5
@@ -2141,6 +2146,7 @@ internal sealed partial class ValueStore
     }
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     public uint MkApp2(uint headValId, uint arg0, uint arg1)
     {
 #if DIESIS_V5
@@ -2806,7 +2812,7 @@ internal sealed partial class ValueStore
         return InternSpineSlow(headValId, args, headClosed, hash);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint InternSpineSlow(uint headValId, ReadOnlySpan<uint> args, bool headClosed, uint hash)
     {
         int len = args.Length;
@@ -3062,6 +3068,7 @@ internal sealed partial class ValueStore
         return (uint)id;
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InternSimple3(ValKind kind, bool isOpen, uint a, uint b, uint c)
     {
         uint hash = Hash4((uint)kind, a, b, c);
@@ -3362,6 +3369,7 @@ internal sealed partial class ValueStore
     public uint GetOrCreateExternalFVar(uint id, uint typeValId)
         => InternLocal(id, typeValId, 0x8000_0000u | typeValId);
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InternLocal(uint index, uint typeValId, uint typeKey)
     {
 #if DIESIS_V5
@@ -3824,6 +3832,7 @@ internal sealed partial class ValueStore
     }
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     public uint EnvFrame(ReadOnlySpan<uint> slots)
     {
         if (slots.Length == 0) return EmptyEnv;
@@ -3844,6 +3853,7 @@ internal sealed partial class ValueStore
         internal void Add(uint value) => Hash = BitOperations.Crc32C(Hash, value);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InternFrame(ReadOnlySpan<uint> slots, FrameKey key, bool staged)
     {
         // TryRegisterFrame hashes two words at a time, an odd one with a zero.
@@ -3915,7 +3925,7 @@ internal sealed partial class ValueStore
 
 #if DIESIS_V5
     // The free slot stays where it is until the entry is written.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint AddFrame(ref Slot s, uint hash, ReadOnlySpan<uint> slots, bool staged)
     {
         if (!HasRoom(_envFrameCount, _envFrameSlots.Length))
@@ -3959,6 +3969,7 @@ internal sealed partial class ValueStore
     /// in <see cref="EnvPool"/>. Used when only a small fraction of slots below a high binder index
     /// are referenced, avoiding dense <c>DummyVal</c> padding for wide binder scopes.
     /// </summary>
+    [MethodImpl(NativeCode.Inline)]
     public uint EnvFrameSparse(ReadOnlySpan<uint> pairs)
     {
         int pairCount = pairs.Length >> 1;
@@ -3983,6 +3994,7 @@ internal sealed partial class ValueStore
         internal void Add(uint idx, uint value) => Hash = BitOperations.Crc32C(BitOperations.Crc32C(Hash, idx), value);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InternSparseFrame(ReadOnlySpan<uint> pairs, int pairCount, uint support, SparseFrameKey key, bool staged)
     {
         uint hash = key.Hash;
@@ -4309,6 +4321,7 @@ internal sealed partial class ValueStore
     // Most calls build a view of an environment with a known push depth that
     // fits the buffer. That needs no call and cannot throw, so it stands
     // apart from the cases that trade, extend or grow a view.
+    [MethodImpl(NativeCode.Inline)]
     internal void SyncFlatEnv(uint envId)
     {
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
@@ -4587,6 +4600,7 @@ internal sealed partial class ValueStore
         return TryEnvLookup2Other(envId, first, last, out v0, out v1);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private bool TryEnvLookup2FlatTail(uint first, uint last, out uint v0, out uint v1)
     {
         int pushLen = _flat.PushLen;
@@ -4811,6 +4825,7 @@ internal sealed partial class ValueStore
         return TryEnvLookup2Other(envId, first, last, out uint a, out uint b) ? (((long)b << 32) | a) : -1L;
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private bool TryFollowEnv(uint envId, uint bvarIdx, out uint val)
     {
         uint cur = envId;
@@ -5635,6 +5650,7 @@ internal sealed partial class ValueStore
     }
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     public uint InternLevelList(ReadOnlySpan<LevelId> levels)
     {
         int len = levels.Length;

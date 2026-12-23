@@ -107,6 +107,7 @@ internal sealed partial class ValueChecker
         }
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private void RefreshBurnLimit()
     {
         // The last count the allowance covers. It never passes long.MaxValue.
@@ -313,14 +314,15 @@ internal sealed partial class ValueChecker
         LevelArena levels,
         ValueStore? reuseStore = null,
         int maxValues = 0,
-        bool compact = false)
+        bool compact = false,
+        int sessionValues = 0)
     {
         _owner = owner;
         _env = env;
         _a = arena;
         _lv = levels;
-        int initCap = !compact && !owner.IsFork && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
-        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues);
+        int initCap = !compact && (!owner.IsFork || sessionValues != 0) && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
+        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues, sessionValues: sessionValues);
         _maxValues = maxValues;
 #if DIESIS_V5
         _wideSupport = new WideSupports(_retired);
@@ -330,7 +332,25 @@ internal sealed partial class ValueChecker
         _prefix = LargePages.NewArray<PrefixSlot>(initCap == 65_536 ? PrefixSlots : CompactPrefixSlots);
 #endif
         _levelStep = Burn;
+#if DIESIS_V5
+        if (initCap == 65_536 && sessionValues != 0) MakeRoomForCode();
+#endif
     }
+
+#if DIESIS_V5
+    // A worker of a long round compiles more than the tables of a short one hold, and each step on
+    // the way there would leave an array behind. All of these still grow when they are full.
+    private void MakeRoomForCode()
+    {
+        _teleOps = LargePages.NewArray<TeleOp>(1 << 21);
+        _teleBinders = LargePages.NewArray<TelescopeBinder>(1 << 20);
+        _teleApps = LargePages.NewArray<TelescopeApp>(1 << 18);
+        _telePats = LargePages.NewArray<TelePatNode>(1 << 19);
+        _telePlans = LargePages.NewArray<TelePlan>(1 << 18);
+        _telescopes = LargePages.NewArray<TelescopeHeader>(1 << 18);
+        _teleIndex = LargePages.NewArray<int>(1 << 20);
+    }
+#endif
 
     /// <summary>
     /// Forgets the scratch stores. Reached only between declarations, so nothing refers into one.
@@ -473,7 +493,7 @@ internal sealed partial class ValueChecker
 
     // An entry is written whole, and only once its domain has been accepted.
     // Sessions end between declarations, never while a domain is checked.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint OpenPrefixSlow(uint env, ExprId domain, bool share, uint at, out LevelId level)
     {
         uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true, out level);
@@ -929,6 +949,7 @@ internal sealed partial class ValueChecker
     /// Checks that a closed term is a type, as <see cref="InferForall"/> does, and returns
     /// the universe of each domain written out at its head, outermost first.
     /// </summary>
+    [MethodImpl(NativeCode.Inline)]
     private LevelId[] TelescopeLevels(ExprId type, bool share, bool collect)
     {
         int count = 0;
@@ -1135,6 +1156,23 @@ internal sealed partial class ValueChecker
     private void BurnAtLimit()
     {
         _burnsCounted++;
+        if (_fuelBurned > _boundLimit)
+        {
+            BurnAtBound();
+            return;
+        }
+
+        // Most often it is only time to look. No bound is reached, and there is no budget and
+        // no ceiling, with either of which every step would be past the bound.
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+        _traverseSteps++;
+        _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned + PollInterval - 1;
+        _burnLimit = Math.Min(_boundLimit, _nextPoll);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BurnAtBound()
+    {
         try
         {
             _resourceBudget?.Check("type-check", _fuelBurned);

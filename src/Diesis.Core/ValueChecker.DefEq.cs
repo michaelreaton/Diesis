@@ -332,6 +332,10 @@ internal sealed partial class ValueChecker
                 && (leftInfo.Kind == ConstantKind.Recursor) != (rightInfo.Kind == ConstantKind.Recursor)
                 && UnfoldsToRecursor(t, s, leftInfo, rightInfo))
                 return true;
+            if (leftInfo is not null && rightInfo is not null && !ReferenceEquals(leftInfo, rightInfo)
+                && ((!chainLeft && WrittenWith(t, leftInfo, rightInfo)) || (!chainRight && WrittenWith(s, rightInfo, leftInfo)))
+                && MeetsAfterOneStep(t, s, leftInfo, rightInfo, chainLeft))
+                return true;
             if ((chainLeft | chainRight)
                 && (!chainLeft || leftInfo is { Kind: ConstantKind.Definition })
                 && (!chainRight || rightInfo is { Kind: ConstantKind.Definition }))
@@ -508,6 +512,7 @@ internal sealed partial class ValueChecker
     // The head is rigid and not a proof. Until the first recursive comparison
     // the visibility, type-shape and proof-mask checks cannot change the
     // conversion table, so consume the first outstanding probe directly.
+    [MethodImpl(NativeCode.Inline)]
     private bool CompareRigidSpines(uint t, uint s, ConstantInfo? family, int start, in ValueStore.SpineMiss miss)
     {
         ref ValNode left = ref _store.Nodes[t];
@@ -539,6 +544,7 @@ internal sealed partial class ValueChecker
 
     // Speculation runs backwards. Later recursive checks can replace the
     // first unresolved entry before we reach it, so probe it again here.
+    [MethodImpl(NativeCode.Inline)]
     private bool CompareDefinitionSpines(uint t, uint s, ConstantInfo info, int start)
     {
         ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
@@ -619,6 +625,59 @@ internal sealed partial class ValueChecker
         uint delta = app.Memo.DeltaOrDomain;
         if (delta == 0) return UnfoldVisible(call, info, head.B, (int)app.B, (int)app.C) == recursor;
         return delta >= 2 && delta - 2 == recursor;
+    }
+
+    // Whether the value is a call of a definition whose body is an application of
+    // the other constant, as GE.ge a b is LE.le b a. A recursor has a rule above.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool WrittenWith(uint call, ConstantInfo info, ConstantInfo other)
+    {
+        if (info.Kind != ConstantKind.Definition || other.Kind == ConstantKind.Recursor) return false;
+        ref readonly ValNode app = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)call);
+        if (app.Kind != ValKind.NeuApp) return false;
+        ExprId body = info.Value!.Value;
+        if (_a[body].Tag == ExprKind.Lam)
+        {
+            // A body still a lambda takes more arguments than there are.
+            CallCode code = Call(body, (int)app.C);
+            if (code.Count == 0) return false;
+            body = code.Body;
+        }
+        ref readonly Node node = ref _a[body];
+        if (node.Tag != ExprKind.App) return false;
+        ref readonly Node head = ref _a[new ExprId(node.C)];
+        return head.Tag == ExprKind.Const && new NameId((int)head.A) == other.Name;
+    }
+
+    // One unfolding brings both sides to one head, with their arguments in the
+    // same places. Following the other side through its record first, or
+    // reducing this one in full, would leave that head. Only an equality is
+    // final here, without one the ordinary path tries every rule.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool MeetsAfterOneStep(uint t, uint s, ConstantInfo leftInfo, ConstantInfo rightInfo, bool chainLeft)
+    {
+        bool left = !chainLeft && WrittenWith(t, leftInfo, rightInfo);
+        uint call = left ? t : s, other = left ? s : t;
+        ConstantInfo info = left ? leftInfo : rightInfo;
+        ref readonly ValNode app = ref _store.Nodes[call];
+        // Arithmetic comes before any unfolding. It has one operand or two, and
+        // computes on closed values, or on all of them in eager mode.
+        if (app.C <= 2 && (_eagerReduce || (!_store.IsOpen(t) && !_store.IsOpen(s)))) return false;
+        // Two proofs are equal by their types, whatever their arguments cost.
+        if (!ConstAppStaticallyNotProofWithInfo(info, in app)) return false;
+        uint levels = _store.Nodes[app.A].B, delta = app.Memo.DeltaOrDomain;
+        if (delta == 1 || _store.LevelListLen[levels] != info.LevelParams.Length) return false;
+        Burn();
+        uint step = delta >= 2 ? delta - 2 : UnfoldVisible(call, info, levels, (int)app.B, (int)app.C);
+        _followDepth++;
+        try
+        {
+            return left ? IsDefEq(step, other) : IsDefEq(other, step);
+        }
+        finally
+        {
+            _followDepth--;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -882,6 +941,7 @@ internal sealed partial class ValueChecker
         return _a.UsesBVar0(new ExprId(_a[c.Expr].B));
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private void PiNext(ref PiCursor c, uint bound)
     {
         if (c.Mode == PiMode.Value)
@@ -1316,7 +1376,10 @@ internal sealed partial class ValueChecker
     {
         ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)val);
         if (n.Kind != ValKind.NeuApp) return false;
-        int arity = ProjectionFor(info.Value!.Value, (int)n.C).Arity;
+        // Only the arity is wanted, so a hit is read in place and not copied.
+        ExprId root = info.Value!.Value;
+        ref readonly ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
+        int arity = code.Key == root.Value + 1 ? code.Arity : ProjectionMiss(root, (int)n.C).Arity;
         return arity != 0 && (uint)arity <= n.C;
     }
 
@@ -1357,6 +1420,7 @@ internal sealed partial class ValueChecker
         return met;
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private Verdict CompareChainEndsCore(uint t, uint s, bool leftChain, bool rightChain, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
     {
         uint a = leftChain ? FollowProjections(t, leftInfo) : t;
@@ -1388,6 +1452,7 @@ internal sealed partial class ValueChecker
     private const int ChainEndCount = 1 << 11;
     private readonly ChainEnd[] _chainEnds = new ChainEnd[ChainEndCount];
 
+    [MethodImpl(NativeCode.Inline)]
     private bool TryChainEnd(uint source, NameId structure, uint field, int rest, out uint end)
     {
         ref ChainEnd slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_chainEnds),
@@ -2599,6 +2664,7 @@ internal sealed partial class ValueChecker
     // that the comparisons between its steps cannot succeed. A value that can be
     // a natural number does not count: full reduction of a sum looks below every
     // successor for a literal, and an open sum has as many as its numeral says.
+    [MethodImpl(NativeCode.Inline)]
     private bool IsMetOnlyAtTheEnd(uint val)
     {
         ref readonly ValNode n = ref _store.Nodes[val];

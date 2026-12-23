@@ -11,9 +11,19 @@ namespace Diesis;
 public sealed class CheckCancellation
 {
     private int _requested;
+    private readonly long _until = long.MaxValue;
+
+    /// <summary>A request that only a thread makes.</summary>
+    public CheckCancellation()
+    {
+    }
+
+    /// <summary>A request that also comes by itself after this many milliseconds.</summary>
+    internal CheckCancellation(long milliseconds) => _until = Environment.TickCount64 + milliseconds;
 
     /// <summary>Whether a stop was requested.</summary>
-    public bool Requested => Volatile.Read(ref _requested) != 0;
+    public bool Requested
+        => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until);
 
     /// <summary>Requests a stop. Returns true for the first caller only.</summary>
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
@@ -32,6 +42,10 @@ public sealed class CheckCancellation
 // 2. Before anything is admitted in full, the registered declarations it can read are checked
 //    (ScheduleCone names them): an admission never runs against a declaration that has not
 //    been checked, and the lookup of a constant refuses one that has not (FindConstant).
+//    The exception is an admission ahead of these checks (BeginAdmissionAhead). It is an
+//    attempt of limited time, and it holds only if every declaration it could read passes its
+//    own check later, as everything a fork finds does. Until then it is a debt: the next round
+//    that is checked before an admission takes all that those ahead can read with it.
 // 3. For a round of checks the arena and the environment are frozen. Each worker thread gets a
 //    fork of the checker (Fork): the frozen arena, levels and environment and what was derived
 //    from inductive types, shared and read by all; the terms and levels it makes and every
@@ -44,7 +58,9 @@ public sealed class CheckCancellation
 // If every check passes, then by induction in file order the single-threaded check accepts
 // the file too: when it reaches a declaration, the declarations before it are all admitted
 // with the same records as were registered, the declaration names only those, so its check
-// reads the same things and answers the same. The converse holds for the same reason. A
+// reads the same things and answers the same. That holds for what was admitted ahead of the
+// checks too: it was admitted in its place in the file, against the records of the
+// declarations before it and nothing later. The converse holds for the same reason. A
 // parallel run therefore only ever concludes "accepted"; on anything else the caller checks
 // the file again single-threaded, whose verdict and report are the reference.
 public sealed partial class TypeChecker
@@ -106,6 +122,55 @@ public sealed partial class TypeChecker
     /// checking.
     /// </summary>
     private byte _readableState = StateChecked;
+
+    /// <summary>The terms of what was admitted ahead of the checks of what they can read, since
+    /// those were last scheduled.</summary>
+    private readonly List<ExprId> _aheadOfChecks = [];
+
+    /// <summary>
+    /// Until <see cref="EndAdmissionAhead"/>, lets the checker that admits read declarations
+    /// that are registered and not yet checked, to admit in full what has these terms: an
+    /// inductive family, a quotient constant or a built-in.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The admission does what it would do on one thread: the environment holds the records
+    /// before it in the file, the same ones. What it finds is worth nothing unless each
+    /// of them is valid. That is decided by their own checks, all of which must pass before the
+    /// caller reports the file as accepted.
+    /// </para>
+    /// <para>
+    /// Against a declaration that is not valid an admission need not end. So it is stopped
+    /// after the given time. The caller withdraws an attempt that did not succeed, for whatever
+    /// reason, and begins again after <see cref="ScheduleCone"/>, which decides.
+    /// </para>
+    /// <para>
+    /// A later check on this thread could meet what was admitted and has no such limit. The terms
+    /// are therefore kept, and the next <see cref="ScheduleCone"/> starts from them as well:
+    /// all they can read is checked first, in file order, before whatever names what was admitted.
+    /// </para>
+    /// </remarks>
+    public void BeginAdmissionAhead(ReadOnlySpan<ExprId> terms, long milliseconds)
+    {
+        if (_isFork || _openAdmissions != 0 || _cancellation is not null)
+            throw new InvalidOperationException("Only the checker that admits does so ahead of the checks, one admission at a time.");
+        ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
+        if (_runIdle) EndRun();
+        _aheadOfChecks.AddRange(terms);
+        _cancellation = new CheckCancellation(milliseconds);
+        _readableState = StatePending;
+    }
+
+    /// <summary>Ends what <see cref="BeginAdmissionAhead"/> began, however the admission went.</summary>
+    public void EndAdmissionAhead()
+    {
+        if (_isFork) throw new InvalidOperationException("A fork admits nothing.");
+        _readableState = StateChecked;
+        _cancellation = null;
+    }
+
+    /// <summary>Whether something is being admitted ahead of the checks of what it can read.</summary>
+    private bool AdmitsAhead => !_isFork && _readableState == StatePending;
 
 #if DIESIS_V5
     // On a fork, the place from which on every built-in admitted so far is trusted, and
@@ -280,6 +345,21 @@ public sealed partial class TypeChecker
         return info;
     }
 
+    /// <summary>
+    /// Makes room for a file of this many declarations and names before the first is registered.
+    /// A file with more of either is checked the same way; its lists grow on the way.
+    /// </summary>
+    public void MakeRoomToRegister(int declarations, int names)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(declarations);
+        ArgumentOutOfRangeException.ThrowIfNegative(names);
+        _env.MakeRoom(names);
+        _registered.EnsureCapacity(declarations);
+        // A family has several constants. Each constant has a name of its own.
+        int constants = (int)Math.Min(names, 2L * declarations);
+        if (constants > (_checkState?.Length ?? 0)) Array.Resize(ref _checkState, constants);
+    }
+
     /// <summary>Every declaration registered, in the order registered, which is file order.</summary>
     private readonly List<ConstantInfo> _registered = [];
 
@@ -329,10 +409,22 @@ public sealed partial class TypeChecker
     {
         if (_isFork)
             throw new InvalidOperationException("A fork schedules nothing.");
+        if (AdmitsAhead)
+            throw new InvalidOperationException("Nothing is scheduled during an admission ahead of the checks.");
         if (_runIdle) EndRun();
+#if DIESIS_V5
+        _setRepeatsAside = false;
+#endif
 
         var found = new List<ConstantInfo>();
         if (_checkState is null || UncheckedCount == 0) return found;
+
+        // What was admitted ahead rests on declarations that are still to be checked.
+        if (_aheadOfChecks.Count != 0)
+        {
+            _aheadOfChecks.AddRange(roots);
+            roots = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_aheadOfChecks);
+        }
 
         // All that some admission waits for goes before this one, needed by it or not. So the
         // checker that admits goes through places in the file that only ascend, and what it
@@ -350,6 +442,7 @@ public sealed partial class TypeChecker
         if (waiting.Length < roots.Length) waiting = new uint[2 * roots.Length];
         int count = 0;
         foreach (ExprId root in roots) waiting[count++] = root.Value;
+        _aheadOfChecks.Clear();
 
         while (count > 0)
         {
@@ -433,6 +526,14 @@ public sealed partial class TypeChecker
     /// </param>
     public List<ConstantInfo> ScheduleRest(bool releaseCheckers = true)
     {
+#if DIESIS_V5
+        _setRepeatsAside = false;
+#endif
+        return ScheduleAllThatIsLeft(releaseCheckers);
+    }
+
+    private List<ConstantInfo> ScheduleAllThatIsLeft(bool releaseCheckers)
+    {
         if (_isFork)
             throw new InvalidOperationException("A fork schedules nothing.");
         if (_runIdle) EndRun();
@@ -451,11 +552,113 @@ public sealed partial class TypeChecker
 
         _registeredScheduledUpTo = _registered.Count;
 #if DIESIS_V5
-        if (found.Count != 0) _sharedChecks?.Prepare(_a, _env, found);
+        if (found.Count != 0 && !_setRepeatsAside) _sharedChecks?.Prepare(_a, _env, found);
 #endif
         if (releaseCheckers && found.Count > 0) ReleaseIdleCheckers();
         return found;
     }
+
+    /// <summary>
+    /// <see cref="ScheduleRest(bool)"/> for a round that forks check from its start. Those with the type and value of an earlier one are scheduled too, but set
+    /// aside: they are not in the list, and <see cref="ConfirmRepeats"/> settles them once
+    /// everything in it has passed.
+    /// </summary>
+    /// <remarks>
+    /// The conditions of a repeat are those of <c>FindCheckedTerms</c>. Whether the earlier one
+    /// passes is not known here, and nothing rests on it before <see cref="ConfirmRepeats"/>.
+    /// As the round is without repeats, its forks do not look for any. This checker reads
+    /// confirmed declarations only and would refuse one set aside, so it can check none of them.
+    /// </remarks>
+    public List<ConstantInfo> ScheduleRestWithoutRepeats(bool releaseCheckers = true)
+    {
+        _repeatsAside.Clear();
+#if DIESIS_V5
+        if (!_isFork && MayAnswerRepeats)
+        {
+            _setRepeatsAside = true;
+            List<ConstantInfo> all = ScheduleAllThatIsLeft(releaseCheckers);
+            // By type and value, the last registered declaration with them, one more than its
+            // place in the list. A search ends after a few places; what it misses is checked.
+            const int probes = 16;
+            int slots = (int)Math.Min(1L << 30, System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)Math.Max(1024, 2L * _registered.Count)));
+            int[] seen = LargePages.NewArray<int>(slots);
+            int next = 0, kept = 0;
+            for (int i = 0; i < _registered.Count && next < all.Count; i++)
+            {
+                ConstantInfo c = _registered[i];
+                bool here = ReferenceEquals(c, all[next]);
+                ConstantInfo? original = null;
+                if (c.Value is { } value)
+                    for (int at = CheckedTermsHome(c.Type, value, slots), n = 0; n < probes; n++, at = (at + 1) & (slots - 1))
+                    {
+                        int entry = seen[at];
+                        if (entry != 0)
+                        {
+                            ConstantInfo known = _registered[entry - 1];
+                            if (known.Type != c.Type || known.Value != value) continue;
+                            if (IsRepeat(c, known))
+                            {
+                                original = known;
+                                break;
+                            }
+                        }
+                        seen[at] = i + 1;
+                        break;
+                    }
+
+                if (!here) continue;
+                next++;
+                if (original is null) all[kept++] = c;
+                else _repeatsAside.Add((c, original));
+            }
+
+            all.RemoveRange(kept, all.Count - kept);
+            return all;
+        }
+#endif
+        return ScheduleRest(releaseCheckers);
+    }
+
+    /// <summary>
+    /// Records that the declarations set aside are valid, after <see cref="ConfirmChecked"/>
+    /// recorded it of all the others of their round: each asks what an earlier one asked, which
+    /// has passed.
+    /// </summary>
+    public void ConfirmRepeats()
+    {
+        if (_runIdle) EndRun();
+        if (_isFork || _a.IsFrozen || _env.IsFrozen)
+            throw new InvalidOperationException(
+                "Checks are confirmed on the checker that registered, once no fork is in use.");
+        foreach ((ConstantInfo repeat, ConstantInfo original) in _repeatsAside)
+        {
+            if (!IsRepeat(repeat, original)
+                || !ReferenceEquals(_env.Find(repeat.Name), repeat) || !ReferenceEquals(_env.Find(original.Name), original)
+                || _checkState![original.Order] != StateChecked || _checkState[repeat.Order] != StateScheduled)
+                throw new InvalidOperationException($"Constant #{repeat.Name.Value} repeats no declaration that was checked.");
+            _checkState[repeat.Order] = StateChecked;
+            UncheckedCount--;
+#if DIESIS_V5
+            RepeatedDeclarations++;
+#endif
+        }
+
+        _repeatsAside.Clear();
+    }
+
+    // Another kind asks other questions, other parameters declare other universes, and a later
+    // place in the file sees all that an earlier one saw.
+    private static bool IsRepeat(ConstantInfo c, ConstantInfo earlier)
+        => earlier.Order < c.Order && earlier.Kind == c.Kind && earlier.Type == c.Type
+            && c.Value is not null && earlier.Value == c.Value
+            && earlier.LevelParams.AsSpan().SequenceEqual(c.LevelParams);
+
+    private readonly List<(ConstantInfo Repeat, ConstantInfo Original)> _repeatsAside = [];
+
+#if DIESIS_V5
+    // Whether the declarations scheduled last are without repeats. A fork has it from its parent.
+    private bool _setRepeatsAside;
+#endif
 
     /// <summary>
     /// Drops the idle value checkers of this checker, for when all admissions are finished
@@ -582,7 +785,7 @@ public sealed partial class TypeChecker
             int place = -1;
             long seen = 0;
             SharedChecks? shared = _sharedChecks;
-            if (info.Value is { } stated && (shared is null
+            if (!_setRepeatsAside && info.Value is { } stated && (shared is null
                 ? FindCheckedTerms(info.Kind, info.LevelParams, info.Type, stated, info.Order, out place) is not null
                 : MayAnswerRepeats && shared.Find(_env, info, stated, _checkState!, _readableState, out place, out seen)))
             {
@@ -1004,6 +1207,7 @@ public sealed partial class TypeChecker
         _reservedMaxRaw = parent._reservedMaxRaw;
         _currentBuiltinsMask = parent._currentBuiltinsMask;
         _sharedChecks = parent._sharedChecks;
+        _setRepeatsAside = parent._setRepeatsAside;
         _nothingPending = parent._pendingAtMost == 0;
         _builtinsBefore = 0;
         foreach (int at in parent._validatedAt)

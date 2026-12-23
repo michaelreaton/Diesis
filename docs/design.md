@@ -2371,6 +2371,35 @@ It decides when a declaration is checked and never whether, and a wrong one meet
 This order is used with the value kernel where the first thread checks the start of each round
 itself. Where every round is handed out from its start, more rounds would only mean more forks.
 
+**Admissions ahead of checks.** With `--arena-export` and the value kernel, an admission does not
+wait in a file of more than 2^20 terms, or once the first thread has used up its share. Everything
+registered is then checked in the last round, in file order, where the threads share it best.
+Such an admission is an attempt, opened by `BeginAdmissionAhead`, and it may read pending
+declarations until `EndAdmissionAhead`. No verdict rests on it alone:
+
+- The file is accepted only if every registered declaration passes its own check, and that check is
+  the same as before. The attempt saw the records before it in the file, the ones that one thread
+  has there. So if all checks pass, then by induction in file order one thread would have
+  admitted the same. This is the argument that forks rest on.
+- What the checker that admits remembers is about terms, and its reasons lie in the declarations
+  those terms can reach, which come earlier in the file. So nothing it remembers from an invalid
+  declaration can help that declaration, or one before it, to pass.
+- An attempt that throws decides nothing. It is withdrawn, what it can read is checked, and the
+  admission begins again under the rule above. If the driver refuses a family after the attempt
+  succeeded, the check on several threads ends and one thread decides.
+- Against an invalid declaration an attempt need not end. It is stopped after three seconds, polled
+  like a stop request. That limit can cost time and never changes a verdict: the admission begins
+  again without it, or one thread checks the file.
+- A check on the first thread has no such limit and could meet what was admitted. So the terms
+  of an attempt are kept, and the next `ScheduleCone` starts from them too: everything they reach
+  is checked first.
+
+**Repeats in the last round.** After such admissions the declarations with the kind, type, value and
+universe parameters of an earlier one are set aside before the last round
+(`ScheduleRestWithoutRepeats`) and are not looked for by each thread. `ConfirmRepeats` compares all
+of these again when the round is over, and records a repeat as checked only if the earlier
+declaration was. A repeat that the search misses is checked like any other.
+
 The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
 valid file. The walk goes over each term of the file once in the whole run, so it can miss a
 constant in one case: the term named it before it was declared. The declaration that term
@@ -2537,7 +2566,8 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
 **Handing out a round.** Adjacent declarations share terms, and what one thread found about them
 another would find again. So with the value kernel each worker takes its whole share of what is
 left as one consecutive piece (`RoundPieces`). In the last round, which holds most of a large
-file, a worker with nothing left takes the back half of the longest piece still open. The rounds
+file, a worker with nothing left takes the back half of the longest piece still open. With `--arena-export`
+the pieces of the last round are measured by the terms of their declarations and not by their number. The rounds
 before it are too short to gain from that. The term kernel takes a quarter of a share, at most 16
 declarations, and halves nothing. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel.
 
