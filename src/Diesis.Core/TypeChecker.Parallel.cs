@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+#if DIESIS_V5
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 using System.Threading;
 
 namespace Diesis;
@@ -28,6 +32,14 @@ public sealed class CheckCancellation
     /// <summary>Requests a stop. Returns true for the first caller only.</summary>
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
 }
+
+#if DIESIS_V5
+/// <summary>
+/// A check on a fork took more steps than it was given (<see cref="TypeChecker.TryCheckRegistered"/>).
+/// It says nothing about the declaration.
+/// </summary>
+internal sealed class CheckPostponedException() : Exception("The check was put off until the others of its round are finished.");
+#endif
 
 // Checking declarations on several threads.
 //
@@ -775,6 +787,131 @@ public sealed partial class TypeChecker
         _checkState![info.Order] = StateChecked;
         UncheckedCount--;
     }
+
+#if DIESIS_V5
+    /// <summary>
+    /// <see cref="CheckRegistered"/> on a fork, for a round that is not in file order. False when the check
+    /// took more than this many steps: then nothing is known about the declaration, and the
+    /// caller must have it checked again without a limit.
+    /// </summary>
+    /// <remarks>
+    /// Out of file order a fork can meet an invalid declaration before anybody has checked it,
+    /// and against that one a check need not end. The limit is what ends it.
+    /// </remarks>
+    /// <param name="info">The declaration.</param>
+    /// <param name="steps">The steps it may take.</param>
+    /// <param name="anyPlace">Whether what was found for declarations further on in the file may be
+    /// used. Only after <see cref="NamesOnlyEarlierConstants"/> of the checker this is a fork of.</param>
+    public bool TryCheckRegistered(ConstantInfo info, long steps, bool anyPlace = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(steps);
+        if (!_isFork || !UseValueChecker || _cancellation is null)
+            throw new InvalidOperationException("Only a check of values on a fork that can be stopped can be put off.");
+        ValueChecker checker = GetValueChecker();
+        checker.StepsBeforePostponed = steps;
+        checker.AnyPlace = anyPlace;
+        try
+        {
+            CheckRegistered(info);
+            return true;
+        }
+        catch (CheckPostponedException)
+        {
+            return false;
+        }
+        finally
+        {
+            checker.StepsBeforePostponed = long.MaxValue;
+            checker.AnyPlace = false;
+        }
+    }
+
+    /// <summary>
+    /// Whether every registered declaration comes after all constants that its terms name, those
+    /// that lead there through other declarations included. Read off the terms, without a cache.
+    /// False also when it cannot be told this way.
+    /// </summary>
+    /// <remarks>
+    /// The parts of a term have lower ids than the term. So a declaration names nothing that is not
+    /// named by a term up to the last one of its own, and all of those are looked at: more
+    /// than it needs, and right for a file that writes the terms of a declaration just before it.
+    /// What it names was declared before it, and if that was registered the same holds for it. If it was
+    /// admitted in full, that was done while no later constant existed.
+    /// </remarks>
+    public bool NamesOnlyEarlierConstants()
+    {
+        if (_isFork) throw new InvalidOperationException("A fork registers nothing.");
+        ReadOnlySpan<Node> terms = _a.LoadedNodes;
+        int latest = -1, seen = 0;
+        foreach (ConstantInfo c in _registered)
+        {
+            uint last = Math.Max(c.Type.Value, c.Value.GetValueOrDefault().Value);
+            if (last >= (uint)_a.Count) return false;
+            int loaded = (int)Math.Min(last + 1, (uint)terms.Length);
+            if (loaded > seen)
+            {
+                if (!LatestNamed(terms[seen..loaded], ref latest)) return false;
+                seen = loaded;
+            }
+            // The few that were made after the file was read.
+            for (; seen <= (int)last; seen++)
+                if (_a[new ExprId((uint)seen)] is { Tag: ExprKind.Const or ExprKind.Proj } named && !RaiseTo(in named, ref latest)) return false;
+            if (latest >= c.Order) return false;
+        }
+
+        return true;
+    }
+
+    // Raises the place to that of the latest constant these terms name themselves. False if one
+    // is not declared.
+    internal bool LatestNamed(ReadOnlySpan<Node> terms, ref int latest)
+    {
+        int i = 0;
+        if (Avx2.IsSupported && BitConverter.IsLittleEndian)
+        {
+            // Eight terms are five vectors. Their first words, with the kind in the low byte, lie in
+            // different lanes, so they go into one vector: term t in lane 5t mod 8.
+            var low = Vector256.Create(0xFFu);
+            var constant = Vector256.Create((uint)ExprKind.Const);
+            var projection = Vector256.Create((uint)ExprKind.Proj);
+            for (; i <= terms.Length - 8; i += 8)
+            {
+                ReadOnlySpan<uint> words = System.Runtime.InteropServices.MemoryMarshal.Cast<Node, uint>(terms.Slice(i, 8));
+                Vector256<uint> kinds = Avx2.Blend(Vector256.Create(words[..8]), Vector256.Create(words.Slice(8, 8)), 0b1000_0100);
+                kinds = Avx2.Blend(kinds, Vector256.Create(words.Slice(16, 8)), 0b0001_0000);
+                kinds = Avx2.Blend(kinds, Vector256.Create(words.Slice(24, 8)), 0b0100_0010);
+                kinds = Avx2.Blend(kinds, Vector256.Create(words.Slice(32, 8)), 0b0000_1000);
+                kinds &= low;
+                uint found = (Vector256.Equals(kinds, constant) | Vector256.Equals(kinds, projection)).ExtractMostSignificantBits();
+                for (; found != 0; found &= found - 1)
+                    if (!RaiseTo(terms[i + (5 * System.Numerics.BitOperations.TrailingZeroCount(found) & 7)], ref latest)) return false;
+            }
+        }
+
+        for (; i < terms.Length; i++)
+            if (terms[i].Tag is ExprKind.Const or ExprKind.Proj && !RaiseTo(in terms[i], ref latest)) return false;
+        return true;
+    }
+
+    private bool RaiseTo(in Node named, ref int latest)
+    {
+        if (_env.Find(new NameId((int)named.A)) is not { } c) return false;
+        if (c.Order > latest) latest = c.Order;
+        return true;
+    }
+
+    /// <summary>The place in the file from which on every built-in admitted so far is trusted.</summary>
+    public int AllBuiltinsFrom
+    {
+        get
+        {
+            int last = 0;
+            foreach (int at in _validatedAt)
+                if (at != int.MaxValue) last = Math.Max(last, at);
+            return last;
+        }
+    }
+#endif
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {

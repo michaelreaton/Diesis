@@ -458,13 +458,12 @@ internal sealed partial class ValueChecker
         internal int Plan;
     }
 
-    private const uint PlanMemoMask = 32767;
-    private readonly PlanMemo[] _planMemo = LargePages.NewArray<PlanMemo>((int)PlanMemoMask + 1);
+    private PlanMemo[] _planMemo = LargePages.NewArray<PlanMemo>(1 << 15);
 
     private int TryCompileExprPlan(ExprId rootExpr)
     {
         bool permanent = rootExpr.Value < (uint)_a.ScratchStart;
-        ref PlanMemo memo = ref _planMemo[rootExpr.Value & PlanMemoMask];
+        ref PlanMemo memo = ref _planMemo[rootExpr.Value & (uint)(_planMemo.Length - 1)];
         if (permanent && memo.Plan != 0 && memo.Expr == rootExpr.Value)
             return memo.Plan;
         int compiled = CompileExprPlan(rootExpr);
@@ -981,7 +980,7 @@ internal sealed partial class ValueChecker
     {
         int s = (sbyte)slot;
         return s < 0
-            ? Unsafe.Subtract(ref revLast, (nint)(~s))
+            ? Unsafe.Add(ref revLast, -(nint)(~s))
             : Unsafe.Add(ref tmpBase, (nint)s);
     }
 
@@ -1027,16 +1026,16 @@ internal sealed partial class ValueChecker
                 // Whole blocks from the last binding back. The one that ends
                 // the copy may overlap the block before it.
                 for (int k = Vector128<uint>.Count; k < minRegs; k += Vector128<uint>.Count)
-                    Vector128.LoadUnsafe(ref Unsafe.Subtract(ref end, k)).StoreUnsafe(ref Unsafe.Subtract(ref origin, k));
-                Vector128.LoadUnsafe(ref Unsafe.Subtract(ref end, minRegs)).StoreUnsafe(ref Unsafe.Subtract(ref origin, minRegs));
+                    Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -(nint)k)).StoreUnsafe(ref Unsafe.Add(ref origin, -(nint)k));
+                Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -(nint)minRegs)).StoreUnsafe(ref Unsafe.Add(ref origin, -(nint)minRegs));
             }
             else if (minRegs != 0)
             {
                 Unsafe.Subtract(ref origin, 1) = Unsafe.Subtract(ref end, 1);
                 if (minRegs != 1)
                     Unsafe.WriteUnaligned(
-                        ref Unsafe.As<uint, byte>(ref Unsafe.Subtract(ref origin, minRegs)),
-                        Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Subtract(ref end, minRegs))));
+                        ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref origin, -(nint)minRegs)),
+                        Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref end, -(nint)minRegs))));
             }
             return ExecTelePlanUnified(plan, sub, ref origin);
         }
@@ -1247,7 +1246,7 @@ internal sealed partial class ValueChecker
     // variable a closure reads a register, so the count never passes them.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ReadOnlySpan<uint> PlanBindings(ref uint origin, int count)
-        => MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Subtract(ref origin, count), count);
+        => MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref origin, -(nint)count), count);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecPlanForallDep(uint domVal, ExprId bodyExpr, byte flags, ref uint origin, uint sub)
@@ -1416,7 +1415,7 @@ internal sealed partial class ValueChecker
             ref uint dst = ref MemoryMarshal.GetReference(slice);
             ref uint flatLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatPool), _store.FlatTop);
             for (int k = 0; k < pushLen; k++)
-                Unsafe.Add(ref dst, k) = Unsafe.Subtract(ref flatLast, k);
+                Unsafe.Add(ref dst, k) = Unsafe.Add(ref flatLast, -(nint)k);
             int baseNeed = envLen - pushLen;
             ref uint poolSrc = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.EnvPool), baseStart);
             for (int k = 0; k < baseNeed; k++)
@@ -2116,41 +2115,46 @@ internal sealed partial class ValueChecker
         return id;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool MatchesTelescopeBinder(int binderIdx, TelescopeBinder b, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    // Domains that are a sort or a constant without levels.
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private bool MatchesLeafDomain(uint operand, ExprId domain, uint actual, uint sub)
     {
-        uint operand = b.Operand;
-        if (operand >= SortDomain)
+        ref readonly ValNode value = ref _store.Nodes[actual];
+        if (operand >= MonoDomain)
+            return value.Kind == ValKind.NeuConst && value.A == (operand ^ MonoDomain)
+                && value.B == ValueStore.EmptyLevelList;
+        if (value.Kind != ValKind.Sort) return false;
+        if (operand >= SortConstDomain)
+            return value.A == (operand ^ SortConstDomain);
+        if (operand >= SortParamDomain)
         {
-            ref readonly ValNode value = ref _store.Nodes[actual];
-            if (operand >= MonoDomain)
-                return value.Kind == ValKind.NeuConst && value.A == (operand ^ MonoDomain)
-                    && value.B == ValueStore.EmptyLevelList;
-            if (value.Kind != ValKind.Sort) return false;
-            if (operand >= SortConstDomain)
-                return value.A == (operand ^ SortConstDomain);
-            if (operand >= SortParamDomain)
-            {
-                if (sub == ValueStore.EmptySub)
-                    return value.A == _a[b.Domain].A;
-                int pName = (int)(operand & SortPayloadMask);
-                ref readonly LevelSubNode s = ref _store.Subs[sub];
-                LevelId ev;
-                if (s.Param0 == pName) ev = s.Val0;
-                else if (s.Param1 == pName) ev = s.Val1;
-                else if (s.Param2 == pName) ev = s.Val2;
-                else return MatchesSortLevelSlow(value.A, b.Domain, sub);
-                return operand >= SortSuccParamDomain
-                    ? _lv.IsSuccOf(new LevelId((int)value.A), ev) || SortLevelIsNormal(value.A, _lv.Succ(ev))
-                    : value.A == (uint)ev.Value;
-            }
-            return MatchesSortLevel(value.A, new LevelId((int)(operand ^ SortDomain)), sub);
+            if (sub == ValueStore.EmptySub)
+                return value.A == _a[domain].A;
+            int pName = (int)(operand & SortPayloadMask);
+            ref readonly LevelSubNode s = ref _store.Subs[sub];
+            LevelId ev;
+            if (s.Param0 == pName) ev = s.Val0;
+            else if (s.Param1 == pName) ev = s.Val1;
+            else if (s.Param2 == pName) ev = s.Val2;
+            else return MatchesSortLevelSlow(value.A, domain, sub);
+            return operand >= SortSuccParamDomain
+                ? _lv.IsSuccOf(new LevelId((int)value.A), ev) || SortLevelIsNormal(value.A, _lv.Succ(ev))
+                : value.A == (uint)ev.Value;
         }
-        if (operand - AppDomainBase < PatDomainBase - AppDomainBase)
-            return MatchesAppExactly(operand - AppDomainBase, actual,
-                    ref Unsafe.Add(ref MemoryMarshal.GetReference(registers), registers.Length), registers.Length, sub)
-                || MatchBinderApp(binderIdx, (int)(operand - AppDomainBase), actual, argExpr, registers, sub);
-        return MatchBinderGeneral(binderIdx, b, actual, argExpr, registers, sub);
+        return MatchesSortLevel(value.A, new LevelId((int)(operand ^ SortDomain)), sub);
+    }
+
+    // Any domain that is not an earlier register, and conversion when the type
+    // found does not match it.
+    private void MatchArgument(int binderIdx, TelescopeBinder binder, uint actual, ExprId arg, ReadOnlySpan<uint> prior, uint piSub, uint revEpoch)
+    {
+        uint operand = binder.Operand;
+        bool matched = operand >= SortDomain
+            ? MatchesLeafDomain(operand, binder.Domain, actual, piSub)
+            : operand - AppDomainBase < PatDomainBase - AppDomainBase
+                ? MatchBinderApp(binderIdx, (int)(operand - AppDomainBase), actual, arg, prior, piSub)
+                : MatchBinderGeneral(binderIdx, binder, actual, arg, prior, piSub);
+        if (!matched) ConvertBinderMiss(_teleBinders[binderIdx], actual, arg, prior, piSub, revEpoch, prior.Length);
     }
 
     private bool MatchBinderGeneral(int binderIdx, TelescopeBinder b, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
@@ -2666,7 +2670,7 @@ internal sealed partial class ValueChecker
                     if (ch.Kind == TelePatKind.BVar)
                     {
                         if (ch.A >= revLen) return false;
-                        uint expected = Unsafe.Subtract(ref revLast, (nint)ch.A);
+                        uint expected = Unsafe.Add(ref revLast, -(nint)ch.A);
                         if (left != expected && !_store.HasDefEqPos(left, expected)) return false;
                     }
                     else
@@ -2720,7 +2724,7 @@ internal sealed partial class ValueChecker
             if (child.Kind == TelePatKind.BVar)
             {
                 if (child.A >= count) break;
-                uint expected = Unsafe.Subtract(ref regEnd, (nint)child.A + 1);
+                uint expected = Unsafe.Add(ref regEnd, ~(nint)child.A);
                 if (left != expected && !store.HasDefEqPos(left, expected)) break;
             }
             else if (child.Kind == TelePatKind.AppConst)
@@ -2760,7 +2764,7 @@ internal sealed partial class ValueChecker
             ref readonly TelePatNode p = ref Unsafe.Add(ref pats, (nint)patIdx);
             if (p.Kind != TelePatKind.AppConst)
             {
-                if (!MatchPat(patIdx, actualVal, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Subtract(ref regEnd, (nint)count), (int)count),
+                if (!MatchPat(patIdx, actualVal, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref regEnd, -(nint)count), (int)count),
                     sub, allowIndConv: false, default)) return false;
             }
             else
@@ -2791,7 +2795,7 @@ internal sealed partial class ValueChecker
                     if (child.Kind == TelePatKind.BVar)
                     {
                         if (child.A >= count) return false;
-                        uint expected = Unsafe.Subtract(ref regEnd, (nint)child.A + 1);
+                        uint expected = Unsafe.Add(ref regEnd, ~(nint)child.A);
                         if (left != expected && !store.HasDefEqPos(left, expected)) return false;
                     }
                     else if (child.Kind == TelePatKind.MonoConst)
@@ -3593,7 +3597,7 @@ internal sealed partial class ValueChecker
     // As in MatchBinderApp, actualVal, its head and its spine belong to live
     // values of the current store and appIdx comes from a compiled binder.
     // MaxOffset <= count keeps every operand read inside the registers.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private bool MatchesAppExactly(uint appIdx, uint actualVal, ref uint regEnd, int count, uint sub)
     {
         ValueStore store = _store;
@@ -3601,26 +3605,23 @@ internal sealed partial class ValueChecker
         ref readonly ValNode actual = ref Unsafe.Add(ref nodes, (nint)actualVal);
         ref readonly TelescopeApp app = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleApps), (nint)appIdx);
         if (actual.Kind != ValKind.NeuApp || actual.C != app.Arity) return false;
-        ref readonly ValNode head = ref Unsafe.Add(ref nodes, (nint)actual.A);
+        if (app.MaxOffset > (uint)count) return false;
         uint info = app.HeadNameAndFlags;
-        if (head.Kind != ValKind.NeuConst || head.A != (info & 0x3FFF_FFFFu) || app.MaxOffset > (uint)count)
-            return false;
-        uint levels = head.B;
         if ((int)info < 0)
         {
-            if (levels != ValueStore.EmptyLevelList) return false;
+            ref readonly ValNode head = ref Unsafe.Add(ref nodes, (nint)actual.A);
+            if (head.Kind != ValKind.NeuConst || head.A != (info & 0x3FFF_FFFFu) || head.B != ValueStore.EmptyLevelList)
+                return false;
         }
-        else if ((info & (1u << 30)) != 0 && sub != ValueStore.EmptySub)
-        {
-            if (!store.TryGetLevelListSubst(sub, app.SrcListId, out uint expected) || expected != levels) return false;
-        }
-        else if (!store.TryGetIdentLevelList(app.SrcListId, out uint expected) || expected != levels) return false;
+        // One name with one list of levels is one value.
+        else if (!store.TryGetEvalConst(app.Head, (info & (1u << 30)) != 0 ? sub : ValueStore.EmptySub, out uint expected)
+            || expected != actual.A) return false;
 
         ref uint spine = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(store.SpinePool), (nint)actual.B);
         ulong ops = app.Operands;
         do
         {
-            if (spine != Unsafe.Subtract(ref regEnd, (nint)(byte)ops)) return false;
+            if (spine != Unsafe.Add(ref regEnd, -(nint)(byte)ops)) return false;
             spine = ref Unsafe.Add(ref spine, 1);
         } while ((ops >>= 8) != 0);
         return true;
@@ -3647,6 +3648,8 @@ internal sealed partial class ValueChecker
         {
             uint effSub = ((nameAndFlags >> 30) & 1u) != 0 ? sub : ValueStore.EmptySub;
             if (EvalNonZeroList(app.SrcListId, effSub) != headVal.B) return false;
+            // The next match finds its head at once.
+            _store.PutEvalConst(app.Head, effSub, actual.A);
         }
 
         // Level lookup cannot change the syntax program. Load the
@@ -3661,7 +3664,7 @@ internal sealed partial class ValueChecker
         do
         {
             uint left = Unsafe.Add(ref poolPtr, pos);
-            uint right = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+            uint right = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
             if (left != right)
                 return MatchBinderAppMismatch(headVal.A, headVal.B, app.Arity, pos, at, ops, pool, argExpr, registers);
             pos++;
@@ -3686,7 +3689,7 @@ internal sealed partial class ValueChecker
         do
         {
             uint left = Unsafe.Add(ref poolPtr, pos);
-            uint right = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+            uint right = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
             if (left != right && !_store.HasDefEqPos(left, right))
                 return ConvertMatchedInductiveApp(headName, headLevels, arity, pos, at + (uint)pos, ops, pool, argExpr, registers);
             pos++;
@@ -4748,13 +4751,13 @@ internal sealed partial class ValueChecker
             ThrowTraverseCeiling();
         uint fn = EvalConst(head, in _a[head], sub);
         ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length);
-        uint a = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint a = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
-        uint b = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint b = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
-        uint c = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint c = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
-        uint d = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint d = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
         return GatherRetAppRest(fn, a, b, c, d, ops, arity, ref regEnd);
     }
@@ -4799,13 +4802,13 @@ internal sealed partial class ValueChecker
         }
 
         ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length);
-        uint a = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint a = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
-        uint b = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint b = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
-        uint c = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint c = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
-        uint d = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        uint d = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
         return GatherRetAppRest(fn, a, b, c, d, ops, arity, ref regEnd);
     }
@@ -4828,7 +4831,7 @@ internal sealed partial class ValueChecker
         int count = 4;
         do
         {
-            uint value = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+            uint value = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
             key.Add(value);
             Unsafe.Add(ref dst, count++) = value;
         } while ((ops >>= 8) != 0);
@@ -4864,7 +4867,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint ReadFlatEnv(uint idx, ref uint flatLast, uint pushLen, ref uint poolBase, uint baseLen, uint env)
     {
-        if (idx < pushLen) return Unsafe.Subtract(ref flatLast, (nint)idx);
+        if (idx < pushLen) return Unsafe.Add(ref flatLast, -(nint)idx);
         uint bi = idx - pushLen;
         if (bi < baseLen) return Unsafe.Add(ref poolBase, (nint)bi);
         return _store.EnvLookup(env, idx);

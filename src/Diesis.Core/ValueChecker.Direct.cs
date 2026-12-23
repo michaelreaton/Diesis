@@ -69,6 +69,7 @@ internal sealed partial class ValueChecker
 
         if (!canContinue)
         {
+            _levelsStand = false;
             ResetSessionStore();
             _sessionDirty = false;
             _lastWasDirect = true;

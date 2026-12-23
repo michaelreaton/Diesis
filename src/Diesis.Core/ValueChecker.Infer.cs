@@ -412,9 +412,10 @@ internal sealed partial class ValueChecker
         return slot.Type;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint StageCheck(ExprId expr, in Node node, uint env)
     {
+        EnsureStack();
         // This bit is an admission hint only. A collision, absent read or
         // failed check can never supply a judgment through the bit itself.
         _store.MarkCheckedOpen(expr);
@@ -463,6 +464,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint VerifyOpenAppNoDemandResolve(ExprId expr, in Node node, uint envId, ref ValueStore.ExactClosure exactSlot)
     {
+        EnsureStack();
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
@@ -518,9 +520,29 @@ internal sealed partial class ValueChecker
         return type;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint VerifyOpenAppDemand(ExprId expr, in Node node, uint envId, out uint available)
+    {
+        ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+        if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
+        {
+            ref readonly ValueStore.Closure entry = ref _store.Graph[slot.Closure];
+            if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
+                && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            {
+                if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
+                uint value = entry.ValuePlusOne;
+                available = value != 0 ? value - 1 : ValueStore.DummyVal;
+                return entry.CheckedType;
+            }
+        }
+        return VerifyOpenAppDemandResolve(expr, in node, envId, out available, ref slot);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint VerifyOpenAppDemandResolve(ExprId expr, in Node node, uint envId, out uint available, ref ValueStore.ExactClosure exactSlot)
     {
+        EnsureStack();
         available = ValueStore.DummyVal;
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
@@ -1187,155 +1209,534 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferAppSpecialized<TMode>(ExprId expr, in Node rootNode, uint envId, uint subId, int demand = 0) where TMode : struct
-        => expr.Value < (uint)_a.LoadedNodes.Length
-            ? InferAppFrom<TMode, LoadedSyntax>(expr, in rootNode, envId, subId, demand)
-            : InferAppFrom<TMode, AnySyntax>(expr, in rootNode, envId, subId, demand);
+        => typeof(TMode) == typeof(VerifyMode) || typeof(TMode) == typeof(MaterializeMode)
+            ? expr.Value < (uint)_a.LoadedNodes.Length
+                ? CheckApplication<TMode, LoadedSyntax>(expr, in rootNode, envId, demand)
+                : CheckApplication<TMode, AnySyntax>(expr, in rootNode, envId, demand)
+            : InferAppFrom<TMode>(expr, in rootNode, envId, subId, demand);
 
-    private uint InferAppFrom<TMode, TSyntax>(ExprId expr, in Node rootNode, uint envId, uint subId, int demand)
-        where TMode : struct where TSyntax : struct
-#elif DIESIS_V2
-    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
-#else
-    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
-#endif
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref readonly Node SyntaxNode<TSyntax>(ref Node loaded, uint expr) where TSyntax : struct
+        => ref (typeof(TSyntax) == typeof(LoadedSyntax) ? ref Unsafe.Add(ref loaded, (nint)expr) : ref _a[new ExprId(expr)]);
+
+    // What one application needs only before or after its arguments, or for one
+    // that does not match. In memory, it leaves the registers to the loop.
+    private struct KeptWords
     {
-#if DIESIS_V5
+        internal uint Root, RevEpoch, Head, Argument, Sub;
+        internal int Demand, Frame, First, Group, Tele, Start, Arity, Count;
+        internal nint Steps;
+    }
+
+    // Checks an application as it is written, without a level substitution.
+    // Almost every one has a constant head whose telescope takes all arguments,
+    // so all else is a call: the frame of this method is entered most of all.
+    // InferAppFrom has the rule for all other applications. A change to one
+    // belongs in the other too.
+    private uint CheckApplication<TMode, TSyntax>(ExprId expr, in Node root, uint envId, int demand)
+        where TMode : struct where TSyntax : struct
+    {
+        KeptWords kept = default;
+        kept.Root = expr.Value;
+        kept.Demand = demand;
+        int frameStart = _inferArgTop;
+        if (frameStart + ArgFrame > _inferArgBuf.Length) GrowInferArgBuf();
+        kept.Frame = frameStart;
+        _inferArgTop = frameStart + ArgFrame;
+        try
+        {
+            // The arguments, from the last to the first, end at word 32.
+            ref uint frame = ref Unsafe.As<ExprId, uint>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_inferArgBuf), frameStart));
+            // The caller proved that a loaded root lies within this array.
+            ref Node loaded = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+            nint first = 31;
+            Unsafe.Add(ref frame, 31) = root.B;
+            uint cur = root.A;
+            ref readonly Node head = ref SyntaxNode<TSyntax>(ref loaded, cur);
+            while (head.Tag == ExprKind.App)
+            {
+                if (head.LooseBVars == 0 && first > 0)
+                {
+                    // A closed prefix is checked once, whoever applies it to more.
+                    // Under a closed root only one known already is worth stopping at.
+                    Span<ExprId> suffix = MemoryMarshal.CreateSpan(ref Unsafe.As<uint, ExprId>(ref frame), 32);
+                    if (root.LooseBVars != 0)
+                    {
+                        ResolvedPrefix resolved = ResolveClosedPrefix(new ExprId(cur), in head, 32 - (int)first, kept.Demand, suffix);
+                        int i = resolved.Arity;
+                        kept.First = i;
+                        kept.Tele = resolved.TeleIndex;
+                        kept.Sub = resolved.PiSub;
+                        if (i == 0) return ApplyRemaining(new ExprId(cur), ref frame, first, resolved.PrefixType, envId);
+                        first -= i;
+                        cur = head.C;
+                        break;
+                    }
+                    if (_scratchDepth == 0 && _store.MayHaveCheckedClosed(new ExprId(cur))
+                        && TryResolveClosedPrefix(new ExprId(cur), in head, 32 - (int)first, kept.Demand, suffix))
+                    {
+                        int i = _outArity;
+                        kept.First = i;
+                        if (i == 0) return ApplyRemaining(new ExprId(cur), ref frame, first, _outType, envId);
+                        kept.Tele = _outTele;
+                        kept.Sub = _outSub;
+                        first -= i;
+                        cur = head.C;
+                        break;
+                    }
+                }
+                if (first == 0) return CheckLongApplication(new ExprId(kept.Root), new ExprId(cur), ref frame, envId);
+                first--;
+                Unsafe.Add(ref frame, first) = head.B;
+                cur = head.A;
+                head = ref SyntaxNode<TSyntax>(ref loaded, cur);
+            }
+
+            if (kept.First == 0)
+            {
+                if (head.Tag != ExprKind.Const)
+                    return CheckOtherHead(new ExprId(cur), ref frame, first, envId);
+                if (!TryLinkTelescope(new ExprId(cur), in head, ValueStore.EmptySub, check: true, out kept.Tele, out kept.Sub, out uint constType))
+                    return ApplyRemaining(new ExprId(cur), ref frame, first, constType, envId);
+            }
+
+            // Each register replaces one consumed expression id.
+            // If the telescope ends early, the ids after it are still untouched.
+            kept.Head = cur;
+            int count = 32 - (int)first;
+            ref uint regs = ref Unsafe.Add(ref frame, first);
+            ref readonly TelescopeHeader header = ref _telescopes[kept.Tele];
+            int arity = header.Arity;
+            kept.Start = header.Start;
+            kept.Arity = arity;
+            kept.Count = count;
+            int steps = count < arity ? count : arity;
+            kept.Steps = steps;
+            kept.Group = -1;
+            int start = kept.First;
+            if (steps >= 5 && start == 0 && root.LooseBVars != 0 && _scratchDepth == 0 && _checkDeclaredLevels)
+            {
+                // Five arguments or more: the first ones are often those of an
+                // earlier application in the same environment.
+                int group = (int)((envId ^ (regs * 31u + Unsafe.Add(ref regs, 1) * 71u) ^ (kept.Sub * 101u)) & 16383);
+                // The frame holds 32 argument words and then Width more for this copy.
+                // At least five of the 32 lie after regs, so reading Width words ends
+                // within the frame. Source and destination can overlap. The copy
+                // writes count words above its source, so it only overwrites words
+                // past the last argument, and entries from the group's end on are never used.
+                Unsafe.As<uint, Words>(ref Unsafe.Add(ref frame, 32)) = Unsafe.As<uint, Words>(ref regs);
+                int length = steps < Width ? steps : Width;
+                start = PrefixLength(group, kept.Start, length, MemoryMarshal.CreateSpan(ref regs, steps), envId, kept.Sub, typeof(TMode) == typeof(MaterializeMode));
+                if (start < length) kept.Group = group;
+            }
+            if (start < steps)
+                CheckArguments<TMode, TSyntax>(ref regs, start, envId, ref kept);
+            if (kept.Group >= 0 && !_absentRead)
+                PublishPrefix(kept.Group, kept.Start, (int)kept.Steps < Width ? (int)kept.Steps : Width, in Unsafe.As<uint, Words>(ref Unsafe.Add(ref regs, kept.Count)),
+                    MemoryMarshal.CreateReadOnlySpan(ref regs, (int)kept.Steps), envId, kept.Sub);
+
+            // Checking the arguments may have moved the table. The start and the
+            // arity in the old one stay as they are.
+            // Every argument was checked and materialized in source order.
+            // With a neutral constant head the interned spine is exactly the
+            // value the caller would rebuild by walking the spine again. Its
+            // type is a function of that value alone, so a type already known
+            // for it answers without running the telescope's result again.
+            uint spine = 0;
+            if (typeof(TMode) == typeof(MaterializeMode) && kept.Count <= kept.Arity)
+            {
+                spine = MaterializeDemandedSpine(new ExprId(kept.Root), new ExprId(kept.Head), ValueStore.EmptySub, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Demand);
+                uint known = _store.Memos[spine].TypePlus1;
+                if (known != 0) return known - 1;
+            }
+
+            uint type = kept.Count < kept.Arity
+                ? EvalPartialTelescope(kept.Tele, kept.Start, kept.Count, kept.Arity, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Sub, ref kept.RevEpoch)
+                : EvalTelescopeReturn(kept.Tele, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Arity), kept.Sub, kept.RevEpoch);
+            if (typeof(TMode) == typeof(MaterializeMode) && spine != 0)
+            {
+                if (!_absentRead) _store.Memos[spine].TypePlus1 = type + 1;
+                return type;
+            }
+            return (int)kept.Steps == kept.Count ? type
+                : InferRemaining(new ExprId(kept.Head), MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<uint, ExprId>(ref regs), kept.Count), (int)kept.Steps, type, envId, ValueStore.EmptySub, checkMode: true);
+        }
+        finally
+        {
+            _inferArgTop = kept.Frame;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ApplyRemaining(ExprId cur, ref uint frame, nint first, uint fnType, uint envId)
+        => InferRemaining(cur, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<uint, ExprId>(ref Unsafe.Add(ref frame, first)), 32 - (int)first),
+            0, fnType, envId, ValueStore.EmptySub, checkMode: true);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CheckOtherHead(ExprId cur, ref uint frame, nint first, uint envId)
+        => ApplyRemaining(cur, ref frame, first, Infer(cur, envId, ValueStore.EmptySub, checkMode: true), envId);
+
+    // The frame is full and cur is one more application.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CheckLongApplication(ExprId expr, ExprId cur, ref uint frame, uint envId)
+    {
+        int count = 32;
+        bool closedRoot = _a[expr].LooseBVars == 0;
+        while (true)
+        {
+            ref readonly Node node = ref _a[cur];
+            if (node.Tag != ExprKind.App || (node.LooseBVars == 0 && !closedRoot)) break;
+            count++;
+            cur = new ExprId(node.A);
+        }
+        return count == 32
+            ? CheckOtherHead(cur, ref frame, 0, envId)
+            : InferAppLarge(expr, cur, count, 0, false, envId, ValueStore.EmptySub, checkMode: true);
+    }
+
+    // The type of an application that is not checked, or is checked under a level
+    // substitution. CheckApplication has the same rule for the rest.
+    private uint InferAppFrom<TMode>(ExprId expr, in Node rootNode, uint envId, uint subId, int demand)
+        where TMode : struct
+    {
         bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
-        if (typeof(TMode) == typeof(VerifyMode) || typeof(TMode) == typeof(MaterializeMode))
-            subId = ValueStore.EmptySub;
-        if (typeof(TMode) == typeof(VerifyMode)) demand = 0;
-#else
-        ref readonly Node rootNode = ref _a[expr];
-#endif
-        bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
-        // Collect the suffix as we search for a checked prefix. A prefix
-        // that supplies the function type contributes no arguments here.
-#if DIESIS_V5
+        bool openRoot = rootNode.LooseBVars != 0 || subId != ValueStore.EmptySub;
         int argBase = _inferArgTop;
         if (argBase + ArgFrame > _inferArgBuf.Length) GrowInferArgBuf();
         _inferArgTop = argBase + ArgFrame;
         try
         {
-        ref ExprId suffixBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_inferArgBuf), argBase);
-        Span<ExprId> suffix = MemoryMarshal.CreateSpan(ref suffixBase, 32);
+            Span<ExprId> suffix = _inferArgBuf.AsSpan(argBase, 32);
+            suffix[31] = new ExprId(rootNode.B);
+            int count = 1;
+            ExprId cur = new(rootNode.A);
+            uint prefixType = 0;
+            bool hasPrefixType = false;
+            ref readonly Node cn = ref _a[cur];
+            while (cn.Tag == ExprKind.App)
+            {
+                if (!checkMode && openRoot)
+                {
+                    if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub) break;
+                    // A checked open prefix supplies only its type. Taking it gives
+                    // up the telescope for the remaining arguments, and each probe
+                    // costs a graph lookup. Verification walks the whole spine
+                    // instead, where every argument checked before is a graph hit.
+                    if (TryLookupCachedInfer(cur, envId, subId, checkMode: false, out prefixType))
+                    {
+                        hasPrefixType = true;
+                        break;
+                    }
+                }
+                count++;
+                if (count <= 32) suffix[32 - count] = new ExprId(cn.B);
+                cur = new ExprId(cn.A);
+                cn = ref _a[cur];
+            }
+
+            if (count > 32)
+                return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
+
+            Span<ExprId> args = suffix[(32 - count)..];
+            int i = 0;
+            uint fnType;
+            if (hasPrefixType || cn.Tag != ExprKind.Const)
+                fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
+            else if (TryLinkTelescope(cur, in cn, subId, checkMode, out int teleIndex, out uint piSub, out fnType))
+            {
+                uint revEpoch = 0;
+                Span<uint> regs = MemoryMarshal.Cast<ExprId, uint>(args);
+                int teleStart = _telescopes[teleIndex].Start;
+                int arity = _telescopes[teleIndex].Arity;
+                i = Math.Min(count, arity);
+                ReadArguments<TMode>(regs, i, envId, subId, demand != 0, piSub, teleStart, ref revEpoch);
+                uint spine = 0;
+                if (demand != 0 && i == count)
+                {
+                    spine = MaterializeDemandedSpine(expr, cur, subId, regs, demand);
+                    uint known = _store.Memos[spine].TypePlus1;
+                    if (known != 0) return known - 1;
+                }
+                fnType = i < arity
+                    ? EvalPartialTelescope(teleIndex, teleStart, i, arity, regs[..i], piSub, ref revEpoch)
+                    : EvalTelescopeReturn(teleIndex, regs[..i], piSub, revEpoch);
+                if (spine != 0)
+                {
+                    if (!_absentRead) _store.Memos[spine].TypePlus1 = fnType + 1;
+                    return fnType;
+                }
+            }
+            return i == count ? fnType : InferRemaining(cur, args, i, fnType, envId, subId, checkMode);
+        }
+        finally
+        {
+            _inferArgTop = argBase;
+        }
+    }
+
+    // The checked arguments of one telescope, from register i up to steps. It is
+    // most of what checking does, so it keeps only the checker, both tables, the
+    // index and the environment over a call, as many values as survive one in
+    // registers. What else it needs is read again, and rare forms are calls.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CheckArguments<TMode, TSyntax>(ref uint regs, nint i, uint envId, ref KeptWords kept)
+        where TMode : struct where TSyntax : struct
+    {
+        // Checking an argument may compile telescopes and move this table.
+        // The old array keeps every binder of this one. At worst it lacks
+        // a domain compiled since, and the uncompiled form is as good.
+        ref TelescopeBinder binders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), kept.Start);
+        do
+        {
+            ExprId arg = new(Unsafe.Add(ref regs, i));
+            kept.Argument = arg.Value;
+            ref readonly Node node = ref SyntaxNode<TSyntax>(ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes), arg.Value);
+            uint actual;
+            if (node.Tag == ExprKind.App)
+            {
+                if (node.LooseBVars == 0)
+                    actual = CheckClosedArgument(arg, in node, NeedsValue<TMode>(ref binders, i), out Unsafe.Add(ref regs, i));
+                else
+                {
+                    BurnOnly();
+                    actual = NeedsValue<TMode>(ref binders, i)
+                        ? VerifyOpenAppDemand(arg, in node, envId, out Unsafe.Add(ref regs, i))
+                        : VerifyOpenAppNoDemand(arg, in node, envId);
+                }
+            }
+            else if (node.Tag == ExprKind.BVar)
+            {
+                uint value = _store.EnvLookup(envId, node.A);
+                Unsafe.Add(ref regs, i) = value;
+                actual = TypeOf(value);
+            }
+            else if (node.Tag == ExprKind.Lam && node.LooseBVars != 0)
+            {
+                // Its type is never built. The domain is checked against the body.
+                TelescopeBinder domain = Unsafe.Add(ref binders, i);
+                InferOpenLamArg(kept.Start + (int)i, arg, envId, ValueStore.EmptySub, domain, domain.Operand,
+                    MemoryMarshal.CreateReadOnlySpan(ref regs, (int)i), kept.Sub, ref kept.RevEpoch, (int)i);
+                Unsafe.Add(ref regs, i) = ValueStore.DummyVal;
+                if (NeedsValue<TMode>(ref binders, i))
+                {
+                    CountStep();
+                    Unsafe.Add(ref regs, i) = EvalLambda(arg, in node, envId, ValueStore.EmptySub);
+                }
+                continue;
+            }
+            else actual = CheckOtherArgument(arg, in node, envId, NeedsValue<TMode>(ref binders, i), out Unsafe.Add(ref regs, i));
+
+            uint operand = Unsafe.Add(ref binders, i).Operand;
+            if (operand < (uint)i)
+            {
+                // The domain is an earlier register.
+                uint expected = Unsafe.Add(ref regs, i - 1 - (nint)operand);
+                if (actual != expected)
+                {
+                    CountStep();
+                    ConvertArgument(actual, expected, new ExprId(kept.Argument), (int)i);
+                }
+            }
+            else if (operand >= SortDomain
+                ? !MatchesLeafDomain(operand, Unsafe.Add(ref binders, i).Domain, actual, kept.Sub)
+                : operand - AppDomainBase < PatDomainBase - AppDomainBase
+                    ? !MatchesAppExactly(operand - AppDomainBase, actual, ref Unsafe.Add(ref regs, i), (int)i, kept.Sub)
+                        && !MatchBinderApp(kept.Start + (int)i, (int)(operand - AppDomainBase), actual, new ExprId(kept.Argument), MemoryMarshal.CreateReadOnlySpan(ref regs, (int)i), kept.Sub)
+                    : !MatchBinderGeneral(kept.Start + (int)i, Unsafe.Add(ref binders, i), actual, new ExprId(kept.Argument), MemoryMarshal.CreateReadOnlySpan(ref regs, (int)i), kept.Sub))
+                ConvertBinderMiss(_teleBinders[kept.Start + (int)i], actual, new ExprId(kept.Argument), MemoryMarshal.CreateReadOnlySpan(ref regs, (int)i), kept.Sub, kept.RevEpoch, (int)i);
+
+            if (!NeedsValue<TMode>(ref binders, i))
+                Unsafe.Add(ref regs, i) = ValueStore.DummyVal;
+            else if (Unsafe.Add(ref regs, i) != ValueStore.DummyVal)
+                CountStep();
+            else
+                Unsafe.Add(ref regs, i) = EvaluateCheckedArgument(new ExprId(kept.Argument), envId);
+        } while (++i < kept.Steps);
+    }
+
+    // A demanded neutral spine includes even the arguments that disappear
+    // from its type.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool NeedsValue<TMode>(ref TelescopeBinder binders, nint i) where TMode : struct
+        => typeof(TMode) == typeof(MaterializeMode) || Unsafe.Add(ref binders, i).NeedsValue;
+
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private uint CheckClosedArgument(ExprId arg, in Node node, bool needsValue, out uint value)
+    {
+        if (needsValue) return VerifyClosedApplication(arg, in node, out value);
+        value = ValueStore.DummyVal;
+        Burn();
+        return CheckClosed<VerifyMode>(arg, in node);
+    }
+
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private uint CheckOtherArgument(ExprId arg, in Node node, uint envId, bool needsValue, out uint value)
+    {
+        if (node.Tag == ExprKind.Const) return InferConstArg(arg, in node, needsValue, out value);
+        if (node.Tag == ExprKind.Sort) return InferSortArg(in node, ValueStore.EmptySub, needsValue, out value);
+        value = ValueStore.DummyVal;
+        return Infer(arg, envId, ValueStore.EmptySub, checkMode: true);
+    }
+
+    // The value of an argument whose check did not leave one.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvaluateCheckedArgument(ExprId arg, uint envId)
+    {
+        ref readonly Node node = ref _a[arg];
+        return node.Tag == ExprKind.App && node.LooseBVars != 0
+            ? ForceApplication(CheckedClosure(arg, in node, envId), arg, envId, ValueStore.EmptySub)
+            : Eval(arg, envId, ValueStore.EmptySub);
+    }
+
+    private int CheckedClosure(ExprId arg, in Node node, uint envId)
+    {
+        int closure = _store.ExactClosureFor(arg, envId);
+        return closure != 0 ? closure : DemandNode(arg, in node, envId, ValueStore.EmptySub, create: true);
+    }
+
+    // The same for types that are only read, and for checks under a level
+    // substitution.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReadArguments<TMode>(Span<uint> regs, int steps,
+        uint envId, uint subId, bool demanded, uint piSub, int teleStart, ref uint revEpoch) where TMode : struct
+    {
+        ref TelescopeBinder binders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), teleStart);
+        for (int i = 0; i < steps; i++)
+        {
+            TelescopeBinder binder = Unsafe.Add(ref binders, i);
+            bool needsValue = demanded || binder.NeedsValue;
+            ref uint result = ref regs[i];
+            ExprId arg = new(result);
+            int child = 0;
+            if (typeof(TMode) != typeof(TypeOnlyMode))
+            {
+                ref readonly Node node = ref _a[arg];
+                ReadOnlySpan<uint> prior = regs[..i];
+                result = ValueStore.DummyVal;
+                if (node.Tag == ExprKind.Lam && node.LooseBVars != 0)
+                    InferOpenLamArg(teleStart + i, arg, envId, subId, binder, binder.Operand, prior, piSub, ref revEpoch, i);
+                else
+                {
+                    uint actual;
+                    if (node.Tag == ExprKind.App && node.LooseBVars != 0)
+                    {
+                        Burn();
+                        actual = VerifyClosure(arg, in node, envId, subId, out child, out result, needsValue);
+                    }
+                    else if (node.Tag == ExprKind.BVar)
+                    {
+                        result = _store.EnvLookup(envId, node.A);
+                        actual = TypeOf(result);
+                    }
+                    else if (node.Tag == ExprKind.Sort)
+                        actual = InferSortArg(in node, subId, needsValue, out result);
+                    else actual = Infer(arg, envId, subId, checkMode: true);
+
+                    if (binder.Operand < (uint)i)
+                    {
+                        uint expected = regs[i - 1 - (int)binder.Operand];
+                        if (actual != expected)
+                        {
+                            CountStep();
+                            ConvertArgument(actual, expected, arg, i);
+                        }
+                    }
+                    else MatchArgument(teleStart + i, binder, actual, arg, prior, piSub, revEpoch);
+                }
+            }
+
+            if (!needsValue)
+                result = ValueStore.DummyVal;
+            else if (typeof(TMode) != typeof(TypeOnlyMode) && result != ValueStore.DummyVal)
+                CountStep();
+            else if (child != 0)
+                result = ForceApplication(child, arg, envId, subId);
+            else
+                result = Eval(arg, envId, subId);
+        }
+    }
+
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private void InferOpenLamArg(
+        int binderIdx, ExprId argExpr, uint envId, uint subId, TelescopeBinder binder, uint operand,
+        ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch, int i)
+    {
+        if (operand < (uint)i)
+        {
+            uint expected = revEnv[i - 1 - (int)operand];
+            CheckTerm(argExpr, envId, subId, expected, null, argIndex: i);
+        }
+        else if (_a.Kind(binder.Domain) == ExprKind.ForallE)
+        {
+            CheckOpenLamAgainstForall(binderIdx, argExpr, envId, subId, binder, revEnv, piSub, i);
+        }
+        else
+        {
+            uint expected = EvalBinderDomain(binder, revEnv, piSub, ref revEpoch);
+            CheckTerm(argExpr, envId, subId, expected, null, argIndex: i);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InferSortArg(in Node argNode, uint subId, bool needsValue, out uint argValue)
+    {
+        LevelId l = new((int)argNode.A);
+        if (subId == ValueStore.EmptySub) CheckLevelDeclared(l);
+        LevelId ev = EvalLevel(l, subId);
+        argValue = needsValue
+            ? (ev == LevelArena.Zero ? PropVal() : MkSort(ev))
+            : ValueStore.DummyVal;
+        return MkSort(_lv.Succ(ev));
+    }
+
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private uint EvalArgSlow(ExprId arg, uint envId, uint subId)
+        => Eval(arg, envId, subId);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalPartialTelescope(int teleIndex, int teleStart, int i, int teleArity, ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch)
+    {
+        if (i == teleArity - 1)
+            return EvalPartialLastBinder(teleIndex, _teleBinders[teleStart + i], revEnv, piSub, ref revEpoch);
+        ExprId remPi = _telescopes[teleIndex].RootPi;
+        for (int k = 0; k < i; k++) remPi = new ExprId(_a[remPi].B);
+        if (revEpoch == 0) revEpoch = NextRevEpoch();
+        return EvalRev(remPi, revEnv, piSub, revEpoch);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint MaterializeDemandedSpine(ExprId expr, ExprId cur, uint subId, ReadOnlySpan<uint> revEnv, int demand)
+    {
+        CountStep();
+        uint head = EvalConst(cur, in _a[cur], subId);
+        uint spine = _store.ConstantApplication(head, revEnv);
+        if (demand > 0) _store.ForceClosure(demand, spine);
+        else _store.PutEvalClosed(expr, ValueStore.EmptySub, spine);
+        return spine;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InferRemaining(ExprId cur, ReadOnlySpan<ExprId> args, int i, uint fnType,
+        uint envId, uint subId, bool checkMode)
+    {
+        int count = args.Length;
 #else
-        Span<ExprId> suffix = stackalloc ExprId[32];
+#if DIESIS_V2
+    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
+#else
+    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
 #endif
+    {
+        ref readonly Node rootNode = ref _a[expr];
+        bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
+        // Collect the suffix as we search for a checked prefix. A prefix
+        // that supplies the function type contributes no arguments here.
+        Span<ExprId> suffix = stackalloc ExprId[32];
         suffix[^1] = new ExprId(rootNode.B);
         int count = 1;
         ExprId cur = new ExprId(rootNode.A);
         uint prefixType = 0;
         bool hasPrefixType = false;
-#if DIESIS_V5
-        int teleIndex = 0;
-        uint piSub = 0;
-        int i = 0;
-        // The caller proved that a loaded root lies within this array.
-        Node[] loaded = _a.LoadedNodes;
-        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
-        bool isLoaded = typeof(TSyntax) == typeof(LoadedSyntax);
-        // Keep the stopping node for linking. A successful closed
-        // prefix replay advances cur to a different head below.
-        ref readonly Node cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-        // The last slot written. Arguments arrive from the last to the first.
-        ref ExprId slot = ref Unsafe.Add(ref suffixBase, 31);
-        if (rootClosed)
-        {
-            if (checkMode && _scratchDepth == 0)
-            {
-                while (cn.Tag == ExprKind.App)
-                {
-                    if (count < 32 && _store.MayHaveCheckedClosed(cur)
-                        && TryResolveClosedPrefix(cur, in cn, count, demand, suffix))
-                    {
-                        int pk = _outArity;
-                        if (pk > 0)
-                        {
-                            i = pk;
-                            teleIndex = _outTele;
-                            piSub = _outSub;
-                            count += pk;
-                            cur = new ExprId(cn.C);
-                            cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-                        }
-                        else
-                        {
-                            prefixType = _outType;
-                            hasPrefixType = true;
-                        }
-                        break;
-                    }
-                    if (count < 32)
-                    {
-                        slot = ref Unsafe.Subtract(ref slot, 1);
-                        slot = new ExprId(cn.B);
-                    }
-                    count++;
-                    cur = new ExprId(cn.A);
-                    cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-                }
-            }
-            else
-            {
-                while (cn.Tag == ExprKind.App)
-                {
-                    if (count < 32)
-                    {
-                        slot = ref Unsafe.Subtract(ref slot, 1);
-                        slot = new ExprId(cn.B);
-                    }
-                    count++;
-                    cur = new ExprId(cn.A);
-                    cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-                }
-            }
-        }
-        else
-        {
-            while (cn.Tag == ExprKind.App)
-            {
-                if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub)
-                {
-                    if (checkMode && count < 32)
-                    {
-                        ResolvedPrefix resolved = ResolveClosedPrefix(cur, in cn, count, demand, suffix);
-                        if (resolved.Arity > 0)
-                        {
-                            i = resolved.Arity;
-                            teleIndex = resolved.TeleIndex;
-                            piSub = resolved.PiSub;
-                            count += i;
-                            cur = new ExprId(cn.C);
-                            cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-                        }
-                        else
-                        {
-                            prefixType = resolved.PrefixType;
-                            hasPrefixType = true;
-                        }
-                    }
-                    break;
-                }
-                // A checked open prefix supplies only its type. Taking it gives
-                // up the telescope for the remaining arguments, and each probe
-                // costs a graph lookup. Verification walks the whole spine
-                // instead, where every argument checked before is a graph hit.
-                if (!checkMode && TryLookupCachedInfer(cur, envId, subId, checkMode: false, out prefixType))
-                {
-                    hasPrefixType = true;
-                    break;
-                }
-                if (count < 32)
-                {
-                    slot = ref Unsafe.Subtract(ref slot, 1);
-                    slot = new ExprId(cn.B);
-                }
-                count++;
-                cur = new ExprId(cn.A);
-                cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-            }
-        }
-#else
 #if DIESIS_V3
         int checkedPrefix = 0;
 #endif
@@ -1383,212 +1784,17 @@ internal sealed partial class ValueChecker
             count++;
             cur = new ExprId(cn.A);
         }
-#endif
 
         if (count > suffix.Length)
             return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
 
-#if DIESIS_V5
-        // 1 <= count <= 32.
-        Span<ExprId> args = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref suffixBase, 32 - count), count);
-#else
         Span<ExprId> args = suffix[^count..];
-#endif
 
         uint fnType;
-#if !DIESIS_V5
         int i = 0;
-#endif
 
         // Fast path: Const head -> peel leading ForallE binders directly on a stack array
         // without calling GetConstType, Whnf, MkForall, EnvPush, or EnvFrame.
-#if DIESIS_V5
-        if (!hasPrefixType && cn.Tag == ExprKind.Const)
-        {
-            fnType = 0;
-            bool linked;
-            if (i != 0)
-            {
-                linked = true;
-            }
-            else
-            {
-                linked = TryLinkTelescope(cur, in cn, subId, checkMode, out int linkedTele, out uint linkedSub, out fnType);
-                teleIndex = linkedTele;
-                piSub = linkedSub;
-            }
-            if (linked)
-            {
-                uint revEpoch = 0;
-                // Each register replaces one consumed expression id.
-                // If the telescope ends early, args[i..] is still untouched.
-                Span<uint> revEnv = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(args);
-                ref uint revBase = ref MemoryMarshal.GetReference(revEnv);
-                bool demanded = typeof(TMode) == typeof(MaterializeMode) || demand != 0;
-                ref readonly TelescopeHeader teleHead = ref _telescopes[teleIndex];
-                int teleStart = teleHead.Start;
-                int teleArity = teleHead.Arity;
-                int steps = count < teleArity ? count : teleArity;
-                int group = -1;
-                int groupLen = 0;
-                if (checkMode && steps >= 5 && i == 0 && !rootClosed && subId == ValueStore.EmptySub
-                    && _scratchDepth == 0 && _checkDeclaredLevels)
-                {
-                    group = (int)((envId ^ (revEnv[0] * 31u + revEnv[1] * 71u) ^ (piSub * 101u)) & 16383);
-                    groupLen = steps < Width ? steps : Width;
-                    // The frame holds 32 argument slots and then Width more for this copy.
-                    // revEnv starts at slot 32 - count with count >= 5, so reading Width
-                    // uints ends within the frame. Source and destination can overlap. The
-                    // copy writes count slots above its source, so it only overwrites words
-                    // past the last argument, and entries from groupLen on are never used.
-                    Unsafe.As<ExprId, Words>(ref Unsafe.Add(ref suffixBase, 32))
-                        = Unsafe.As<uint, Words>(ref revBase);
-                    i = PrefixLength(group, teleStart, groupLen, revEnv, envId, piSub, demanded);
-                    if (i == groupLen) group = -1;
-                }
-                // Checking an argument may compile telescopes and move this table.
-                // The old array keeps every binder of this one. At worst it lacks
-                // a domain compiled since, and the uncompiled form is as good.
-                ref TelescopeBinder binders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), teleStart);
-                while (i < steps)
-                {
-                    ref readonly TelescopeBinder binder = ref Unsafe.Add(ref binders, i);
-                    // A demanded neutral spine includes even the arguments that
-                    // disappear from its type. Compute them during verification.
-                    bool needsValue = demanded || binder.NeedsValue;
-                    // The domain can read only earlier registers. Save this
-                    // expression for conversion and let inference write its
-                    // available value directly into the consumed slot.
-                    ref uint result = ref Unsafe.Add(ref revBase, i);
-                    ExprId argExpr = new ExprId(result);
-                    int child = 0;
-                    if (checkMode)
-                    {
-                        ref readonly Node argNode = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)argExpr.Value) : ref _a[argExpr]);
-                        ExprKind argTag = argNode.Tag;
-                        // A closed lambda may occur under many unrelated binders.
-                        // Keep its reusable inferred type independent of the caller.
-                        if (argTag == ExprKind.Lam && argNode.LooseBVars != 0)
-                        {
-                            result = ValueStore.DummyVal;
-                            InferOpenLamArg(teleStart + i, argExpr, envId, subId, binder, binder.Operand, MemoryMarshal.CreateReadOnlySpan(ref revBase, i), piSub, ref revEpoch, i);
-                        }
-                        else
-                        {
-                            uint actualVal;
-                            if (argTag == ExprKind.App)
-                            {
-                                if (argNode.LooseBVars != 0)
-                                {
-                                    Burn();
-                                    if (typeof(TMode) == typeof(MaterializeMode))
-                                        actualVal = VerifyOpenAppDemand(argExpr, in argNode, envId, out child, out result);
-                                    else if (typeof(TMode) == typeof(VerifyMode))
-                                        actualVal = needsValue
-                                            ? VerifyOpenAppDemand(argExpr, in argNode, envId, out child, out result)
-                                            : VerifyOpenAppNoDemand(argExpr, in argNode, envId);
-                                    else
-                                        actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child, out result, needsValue);
-                                }
-                                else if (subId == ValueStore.EmptySub)
-                                {
-                                    if (needsValue)
-                                        actualVal = VerifyClosedApplication(argExpr, in argNode, out result);
-                                    else
-                                    {
-                                        Burn();
-                                        actualVal = CheckClosed<VerifyMode>(argExpr, in argNode);
-                                    }
-                                }
-                                else
-                                {
-                                    result = ValueStore.DummyVal;
-                                    actualVal = Infer(argExpr, envId, subId, checkMode: true);
-                                }
-                            }
-                            else if (argTag == ExprKind.BVar)
-                            {
-                                result = _store.EnvLookup(envId, argNode.A);
-                                actualVal = TypeOf(result);
-                            }
-                            else if (argTag == ExprKind.Const && subId == ValueStore.EmptySub)
-                                actualVal = InferConstArg(argExpr, in argNode, needsValue, out result);
-                            else if (argTag == ExprKind.Sort)
-                                actualVal = InferSortArg(in argNode, subId, needsValue, out result);
-                            else
-                            {
-                                result = ValueStore.DummyVal;
-                                actualVal = Infer(argExpr, envId, subId, checkMode: true);
-                            }
-
-                            // The binder already identifies a register domain. Keep
-                            // that operand for conversion even when identity fails.
-                            uint operand = binder.Operand;
-                            if (operand < (uint)i)
-                            {
-                                uint expected = Unsafe.Add(ref revBase, i - 1 - (int)operand);
-                                if (actualVal != expected)
-                                {
-                                    CountStep();
-                                    ConvertArgument(actualVal, expected, argExpr, i);
-                                }
-                            }
-                            else
-                            {
-                                // i < steps <= count. Earlier words now hold
-                                // registers and the current one is excluded.
-                                ReadOnlySpan<uint> prior = MemoryMarshal.CreateReadOnlySpan(ref revBase, i);
-                                if (!MatchesTelescopeBinder(teleStart + i, binder, actualVal, argExpr, prior, piSub))
-                                    ConvertBinderMiss(_teleBinders[teleStart + i], actualVal, argExpr, prior, piSub, revEpoch, i);
-                            }
-                        }
-                    }
-
-                    if (!needsValue)
-                        result = ValueStore.DummyVal;
-                    else if (checkMode && result != ValueStore.DummyVal)
-                        CountStep();
-                    else if (child != 0)
-                        result = ForceApplication(child, argExpr, envId, subId);
-                    else
-                        result = EvalArgSlow(argExpr, envId, subId);
-                    i++;
-                }
-
-                if (group >= 0 && !_absentRead)
-                    PublishPrefix(group, teleStart, groupLen, in Unsafe.As<ExprId, Words>(ref Unsafe.Add(ref suffixBase, 32)), revEnv, envId, piSub);
-
-                // Every argument was checked and materialized in source order.
-                // With a neutral constant head the interned spine is exactly the
-                // value the caller would rebuild by walking the spine again. Its
-                // type is a function of that value alone, so a type already known
-                // for it answers without running the telescope's result again.
-                uint spine = 0;
-                if (demand != 0 && i == count)
-                {
-                    spine = MaterializeDemandedSpine(expr, cur, subId, revEnv, demand);
-                    uint known = _store.Memos[spine].TypePlus1;
-                    if (known != 0) return known - 1;
-                }
-
-                // Re-resolve the header because recursive calls may resize _telescopes.
-                if (i < teleArity)
-                {
-                    fnType = EvalPartialTelescope(teleIndex, teleStart, i, teleArity, revEnv[..i], piSub, ref revEpoch);
-                }
-                else
-                {
-                    fnType = EvalTelescopeReturn(teleIndex, revEnv[..i], piSub, revEpoch);
-                }
-
-                if (spine != 0)
-                {
-                    if (!_absentRead) _store.Memos[spine].TypePlus1 = fnType + 1;
-                    return fnType;
-                }
-            }
-        }
-#else
         if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
         {
             ref readonly Node cNode = ref _a[cur];
@@ -1749,86 +1955,10 @@ internal sealed partial class ValueChecker
             }
 #endif
         }
-#endif
         else
         {
             fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
         }
-
-#if DIESIS_V5
-        if (i == count) return fnType;
-        return InferRemaining(cur, args, i, fnType, envId, subId, checkMode);
-        }
-        finally
-        {
-            _inferArgTop = argBase;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void InferOpenLamArg(
-        int binderIdx, ExprId argExpr, uint envId, uint subId, TelescopeBinder binder, uint operand,
-        ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch, int i)
-    {
-        if (operand < (uint)i)
-        {
-            uint expected = revEnv[i - 1 - (int)operand];
-            CheckTerm(argExpr, envId, subId, expected, null, argIndex: i);
-        }
-        else if (_a.Kind(binder.Domain) == ExprKind.ForallE)
-        {
-            CheckOpenLamAgainstForall(binderIdx, argExpr, envId, subId, binder, revEnv, piSub, i);
-        }
-        else
-        {
-            uint expected = EvalBinderDomain(binder, revEnv, piSub, ref revEpoch);
-            CheckTerm(argExpr, envId, subId, expected, null, argIndex: i);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InferSortArg(in Node argNode, uint subId, bool needsValue, out uint argValue)
-    {
-        LevelId l = new((int)argNode.A);
-        if (subId == ValueStore.EmptySub) CheckLevelDeclared(l);
-        LevelId ev = EvalLevel(l, subId);
-        argValue = needsValue
-            ? (ev == LevelArena.Zero ? PropVal() : MkSort(ev))
-            : ValueStore.DummyVal;
-        return MkSort(_lv.Succ(ev));
-    }
-
-    [MethodImpl(NativeCode.InlineOnlyThere)]
-    private uint EvalArgSlow(ExprId arg, uint envId, uint subId)
-        => Eval(arg, envId, subId);
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint EvalPartialTelescope(int teleIndex, int teleStart, int i, int teleArity, ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch)
-    {
-        if (i == teleArity - 1)
-            return EvalPartialLastBinder(teleIndex, _teleBinders[teleStart + i], revEnv, piSub, ref revEpoch);
-        ExprId remPi = _telescopes[teleIndex].RootPi;
-        for (int k = 0; k < i; k++) remPi = new ExprId(_a[remPi].B);
-        if (revEpoch == 0) revEpoch = NextRevEpoch();
-        return EvalRev(remPi, revEnv, piSub, revEpoch);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint MaterializeDemandedSpine(ExprId expr, ExprId cur, uint subId, ReadOnlySpan<uint> revEnv, int demand)
-    {
-        CountStep();
-        uint head = EvalConst(cur, in _a[cur], subId);
-        uint spine = _store.ConstantApplication(head, revEnv);
-        if (demand > 0) _store.ForceClosure(demand, spine);
-        else _store.PutEvalClosed(expr, ValueStore.EmptySub, spine);
-        return spine;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InferRemaining(ExprId cur, ReadOnlySpan<ExprId> args, int i, uint fnType,
-        uint envId, uint subId, bool checkMode)
-    {
-        int count = args.Length;
 #endif
         while (i < count)
         {

@@ -772,6 +772,120 @@ internal sealed partial class ValueChecker
         return Verdict.Unknown;
     }
 
+#if DIESIS_V5
+    // What the loop over two functions seldom needs. Its address goes to a
+    // call, so the compiler leaves it in memory and out of the registers.
+    private struct LamWords
+    {
+        internal uint LeftSub, RightSub, Depth;
+    }
+
+    // The domain of a binder below the first, or uint.MaxValue, which is no
+    // value, if the two differ. Zero if equal without being asked for.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CompareInnerDomains(ExprId tDom, ExprId sDom, uint tEnv, uint sEnv, bool wanted, ref LamWords kept)
+    {
+        if (tDom == sDom
+            && (kept.LeftSub == kept.RightSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
+            && (tEnv == sEnv || EnvsAgreeOnExprSupport(tDom, tEnv, sEnv)))
+            return wanted ? Eval(tDom, tEnv, kept.LeftSub) : 0u;
+        uint dt = Eval(tDom, tEnv, kept.LeftSub);
+        uint ds = Eval(sDom, sEnv, kept.RightSub);
+        return dt == ds || IsDefEq(dt, ds) ? dt : uint.MaxValue;
+    }
+
+    private bool IsDefEqLam(uint t, uint s)
+    {
+        LamWords kept = default;
+        kept.Depth = _depth;
+        try
+        {
+            while (true)
+            {
+                if (t == s) return true;
+                ref readonly ValNode nt = ref _store.Nodes[t];
+                ref readonly ValNode ns = ref _store.Nodes[s];
+                ExprId tExpr = new ExprId(nt.A);
+                uint tEnv = nt.B;
+                kept.LeftSub = nt.C;
+                ExprId sExpr = new ExprId(ns.A);
+                uint sEnv = ns.B;
+                kept.RightSub = ns.C;
+
+                bool first = true;
+                while (true)
+                {
+                    ref readonly Node tn = ref _a[tExpr];
+                    if (tExpr == sExpr
+                        && (kept.LeftSub == kept.RightSub || (tn.Flags & ExprTraits.HasLevelParam) == 0)
+                        && (tEnv == sEnv || EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv)))
+                        return true;
+
+                    ref readonly Node sn = ref _a[sExpr];
+                    if (tn.Tag != ExprKind.Lam || sn.Tag != ExprKind.Lam)
+                    {
+                        break;
+                    }
+
+                    ExprId tDom = new ExprId(tn.A);
+                    ExprId sDom = new ExprId(sn.A);
+                    ExprId tBody = new ExprId(tn.B);
+                    ExprId sBody = new ExprId(sn.B);
+                    bool tUses = _a.UsesBVar0(tBody);
+                    bool sUses = _a.UsesBVar0(sBody);
+
+                    uint dt;
+                    if (first)
+                    {
+                        if (tDom == sDom
+                            && (kept.LeftSub == kept.RightSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
+                            && (tEnv == sEnv || EnvsAgreeOnExprSupport(tDom, tEnv, sEnv)))
+                        {
+                            dt = (tUses || sUses) ? ForceLamDomain(t) : 0u;
+                        }
+                        else
+                        {
+                            dt = ForceLamDomain(t);
+                            uint ds = ForceLamDomain(s);
+                            if (dt != ds && !IsDefEq(dt, ds)) return false;
+                        }
+                        first = false;
+                    }
+                    else
+                    {
+                        dt = CompareInnerDomains(tDom, sDom, tEnv, sEnv, tUses | sUses, ref kept);
+                        if (dt == uint.MaxValue) return false;
+                    }
+
+                    if (!tUses && !sUses)
+                    {
+                        tEnv = _store.EnvPush(tEnv, ValueStore.DummyVal);
+                        sEnv = _store.EnvPush(sEnv, ValueStore.DummyVal);
+                    }
+                    else
+                    {
+                        uint loc = OpenLocal(dt);
+                        tEnv = _store.EnvPush(tEnv, tUses ? loc : ValueStore.DummyVal);
+                        sEnv = _store.EnvPush(sEnv, sUses ? loc : ValueStore.DummyVal);
+                    }
+
+                    tExpr = tBody;
+                    sExpr = sBody;
+                }
+
+                t = Eval(tExpr, tEnv, kept.LeftSub);
+                s = Eval(sExpr, sEnv, kept.RightSub);
+                if (t == s) return true;
+                if (_store.Nodes[t].Kind != ValKind.Lam || _store.Nodes[s].Kind != ValKind.Lam)
+                    return IsDefEq(t, s);
+            }
+        }
+        finally
+        {
+            _depth = kept.Depth;
+        }
+    }
+#else
     private bool IsDefEqLam(uint t, uint s)
     {
         uint savedDepth = _depth;
@@ -793,15 +907,8 @@ internal sealed partial class ValueChecker
                 while (true)
                 {
                     ref readonly Node tn = ref _a[tExpr];
-#if DIESIS_V5
-                    if (tExpr == sExpr
-                        && (tSub == sSub || (tn.Flags & ExprTraits.HasLevelParam) == 0)
-                        && (tEnv == sEnv || EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv)))
-                        return true;
-#else
                     if (tExpr == sExpr && tSub == sSub && EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv))
                         return true;
-#endif
 
                     ref readonly Node sn = ref _a[sExpr];
                     if (tn.Tag != ExprKind.Lam || sn.Tag != ExprKind.Lam)
@@ -819,35 +926,14 @@ internal sealed partial class ValueChecker
                     uint dt;
                     if (first)
                     {
-#if DIESIS_V5
-                        if (tDom == sDom
-                            && (tSub == sSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
-                            && (tEnv == sEnv || EnvsAgreeOnExprSupport(tDom, tEnv, sEnv)))
-                        {
-                            dt = (tUses || sUses) ? ForceLamDomain(t) : 0u;
-                        }
-                        else
-                        {
-                            dt = ForceLamDomain(t);
-                            uint ds = ForceLamDomain(s);
-                            if (dt != ds && !IsDefEq(dt, ds)) return false;
-                        }
-#else
                         dt = ForceLamDomain(t);
                         uint ds = ForceLamDomain(s);
                         if (dt != ds && !IsDefEq(dt, ds)) return false;
-#endif
                         first = false;
                     }
                     else
                     {
-#if DIESIS_V5
-                        if (tDom == sDom
-                            && (tSub == sSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
-                            && (tEnv == sEnv || EnvsAgreeOnExprSupport(tDom, tEnv, sEnv)))
-#else
                         if (tDom == sDom && tSub == sSub && EnvsAgreeOnExprSupport(tDom, tEnv, sEnv))
-#endif
                         {
                             dt = (tUses || sUses) ? Eval(tDom, tEnv, tSub) : 0u;
                         }
@@ -887,6 +973,7 @@ internal sealed partial class ValueChecker
             _depth = savedDepth;
         }
     }
+#endif
 
 #if DIESIS_V5
     // A value, the syntax of a Pi type, or a lambda whose type we need.
@@ -1423,9 +1510,11 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.Inline)]
     private Verdict CompareChainEndsCore(uint t, uint s, bool leftChain, bool rightChain, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
     {
-        uint a = leftChain ? FollowProjections(t, leftInfo) : t;
-        uint b = rightChain ? FollowProjections(s, rightInfo) : s;
-        if (a == b) return Verdict.Equal;
+        // A chain that comes to the other side as it stands needs no further step.
+        uint a = leftChain ? FollowUntil(t, leftInfo, s, s) : t;
+        if (a == s) return Verdict.Equal;
+        uint b = rightChain ? FollowUntil(s, rightInfo, t, a) : s;
+        if (a == b || b == t) return Verdict.Equal;
         if (a == t && b == s) return Verdict.Unknown;
         _followDepth++;
         try
@@ -1558,13 +1647,18 @@ internal sealed partial class ValueChecker
     // written as one or as a call of a definition that only projects. No other
     // definition at the head is unfolded.
     private uint FollowProjections(uint val, ConstantInfo? info)
+        => FollowUntil(val, info, ValueStore.DummyVal, ValueStore.DummyVal);
+
+    // The same, but a chain that comes to one of the two values ends there. It
+    // is a reduct like any other, and a comparison with it needs no further one.
+    private uint FollowUntil(uint val, ConstantInfo? info, uint wanted, uint other)
     {
         uint first = val;
         while (true)
         {
             ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
             ref readonly ValNode n = ref Unsafe.Add(ref nodesBase, (nuint)val);
-            if (n.Kind != ValKind.NeuApp && n.Kind != ValKind.NeuProj) break;
+            if ((n.Kind != ValKind.NeuApp && n.Kind != ValKind.NeuProj) || val == wanted || val == other) break;
             ref readonly ValNode head = ref Unsafe.Add(ref nodesBase, (nuint)n.A);
             if (n.Kind == ValKind.NeuProj || head.Kind == ValKind.NeuProj)
             {

@@ -573,6 +573,21 @@ public static class CheckExport
     // longer is begun again after those checks, without a limit.
     private const long AheadMs = 3_000;
 
+#if DIESIS_V5
+    // How many steps a check may take in a last round that is not in file order, before it is
+    // put off to the end of the round. In all of Mathlib none takes that many, and two take a quarter.
+    internal const long DefaultStepsBeforePostponed = 1 << 20;
+    internal static long StepsBeforePostponed { get; set; } = DefaultStepsBeforePostponed;
+
+    /// <summary>
+    /// About how many terms of the file one session of a fork goes through before it is full,
+    /// for each term the session may keep (<see cref="TypeChecker.ForkRunTerms"/>): 7 in 32.
+    /// On all of Mathlib with eight threads, chunks of 1.1, 1.6 and 2.4 million terms took
+    /// 136.1, 135.9 and 137.6 billion instructions, and file order 138.8.
+    /// </summary>
+    internal static long RelatedChunkTerms(int forkRunTerms) => forkRunTerms * 7L / 32;
+#endif
+
     // Up to this many terms a file is swept for what its admissions can reach, and begins on the
     // first thread. A larger one needs the threads, so its admissions do not wait for checks.
     private const int SweptTerms = 1 << 20;
@@ -1074,8 +1089,21 @@ public static class CheckExport
         var arenas = new ExprArena?[jobs];
         // The value kernel keeps what it finds over a long run of declarations.
         // The last round of the Arena's mode is cut as rarely as it can be.
+        uint[]? work = null;
+#if DIESIS_V5
+        long stepsEach = long.MaxValue;
+        bool anyPlace = false;
+        // Related declarations together, and then not in file order.
+        if (last && fewCuts)
+        {
+            work = RelatedOrder.Apply(round, file.Names, tc.AllBuiltinsFrom, RelatedChunkTerms(tc.ForkRunTerms),
+                tc.NamesOnlyEarlierConstants, out anyPlace);
+            if (work is not null) stepsEach = StepsBeforePostponed;
+        }
+        var postponed = new List<ConstantInfo>();
+#endif
         RoundPieces pieces = last && fewCuts
-            ? new RoundPieces(TermsUpTo(round), jobs)
+            ? new RoundPieces(work ?? TermsUpTo(round), jobs)
             : new RoundPieces(round.Count, jobs, maxChunk, tc.UseValueChecker, halve: last && tc.UseValueChecker);
         int passed = 0;
         int failures = 0;
@@ -1093,11 +1121,33 @@ public static class CheckExport
         env.Freeze();
         try
         {
-            threads.Run(worker =>
+            CheckPieces(round);
+#if DIESIS_V5
+            // What took too long is checked now, without a limit and in file order. All
+            // else has passed, so what comes before the earliest invalid one is valid here
+            // too, and that one is reached.
+            if (postponed.Count != 0 && failures == 0 && !cancellation.Requested)
             {
-                TypeChecker? fork = null;
-                int mine = 0;
-                try
+                stepsEach = long.MaxValue;
+                postponed.Sort(static (x, y) => x.Order.CompareTo(y.Order));
+                pieces = new RoundPieces(postponed.Count, jobs, int.MaxValue, wholeShares: true, halve: true);
+                CheckPieces(postponed);
+            }
+#endif
+        }
+        finally
+        {
+            env.Thaw();
+            file.Exprs.Thaw();
+        }
+
+        void CheckPieces(List<ConstantInfo> toCheck) => threads.Run(worker =>
+        {
+            TypeChecker? fork = forks[worker];
+            int mine = 0;
+            try
+            {
+                if (fork is null)
                 {
                     // The thread's forks of the round before are finished with, and give the
                     // new ones their node block, cleared scratch table, reusable fork levels,
@@ -1110,51 +1160,58 @@ public static class CheckExport
                     threads.SpentCheckers[worker] = fork;
                     arenas[worker] = arena;
                     forks[worker] = fork;
+                }
 
-                    // The end of one check is the start of the next.
-                    long endMs = sw.ElapsedMilliseconds;
-                    while (!cancellation.Requested && pieces.TryTake(worker, out int i))
+                // The end of one check is the start of the next.
+                long endMs = sw.ElapsedMilliseconds;
+                while (!cancellation.Requested && pieces.TryTake(worker, out int i))
+                {
+                    ConstantInfo info = toCheck[i];
+                    long startMs = endMs;
+#if DIESIS_V5
+                    if (stepsEach != long.MaxValue)
                     {
-                        ConstantInfo info = round[i];
-                        long startMs = endMs;
-                        fork.CheckRegistered(info);
-                        endMs = sw.ElapsedMilliseconds;
-                        long ms = endMs - startMs;
-                        mine++;
-                        progress.Count(sw, jobs);
-
-                        if (ms < slowMs) continue;
-                        lock (progress.Reporting)
+                        if (!fork.TryCheckRegistered(info, stepsEach, anyPlace))
                         {
-                            slowDeclarations.Report(
-                                ms,
-                                fork.TraverseStepsThisDeclaration,
-                                file.Names.Format(info.Name),
-                                declarationOfOrder[info.Order] + 1,
-                                file.Declarations.Count);
+                            lock (postponed) postponed.Add(info);
+                            endMs = sw.ElapsedMilliseconds;
+                            continue;
                         }
                     }
+                    else
+#endif
+                        fork.CheckRegistered(info);
+                    endMs = sw.ElapsedMilliseconds;
+                    long ms = endMs - startMs;
+                    mine++;
+                    progress.Count(sw, jobs);
+
+                    if (ms < slowMs) continue;
+                    lock (progress.Reporting)
+                    {
+                        slowDeclarations.Report(
+                            ms,
+                            fork.TraverseStepsThisDeclaration,
+                            file.Names.Format(info.Name),
+                            declarationOfOrder[info.Order] + 1,
+                            file.Declarations.Count);
+                    }
                 }
-                catch (Exception)
-                {
-                    // Whatever it is — a declaration that is not valid, one that could not be
-                    // finished, the stop another thread asked for, a fault — the file is not
-                    // accepted by this check, and the single-threaded one says what it is.
-                    System.Threading.Interlocked.Increment(ref failures);
-                    cancellation.Request();
-                }
-                finally
-                {
-                    System.Threading.Interlocked.Add(ref passed, mine);
-                    fork?.FinishFork();
-                }
-            });
-        }
-        finally
-        {
-            env.Thaw();
-            file.Exprs.Thaw();
-        }
+            }
+            catch (Exception)
+            {
+                // Whatever it is — a declaration that is not valid, one that could not be
+                // finished, the stop another thread asked for, a fault — the file is not
+                // accepted by this check, and the single-threaded one says what it is.
+                System.Threading.Interlocked.Increment(ref failures);
+                cancellation.Request();
+            }
+            finally
+            {
+                System.Threading.Interlocked.Add(ref passed, mine);
+                fork?.FinishFork();
+            }
+        });
 
         // Every declaration is handed out once, so as many checks passed as there are
         // declarations exactly when each one's did.

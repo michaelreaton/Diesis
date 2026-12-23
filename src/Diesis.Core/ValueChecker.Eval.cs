@@ -403,7 +403,7 @@ internal sealed partial class ValueChecker
         }
         else if (exactMask)
         {
-            frame = _store.TryProjectSparseFrame(envId, mask);
+            frame = _store.TryFrame(envId, mask, mask, wide: false);
             if (frame != ValueStore.EmptyEnv)
             {
                 _store.PutTrimCache(envId, mask, frame);
@@ -603,6 +603,10 @@ internal sealed partial class ValueChecker
         if (_a.LooseBVars(expr) <= 64)
         {
             singleWord = GetWide1Support(expr);
+            ulong reads = singleWord >> bitOffset;
+            if (reads == 0) return ValueStore.EmptyEnv;
+            uint made = _store.TryFrame(envId, reads, reads, wide: true);
+            if (made != ValueStore.EmptyEnv) return made;
             bits = MemoryMarshal.CreateReadOnlySpan(ref singleWord, 1);
         }
         else
@@ -947,6 +951,15 @@ internal sealed partial class ValueChecker
 #endif
 
 #if DIESIS_V5
+    // Whether a substitution gives each of its parameters that parameter itself.
+    internal bool StandForThemselves(NameId[] parameters, ReadOnlySpan<LevelId> levels)
+    {
+        if (parameters.Length != levels.Length) return false;
+        for (int i = 0; i < parameters.Length; i++)
+            if (!_lv.TryGetParamName(levels[i], out int name) || name != parameters[i].Value) return false;
+        return true;
+    }
+
     // Values hold universe levels in normal form. Equivalent levels written
     // differently then intern as one sort or one constant, and identity
     // settles comparisons that would otherwise reach level arithmetic.
@@ -1714,15 +1727,15 @@ internal sealed partial class ValueChecker
         if (support != 0)
         {
             ref uint last = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length - 1);
-            first = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+            first = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
             if ((support &= support - 1) != 0)
             {
-                first |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                first |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                 if ((support &= support - 1) != 0)
                 {
-                    second = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+                    second = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
                     if ((support &= support - 1) != 0)
-                        second |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                        second |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                 }
             }
         }
@@ -2075,9 +2088,12 @@ internal sealed partial class ValueChecker
             uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
             return _store.RememberLambda(expr, sub, envId, val);
         }
+        // Agreement of a wide support costs as much as the frame. The same environment needs none.
+        uint known = _store.RecentLambda(expr, sub, envId);
+        if (known != 0) return known;
         uint made = EvalCopiedLambda(expr, in node, envId, sub);
-        if (made != 0) return made;
-        return _store.MkLam(expr, TrimEnv(envId, expr), sub, (node.Flags & NamesVariable) != 0);
+        if (made == 0) made = _store.MkLam(expr, TrimEnv(envId, expr), sub, (node.Flags & NamesVariable) != 0);
+        return _store.RememberLambda(expr, sub, envId, made);
     }
 
 #endif

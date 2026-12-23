@@ -52,6 +52,10 @@ internal sealed partial class ValueChecker
 
     // Session state
     private int _lastOrder = -1;
+#if DIESIS_V5
+    // The latest place of the session. The last one is before it where a session went back.
+    private int _latestOrder = -1;
+#endif
     private uint _lastBuiltinsMask = uint.MaxValue;
     private long _lastWithdrawals = -1;
     private int _lastArenaEpoch = -1;
@@ -83,6 +87,23 @@ internal sealed partial class ValueChecker
     // Such a request has no fixed place among the steps of this thread.
     private const int PollInterval = 32;
     private long _nextPoll = long.MaxValue;
+
+    /// <summary>
+    /// How many steps the next declaration may take before its check is put off with a
+    /// <see cref="CheckPostponedException"/>. Looked at with the stop requests, so it takes one
+    /// to ask for.
+    /// </summary>
+    internal long StepsBeforePostponed { get; set; } = long.MaxValue;
+    private long _postponeAt = long.MaxValue;
+
+    /// <summary>
+    /// Whether a session may go on with a declaration from an earlier place in the file. Only when
+    /// no declaration names a constant of its own place or a later one, in what it states or in
+    /// what that leads to (<see cref="TypeChecker.NamesOnlyEarlierConstants"/>). Then what a session
+    /// knows about the terms of a declaration was found from constants which that one sees.
+    /// Several memos do not compare places, since sessions ascend otherwise.
+    /// </summary>
+    internal bool AnyPlace { get; set; }
 
     private long _fuel
     {
@@ -349,6 +370,8 @@ internal sealed partial class ValueChecker
         _telePlans = LargePages.NewArray<TelePlan>(1 << 18);
         _telescopes = LargePages.NewArray<TelescopeHeader>(1 << 18);
         _teleIndex = LargePages.NewArray<int>(1 << 20);
+        // Direct mapped, it does not grow. A plan it loses is compiled again.
+        _planMemo = LargePages.NewArray<PlanMemo>(1 << 19);
     }
 #endif
 
@@ -402,6 +425,7 @@ internal sealed partial class ValueChecker
         _shapeLoaded = [];
         NextShapeEpoch();
 #endif
+        _levelsStand = false;
     }
 
     /// <summary>Forces a fresh session on the next declaration (e.g. after withdrawal or inductive admission).</summary>
@@ -509,6 +533,11 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+    // Whether the level lists and substitutions of the store may outlive its values. They name
+    // levels and level lists of the arenas and parameters of constants, so they go with the values
+    // after a rollback, a withdrawal, a failed check, a direct query and a change of the arena.
+    private bool _levelsStand;
+
     private void ResetSessionStore()
     {
 #if DIESIS_V5
@@ -532,7 +561,8 @@ internal sealed partial class ValueChecker
         ClearRuleShapes();
 #endif
 #endif
-        _store.ResetSession(SessionValueBudget);
+        _store.ResetSession(SessionValueBudget, keepLevels: _levelsStand && (_owner.IsFork || _a.Epoch == _lastArenaEpoch));
+        _levelsStand = true;
         DropScratchStores();
         ClearDirectLocalMaps();
         if (_copyValMemo.Count > 0)
@@ -644,6 +674,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _burnsCounted = _fuelBurned;
         _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
+        _postponeAt = StepsBeforePostponed > long.MaxValue - _fuelBurned ? long.MaxValue : _fuelBurned + StepsBeforePostponed;
 #endif
         _fuel = _owner.FuelPerDeclaration;
         _earlyStepsSpent = 0;
@@ -808,6 +839,7 @@ internal sealed partial class ValueChecker
             bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget
                 || _store.InferCheckOpenExactCount >= SessionValueBudget;
+            if (!ok) _levelsStand = false;
             if (!ok || _absentRead || overBudget)
             {
                 _sessionDirty = true;
@@ -817,6 +849,9 @@ internal sealed partial class ValueChecker
             else
             {
                 _lastOrder = order;
+#if DIESIS_V5
+                if (order > _latestOrder) _latestOrder = order;
+#endif
                 _lastBuiltinsMask = builtinsMask;
                 _lastArenaEpoch = _a.Epoch;
             }
@@ -875,6 +910,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _burnsCounted = _fuelBurned;
         _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
+        _postponeAt = long.MaxValue;
 #endif
         _fuel = fuel;
         _earlyStepsSpent = _owner.EarlyStepsSpent;
@@ -930,6 +966,7 @@ internal sealed partial class ValueChecker
             bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget
                 || _store.InferCheckOpenExactCount >= SessionValueBudget;
+            if (!ok) _levelsStand = false;
             if (!ok || _absentRead || overBudget)
             {
                 _sessionDirty = true;
@@ -939,6 +976,9 @@ internal sealed partial class ValueChecker
             else
             {
                 _lastOrder = order;
+#if DIESIS_V5
+                if (order > _latestOrder) _latestOrder = order;
+#endif
                 _lastBuiltinsMask = builtinsMask;
                 _lastArenaEpoch = _a.Epoch;
             }
@@ -991,6 +1031,7 @@ internal sealed partial class ValueChecker
         {
             BumpEnvCacheEpoch();
             _sessionDirty = true;
+            _levelsStand = false;
             _lastWithdrawals = withdrawals;
         }
 
@@ -1004,7 +1045,11 @@ internal sealed partial class ValueChecker
             && !_sessionDirty
             && !_lastWasDirect
             && arenaEpochOk
+#if DIESIS_V5
+            && (order > _latestOrder || AnyPlace)
+#else
             && order > _lastOrder
+#endif
             && builtinsMask == _lastBuiltinsMask
             && _store.ValueCount < SessionValueBudget
             && _store.EvalOpenExactCount < SessionValueBudget
@@ -1012,10 +1057,14 @@ internal sealed partial class ValueChecker
 
         if (!canContinue)
         {
+            if (_lastWasDirect) _levelsStand = false;
             ResetSessionStore();
             _sessionDirty = false;
             _lastWasDirect = false;
             _lastOrder = -1;
+#if DIESIS_V5
+            _latestOrder = -1;
+#endif
             _lastBuiltinsMask = builtinsMask;
             _lastArenaEpoch = _a.Epoch;
             if (SessionValueBudget > 0) RunsOfDeclarations++;
@@ -1107,6 +1156,13 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    // A step that recurses only through calls that look at the stack themselves.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void BurnOnly()
+    {
+        if (++_fuelBurned > _burnLimit) BurnAtLimit();
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureStack()
     {
@@ -1165,6 +1221,7 @@ internal sealed partial class ValueChecker
         // Most often it is only time to look. No bound is reached, and there is no budget and
         // no ceiling, with either of which every step would be past the bound.
         if (_cancellation is { Requested: true }) ThrowCancelled();
+        if (_fuelBurned > _postponeAt) ThrowPostponed();
         _traverseSteps++;
         _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned + PollInterval - 1;
         _burnLimit = Math.Min(_boundLimit, _nextPoll);
@@ -1186,11 +1243,15 @@ internal sealed partial class ValueChecker
         }
         if (_fuel < 0) ThrowFuelLimit();
         if (_cancellation is { Requested: true }) ThrowCancelled();
+        if (_fuelBurned > _postponeAt) ThrowPostponed();
         if (_fuelBurned > _deadline) AbandonEarly();
         if (++_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
         _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned + PollInterval - 1;
         _burnLimit = Math.Min(_boundLimit, _nextPoll);
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowPostponed() => throw new CheckPostponedException();
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private void ThrowStackLimit()

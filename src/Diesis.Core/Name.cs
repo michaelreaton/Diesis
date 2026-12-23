@@ -687,6 +687,11 @@ public sealed class NameTable
         return !id.IsAnonymous;
     }
 
+#if DIESIS_V5
+    /// <summary>The name this one extends. It was entered before it. The root's is the root.</summary>
+    public NameId PrefixOf(NameId id) => _entries[id.Value].Prefix;
+#endif
+
     /// <summary>Renders the dotted form. For diagnostics only — never for identity.</summary>
     public string Format(NameId id)
     {
