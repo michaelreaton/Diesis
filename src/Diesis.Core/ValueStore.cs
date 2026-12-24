@@ -809,6 +809,7 @@ internal sealed partial class ValueStore
         // shares are those of the workers of all of Mathlib, rounded up; each still grows. With
         // these, a value of the room takes 120 bytes (BytesReservedForValue).
         bool longSession = largeMain && valueRoom > room;
+        _longSession = longSession;
         if (longSession) room = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Min(valueRoom, TypeChecker.MostValueRoom));
         Nodes = LargePages.NewArray<ValNode>(room);
         SetNodesLimit();
@@ -6597,20 +6598,28 @@ internal sealed partial class ValueStore
     }
 
     // A large file shares each bit of the small filter between many terms, so
-    // the filter grows with the file, up to 256 KB. Every part of the wider one
-    // starts as a copy, because the low bits of an id keep their meaning. A term
-    // that was marked before stays marked.
+    // the filter grows with the file. Every part of the wider one starts as a
+    // copy, because the low bits of an id keep their meaning. A term that was
+    // marked before stays marked. Only a new session clears the marks, so a
+    // long one needs more places: up to 8 MB in place of 256 KB.
     internal void WidenCheckedOpen(int terms)
     {
         ulong[] bits = _checkedOpenBits;
-        int words = Math.Min((int)BitOperations.RoundUpToPowerOf2(((uint)terms + 63) >> 6), CheckedOpenWords);
+        int words = Math.Min((int)BitOperations.RoundUpToPowerOf2(((uint)terms + 63) >> 6),
+            _longSession ? CheckedOpenWordsOfLongSession : CheckedOpenWords);
         if (words <= bits.Length) return;
-        var wide = new ulong[words];
-        for (int at = 0; at < words; at += bits.Length) bits.CopyTo(wide, at);
+        ulong[] wide = LargePages.NewArray<ulong>(words);
+        if (_longSession) LargePages.Advise(wide);
+        // Mostly no term was marked yet, and then every page stays untouched.
+        if (bits.AsSpan().ContainsAnyExcept(0UL))
+            for (int at = 0; at < words; at += bits.Length) bits.CopyTo(wide, at);
         _checkedOpenBits = wide;
     }
 
-    private const int CheckedOpenWords = 1 << 15;
+    private const int CheckedOpenWords = 1 << 15, CheckedOpenWordsOfLongSession = 1 << 20;
+
+    // The store has room for the values of a large part of a large file.
+    private readonly bool _longSession;
 
     // A node keyed by its shape representative records its judgment under
     // that representative. Let lookups by the node's own id find it too.

@@ -1740,7 +1740,7 @@ internal sealed partial class ValueChecker
         uint rep = (uint)number & ShapeNumbers.Name;
         ulong function = ((ulong)rep << 32) | _generation;
         uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
-        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revLambdas), (nint)(hash & RevLambdaMask));
+        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revLambdas), (nint)(hash & (uint)(_revLambdas.Length - 1)));
         if (slot.First == first && slot.Function == function && slot.Second == second && slot.Sub == sub)
             return slot.Lambda;
         uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
@@ -1829,8 +1829,7 @@ internal sealed partial class ValueChecker
     }
 
     private const int RevLambdaCaptures = 4;
-    private const int RevLambdaMask = 8191;
-    private readonly RevLambda[] _revLambdas = new RevLambda[RevLambdaMask + 1];
+    private readonly RevLambda[] _revLambdas;
 
     // The function of a loaded term over the registers. A copy of another
     // term reads them into the frame of its representative, which has the

@@ -3939,6 +3939,8 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_calls);
         LargePages.Discard(_checkOnly);
         LargePages.Discard(_revLambdas);
+        LargePages.Discard(_fieldReads);
+        LargePages.Discard(_chainEnds);
         LargePages.Discard(_revApps);
         LargePages.Discard(_wideRevApps);
         LargePages.Discard(_wide1Slots);

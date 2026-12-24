@@ -211,7 +211,11 @@ internal sealed partial class ValueChecker
     private static bool IsPlainSlot(int slot) => (uint)slot < (uint)ExprArgTag;
     // Names can be sparse and very large. A collision evicts only a
     // decoded shape. The declaration identity is always verified.
+#if DIESIS_V5
+    private readonly CasesEntry[] _cases;
+#else
     private readonly CasesEntry[] _cases = new CasesEntry[4096];
+#endif
     private int _casesDecodeDepth;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2189,7 +2193,11 @@ internal sealed partial class ValueChecker
         internal readonly RecProjCode? Rec = rec;
     }
 
+#if DIESIS_V5
+    private readonly DefProjEntry[] _defProjs;
+#else
     private readonly DefProjEntry[] _defProjs = new DefProjEntry[2048];
+#endif
     private bool _defProjsDirty;
 
     private void ClearRecProjs()

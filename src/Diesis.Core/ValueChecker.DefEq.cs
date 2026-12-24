@@ -1539,14 +1539,13 @@ internal sealed partial class ValueChecker
         internal NameId Structure;
     }
 
-    private const int ChainEndCount = 1 << 11;
-    private readonly ChainEnd[] _chainEnds = new ChainEnd[ChainEndCount];
+    private readonly ChainEnd[] _chainEnds;
 
     [MethodImpl(NativeCode.Inline)]
     private bool TryChainEnd(uint source, NameId structure, uint field, int rest, out uint end)
     {
         ref ChainEnd slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_chainEnds),
-            (nint)(BitOperations.Crc32C(source, field) & (ChainEndCount - 1)));
+            (nint)(BitOperations.Crc32C(source, field) & (uint)(_chainEnds.Length - 1)));
         if (slot.Source == source && slot.Field == field && slot.Generation == _generation && slot.Structure == structure)
         {
             end = slot.Value;

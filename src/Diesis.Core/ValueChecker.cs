@@ -377,6 +377,15 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _compact = compact;
         _prefix = LargePages.NewArray<PrefixSlot>(initCap == 65_536 ? PrefixSlots : CompactPrefixSlots);
+        // The declarations of a large file need more places than those of a small one, and a
+        // session over many of them more still. An index is always masked with the length of its
+        // own table, and every entry is compared by its full key.
+        bool large = initCap == 65_536 && arena.LoadedNodes.Length > TypeChecker.TermsOfLongRounds;
+        _cases = new CasesEntry[large ? 65_536 : 4_096];
+        _defProjs = new DefProjEntry[large ? 32_768 : 2_048];
+        _fieldReads = LargePages.NewArray<FieldRead>(large ? 16_384 : 4_096);
+        _chainEnds = LargePages.NewArray<ChainEnd>(large ? 8_192 : 2_048);
+        _revLambdas = LargePages.NewArray<RevLambda>(large ? 32_768 : 8_192);
 #endif
         _levelStep = Burn;
 #if DIESIS_V5

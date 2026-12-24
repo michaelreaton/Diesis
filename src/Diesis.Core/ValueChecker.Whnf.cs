@@ -1651,13 +1651,12 @@ internal sealed partial class ValueChecker
 
     // Beside ValNode.ProjectedBit: a second field was read on its own too.
     private const uint SecondReadBit = 0x40u;
-    private const int FieldReadCount = 1 << 12;
-    private readonly FieldRead[] _fieldReads = new FieldRead[FieldReadCount];
+    private readonly FieldRead[] _fieldReads;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref FieldRead FieldReadAt(uint target, uint field)
         => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_fieldReads),
-            (nint)(BitOperations.Crc32C(target, field) & (FieldReadCount - 1)));
+            (nint)(BitOperations.Crc32C(target, field) & (uint)(_fieldReads.Length - 1)));
 
     // Only a finished read comes here, and none that met an absent constant.
     [MethodImpl(NativeCode.Inline)]

@@ -2134,7 +2134,7 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
     // A file of more terms than this keeps each of its forks busy for whole sessions of values.
     // Their tables start at the size of one, where those of a short round start small and grow.
-    private const int TermsOfLongRounds = 1 << 20;
+    internal const int TermsOfLongRounds = 1 << 20;
 
     /// <summary>
     /// How many values the store of a fork over a large file makes room for at its start. Zero is

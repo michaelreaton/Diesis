@@ -1537,8 +1537,14 @@ term twice. Scratch stores do not use the table.
 
 One bit per term says that the term may have been checked before, and spares
 a lookup when it is clear. Terms share bits, so a set bit only asks for the
-lookup with the full key. The filter grows with the loaded array up to 256 KB
-and copies its old bits into every part, so no mark is lost.
+lookup with the full key. The filter grows with the loaded array and copies
+its old bits into every part, so no mark is lost. Only a new session clears
+it, so its largest size follows the session: 8 MB in a store with room for a
+long session, 256 KB in any other. For the same reason a checker of a file
+with more than 2^20 terms has larger tables for decoded matches, record
+functions, field reads, projection chains and lambdas in tails. Their entries
+carry the full key, so the size changes how often a result is found, never
+which result.
 
 An open application evaluated often enough gets a compiled plan, held in a
 table with one slot per low 16 bits of the expression id. The slot counts
