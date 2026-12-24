@@ -2813,7 +2813,8 @@ together (`RelatedOrder`) do not grow with it.
 Outside the Arena's mode, short rounds come before the last one, some 500 on Mathlib. A worker
 clears its table of values after each, all of it, however little a round has used. So its tables
 start small in these rounds (`TypeChecker.ShortRounds`), and for the last round it makes a new
-checker with the room.
+checker with the room. With sessions of the default length it keeps one checker for all rounds:
+making a second one costs `Init` more than the small tables save.
 
 The tables of such workers ask for 2 MB pages (`LargePages.Advise`), as those of the loader do.
 They are read at random places, and half of the misses of the translation cache came from them.

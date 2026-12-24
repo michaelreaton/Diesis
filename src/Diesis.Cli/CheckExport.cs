@@ -81,6 +81,9 @@ public static class CheckExport
     /// forks do the work.
     /// </summary>
     internal static Action<bool, TypeChecker>? BeforeRoundForTesting { get; set; }
+
+    /// <summary>The room of a worker, when set, in place of the one that follows from the size of the file.</summary>
+    internal static int? ValueRoomForTesting { get; set; }
 #endif
 
     /// <summary>
@@ -1608,7 +1611,8 @@ public static class CheckExport
             {
                 long used = MemoryInUse();
                 GCMemoryInfo memory = GC.GetGCMemoryInfo();
-                tc.ValueRoom = LongSessionRoom(file.Exprs.Count, jobs, memory.TotalAvailableMemoryBytes, memory.HighMemoryLoadThresholdBytes, used);
+                tc.ValueRoom = ValueRoomForTesting
+                    ?? LongSessionRoom(file.Exprs.Count, jobs, memory.TotalAvailableMemoryBytes, memory.HighMemoryLoadThresholdBytes, used);
                 if (tc.ValueRoom != 0) tc.ForkRunTerms = 7 * tc.ValueRoom;
             }
 #endif
@@ -1793,8 +1797,9 @@ public static class CheckExport
         bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
         bool largeFile = file.Exprs.Count > SweptTerms;
 #if DIESIS_V5
-        // The Arena's mode has no round before the last on a large file.
-        tc.ShortRounds = onThreads && !arena;
+        // The Arena's mode has no round before the last on a large file. Where no session is longer
+        // than the default one, all rounds go on in the same tables.
+        tc.ShortRounds = onThreads && !arena && tc.ValueRoom != 0;
 #endif
         OrderAhead? orderAhead = null;
         if (mayAdmitAhead && largeFile)
