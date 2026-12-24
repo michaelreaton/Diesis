@@ -696,7 +696,7 @@ detail that was recorded.
 The kernel changed substantially in December 2026: it now checks nested and mutual inductive
 families itself, applies several rules more strictly, and targets .NET 11. **None of the timings
 here has been re-measured since.** Current run times, with their dates and toolchain versions,
-are in the [README](../README.md). The limits quoted here (fuel, depth) are the ones in force in
+are in the [README](../README.md) and in [results](results.md). The limits quoted here (fuel, depth) are the ones in force in
 July; the current values are also in the README.
 
 What is worth keeping from this document is the method and the negative results, which do not

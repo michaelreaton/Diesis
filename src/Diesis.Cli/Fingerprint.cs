@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Diesis.Load;
 
 namespace Diesis.Cli;
@@ -29,10 +30,19 @@ public readonly record struct Fingerprint(ulong P0, ulong P1, ulong P2, ulong P3
 
     public static Fingerprint Of(ReadOnlySpan<byte> data)
     {
+        // One hash object for each thread: making one costs more than hashing a term does. It
+        // is put back only when it is ready for the next use, so none that failed is used again.
+        IncrementalHash sha = _spare ?? IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        _spare = null;
         Span<byte> digest = stackalloc byte[Size];
-        SHA256.HashData(data, digest);
+        sha.AppendData(data);
+        sha.GetHashAndReset(digest);
+        _spare = sha;
         return FromBytes(digest);
     }
+
+    [ThreadStatic]
+    private static IncrementalHash? _spare;
 
     public void WriteTo(Span<byte> destination)
     {
@@ -126,7 +136,8 @@ public readonly record struct Fingerprint(ulong P0, ulong P1, ulong P2, ulong P3
 /// or that they are absent.
 /// </para>
 /// <para>
-/// Not thread-safe. One instance serves one export, in file order.
+/// Not thread-safe. One instance serves one export, in file order. <see cref="AcceptedFingerprints"/>
+/// uses several on one export, which share what they have hashed (<see cref="ForWorkers"/>).
 /// </para>
 /// </remarks>
 public sealed class Fingerprinter
@@ -159,7 +170,7 @@ public sealed class Fingerprinter
 
     private readonly uint _limit;
     private readonly Fingerprint[] _exprHash;
-    private readonly Cone[] _exprCone;
+    private readonly byte[] _exprCone; // of Cone
     private readonly Dictionary<uint, (Fingerprint Hash, Cone Cone)> _local = [];
 
     private readonly Dictionary<int, Fingerprint> _nameHash = [];
@@ -174,6 +185,12 @@ public sealed class Fingerprinter
     private int _length;
     private readonly Stack<ExprId> _stack = new();
 
+    // For declarations that are not hashed in file order: the place of the declaration that
+    // introduces each name, and the place that is being hashed. A name counts as declared only
+    // before its use, as it does when the declarations are hashed one after the other.
+    private readonly IReadOnlyDictionary<int, int>? _placeOf;
+    private int _place = int.MaxValue;
+
     /// <param name="sparse">Set to hash a few declarations of a large file without tables the size of the file.</param>
     public Fingerprinter(ExportFile file, bool sparse = false)
     {
@@ -183,7 +200,7 @@ public sealed class Fingerprinter
         _names = file.Names;
         _limit = sparse ? 0 : (uint)_a.Count;
         _exprHash = new Fingerprint[_limit];
-        _exprCone = new Cone[_limit];
+        _exprCone = new byte[_limit];
         _nat = _names.FromParts("Nat");
         _stringBuiltins =
         [
@@ -214,6 +231,54 @@ public sealed class Fingerprinter
         for (int i = 0; i < parameters.Length; i++)
             _parameterPositions.Add(parameters[i].Value, (uint)i);
     }
+
+    private Fingerprinter(Fingerprinter first, IReadOnlyDictionary<int, int> placeOf)
+    {
+        _a = first._a;
+        _lv = first._lv;
+        _names = first._names;
+        _nat = first._nat;
+        _stringBuiltins = first._stringBuiltins;
+        _declared = first._declared;
+        _limit = first._limit;
+        _exprHash = first._exprHash;
+        _exprCone = first._exprCone;
+        _placeOf = placeOf;
+    }
+
+    /// <summary>
+    /// One instance for each of several threads. They share the digests of terms and what is
+    /// recorded, so nothing may be recorded while one of them hashes.
+    /// </summary>
+    /// <param name="placeOf">The place in the file of the declaration that introduces each name.</param>
+    internal static Fingerprinter[] ForWorkers(ExportFile file, IReadOnlyDictionary<int, int> placeOf, int workers)
+    {
+        var first = new Fingerprinter(file);
+        var all = new Fingerprinter[workers];
+        for (int w = 0; w < workers; w++) all[w] = new Fingerprinter(first, placeOf);
+        return all;
+    }
+
+    /// <summary>
+    /// The fingerprint of the declaration at a place of the file. Every declaration it names that
+    /// is earlier in the file, and every earlier built-in, must have been recorded.
+    /// </summary>
+    internal (Fingerprint Declaration, Cone Literals) OfDeclarationAt(ExportedDeclaration declaration, int place)
+    {
+        _place = place;
+        try
+        {
+            Fingerprint fingerprint = OfDeclaration(declaration, out Cone cone);
+            return (fingerprint, cone & Cone.Literals);
+        }
+        finally
+        {
+            _place = int.MaxValue;
+        }
+    }
+
+    /// <summary>The constants that a literal is typed and expanded at.</summary>
+    internal IEnumerable<NameId> LiteralBuiltins => [_nat, .. _stringBuiltins];
 
     /// <summary>Names recorded so far.</summary>
     public int RecordedCount => _declared.Count;
@@ -397,7 +462,11 @@ public sealed class Fingerprinter
     {
         ArgumentNullException.ThrowIfNull(declaration);
         // The cone flags are recomputed from memoised digests, which costs one lookup per root.
-        Cone cone = ConeOf(declaration);
+        Record(declaration, fingerprint, ConeOf(declaration));
+    }
+
+    internal void Record(ExportedDeclaration declaration, Fingerprint fingerprint, Cone cone)
+    {
         if (declaration is ExportedInductive block)
         {
             foreach (int member in MemberNames(block))
@@ -457,27 +526,36 @@ public sealed class Fingerprinter
             foreach (int member in MemberNames(block)) _self.Add(member);
 
         Cone cone = Cone.None;
-        void Add(ExprId e) => cone |= HashExpr(e).Cone;
-        switch (declaration)
-        {
-            case ExportedAxiom ax: Add(ax.Type); break;
-            case ExportedDefinition def: Add(def.Type); Add(def.Value); break;
-            case ExportedTheorem thm: Add(thm.Type); Add(thm.Value); break;
-            case ExportedOpaque op: Add(op.Type); Add(op.Value); break;
-            case ExportedQuot q: Add(q.Type); break;
-            case ExportedInductive family:
-                foreach (InductiveType t in family.Types) Add(t.Type);
-                foreach (ConstructorInfo c in family.Ctors) Add(c.Type);
-                foreach (RecursorInfo r in family.Recs)
-                {
-                    Add(r.Type);
-                    foreach (RecursorRule rule in r.Rules) Add(rule.Rhs);
-                }
-                break;
-        }
+        foreach (ExprId e in TermsOf(declaration)) cone |= HashExpr(e).Cone;
         _self.Clear();
         return cone & Cone.Literals;
     }
+
+    /// <summary>The terms a declaration's fingerprint covers.</summary>
+    internal static IEnumerable<ExprId> TermsOf(ExportedDeclaration declaration)
+    {
+        switch (declaration)
+        {
+            case ExportedAxiom ax: yield return ax.Type; break;
+            case ExportedDefinition def: yield return def.Type; yield return def.Value; break;
+            case ExportedTheorem thm: yield return thm.Type; yield return thm.Value; break;
+            case ExportedOpaque op: yield return op.Type; yield return op.Value; break;
+            case ExportedQuot q: yield return q.Type; break;
+            case ExportedInductive family:
+                foreach (InductiveType t in family.Types) yield return t.Type;
+                foreach (ConstructorInfo c in family.Ctors) yield return c.Type;
+                foreach (RecursorInfo r in family.Recs)
+                {
+                    yield return r.Type;
+                    foreach (RecursorRule rule in r.Rules) yield return rule.Rhs;
+                }
+                break;
+        }
+    }
+
+    /// <summary>The names a declaration introduces.</summary>
+    internal static IEnumerable<int> NamesOf(ExportedDeclaration declaration)
+        => declaration is ExportedInductive family ? MemberNames(family) : [declaration.Name.Value];
 
     private static IEnumerable<int> MemberNames(ExportedInductive family)
     {
@@ -502,7 +580,7 @@ public sealed class Fingerprinter
     {
         Fingerprint nameHash = HashName(name);
         Put(nameHash);
-        if (_declared.TryGetValue(name.Value, out (Fingerprint Declaration, Cone Cone) entry))
+        if (IsDeclared(name, out (Fingerprint Declaration, Cone Cone) entry))
         {
             Put(1);
             Put(entry.Declaration);
@@ -513,14 +591,17 @@ public sealed class Fingerprinter
         }
     }
 
+    private bool IsDeclared(NameId name, out (Fingerprint Declaration, Cone Cone) entry)
+        => _declared.TryGetValue(name.Value, out entry) && (_placeOf is null || _placeOf[name.Value] < _place);
+
     // ---- terms ---------------------------------------------------------------------------
 
     private bool TryMemo(ExprId e, out Fingerprint hash, out Cone cone)
     {
-        if (e.Value < _limit && (_exprCone[e.Value] & Cone.Done) != 0)
+        if (e.Value < _limit && (Cone)Volatile.Read(ref _exprCone[e.Value]) is var known && (known & Cone.Done) != 0)
         {
             hash = _exprHash[e.Value];
-            cone = _exprCone[e.Value] & ~Cone.Done;
+            cone = known & ~Cone.Done;
             return true;
         }
         if (_local.TryGetValue(e.Value, out (Fingerprint Hash, Cone Cone) entry))
@@ -540,8 +621,10 @@ public sealed class Fingerprinter
         // hashed, is kept only for the current one.
         if (e.Value < _limit && (cone & (Cone.Unresolved | Cone.SelfReference)) == 0)
         {
+            // The digest before the mark that says it is there, for the other threads. Two that
+            // hash the same term write the same digest.
             _exprHash[e.Value] = hash;
-            _exprCone[e.Value] = cone | Cone.Done;
+            Volatile.Write(ref _exprCone[e.Value], (byte)(cone | Cone.Done));
         }
         else
         {
@@ -746,7 +829,7 @@ public sealed class Fingerprinter
             Put(1);
             return Cone.SelfReference;
         }
-        if (_declared.TryGetValue(name.Value, out (Fingerprint Declaration, Cone Cone) entry))
+        if (IsDeclared(name, out (Fingerprint Declaration, Cone Cone) entry))
         {
             Put(0);
             Put(entry.Declaration);

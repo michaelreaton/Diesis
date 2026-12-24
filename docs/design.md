@@ -2274,6 +2274,10 @@ questions a caller asks after that, for the declarations they name. It runs only
 `--check-export` is given options beyond the file name. A plain `diesis --check-export <file>`
 takes none, prints nothing new and exits as in section 5.
 
+`--jobs N` works with every option below but `--manifest`, `--write-manifest` and `--memory-limit`, which
+keep the check on one thread. The verdict, the exit status and the report are the same on any number of
+threads (section 11).
+
 The gate judges only a file the kernel accepted. A rejected or declined file keeps its verdict
 whatever the policy says, and its report says the policy was not judged.
 
@@ -2931,10 +2935,34 @@ on that thread alone, as before; a run with a memory limit is such a check, so l
 ahead are never outside a budget that is being accounted. The eight batches of 4,096 lines
 are the size of a buffer between two threads, not a bound on any file.
 
+**The gate on several threads.** The gate judges a file only after the kernel has accepted all of it, so
+it has no part in the rounds. Up to version 1.7.0 any gate option kept the check on one thread. That was
+not needed for a correct answer. The gate took the fingerprint of every declaration just before its check, as `--manifest`
+needs, because there it decides whether the check is left out. Without a manifest nothing reads a
+fingerprint before the end. So the gate now waits until every check has passed (`Gate.cs`). It then asks
+that every declaration of the file was entered, is in the environment and is no longer unchecked, and
+stops the run as a fault of the checker (70) if not. The driver ends such a run earlier, so this is a
+second test of the same thing.
+
+What the report needs is then found on the same number of threads (`AcceptedFingerprints.cs`):
+
+- *Statements.* A statement's fingerprint covers the declarations its type names and those that they
+  name. Only these are hashed: 18,873 of 67,292 for all the theorems of `Init`. They are taken in layers,
+  each declaration after all it names, and what a layer found is recorded when all its threads have
+  ended. A name counts as declared only for a declaration later in the file, as in file order. That
+  matters for the constants of a literal (9.3), which a fingerprint covers without naming them. They
+  are always hashed, and each before every later declaration.
+- *Axioms.* What each constant names is found on the threads. The walk over it (9.2) is the same one.
+
+The report is the one of the single-threaded check to the byte, apart from the time it prints. A check on
+several threads that ends in anything but an accepted file never comes to the gate. The check on one thread
+then makes the report, with the fingerprints taken as before. `--manifest` and `--write-manifest` need
+the fingerprint of every declaration in file order and stay on one thread.
+
 **What still runs on one thread.** Entering the file's records into the tables; the admissions
 and the small rounds between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
 threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
-gate options, a memory limit, a ceiling
+a manifest, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
 and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
