@@ -1079,6 +1079,27 @@ public static class CheckExport
         }
     }
 
+    /// <summary>
+    /// What the order of the last round needs and what is known long before that round, or while
+    /// the round is still being put together: worked out beside the first thread, which then only has to fetch it.
+    /// </summary>
+    private sealed class OrderAhead
+    {
+#if DIESIS_V5
+        public OrderAhead(ExportFile file)
+        {
+            int known = file.Names.Count;
+            Places = new(() => RelatedOrder.Places(file.Names, file.Declarations, known));
+        }
+
+        /// <summary>The places of all declarations in the tree of names.</summary>
+        public Ahead<RelatedOrder.NamePlaces?> Places { get; }
+
+        /// <summary><see cref="TypeChecker.NamesOnlyEarlierConstants"/>, once all is registered.</summary>
+        public Ahead<bool>? GoesBack { get; set; }
+#endif
+    }
+
     /// <summary>Holds the threads of one check on several threads, so that they end with it
     /// however it ends.</summary>
     private sealed class RoundThreadsOwner
@@ -1205,7 +1226,8 @@ public static class CheckExport
         SlowDeclarationReporter slowDeclarations,
         Stopwatch sw,
         RoundProgress progress,
-        CheckHost host)
+        CheckHost host,
+        OrderAhead? ahead)
     {
         var cancellation = new CheckCancellation(host.Stop);
         var forks = new TypeChecker?[jobs];
@@ -1220,10 +1242,13 @@ public static class CheckExport
         if (last && fewCuts)
         {
             work = RelatedOrder.Apply(round, file.Names, tc.AllBuiltinsFrom, RelatedChunkTerms(tc.ForkRunTerms),
-                tc.NamesOnlyEarlierConstants, out anyPlace, file.Exprs);
+                ahead?.GoesBack is { } asked ? asked.Result : tc.NamesOnlyEarlierConstants, out anyPlace, file.Exprs, threads.Run,
+                ahead is null ? null : ahead.Places.Result);
             if (work is not null) stepsEach = StepsBeforePostponed;
         }
         var postponed = new List<ConstantInfo>();
+        // Freezing is the next that writes to what this reads.
+        ahead?.GoesBack?.Wait();
 #endif
         RoundPieces pieces = last && fewCuts
             ? new RoundPieces(work ?? TermsUpTo(round), jobs)
@@ -1757,11 +1782,17 @@ public static class CheckExport
         // share them in file order. A small file never gets there.
         bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
         bool largeFile = file.Exprs.Count > SweptTerms;
+        OrderAhead? orderAhead = null;
         if (mayAdmitAhead && largeFile)
         {
             threadsStarted = true;
             tc.MakeRoomToRegister(file.Declarations.Count, file.Names.Count);
             declarationOfOrder = new int[(int)Math.Min(file.Names.Count, 2L * file.Declarations.Count)];
+#if DIESIS_V5
+            // Not where the last round may be too short to be ordered: that is known only when it begins.
+            if (forkChunk == int.MaxValue && file.Exprs.Count >= 2 * RelatedOrder.FewestChunks * RelatedChunkTerms(tc.ForkRunTerms))
+                orderAhead = new OrderAhead(file);
+#endif
         }
 
         // One round of scheduled declarations. A round of fewer declarations than there are
@@ -1815,16 +1846,22 @@ public static class CheckExport
                 if (last) tc.ReleaseIdleCheckers();
             }
 
+            if (!CheckRoundOnThreads(
+                    file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, StartedThreads(), jobs, forkChunk,
+                    slowMs, slowDeclarations, sw, rounds, host, last ? orderAhead : null))
+                throw new InvalidOperationException("A round of checks on several threads did not pass.");
+            rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;
+        }
+
+        // The threads of the rounds, started by the first that needs them.
+        RoundThreads StartedThreads()
+        {
             if (roundThreads.Threads is null)
             {
                 roundThreads.Threads = new RoundThreads(jobs - 1);
                 RoundThreadsStarted++;
             }
-            if (!CheckRoundOnThreads(
-                    file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
-                    slowMs, slowDeclarations, sw, rounds, host))
-                throw new InvalidOperationException("A round of checks on several threads did not pass.");
-            rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;
+            return roundThreads.Threads;
         }
 
         // Before anything is admitted in full on several threads, the registered declarations
@@ -2543,7 +2580,12 @@ public static class CheckExport
                 // The last round: whatever no admission could read.
                 if (mayAdmitAhead && threadsStarted)
                 {
-                    CheckRound(tc.ScheduleRestWithoutRepeats(), last: true, onForksOnly: true);
+                    CheckRound(tc.ScheduleRestWithoutRepeats(onThreads: work => StartedThreads().Run(work), scheduled: () =>
+                    {
+#if DIESIS_V5
+                        if (orderAhead is not null) orderAhead.GoesBack = new(tc.NamesOnlyEarlierConstants);
+#endif
+                    }), last: true, onForksOnly: true);
                     tc.ConfirmRepeats();
                 }
                 else

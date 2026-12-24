@@ -2605,6 +2605,12 @@ instance argument come last, and within a group the order of the names stays. Tw
 share their 16 bits share a group, which changes the order and nothing else. The search for these
 arguments looks at no more terms than the file has.
 
+The first thread does little of this itself, because the workers wait for it. The tree of names is
+built on a thread of its own while the declarations are registered, and is used only if no name was
+added since. Whether sessions may go back is found on another thread, between the last registration
+and the moment the terms are frozen. The waiting workers look for repeated declarations and for the
+first instances. None of this changes the round or its order.
+
 What does depend on it is whether a check ends. In file order nothing invalid lies before what a
 thread checks, up to the earliest invalid declaration. In another order a check can meet an invalid
 declaration that nobody has checked yet, and against that one it need not end. So each check gets

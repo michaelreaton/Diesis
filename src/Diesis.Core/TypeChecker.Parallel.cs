@@ -572,7 +572,8 @@ public sealed partial class TypeChecker
             throw new InvalidOperationException("A fork schedules nothing.");
         if (_runIdle) EndRun();
 
-        var found = new List<ConstantInfo>();
+        // Nearly all that were registered are still waiting where that is a large file.
+        var found = new List<ConstantInfo>(Math.Min(UncheckedCount, _registered.Count - _registeredScheduledUpTo));
         for (int i = _registeredScheduledUpTo; i < _registered.Count; i++)
         {
             ConstantInfo c = _registered[i];
@@ -603,7 +604,13 @@ public sealed partial class TypeChecker
     /// As the round is without repeats, its forks do not look for any. This checker reads
     /// confirmed declarations only and would refuse one set aside, so it can check none of them.
     /// </remarks>
-    public List<ConstantInfo> ScheduleRestWithoutRepeats(bool releaseCheckers = true)
+    /// <param name="releaseCheckers">As for <see cref="ScheduleRest(bool)"/>.</param>
+    /// <param name="onThreads">Runs the work on several threads and returns when all have ended it. Each sees
+    /// what was written before, and this one then sees what they wrote. The round does not depend on it.</param>
+    /// <param name="scheduled">Called once from this thread, when all that is written of the environment, the terms and the
+    /// registered declarations until the forks are made is written.</param>
+    public List<ConstantInfo> ScheduleRestWithoutRepeats(
+        bool releaseCheckers = true, Action<Action<int>>? onThreads = null, Action? scheduled = null)
     {
         _repeatsAside.Clear();
 #if DIESIS_V5
@@ -611,42 +618,80 @@ public sealed partial class TypeChecker
         {
             _setRepeatsAside = true;
             List<ConstantInfo> all = ScheduleAllThatIsLeft(releaseCheckers);
-            // By type and value, the last registered declaration with them, one more than its
-            // place in the list. A search ends after a few places; what it misses is checked.
-            const int probes = 16;
-            int slots = (int)Math.Min(1L << 30, System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)Math.Max(1024, 2L * _registered.Count)));
-            int[] seen = LargePages.NewArray<int>(slots);
-            int next = 0, kept = 0;
-            for (int i = 0; i < _registered.Count && next < all.Count; i++)
+            scheduled?.Invoke();
+            // A file writes the terms of a declaration right before it. So most values are later
+            // terms than all before them, and repeat none: those ascend, and are found again by
+            // halving. The others, by their place among all registered, may be repeats.
+            int registered = _registered.Count, highest = 0, next = 0;
+            uint[] ascending = LargePages.NewArray<uint>(registered);
+            int[] ascendingAt = LargePages.NewArray<int>(registered);
+            var maybe = new List<(int Place, int Here)>();
+            for (int i = 0; i < registered && next < all.Count; i++)
             {
                 ConstantInfo c = _registered[i];
-                bool here = ReferenceEquals(c, all[next]);
-                ConstantInfo? original = null;
-                if (c.Value is { } value)
-                    for (int at = CheckedTermsHome(c.Type, value, slots), n = 0; n < probes; n++, at = (at + 1) & (slots - 1))
-                    {
-                        int entry = seen[at];
-                        if (entry != 0)
-                        {
-                            ConstantInfo known = _registered[entry - 1];
-                            if (known.Type != c.Type || known.Value != value) continue;
-                            if (IsRepeat(c, known))
-                            {
-                                original = known;
-                                break;
-                            }
-                        }
-                        seen[at] = i + 1;
-                        break;
-                    }
-
-                if (!here) continue;
-                next++;
-                if (original is null) all[kept++] = c;
-                else _repeatsAside.Add((c, original));
+                int here = ReferenceEquals(c, all[next]) ? next++ : -1;
+                if (c.Value is not { } value) continue;
+                if (highest != 0 && value.Value <= ascending[highest - 1])
+                {
+                    maybe.Add((i, here));
+                    continue;
+                }
+                ascending[highest] = value.Value;
+                ascendingAt[highest++] = i;
             }
 
-            all.RemoveRange(kept, all.Count - kept);
+            // Of those that ascend at most one has the value. It was registered earlier, as all
+            // later ones have higher values. Nothing is written here but originals, each place once.
+            var originals = new ConstantInfo?[maybe.Count];
+            const int together = 1 << 10;
+            int taken = 0;
+            void AmongAscending(int worker)
+            {
+                for (int from; (from = System.Threading.Interlocked.Add(ref taken, together) - together) < originals.Length;)
+                    for (int k = from; k < Math.Min(from + together, originals.Length); k++)
+                    {
+                        ConstantInfo c = _registered[maybe[k].Place];
+                        uint value = c.Value.GetValueOrDefault().Value;
+                        // The first that is not below it. The highest of all is not.
+                        int at = 0;
+                        for (int end = highest - 1; at < end;)
+                        {
+                            int middle = (int)((uint)(at + end) >> 1);
+                            if (ascending[middle] < value) at = middle + 1;
+                            else end = middle;
+                        }
+                        if (ascending[at] == value && _registered[ascendingAt[at]] is var known && IsRepeat(c, known)) originals[k] = known;
+                    }
+            }
+            if (onThreads is null || originals.Length <= together) AmongAscending(0);
+            else onThreads(AmongAscending);
+
+            // The rest by type and value, of those with both the last.
+            var others = new Dictionary<(uint Type, uint Value), ConstantInfo>();
+            int kept = 0, upTo = 0;
+            Span<ConstantInfo> round = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(all);
+            for (int k = 0; k < originals.Length; k++)
+            {
+                ConstantInfo c = _registered[maybe[k].Place];
+                if (originals[k] is not { } original)
+                {
+                    (uint, uint) terms = (c.Type.Value, c.Value.GetValueOrDefault().Value);
+                    if (!others.TryGetValue(terms, out original!) || !IsRepeat(c, original))
+                    {
+                        others[terms] = c;
+                        continue;
+                    }
+                }
+                if (maybe[k].Here is >= 0 and int here)
+                {
+                    _repeatsAside.Add((c, original));
+                    round[upTo..here].CopyTo(round[kept..]);
+                    kept += here - upTo;
+                    upTo = here + 1;
+                }
+            }
+            round[upTo..].CopyTo(round[kept..]);
+            all.RemoveRange(kept + round.Length - upTo, upTo - kept);
             return all;
         }
 #endif
