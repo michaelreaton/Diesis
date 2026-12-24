@@ -1,0 +1,2 @@
+# Tests read the exports byte for byte. Without this, a checkout on Windows gives them other line ends.
+*.ndjson -text

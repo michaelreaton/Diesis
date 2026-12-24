@@ -101,6 +101,34 @@ public abstract class ChangedTestsBase(ValueKernelClassGuard guard) : DualKernel
         Assert.Equal(record, File.ReadAllBytes(Record));
     }
 
+    [Fact]
+    public void An_export_with_other_line_ends_is_checked_in_full_and_gets_no_record()
+    {
+        void WithCarriageReturns() => File.WriteAllText(Export, File.ReadAllText(Export).Replace("\n", "\r\n", StringComparison.Ordinal));
+        ExportModel model = Gate();
+        model.Write(Export);
+        WithCarriageReturns();
+        for (int run = 0; run < 2; run++)
+        {
+            (int exit, _, JsonElement report) = Changed();
+            Assert.Equal(0, exit);
+            Assert.True(report.GetProperty("checkedWholeExport").GetBoolean());
+            Assert.False(report.GetProperty("recordWritten").GetBoolean());
+            Assert.Contains("not in the layout", report.GetProperty("recordNotWrittenBecause").GetString(), StringComparison.Ordinal);
+            Assert.False(File.Exists(Record));
+        }
+
+        // The record of the same export with the usual line ends does not vouch for it either.
+        Begin(model);
+        byte[] record = File.ReadAllBytes(Record);
+        WithCarriageReturns();
+        (int second, _, JsonElement other) = Changed();
+        Assert.Equal(0, second);
+        Assert.True(other.GetProperty("checkedWholeExport").GetBoolean());
+        Assert.False(other.GetProperty("recordWritten").GetBoolean());
+        Assert.Equal(record, File.ReadAllBytes(Record));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

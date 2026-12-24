@@ -3402,7 +3402,8 @@ recognised the second time.
   reference and every number in every kind of line in turn.
 - **Numbers or an order that make different things look alike.** Numbers are never compared across the files, only what they stand for.
 - **A line that no declaration uses and that a full check would refuse.** It is in the part, so the reader refuses it.
-- **JSON that two readers understand differently.** Only the exporter's own layout is covered.
+- **JSON that two readers understand differently.** Only the exporter's own layout is covered. An export whose lines
+  end in CR LF is checked in full every time and gets no record.
 - **A damaged, shortened or foreign record.** Not used. A test flips bits all over a record next to an export with a
   broken proof, which is rejected every time.
 - **A rejected or interrupted run.** It writes no record, and the one that was there stays.

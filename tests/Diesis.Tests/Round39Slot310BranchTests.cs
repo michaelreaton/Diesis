@@ -204,7 +204,7 @@ public sealed class Round39Slot310BranchTests
     }
 
     [Fact]
-    public void Many_calls_in_one_comparison_are_told_apart()
+    public void Many_calls_in_one_comparison_are_told_apart() => DriverStack.Run(() =>
     {
         // In one comparison nothing is reset, and more calls are read than the table has places for.
         const int Calls = 6_000;
@@ -221,7 +221,7 @@ public sealed class Round39Slot310BranchTests
             w.A.Mark(); // the terms before it count as lasting ones, whose calls are kept
             Assert.Equal(wrong < 0, w.Tc.IsDefEq(terms, values));
         }
-    }
+    });
 
     [Fact]
     public void A_call_is_forgotten_with_its_term()
