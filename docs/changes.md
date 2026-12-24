@@ -1,0 +1,90 @@
+# Changes
+
+The newest come first. Lines about speed are explained in [performance](performance.md).
+
+## Not yet released
+
+`diesis --seal NAME EXPORT` finds the proofs that fail when a definition can no longer
+unfold. See [Which proofs need a definition to unfold?](../README.md#which-proofs-need-a-definition-to-unfold).
+
+`diesis --changed EXPORT` checks an export again after an edit and leaves out what is still the same.
+On Mathlib, a changed proof near the end took 3.8 s instead of 41 s. A change that a
+large part of the library rests on gains nothing. See
+[Check again after an edit](../README.md#check-again-after-an-edit).
+
+## Changes in 1.7.0
+
+`diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
+which unfinished proof frees the most of them. See
+[Find out which proof to finish first](../README.md#find-out-which-proof-to-finish-first).
+The checker itself is the one of 1.6.0.
+
+## Changes in 1.6.0
+
+The native build takes 15.1% fewer instructions on full Mathlib than 1.5.0 in
+a local measurement with eight workers, 126.40 in place of 148.84 billion.
+Workers now go through a large file by the tree of names, so that each one
+meets related declarations together and repeats less. Checking an
+application, reading compiled argument types and handling universe levels
+take fewer steps. The compiler of the native build also uses counts from a
+training run.
+
+The NuGet tools run on the .NET runtime. With its workers on one processor
+socket, 1.6.0 took 7% less time than 1.5.0 there on Mathlib, 2% less on its first
+100,000 declarations and 9% more on `Init`. Files of the size of the last two need
+8 to 12% more memory. On our server with two sockets, runs spread over both took
+8 to 22% longer. The notes of 1.6.0 gave only those figures.
+See the [release measurements](performance.md#diesis-160).
+
+## Changes in 1.5.0
+
+Full Mathlib takes 12.6% fewer instructions than with 1.4.0 in a local
+measurement of the native build with eight workers. Decisions by
+`Decidable.decide` are now reduced with values, the end of a chain of
+projections is remembered, and the reader works out once which variables a
+term uses. The 480 small Arena inputs together take 56.5% fewer. Version
+1.5.1 has the same checker and brings the Arena results above to the NuGet
+pages.
+
+Fewer instructions are not always less time. With `--arena-export` the first
+thread does more of the early work alone, and that mode took longer than 1.4.0
+on our shared machine. `--check-export` shares that work as before. One
+stress test with deeply nested decisions, `magma-list-pair-n21`, now needs
+about 2 GB of memory in place of 0.35 GB.
+See the [release measurements](performance.md#diesis-150).
+
+## Changes in 1.4.0
+
+`diesis --compare OLD NEW` checks a new export and tells you which theorems of
+the old one still mean the same, and which definition is to blame for the
+others. See [Compare two versions of a library](../README.md#compare-two-versions-of-a-library).
+
+The eight workers of a check no longer repeat so much of each other's work.
+They share finished checks and compiled code, and each takes a longer run of
+neighbouring declarations. Files with more than 100 million terms are read on
+the fast path to the end. In a local measurement of the native build, full
+Mathlib took 12.8% fewer instructions than with 1.3.2 and 8.9% less memory.
+See the [release measurements](performance.md#diesis-140).
+
+An impredicative proposition may now be nested in a structure, as in the
+Arena's `renovation/105_NPImpTree`. Lean 4.38.0-rc1 still refuses this. Lean
+has since [changed the rule](https://github.com/leanprover/lean4/pull/17366),
+and Diesis follows the new one.
+
+A constructor that uses a nested field through its container, for example by
+projecting out of `b : Box T` while it defines `T`, is now rejected as in Lean.
+Earlier versions accepted some such declarations.
+
+## Changes in 1.3.2
+
+The reader now names every term by its first copy in the file, so the checker
+no longer has to find copies while it works. A declaration that repeats an
+earlier one under another name is answered by the check of the same terms.
+Fields read from a record are remembered, and the hottest paths of the checker
+do less bookkeeping. On the first 100,000 declarations of Mathlib this uses
+8.58% fewer instructions than 1.3.1 in a local measurement.
+
+1.3.2 also finishes a valid file that made 1.3.1 run out of memory, on sums
+such as `x + 2^64`. Its Arena entry runs a native build, compiled ahead of
+time from the same source. The NuGet tools run on the .NET runtime.
+See the [release measurements](performance.md#diesis-132).
