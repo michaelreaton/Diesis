@@ -19,13 +19,15 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.7.0 adds [`--why`](#find-out-which-proof-to-finish-first), which shows which unfinished proof to
-finish first. The checker is the one of 1.6.0. With its workers on one
-processor socket it takes 7% less time than 1.5.1 on full Mathlib and 9% more on
-`Init`. Files the size of `Init` need about 12% more memory. On a server with two
-sockets, runs spread over both can take longer than with 1.5.1.
-Verdicts are those of 1.4.0. Each tool still requires its
-matching Lean profile.
+Version 1.7.0 checks faster and answers new questions:
+[`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
+[`--changed`](#check-again-after-an-edit) checks only what an edit can have broken, and
+[`--seal`](#see-which-proofs-need-a-definition-to-unfold) finds the proofs that need a definition to unfold.
+@@DOTNET: time and memory of the .NET tools against 1.6.0@@
+Each tool still requires its matching Lean profile.
+
+.NET programs can call the checker directly with the package
+[`Diesis.Kernel`](https://github.com/michaelreaton/Diesis/blob/main/docs/library.md).
 
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
@@ -122,10 +124,23 @@ be finished first. It works for any axiom: `--why Classical.choice` shows which
 lemmas make a library classical. Exit 0 means that the export was accepted and
 the report was made. It does not mean that nothing rests on the axiom.
 
+## See which proofs need a definition to unfold
+
+Before you seal a definition or change its body, ask which proofs look inside it.
+
+```sh
+diesis-4.37.1 --seal Project.helper project.ndjson
+```
+
+Diesis checks the export, then checks what rests on the definition again with its body
+hidden, and lists the proofs that fail. Exit 0 means that none did, and exit 3 that
+some did or that the trial could not finish. This tests compiled proofs. A changed
+source can make a tactic choose another proof.
+
 ## How fast is it?
 
-**Diesis 1.5.0 placed 2nd of 24** in the
-[23 December 2026 Lean Kernel Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281).
+**Diesis 1.6.0 placed 3rd of 28** in the
+[24 December 2026 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/51558983272).
 It accepted every valid proof and rejected every invalid one. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
@@ -133,17 +148,17 @@ time to start.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 126,887,067 | 21 ms | 64 ms | 59.2 MiB |
-| Init | 8,998,418,978 | 1.50 s | 1.77 s | 1.23 GiB |
-| Mathlib | 148,388,738,504 | 24.73 s | 22.04 s | 5.96 GiB |
+| Init.Prelude | 122,465,107 | 20 ms | 115 ms | 60.5 MiB |
+| Init | 7,813,614,319 | 1.30 s | 1.67 s | 1.43 GiB |
+| Mathlib | 125,957,523,277 | 20.99 s | 19.33 s | 6.18 GiB |
 
 The [Arena](https://arena.lean-lang.org/) ranks checkers by correctness
 first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-The table reports 1.5.0, the last version the Arena has scored. See the
-[1.5.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-150)
+The table reports 1.6.0, the last version the Arena has scored. See the
+[1.6.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-160)
 for local comparisons and the measurement method.
 
 See the [checker documentation](https://github.com/michaelreaton/Diesis#readme)

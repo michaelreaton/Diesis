@@ -2,7 +2,14 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
-## Not yet released
+## Changes in 1.7.0
+
+@@SPEED: Mathlib against 1.6.0, native; .NET; memory@@
+See the [release measurements](performance.md#diesis-170).
+
+`diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
+which unfinished proof frees the most of them. See
+[Find out which proof to finish first](../README.md#find-out-which-proof-to-finish-first).
 
 `diesis --seal NAME EXPORT` finds the proofs that fail when a definition can no longer
 unfold. See [Which proofs need a definition to unfold?](../README.md#which-proofs-need-a-definition-to-unfold).
@@ -23,12 +30,7 @@ failure was kept too. We know of no export where this happened, and it could not
 accept anything. A refusal after an earlier failure is now checked again from the start, so some
 invalid files take longer to be refused.
 
-## Changes in 1.7.0
-
-`diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
-which unfinished proof frees the most of them. See
-[Find out which proof to finish first](../README.md#find-out-which-proof-to-finish-first).
-The checker itself is the one of 1.6.0.
+The package `Diesis.Kernel` offers the checker to .NET programs. See [the library](library.md).
 
 ## Changes in 1.6.0
 

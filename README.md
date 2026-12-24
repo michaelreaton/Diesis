@@ -7,12 +7,11 @@ program, and a build does not mention an axiom that slipped in three files away.
 independent proof checker for [Lean 4](https://lean-lang.org/). It checks every step again and names
 every axiom your theorem rests on, unfinished proofs (`sorry`) included.
 
-<!-- @@ 2.0.0: wall time, CPU time, version and link of the run, here and in the table of the Arena section -->
-**All of Mathlib in 22 seconds.** Lean's own kernel took 649 seconds for it. Diesis used eight threads
-and Lean's kernel one. In processor time it was 76 seconds against 649. Both are official results of
+**All of Mathlib in 19 seconds.** Lean's own kernel took 649 seconds for it. Diesis used eight threads
+and Lean's kernel one. In processor time it was 74 seconds against 649. Both are official results of
 the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on Lean 4.38.0-rc1 and
 the same type of machine, from runs on different days:
-[Diesis 1.5.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281) on 23 December 2026,
+[Diesis 1.6.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808499) on 23 December 2026,
 [Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December.
 
 ![Lean builds a theorem without a warning. Diesis refuses it and names the axiom it rests on, which stands in another file.](docs/demo.svg)
@@ -39,7 +38,7 @@ with Lean. The [other tools](#install-the-command-line-tool) are for Lean 4.35.0
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v2.0.0
+      - uses: michaelreaton/Diesis@v1.7.0
 ```
 
 This builds your project on GitHub and checks all of its proofs. A wrong proof, a `sorry` or a new axiom fails
@@ -489,51 +488,51 @@ See [how the trials work](docs/design.md#15-which-proofs-need-a-definition-to-un
 
 ## Lean Kernel Arena benchmarks
 
-<!-- @@ 2.0.0: place, date, tables, and "Measured results" below -->
-**Diesis 1.5.0 placed 2nd of 24** in the [23 December 2026 Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296).
-It gave the expected verdict on all 492 tests that have one: it accepted
+**Diesis 1.6.0 placed 3rd of 28** in the [24 December 2026 Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/51558983272).
+It gave the expected verdict on all 493 tests that have one: it accepted
 every valid file, rejected every invalid one and declined none. It checked
-Mathlib on Lean 4.38.0-rc1 in **22.04 seconds** using eight workers.
+Mathlib on Lean 4.38.0-rc1 in **19.33 seconds** using eight workers.
 
 ### Published Mathlib results
 
-Diesis 1.5.0 used **23.18% fewer retired instructions** on Mathlib than
-[1.3.2](https://github.com/leanprover/lean-kernel-arena/actions/runs/51172384530/job/158046686845),
-which used 193.16 billion.
+Diesis 1.6.0 used **15.12% fewer retired instructions** on Mathlib than
+[1.5.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281),
+which used 148.39 billion.
 
 | Rank | Checker | Invalid proofs accepted | Retired instructions | Wall time | CPU time | Peak RSS |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | [bee-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/51172384530/job/158046686823) | 0 | 135.57 billion | 91.18 s | 90.38 s | 9.26 GiB |
-| 2 | [**Diesis 1.5.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281) | 0 | **148.39 billion** | **22.04 s** | 76.40 s | 5.96 GiB |
-| 3 | [lojok](https://github.com/leanprover/lean-kernel-arena/actions/runs/51172384530/job/158046686943) | 0 | 229.92 billion | 133.76 s | 131.87 s | 9.27 GiB |
-| 16 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 0 | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
-| 23 | [hyperlean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036404) | 2 | 262.01 billion | 83.37 s | 83.15 s | 3.53 GiB |
-| 24 | [aitp](https://github.com/leanprover/lean-kernel-arena/actions/runs/50612305154/job/156171582681) | 6 | 281.83 billion | 11.88 s | 69.80 s | 0.85 GiB |
+| 1 | [bee-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/51558983272/job/159349909744) | 0 | 73.97 billion | 86.62 s | 85.25 s | 10.90 GiB |
+| 2 | [lojok](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808461) | 0 | 106.95 billion | 94.03 s | 93.47 s | 11.41 GiB |
+| 3 | [**Diesis 1.6.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808499) | 0 | **125.96 billion** | **19.33 s** | 74.24 s | 6.18 GiB |
+| 4 | [lean-meat](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808436) | 0 | 132.25 billion | 117.02 s | 115.41 s | 10.31 GiB |
+| 5 | [aitp](https://github.com/leanprover/lean-kernel-arena/actions/runs/51301042256/job/158477145535) | 0 | 237.62 billion | 8.50 s | 50.14 s | 0.80 GiB |
+| 20 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 0 | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
 
-The table shows the five lowest counts on Mathlib and Lean’s own kernel.
-The [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
+The table shows the first five places and Lean’s own kernel. By wall time on
+Mathlib, Diesis is fifth and aitp is first. The
+[live leaderboard](https://arena.lean-lang.org/) ranks checkers by
 wrongly accepted proofs, then by wrongly rejected ones, then by Mathlib
 instructions. It converts the count to virtual CPU time at six billion instructions per second.
 
-### Diesis 1.5.0 by workload
+### Diesis 1.6.0 by workload
 
-These [eight-worker measurements](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281)
+These [eight-worker measurements](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808499)
 include process startup. Wall time measures how long each check took.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 126,887,067 | 21 ms | 64 ms | 59.2 MiB |
-| Init | 8,998,418,978 | 1.50 s | 1.77 s | 1.23 GiB |
-| Mathlib | 148,388,738,504 | 24.73 s | 22.04 s | 5.96 GiB |
+| Init.Prelude | 122,465,107 | 20 ms | 115 ms | 60.5 MiB |
+| Init | 7,813,614,319 | 1.30 s | 1.67 s | 1.43 GiB |
+| Mathlib | 125,957,523,277 | 20.99 s | 19.33 s | 6.18 GiB |
 
 ## Measured results
 
-**Diesis 1.5.0** accepted all 264 valid inputs and rejected all 228 invalid
+**Diesis 1.6.0** accepted all 265 valid inputs and rejected all 228 invalid
 ones in the [published Arena results](https://arena.lean-lang.org/results.json).
 Of the 12 cases where either verdict is allowed, it accepted five and rejected
 seven. There were no declines or timeouts.
 
-On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281),
+On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/51442031595/job/158962808499),
 the kernel checked 812,809 declarations and admitted four axioms after
 checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
