@@ -1,0 +1,116 @@
+# Checks the proofs of a Lean project with Diesis. docs/github-action.md has examples and says what a
+# pass means. The work is done by action/diesis_action.py. Inputs reach it through the environment,
+# and none is part of a shell line.
+name: Check Lean proofs with Diesis
+description: Builds a Lean 4 project, exports its declarations and checks every proof with a second, independent kernel.
+author: The Diesis contributors
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  path:
+    description: Folder of the Lean project, relative to the workspace.
+    default: '.'
+  modules:
+    description: Modules to build and check, separated by spaces or lines. Each also stands for the modules below it that it imports. By default, every module that `lake build` makes.
+    default: ''
+  theorems:
+    description: Theorems that must be there, one on each line, as NAME or NAME=SHA256 with the fingerprint of the expected statement. If given, only these and all that they rest on are checked.
+    default: ''
+  allow-axioms:
+    description: Axioms the proofs may rest on, separated by commas or lines. Others than the three standard ones need NAME=SHA256.
+    default: propext, Quot.sound, Classical.choice
+  export:
+    description: A file already written by the exporter, to check in place of building the project. Needs `theorems`.
+    default: ''
+  version:
+    description: Exact version of Diesis on nuget.org. By default, the release this action belongs to.
+    default: ''
+
+outputs:
+  verdict:
+    description: accepted, rejected, refused or undecided. Empty if a step stopped before there was a result. Only accepted ends without a failure.
+    value: ${{ steps.check.outputs.verdict || steps.export.outputs.verdict || steps.install.outputs.verdict || steps.prepare.outputs.verdict }}
+  declarations:
+    description: Number of declarations checked, with those of the libraries that the project rests on.
+    value: ${{ steps.check.outputs.declarations }}
+  axioms:
+    description: Axioms in use, separated by spaces.
+    value: ${{ steps.check.outputs.axioms }}
+  lean:
+    description: Lean version whose rules were used.
+    value: ${{ steps.prepare.outputs.lean }}
+  report:
+    description: Path of the checker's report in JSON.
+    value: ${{ steps.check.outputs.report }}
+  log:
+    description: Path of the checker's full output.
+    value: ${{ steps.check.outputs.log }}
+  export:
+    description: Path of the export that this run wrote.
+    value: ${{ steps.export.outputs.export }}
+  export-sha256:
+    description: SHA-256 of the export that was checked.
+    value: ${{ steps.check.outputs.export-sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the inputs and the Lean version
+      id: prepare
+      shell: bash
+      env:
+        DIESIS_INPUT_PATH: ${{ inputs.path }}
+        DIESIS_INPUT_MODULES: ${{ inputs.modules }}
+        DIESIS_INPUT_THEOREMS: ${{ inputs.theorems }}
+        DIESIS_INPUT_ALLOW_AXIOMS: ${{ inputs.allow-axioms }}
+        DIESIS_INPUT_EXPORT: ${{ inputs.export }}
+        DIESIS_INPUT_VERSION: ${{ inputs.version }}
+      run: python3 -I "$GITHUB_ACTION_PATH/action/diesis_action.py" prepare
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: ${{ steps.prepare.outputs.dotnet }}
+
+    # Before the project's own code runs.
+    - name: Install the checker
+      id: install
+      shell: bash
+      env:
+        DIESIS_WORK: ${{ steps.prepare.outputs.work }}
+        DIESIS_LEAN: ${{ steps.prepare.outputs.lean }}
+        DIESIS_VERSION: ${{ steps.prepare.outputs.version }}
+      run: python3 -I "$GITHUB_ACTION_PATH/action/diesis_action.py" install
+
+    # Built dependencies, by an exact key. A project on Mathlib has Mathlib's own cache instead.
+    - name: Cache the built dependencies
+      if: steps.prepare.outputs.cache-path != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.prepare.outputs.cache-path }}
+        key: ${{ steps.prepare.outputs.cache-key }}
+
+    - name: Build and export the project
+      id: export
+      if: inputs.export == ''
+      shell: bash
+      env:
+        DIESIS_INPUT_PATH: ${{ inputs.path }}
+        DIESIS_INPUT_MODULES: ${{ inputs.modules }}
+        DIESIS_INPUT_THEOREMS: ${{ inputs.theorems }}
+        DIESIS_WORK: ${{ steps.prepare.outputs.work }}
+        DIESIS_LEAN: ${{ steps.prepare.outputs.lean }}
+      run: python3 -I "$GITHUB_ACTION_PATH/action/diesis_action.py" export
+
+    - name: Check the proofs
+      id: check
+      shell: bash
+      env:
+        DIESIS_INPUT_THEOREMS: ${{ inputs.theorems }}
+        DIESIS_INPUT_ALLOW_AXIOMS: ${{ inputs.allow-axioms }}
+        DIESIS_INPUT_EXPORT: ${{ inputs.export }}
+        DIESIS_WORK: ${{ steps.prepare.outputs.work }}
+        DIESIS_LEAN: ${{ steps.prepare.outputs.lean }}
+      run: python3 -I "$GITHUB_ACTION_PATH/action/diesis_action.py" check
