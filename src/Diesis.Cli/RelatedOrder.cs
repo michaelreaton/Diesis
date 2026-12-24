@@ -20,13 +20,13 @@ namespace Diesis.Cli;
 /// of about what one session holds.
 /// </para>
 /// <para>
-/// Where a session may go on at any place (<see cref="TypeChecker.NamesOnlyEarlierConstants"/>), that is
-/// the order, but for one more step: declarations with the same first instance argument come
-/// together. Else, within a chunk they keep the order of the file, because a session goes on only while
-/// places in the file ascend then (<c>ValueChecker.PrepareSession</c>). A chunk that begins at an earlier
-/// place than the last one ended begins a new session, as any such step does. A session also
-/// ends where another built-in becomes trusted, so everything up to the last built-in stays
-/// where it was.
+/// Where a session may go on at any place (<see cref="TypeChecker.NamesOnlyEarlierConstants"/>), that
+/// is the order, but for one more step: declarations whose first instance argument has the same head
+/// come together, and among them those with the same one. Else, within a chunk they keep the order of
+/// the file, because a session goes on only while places in the file ascend then
+/// (<c>ValueChecker.PrepareSession</c>). A chunk that begins at an earlier place than the last one
+/// ended begins a new session, as any such step does. A session also ends where another built-in
+/// becomes trusted, so everything up to the last built-in stays where it was.
 /// </para>
 /// <para>
 /// This is a permutation and nothing else. Which names are related is a guess about cost, and
@@ -42,11 +42,12 @@ internal static class RelatedOrder
     internal const int KeysTogether = 1 << 14;
 
     // Declarations with the same first instance often use the same projections and
-    // conversions even across namespaces. The low word of the head is only a hint. A
-    // collision puts two groups together. Zero is for those without an instance.
+    // conversions even across namespaces, and those that say the same of the same type share
+    // more. The low bits of the terms are only a hint. A collision puts two groups together.
+    // There are few heads and many instances. Zero is for those without an instance.
     // A type may have many users and a very long common telescope. All pieces together spend at
     // most one visit per term in the file on this ordering hint.
-    private static void InstanceKeys(ConstantInfo[] file, int from, int to, ExprArena arena, int visits, ushort[] keys)
+    private static void InstanceKeys(ConstantInfo[] file, int from, int to, ExprArena arena, int visits, int[] keys, int[] domains)
     {
         for (int i = from; i < to; i++)
         {
@@ -59,6 +60,7 @@ internal static class RelatedOrder
                 if (binder.Binder == BinderInfo.InstImplicit)
                 {
                     ref readonly Node domain = ref arena[new ExprId(binder.A)];
+                    domains[i] = (int)(binder.A & (Keys - 1));
                     keys[i] = unchecked((ushort)(domain.Tag == ExprKind.App ? domain.C : binder.A));
                     break;
                 }
@@ -67,36 +69,38 @@ internal static class RelatedOrder
         }
     }
 
-    // Keep the name order within each group and visit groups in order of first mention,
-    // followed by those without an instance.
-    private static void GroupInstances(int[] holder, int first, ushort[] keys)
+    // One more than the largest key.
+    private const int Keys = 1 << 20;
+
+    // Keep the order within each group and visit groups in order of first mention, with the
+    // declarations without a key last.
+    private static void GroupInstances(int[] holder, int first, int[] keys)
     {
-        var groups = new ushort[ushort.MaxValue + 1];
-        var next = new int[groups.Length];
-        var groupOf = new ushort[holder.Length];
+        var groups = new int[Keys];
+        var groupOf = new int[holder.Length];
+        var next = new int[Math.Min(Keys, holder.Length - first + 1)];
         int used = 0;
         for (int place = first; place < holder.Length; place++)
         {
-            // Zero denotes the last group. Each other key gets a distinct number
-            // in 1..65535, translated to a zero-based index below.
-            ushort key = keys[holder[place] - 1];
-            if (key != 0 && groups[key] == 0) groups[key] = (ushort)++used;
-            ushort group = unchecked((ushort)(groups[key] - 1));
+            int key = keys[holder[place] - 1];
+            if (key == 0) continue;
+            // One more than the number of the group, in the order in which they are met.
+            ref int group = ref groups[key];
+            if (group == 0) group = ++used;
             groupOf[place] = group;
-            next[group]++;
+            next[group - 1]++;
         }
+        if (used == 0) return;
 
-        // Every place in the suffix contributed one count. Each goes to the
-        // next free place in its own disjoint interval. Leave the prefix alone.
+        // Every place counted once. Each goes to the next free one of its group.
         int start = first;
-        for (int i = 0; i < next.Length; i++)
-        {
-            int size = next[i];
-            next[i] = start;
-            start += size;
-        }
+        for (int i = 0; i < used; i++) (next[i], start) = (start, start + next[i]);
         var ordered = new int[holder.Length];
-        for (int i = first; i < holder.Length; i++) ordered[next[groupOf[i]]++] = holder[i];
+        for (int place = first; place < holder.Length; place++)
+        {
+            int group = groupOf[place];
+            ordered[group == 0 ? start++ : next[group - 1]++] = holder[place];
+        }
         ordered.AsSpan(first).CopyTo(holder.AsSpan(first));
     }
 
@@ -147,7 +151,7 @@ internal static class RelatedOrder
         ConstantInfo[] before = [.. round];
         int[]? holder = null;
         bool back = false;
-        ushort[] keys = arena is null ? [] : new ushort[count];
+        int[] keys = arena is null ? [] : new int[count], domains = arena is null ? [] : new int[count];
         int pieces = arena is null ? 0 : (count - head + KeysTogether - 1) / KeysTogether, taken = -2;
         Exception? failure = null;
         (onThreads ?? (static work => work(0)))(worker =>
@@ -164,7 +168,7 @@ internal static class RelatedOrder
                 {
                     int from = head + Math.Max(piece, 0) * KeysTogether;
                     if (piece < 0) back = mayGoBack();
-                    else InstanceKeys(before, from, Math.Min(from + KeysTogether, count), arena!, arena!.Count / pieces, keys);
+                    else InstanceKeys(before, from, Math.Min(from + KeysTogether, count), arena!, arena!.Count / pieces, keys, domains);
                 }
             }
             catch (Exception e)
@@ -179,7 +183,11 @@ internal static class RelatedOrder
         uint sum = 0;
         if (goesBack)
         {
-            if (arena is not null) GroupInstances(holder, head, keys);
+            if (arena is not null)
+            {
+                GroupInstances(holder, head, domains);
+                GroupInstances(holder, head, keys);
+            }
             for (int place = 0; place < count; place++)
             {
                 int i = place < head ? place : holder[place] - 1;

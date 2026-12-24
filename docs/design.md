@@ -2625,11 +2625,11 @@ order is checked to be a permutation, and no verdict depends on it.
 
 Where a session may go back, one more step follows. The declarations after the last built-in are
 grouped by the first instance argument of their type, by the constant that heads it as far as 16
-bits tell it apart. Such declarations use the same projections and conversions even in different
-namespaces. The groups come in the order in which the names first lead to them, those without an
-instance argument come last, and within a group the order of the names stays. Two constants that
-share their 16 bits share a group, which changes the order and nothing else. The search for these
-arguments looks at no more terms than the file has.
+bits tell it apart, and within that by the whole argument as far as 20 bits do. Such declarations
+use the same projections and conversions even in different namespaces. The groups come in the order
+in which the names first lead to them, those without an instance argument come last, and within a
+group the order of the names stays. Two that share these bits share a group, which changes the
+order and nothing else. The search for these arguments looks at no more terms than the file has.
 
 The first thread does little of this itself, because the workers wait for it. The tree of names is
 built on a thread of its own while the declarations are registered, and is used only if no name was

@@ -208,6 +208,33 @@ public sealed class Round39Slot309SerialTests
     }
 
     [Fact]
+    public void Declarations_with_the_same_instance_come_together_within_its_head()
+    {
+        var names = new NameTable();
+        var arena = new ExprArena(new LevelArena());
+        var env = new Env();
+        var random = new Random(20);
+        ExprId[] atoms = [.. Enumerable.Range(0, 400).Select(i => arena.Const(names.Num(NameId.Anonymous, i), []))];
+        // Far more instances than 16 bits tell apart, and all of them terms whose 20 bits differ. The first term of all counts as none.
+        ExprId[] instances = [.. Enumerable.Range(0, 100_000).Select(i => arena.App(arena.App(atoms[1 + i % 7], atoms[i / 400]), atoms[i % 400]))];
+        var file = new List<ConstantInfo>();
+        for (int i = 0; i < 60_000; i++)
+        {
+            ExprId type = arena.Forall(NameId.Anonymous, instances[random.Next(instances.Length)], atoms[0], BinderInfo.InstImplicit);
+            var c = new ConstantInfo(ConstantKind.Axiom, names.Num(NameId.Anonymous, 1_000 + i), [], type, null, ReducibilityKind.Regular, 0);
+            env.Add(c);
+            file.Add(c);
+        }
+        var round = new List<ConstantInfo>(file);
+        Assert.NotNull(RelatedOrder.Apply(round, names, 0, 1, () => true, out _, arena, OnThreads));
+        Assert.Equal(
+            file.GroupBy(c => arena.AppHead(new ExprId(arena[c.Type].A))).SelectMany(g => g.GroupBy(c => arena[c.Type].A).SelectMany(same => same)),
+            round);
+        Assert.True(arena.Count < 1 << 20);
+        Assert.True(file.Select(c => (ushort)arena[c.Type].A).Distinct().Count() < file.Select(c => arena[c.Type].A).Distinct().Count());
+    }
+
+    [Fact]
     public void Places_from_before_a_name_was_added_are_not_used()
     {
         var (names, file, all, arena) = RandomFile(new Random(1), 200);

@@ -73,10 +73,11 @@ public sealed class Round39Slot313Tests
         t.Add(t.Arena.Forall(default, a, plain, BinderInfo.Implicit));
         t.Add(t.Instance(a, t.Atom(3)));
         t.Add(t.Instance(b, t.Atom(4)));
-        int[] groups = [0, 2, 1, 0, 2, 1, 0, 1, 2];
+        // The head of the first instance, and which one it is. Within a head the same ones come together.
+        int[] groups = [0, 2, 1, 0, 2, 1, 0, 1, 2], instances = [0, 1, 2, 0, 3, 4, 0, 5, 1];
         var suffix = Enumerable.Range(from, groups.Length - from);
         int[] expected = [.. Enumerable.Range(0, from),
-            .. suffix.GroupBy(i => groups[i]).OrderBy(g => g.Key == 0).SelectMany(g => g)];
+            .. suffix.GroupBy(i => groups[i]).OrderBy(g => g.Key == 0).SelectMany(g => g.GroupBy(i => instances[i]).SelectMany(same => same))];
         t.CheckOrder(from, expected);
 
         var current = new List<ConstantInfo>(t.File);
