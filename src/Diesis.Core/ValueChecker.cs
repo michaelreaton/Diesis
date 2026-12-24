@@ -1590,7 +1590,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool UParamSetIsSubset(uint subSetId, uint superSetId)
     {
-        if (subSetId == 0 || subSetId == superSetId) return true;
+        if (subSetId == superSetId || subSetId == 0) return true;
         if (superSetId == 0) return false;
         ulong[] masks = _uparamMasks;
         ulong subMask = masks[subSetId];

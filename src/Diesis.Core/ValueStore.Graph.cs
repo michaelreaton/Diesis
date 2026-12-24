@@ -48,7 +48,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint ExactClosureHash(uint expr, uint env)
     {
-        return unchecked(expr + BitOperations.Crc32C(0u, env));
+        return unchecked(expr + env * 0x9E3779B1u);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
