@@ -47,6 +47,8 @@ public sealed class Round38Slot294Tests
         internal ValueStore Store { get; }
         internal ValueChecker Checker { get; }
         internal List<Term> Terms { get; } = [];
+        // Sixty applications that each name the one before twice, over variable zero.
+        internal ExprId Doubled { get; }
 
         internal Rig()
         {
@@ -64,6 +66,9 @@ public sealed class Round38Slot294Tests
                     foreach (int x in v) body = App(App(g, body), Expr($$$"""{"bvar":{{{x}}},"ie":@}"""));
                     made.Add((body, v, levels));
                 }
+            int doubled = Expr("""{"bvar":0,"ie":@}""");
+            for (int i = 0; i < 60; i++) doubled = App(App(g, doubled), doubled);
+            Doubled = new ExprId((uint)doubled);
             var text = new StringBuilder();
             foreach (string line in _lines) text.Append(line).Append('\n');
             // Only a file of some size keeps its terms in the loaded array.
@@ -205,6 +210,29 @@ public sealed class Round38Slot294Tests
             r.Call("ResetSessionStore");
             Assert.Empty(r.Kept(false));
             Assert.Empty(r.Kept(true));
+        }
+    }
+
+    // After its last entry a declaration remembers its terms for the call, so a shared part is
+    // still evaluated once. Without either the doubled term would take 2^60 steps.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(40)]
+    public void After_the_last_entry_the_values_and_the_sharing_stay(int entries)
+    {
+        var r = new Rig();
+        for (int seed = 0; seed < 5; seed++)
+        {
+            r.Call("ResetSessionStore");
+            uint[] registers = r.Registers(seed);
+            r.Set("_lastRevAppMark", (uint)r.Get("_revAppMark") + (uint)entries);
+            uint written = registers[^1], g = r.Store.MkConstMono(r.File.Names.FromParts("g"));
+            for (int i = 0; i < 60; i++) written = r.Store.MkApp(g, [written, written]);
+            Assert.Equal(written, r.Eval(new Term(r.Doubled, [0], false), registers));
+            foreach (Term term in r.Terms) Assert.Equal(r.Written(term, registers), r.Eval(term, registers));
+            Assert.InRange(r.Kept(false).Count + r.Kept(true).Count, entries == 0 ? 0 : 1, entries);
         }
     }
 

@@ -33,6 +33,11 @@ internal sealed partial class ValueChecker
         return prior == ValueStore.Conversion.Equal || IsDefEqMiss(t, s, pair, slot, prior);
     }
 
+    // A comparison has failed since the session began, for whichever declaration. What follows
+    // from that can be stored without it, such as a recursor that stays stuck. So this is set by
+    // every failure and stays until the store is empty.
+    private bool _comparisonFailed;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool IsDefEqMiss(uint t, uint s, ulong pair, int slot, ValueStore.Conversion prior)
     {
@@ -44,7 +49,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         // A fresh pair needs no check of the current speculation mode.
         if (prior != ValueStore.Conversion.Unknown && !_eagerReduce
-            && (prior == ValueStore.Conversion.Failed || _earlyDeadline != long.MaxValue)) return false;
+            && (prior == ValueStore.Conversion.Failed || _earlyDeadline != long.MaxValue))
+        {
+            _comparisonFailed = true;
+            return false;
+        }
 #elif DIESIS_V3
         ulong pair = ValueStore.ConversionKey(t, s);
         ValueStore.Conversion prior = _store.LookupConversion(pair);
@@ -66,6 +75,7 @@ internal sealed partial class ValueChecker
         _absentRead = outerAbsent | hadAbsent;
 
 #if DIESIS_V5
+        if (!equal) _comparisonFailed = true;
         // A recursive call can have replaced the entry. Only keep the
         // key and fixed-table slot across recursion and publish once closed.
         if (!hadAbsent)

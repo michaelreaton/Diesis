@@ -593,6 +593,7 @@ internal sealed partial class ValueChecker
     private void ResetSessionStore()
     {
 #if DIESIS_V5
+        _comparisonFailed = false;
         if (++_prefixEpoch == 0)
         {
             Array.Clear(_prefix);
@@ -719,7 +720,7 @@ internal sealed partial class ValueChecker
     {
 #if DIESIS_V5
         // Explicit limits keep the one traversal they are stated for.
-        _openedLetProof = false;
+        _openedLetProof = _failedBefore = false;
         _openLetProofs = resourceBudget is null && _owner.FuelPerDeclaration == TypeChecker.NoLimit
             && _owner.MaxTraverseStepsPerDeclaration == TypeChecker.NoLimit;
         try
@@ -727,12 +728,20 @@ internal sealed partial class ValueChecker
             CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
             return;
         }
-        // The failed check has ended its session, so the second one starts from nothing.
-        catch (TypeCheckException) when (_openedLetProof) { }
+        // The failed check has ended its session, so the second one starts from nothing. A
+        // comparison is not complete. So a refusal does not stand when one has failed for an
+        // earlier declaration of the session: that failure, or what was stored because of it,
+        // may have answered in this one.
+        catch (TypeCheckException) when (_openedLetProof || _failedBefore) { }
         finally { _openLetProofs = false; }
 #endif
         CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
     }
+
+#if DIESIS_V5
+    // Whether a comparison had failed in this session before the declaration began.
+    private bool _failedBefore;
+#endif
 
     private void CheckDeclarationOnce(
         ConstantKind kind,
@@ -1116,6 +1125,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
+        _lastRevAppMark = _revAppMark + RevAppsOfDeclaration;
         _store.ReleaseRetired();
         _retired.Release();
 #endif
@@ -1164,9 +1174,16 @@ internal sealed partial class ValueChecker
         }
         else
         {
+#if DIESIS_V5
+            _store.NextDeclaration(keepFailures: true);
+#else
             _store.NextDeclaration();
+#endif
             DeclarationsContinuingARun++;
         }
+#if DIESIS_V5
+        _failedBefore = _comparisonFailed;
+#endif
 
         // Nearly always the same as before, and storing a reference costs a call.
         if (!ReferenceEquals(_nat, nat)) _nat = nat;

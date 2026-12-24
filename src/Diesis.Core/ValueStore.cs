@@ -425,6 +425,11 @@ internal sealed partial class ValueStore
     private uint _levelEpoch = 1;
     private bool _levelsKept;
     private uint _declEpoch = 1;
+    // An equality has the stamp of its session. A failure has the number of its declaration
+    // above every such stamp, and answers from the first declaration of the session on. After a
+    // question from outside a declaration, which has no second attempt, it answers no more.
+    private const uint FailureStamp = 1u << 31;
+    private uint _failuresFrom = FailureStamp | 1;
 #if DIESIS_V5
     internal uint Epoch => _epoch;
 #endif
@@ -1026,18 +1031,19 @@ internal sealed partial class ValueStore
         Array.Clear(_checkedClosedBits);
 #endif
         _epoch++;
-        if (_epoch == 0)
+        if (_epoch - 1 >= FailureStamp - 1)
         {
             _epoch = 1;
             ClearAllSessionTables();
         }
 
         _declEpoch++;
-        if (_declEpoch == 0)
+        if (_declEpoch - 1 >= FailureStamp - 1)
         {
             _declEpoch = 1;
             ClearAllDeclTables();
         }
+        _failuresFrom = _declEpoch | FailureStamp;
 
 #if DIESIS_V5
         if (ValueCount > 1) Array.Clear(_valSlots);
@@ -1216,17 +1222,18 @@ internal sealed partial class ValueStore
         Array.Clear(_checkedClosedBits);
 #endif
         _epoch++;
-        if (_epoch == 0)
+        if (_epoch - 1 >= FailureStamp - 1)
         {
             _epoch = 1;
             ClearAllSessionTables();
         }
         _declEpoch++;
-        if (_declEpoch == 0)
+        if (_declEpoch - 1 >= FailureStamp - 1)
         {
             _declEpoch = 1;
             ClearAllDeclTables();
         }
+        _failuresFrom = _declEpoch | FailureStamp;
 
 #if DIESIS_V5
         if (ValueCount > 1) Array.Clear(_valSlots);
@@ -1315,14 +1322,16 @@ internal sealed partial class ValueStore
     }
 #endif
 
-    public void NextDeclaration()
+    public void NextDeclaration(bool keepFailures = false)
     {
         _declEpoch++;
-        if (_declEpoch == 0)
+        if (_declEpoch - 1 >= FailureStamp - 1)
         {
             _declEpoch = 1;
+            _failuresFrom = FailureStamp | 1;
             ClearAllDeclTables();
         }
+        if (!keepFailures) _failuresFrom = _declEpoch | FailureStamp;
 #if DIESIS_V5
         ResetPrimaryFlatEnv();
 #endif
@@ -6125,9 +6134,7 @@ internal sealed partial class ValueStore
     internal Conversion LookupConversion(ulong pair)
     {
         ref readonly ConversionEntry e = ref Entry(pair);
-        if (e.Pair != pair) return Conversion.Unknown;
-        uint stamp = e.Result == Conversion.Equal ? _epoch : _declEpoch;
-        return e.Stamp == stamp ? e.Result : Conversion.Unknown;
+        return e.Pair == pair && (e.Stamp == _epoch || e.Stamp >= _failuresFrom) ? e.Result : Conversion.Unknown;
     }
 
 #if DIESIS_V5
@@ -6136,9 +6143,7 @@ internal sealed partial class ValueStore
     {
         slot = (int)(BucketHash(pair) & DefEqPosMask);
         ref readonly ConversionEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_conversions), slot);
-        if (e.Pair != pair) return Conversion.Unknown;
-        uint stamp = e.Result == Conversion.Equal ? _epoch : _declEpoch;
-        return e.Stamp == stamp ? e.Result : Conversion.Unknown;
+        return e.Pair == pair && (e.Stamp == _epoch || e.Stamp >= _failuresFrom) ? e.Result : Conversion.Unknown;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -6149,7 +6154,7 @@ internal sealed partial class ValueStore
         Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_conversions), slot) = new ConversionEntry
         {
             Pair = pair, Result = result,
-            Stamp = result == Conversion.Equal ? _epoch : _declEpoch,
+            Stamp = result == Conversion.Equal ? _epoch : _declEpoch | FailureStamp,
         };
     }
 #endif
@@ -6159,7 +6164,7 @@ internal sealed partial class ValueStore
         Entry(pair) = new ConversionEntry
         {
             Pair = pair, Result = result,
-            Stamp = result == Conversion.Equal ? _epoch : _declEpoch,
+            Stamp = result == Conversion.Equal ? _epoch : _declEpoch | FailureStamp,
         };
     }
 

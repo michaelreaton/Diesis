@@ -1469,13 +1469,13 @@ internal sealed partial class ValueChecker
         if (node.LooseBVars == 0)
             return EvalRevClosed(expr, subId);
 
-        int slot = 0;
-        if (node.Tag is ExprKind.App or ExprKind.Proj)
+        // An expression can read the same locals at different depths.
+        // A lookup still checks the length for hits within a call.
+        int slot = (int)(expr.Value & RevMemoMask);
+        if (node.Tag == ExprKind.App) return EvalRevMiss(expr, in node, revEnv, subId, revEpoch, slot);
+        if (node.Tag == ExprKind.Proj)
         {
             uint rLen = (uint)revEnv.Length;
-            // An expression can read the same locals at different depths.
-            // The lookup below still checks the length for hits within a call.
-            slot = (int)(expr.Value & RevMemoMask);
             ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
             if (ms.Epoch == revEpoch && ms.Len == rLen)
             {
@@ -1483,8 +1483,7 @@ internal sealed partial class ValueChecker
                 return EvalRevCollision(expr, revEnv, subId);
             }
         }
-        else return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
-        return EvalRevMiss(expr, in node, revEnv, subId, revEpoch, slot);
+        return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1500,10 +1499,7 @@ internal sealed partial class ValueChecker
         if (node.LooseBVars == 0)
             return Eval(expr, ValueStore.EmptyEnv, subId);
 #endif
-#if DIESIS_V5
-        if (node.Tag != ExprKind.App)
-            return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
-#else
+#if !DIESIS_V5
         switch (node.Tag)
         {
             case ExprKind.App:
@@ -1514,7 +1510,6 @@ internal sealed partial class ValueChecker
                 int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
 #endif
 #if DIESIS_V5
-                ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
                 // Ask for a value that an earlier call made, see RevApp.
                 ref uint kept = ref Unsafe.NullRef<uint>();
                 uint pending = 0;
@@ -1544,20 +1539,30 @@ internal sealed partial class ValueChecker
                         ref RevApp known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revApps), (nint)(hash & RevAppMask));
                         if (known.First == first && known.Term == term && known.Second == second && known.Sub == sub && (int)known.Value >= 0)
                             return known.Value;
-                        pending = NextPending();
-                        known.Term = term;
-                        known.First = first;
-                        known.Second = second;
-                        known.Sub = sub;
-                        known.Value = pending;
-                        kept = ref known.Value;
+                        if (_revAppMark != _lastRevAppMark)
+                        {
+                            pending = NextPending();
+                            known.Term = term;
+                            known.First = first;
+                            known.Second = second;
+                            known.Sub = sub;
+                            known.Value = pending;
+                            kept = ref known.Value;
+                        }
                     }
-                    else if (BitOperations.PopCount(support) <= WideRevApp.Captures)
+                    else if (BitOperations.PopCount(support) <= WideRevApp.Captures && _revAppMark != _lastRevAppMark)
                     {
                         kept = ref WideRevAppPlace(term, support, ref top, sub);
                         if ((int)kept >= 0) return kept;
                         pending = kept;
                     }
+                }
+                ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
+                // Any other term is remembered for the call only.
+                if (pending == 0 && ms.Epoch == revEpoch && ms.Len == rLen)
+                {
+                    if (ms.ExprId == expr.Value) return ms.Val;
+                    return EvalRevCollision(expr, revEnv, subId);
                 }
 #else
                 ref RevMemoSlot ms = ref _revMemo[slot];
@@ -1605,13 +1610,17 @@ internal sealed partial class ValueChecker
                 }
 
 #if DIESIS_V5
+                if (pending != 0)
+                {
+                    // Unless its own parts took the place in the meantime.
+                    if (kept == pending) kept = res;
+                    return res;
+                }
                 ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
                 ms.Epoch = revEpoch;
                 ms.ExprId = expr.Value;
                 ms.Len = rLen;
                 ms.Val = res;
-                // Unless its own parts took the place in the meantime.
-                if (pending != 0 && kept == pending) kept = res;
 #else
                 ms = ref _revMemo[slot];
                 ms.Epoch = revEpoch;
@@ -1781,6 +1790,13 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint NextPending() => ++_revAppMark | (1u << 31);
+
+    // Another term can take a place in these tables, and then a part that a term shares is
+    // evaluated once more. After this many entries a declaration makes no more of them. Its
+    // terms are then remembered for the call, where nothing is lost, so the work for the
+    // parts of a term never multiplies without end.
+    private const uint RevAppsOfDeclaration = 1 << 24;
+    private uint _lastRevAppMark = RevAppsOfDeclaration;
 
     private const int RevAppCaptures = 4;
     private const int RevAppMask = (1 << 15) - 1;

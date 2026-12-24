@@ -192,7 +192,8 @@ argument does not rest on that alone. A declaration during which any lookup foun
 absent keeps nothing (every read of a constant by reduction, inference and comparison goes
 through one function, which records it). A run starts with empty memos, so nothing found outside
 its declarations is in them. And a "not equal" is not carried at all: it is stamped with the
-declaration it was found in and answers only there, as before. Binder variables (see Locals)
+declaration it was found in and answers only there, as before. (The value kernel does carry it, and
+then lets no refusal rest on it: see "A failure of an earlier declaration" below.) Binder variables (see Locals)
 carry over because their ids, and so their types, are kept with the terms.
 
 *What ends a run*, in each case before anything else is done: a declaration that fails or is
@@ -668,8 +669,21 @@ Definitions that match on a proof this way are not compiled to a decision tree
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
 answers for the current run of declarations (section 2) and negative answers for the current
-declaration. A failure found during early argument comparison can only answer another
-early comparison. Otherwise it applies these rules in the order of
+declaration, or in V5 for the current session. A failure found during early argument comparison can
+only answer another early comparison.
+
+*A failure of an earlier declaration.* The comparison is not complete, so what fails after one
+history can succeed after another. A failure is therefore never a reason to accept anything: every
+use of it refuses or tries another way. It is also no reason to refuse. What follows from a failure
+can be stored without it: a recursor whose major premise does not get the type of the constructor
+stays stuck, and its normal form is kept. So the session itself is marked by its first failure, and
+the mark stays until the session ends. When a declaration is refused in a session that was marked
+before it began, it is checked once more from an empty session, and only that refusal stands. A
+question from outside a declaration (`Whnf`, `Infer`, `IsDefEq`) has no second check, so it starts
+from an empty session after a failure. The types of an inductive family are different: a refusal there only sends the caller
+to its own checks. A failure that read an absent constant or was found in eager mode is not kept.
+
+After the memo it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
@@ -1546,6 +1560,12 @@ functions, field reads, projection chains and lambdas in tails. Their entries
 carry the full key, so the size changes how often a result is found, never
 which result.
 
+The value of a loaded application under its captured values is kept by the name of its shape. The
+table is asked first, and only a term it does not take is remembered for the call. Another term can
+take a place in the table, and then a part that a term shares is evaluated once more. So a
+declaration makes at most 2^24 entries. After that its terms are remembered for the call too, where
+nothing is lost, and the work for shared parts can not multiply without end.
+
 An open application evaluated often enough gets a compiled plan, held in a
 table with one slot per low 16 bits of the expression id. The slot counts
 misses up to zero and then holds the plan's number. Compilation can throw at
@@ -1717,10 +1737,12 @@ short by one.
    syntax and environments without allocating intermediate `Lam` closures per binder, checking
    binder domain agreement (`EnvsAgreeOnExprSupport` and universe-substitution equality) before
    skipping domain comparison.
-4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
-   (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
-   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap). A completed
-   failure under an early-argument deadline carries `SpeculativeOnly`. Ordinary conversion
+4. **Negative equality and eager-reduce isolation.** Argument-comparison failures
+   (`_argFailSlots`) are stamped with `_declEpoch` (bumped on every declaration and cleared on
+   wrap) and answer in their declaration only. So do negative definitional-equality entries
+   (`_defEqNegSlots`) outside V5. In V5 a failed comparison answers to the end of its session, and
+   no refusal rests on one of an earlier declaration, or on what was stored because of it (see
+   "A failure of an earlier declaration"). A completed failure under an early-argument deadline carries `SpeculativeOnly`. Ordinary conversion
    ignores that entry even when both value ids match. An interrupted comparison writes no
    result for its own pair. Eager mode bypasses the negative equality table entirely.
    An absent-constant read or a `Lam` on either side prevents a negative equality write.

@@ -17,6 +17,12 @@ large part of the library rests on gains nothing. See
 place of 25 s, and the report is the same. Before, such a check ran on one thread. With a manifest or a
 memory limit it still does.
 
+A comparison that failed in one declaration can no longer be the reason to refuse a later one. The
+checker keeps results from one declaration to the next, and a term that stayed stuck after such a
+failure was kept too. We know of no export where this happened, and it could not make the checker
+accept anything. A refusal after an earlier failure is now checked again from the start, so some
+invalid files take longer to be refused.
+
 ## Changes in 1.7.0
 
 `diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
