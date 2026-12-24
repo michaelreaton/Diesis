@@ -38,6 +38,9 @@ failure was kept too. We know of no export where this happened, and it could not
 accept anything. A refusal after an earlier failure is now checked again from the start, so some
 invalid files take longer to be refused.
 
+The build for Lean 4.36 also checks exports of Lean 4.35.0, and it now treats a proof given to a
+recursor as Lean 4.36 does. See [Lean versions](lean-versions.md).
+
 A GitHub Action checks the proofs of a Lean project on every push and pull request. It marks an
 unfinished proof or a new axiom at its line. See [the action](github-action.md).
 
