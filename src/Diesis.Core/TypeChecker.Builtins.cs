@@ -203,24 +203,27 @@ public sealed partial class TypeChecker
 
     /// <summary>
     /// Rebuilds what the rest of the kernel reads: the names it may compute with, each
-    /// anonymous until its built-in has been admitted.
+    /// <see cref="NameId.None"/> until its built-in has been admitted.
     /// </summary>
     /// <remarks>
     /// Reduction and inference read only these, so a built-in that has not been checked is
-    /// never matched: an anonymous name is the name of no constant.
+    /// never matched: no constant has that name. The anonymous name would not do, as a file may
+    /// declare a constant with it.
     /// </remarks>
     private void RefreshTrustedBuiltins()
     {
         BuiltinNames n = _builtinNames!;
-        NameId T(Builtin b, NameId name) => Trusted(b) ? name : NameId.Anonymous;
+        // A caller that leaves a name out leaves it anonymous.
+        NameId Known(bool trusted, NameId name) => trusted && !name.IsAnonymous ? name : NameId.None;
+        NameId T(Builtin b, NameId name) => Known(Trusted(b), name);
 
         bool nat = Trusted(Builtin.Nat);
         bool boolean = Trusted(Builtin.Bool);
 
         _nat = !nat ? null : new NatOps
         {
-            Zero = n.NatZero,
-            Succ = n.NatSucc,
+            Zero = Known(nat, n.NatZero),
+            Succ = Known(nat, n.NatSucc),
             Add = T(Builtin.NatAdd, n.NatAdd),
             Sub = T(Builtin.NatSub, n.NatSub),
             Mul = T(Builtin.NatMul, n.NatMul),
@@ -235,23 +238,23 @@ public sealed partial class TypeChecker
             Xor = T(Builtin.NatXor, n.NatXor),
             ShiftLeft = T(Builtin.NatShiftLeft, n.NatShiftLeft),
             ShiftRight = T(Builtin.NatShiftRight, n.NatShiftRight),
-            BoolTrue = boolean ? n.BoolTrue : NameId.Anonymous,
-            BoolFalse = boolean ? n.BoolFalse : NameId.Anonymous,
+            BoolTrue = Known(boolean, n.BoolTrue),
+            BoolFalse = Known(boolean, n.BoolFalse),
         };
-        NatName = nat ? n.Nat : NameId.Anonymous;
+        NatName = Known(nat, n.Nat);
 
         // A string literal is its characters, each a numeral, built into a string. Every piece
         // of that has to be the built-in before the literal means anything.
         bool strings = nat && Trusted(Builtin.CharOfNat) && Trusted(Builtin.StringOfList);
         _str = !strings ? null : new StringOps
         {
-            StringOfList = n.StringOfList,
-            CharType = n.CharType,
-            CharOfNat = n.CharOfNat,
-            ListNil = n.ListNil,
-            ListCons = n.ListCons,
+            StringOfList = Known(strings, n.StringOfList),
+            CharType = Known(strings, n.CharType),
+            CharOfNat = Known(strings, n.CharOfNat),
+            ListNil = Known(strings, n.ListNil),
+            ListCons = Known(strings, n.ListCons),
         };
-        StringName = strings ? n.StringType : NameId.Anonymous;
+        StringName = Known(strings, n.StringType);
 
         TypeAnnotations = new TypeAnnotationNames
         {

@@ -19,7 +19,7 @@ public sealed class ProofCheckingCursorTests
         {
             Arena = new ExprArena(Levels);
             Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
-            Tc.MotiveUniverse = Names.FromParts("u");
+            Tc.MotiveUniverse = Names.FromParts("u_motive");
         }
 
         public NameId N(string s) => Names.FromParts(s);

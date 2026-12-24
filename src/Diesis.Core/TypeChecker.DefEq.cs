@@ -61,7 +61,7 @@ public sealed partial class TypeChecker
     {
         Verdict quick = QuickIsDefEq(t, s);
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
-        if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
+        if (LeanProfile.Renovated && _nat is { Pow.IsNone: false }
             && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
 
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
@@ -818,7 +818,7 @@ public sealed partial class TypeChecker
     /// </remarks>
     private Verdict CompareNatSums(ExprId t, ExprId s, ConstantInfo unfolded)
     {
-        if (_nat is null || _nat.Add.IsAnonymous || unfolded.Name != _nat.Add
+        if (_nat is null || _nat.Add.IsNone || unfolded.Name != _nat.Add
             || !TryNatSum(t, out ExprId? tBase, out BigInteger tCount)
             || !TryNatSum(s, out ExprId? sBase, out BigInteger sCount))
             return Verdict.Unknown;

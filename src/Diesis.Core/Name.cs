@@ -31,6 +31,14 @@ public readonly record struct NameId(int Value)
     public static readonly NameId Anonymous = new(0);
 
     public bool IsAnonymous => Value == 0;
+
+    /// <summary>
+    /// The name of no constant: what a slot for a built-in holds until the built-in is admitted.
+    /// The anonymous name cannot serve for that, because a declaration may have it.
+    /// </summary>
+    internal static readonly NameId None = new(-1);
+
+    internal bool IsNone => Value < 0;
 }
 
 /// <summary>

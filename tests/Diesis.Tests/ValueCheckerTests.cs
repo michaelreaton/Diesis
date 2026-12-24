@@ -439,7 +439,7 @@ public sealed class ValueCheckerTests
         public Fixture()
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = true };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u_motive"), UseValueChecker = true };
         }
 
         public ExprId Prop => Arena.Sort(LevelArena.Zero);

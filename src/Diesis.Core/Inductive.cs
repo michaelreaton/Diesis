@@ -292,10 +292,10 @@ public sealed class InductiveAdmission : IDisposable
 /// </summary>
 public sealed class TypeAnnotationNames
 {
-    public NameId OptParam { get; init; }
-    public NameId AutoParam { get; init; }
-    public NameId OutParam { get; init; }
-    public NameId SemiOutParam { get; init; }
+    public NameId OptParam { get; init; } = NameId.None;
+    public NameId AutoParam { get; init; } = NameId.None;
+    public NameId OutParam { get; init; } = NameId.None;
+    public NameId SemiOutParam { get; init; } = NameId.None;
 }
 
 /// <summary>Which of the four quotient constants a declaration is.</summary>

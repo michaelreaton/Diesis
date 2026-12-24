@@ -137,19 +137,23 @@ public sealed class GeneratedRecursorTypeTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_motive_universe_named_like_a_family_parameter_is_admitted_as_before(bool useValueChecker)
+    public void A_motive_universe_named_like_a_family_parameter_is_refused(bool useValueChecker)
     {
-        // The motive universe is u, and so is the family's own parameter. The classic check
-        // of the recursor type never refused the repeated name, and the value checker would.
+        // The motive universe is u, and so is the family's own parameter. A recursor with the
+        // parameters u and u would read both from the first, and Lean refuses it as well.
         var w = new World(useValueChecker);
         NameId u = w.N("u");
         LevelId level = w.Levels.Param(u);
         ExprId box = w.Arena.Const(w.N("Box"), [level]);
-        w.Tc.AddInductive(new InductiveDecl(w.N("Box"), [u], w.Arena.Sort(w.Levels.Succ(level)), 0, 0,
-            [new ConstructorDecl(w.N("Box.mk"), box)]), w.N("Box_rec"));
+        var decl = new InductiveDecl(w.N("Box"), [u], w.Arena.Sort(w.Levels.Succ(level)), 0, 0,
+            [new ConstructorDecl(w.N("Box.mk"), box)]);
+        Assert.Throws<TypeCheckException>(() => w.Tc.AddInductive(decl, w.N("Box_rec")));
+        foreach (string name in new[] { "Box", "Box.mk", "Box_rec" }) Assert.Null(w.Env.Find(w.N(name)));
 
+        w.Tc.MotiveUniverse = w.N("v");
+        w.Tc.AddInductive(decl, w.N("Box_rec"));
         ConstantInfo? rec = w.Env.Find(w.N("Box_rec"));
         Assert.NotNull(rec);
-        Assert.Equal([u, u], rec.LevelParams);
+        Assert.Equal([w.N("v"), u], rec.LevelParams);
     }
 }

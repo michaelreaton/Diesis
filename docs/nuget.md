@@ -19,7 +19,11 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.7.0 checks faster and answers new questions:
+**Version 1.7.1 repairs wrong verdicts. Please update.** Every earlier version accepts some invalid files
+that were made by hand, among them proofs of `False`. See
+[what was wrong](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-171).
+
+Version 1.7 checks faster and answers new questions:
 [`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
 [`--changed`](#check-again-after-an-edit) checks only what an edit can have broken, and
 [`--seal`](#see-which-proofs-need-a-definition-to-unfold) finds the proofs that need a definition to unfold.
@@ -142,7 +146,8 @@ source can make a tactic choose another proof.
 
 **Diesis 1.6.0 placed 3rd of 28** in the
 [24 December 2026 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/51558983272).
-It accepted every valid proof and rejected every invalid one. These results
+It accepted every valid proof and rejected every invalid one of that run. Tests added
+later showed the fault that 1.7.1 repairs. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
 time to start.

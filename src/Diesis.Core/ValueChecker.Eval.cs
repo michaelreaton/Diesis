@@ -1578,7 +1578,7 @@ internal sealed partial class ValueChecker
                 // A plan that lacks a register returns the term to this
                 // method. Read such a term by its parts, which ends in the
                 // error for the missing variable instead of a loop.
-                else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
+                else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && (uint)code.Operands < unchecked((uint)RevPlanSeen1))
                     res = ExecTelePlan(in _telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
                 else if (node.LooseBVars <= rLen && (code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(expr, code.Operands) is uint revPlanId && revPlanId != 0)

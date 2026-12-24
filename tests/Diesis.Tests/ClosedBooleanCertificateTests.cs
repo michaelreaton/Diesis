@@ -53,7 +53,7 @@ public sealed class ClosedBooleanCertificateTests
         var levels = new LevelArena();
         var a = new ExprArena(levels);
         var env = new Env();
-        var tc = new TypeChecker(env, a) { MotiveUniverse = names.FromParts("u"), UseValueChecker = useValueChecker };
+        var tc = new TypeChecker(env, a) { MotiveUniverse = names.FromParts("u_motive"), UseValueChecker = useValueChecker };
         TestBuiltins b = TestBuiltins.Reserve(names, a, tc).AddNat().AddBool();
         LevelId one = levels.Literal(1);
         NameId N(string s) => names.FromParts(s);

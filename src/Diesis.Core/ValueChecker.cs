@@ -290,8 +290,8 @@ internal sealed partial class ValueChecker
     // Snapshot of validated built-in ops as of the current declaration's order
     private NatOps? _nat;
     private StringOps? _str;
-    private NameId _natName = NameId.Anonymous;
-    private NameId _stringName = NameId.Anonymous;
+    private NameId _natName = NameId.None;
+    private NameId _stringName = NameId.None;
 
     // Cached ValIds for common constants/sorts within the current session
     private uint _propValPlus1;

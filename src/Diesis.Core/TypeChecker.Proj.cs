@@ -27,9 +27,9 @@ public sealed partial class TypeChecker
         internal readonly byte Flags = flags;
     }
 
-    private NameId _quotMk = NameId.Anonymous;
-    private NameId _quotLift = NameId.Anonymous;
-    private NameId _quotInd = NameId.Anonymous;
+    private NameId _quotMk = NameId.None;
+    private NameId _quotLift = NameId.None;
+    private NameId _quotInd = NameId.None;
 
     /// <summary>
     /// Admits one of the four quotient constants, which must be exactly the constant the
@@ -356,12 +356,12 @@ public sealed partial class TypeChecker
         }
     }
 
-    public bool IsQuotMk(NameId name) => !_quotMk.IsAnonymous && name == _quotMk;
+    public bool IsQuotMk(NameId name) => !_quotMk.IsNone && name == _quotMk;
 
     /// <summary>Argument positions of the major premise and the lifted function, or (-1, -1).</summary>
     public (int Major, int Function) QuotPositions(NameId name)
     {
-        if (_quotLift.IsAnonymous) return (-1, -1);
+        if (_quotLift.IsNone) return (-1, -1);
         if (name == _quotLift) return (5, 3);
         if (name == _quotInd) return (4, 3);
         return (-1, -1);
@@ -369,15 +369,15 @@ public sealed partial class TypeChecker
 
     public bool TryNatConstructors(out NameId zero, out NameId succ)
     {
-        zero = _nat?.Zero ?? NameId.Anonymous;
-        succ = _nat?.Succ ?? NameId.Anonymous;
-        return _nat is not null && !zero.IsAnonymous && !succ.IsAnonymous;
+        zero = _nat?.Zero ?? NameId.None;
+        succ = _nat?.Succ ?? NameId.None;
+        return _nat is not null && !zero.IsNone && !succ.IsNone;
     }
 
     public bool TryLiteralType(LiteralKind kind, out NameId name)
     {
         name = kind == LiteralKind.Nat ? NatName : StringName;
-        return !name.IsAnonymous;
+        return !name.IsNone;
     }
 
     /// <summary>
@@ -518,7 +518,7 @@ public sealed partial class TypeChecker
     internal bool TryQuot(ExprId e, out ExprId result)
     {
         result = default;
-        if (_quotMk.IsAnonymous) return false;
+        if (_quotMk.IsNone) return false;
 
         // Head first, as iota does: this is tried on every term left in weak head normal form,
         // and almost none of them is a quotient eliminator.

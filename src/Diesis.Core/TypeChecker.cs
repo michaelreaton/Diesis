@@ -1809,7 +1809,7 @@ public sealed partial class TypeChecker
             {
                 LiteralValue lit = _a.Literal(e);
                 NameId name = lit.Kind == LiteralKind.Nat ? NatName : StringName;
-                if (name.IsAnonymous || !_env.Contains(name))
+                if (name.IsNone || !_env.Contains(name))
                     throw new TypeCheckException(lit.Kind == LiteralKind.Nat
                         ? "A numeral has a type only once Nat has been admitted as the built-in."
                         : "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
@@ -1825,8 +1825,8 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>The types of literals, anonymous until they have been admitted as the built-ins.</summary>
-    private NameId NatName { get; set; } = NameId.Anonymous;
-    private NameId StringName { get; set; } = NameId.Anonymous;
+    private NameId NatName { get; set; } = NameId.None;
+    private NameId StringName { get; set; } = NameId.None;
 
     /// <summary>Infers a term's type and requires it to be a universe, returning that universe.</summary>
     private LevelId EnsureSort(ExprId e, bool inferOnly = false)

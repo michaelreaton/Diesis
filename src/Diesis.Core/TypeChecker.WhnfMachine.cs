@@ -282,14 +282,14 @@ public sealed partial class TypeChecker
 
         NameId cname = _a.ConstName(head);
         return FindRecursor(cname) is not null
-            || (!_quotMk.IsAnonymous && (cname == _quotLift || cname == _quotInd));
+            || (!_quotMk.IsNone && (cname == _quotLift || cname == _quotInd));
     }
 
     private bool CanConstAppReduce(ExprId appHead, bool delta)
     {
         NameId hn = _a.ConstName(appHead);
         if (FindRecursor(hn) is not null) return true;
-        if (!_quotMk.IsAnonymous && (hn == _quotLift || hn == _quotInd)) return true;
+        if (!_quotMk.IsNone && (hn == _quotLift || hn == _quotInd)) return true;
         if (!delta) return false;
         if (_nat is not null && (hn == _nat.Succ || IsAcceleratedNatOp(hn))) return true;
         ConstantInfo? c = FindConstant(hn);
@@ -847,7 +847,7 @@ public sealed partial class TypeChecker
                         continue;
                     }
 
-                    if (argCount >= 5 && !_quotMk.IsAnonymous && (cname == _quotLift || cname == _quotInd)
+                    if (argCount >= 5 && !_quotMk.IsNone && (cname == _quotLift || cname == _quotInd)
                         && TryQuotClos(cname, argBase, out Clos quotNext))
                     {
                         Burn();

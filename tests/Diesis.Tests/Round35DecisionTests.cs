@@ -29,7 +29,7 @@ public sealed class Round35DecisionTests
         var a = new ExprArena(levels);
         var tc = new TypeChecker(new Env(), a)
         {
-            MotiveUniverse = names.FromParts("u"), UseValueChecker = useValueChecker, UseClosedBoolMachine = useMachine,
+            MotiveUniverse = names.FromParts("u_motive"), UseValueChecker = useValueChecker, UseClosedBoolMachine = useMachine,
         };
         TestBuiltins b = TestBuiltins.Reserve(names, a, tc).AddNat().AddBool();
         LevelId one = levels.Literal(1);

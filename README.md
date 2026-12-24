@@ -38,7 +38,7 @@ with Lean. The [other tools](#install-the-command-line-tool) are for Lean 4.35.0
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v1.7.0
+      - uses: michaelreaton/Diesis@v1.7.1
 ```
 
 This builds your project on GitHub and checks all of its proofs. A wrong proof, a `sorry` or a new axiom fails
@@ -493,6 +493,10 @@ It gave the expected verdict on all 493 tests that have one: it accepted
 every valid file, rejected every invalid one and declined none. It checked
 Mathlib on Lean 4.38.0-rc1 in **19.33 seconds** using eight workers.
 
+The Arena has since added nine tests. Every version up to 1.7.0 gives a wrong verdict on some of them:
+it accepts four invalid files, three of which prove `False`. **Update to 1.7.1**, which gives the
+expected verdict on all of them. See [what was wrong](docs/changes.md#changes-in-171).
+
 ### Published Mathlib results
 
 Diesis 1.6.0 used **15.12% fewer retired instructions** on Mathlib than
@@ -538,8 +542,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.7.0, the default Release build passed 4,761 tests. The V5 build for
-Lean 4.38.0-rc1 passed 6,631 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.7.1, the default Release build passed 4,800 tests. The V5 build for
+Lean 4.38.0-rc1 passed 6,670 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 The [earlier results](docs/results.md) on Lean 4.36.0 cover eight libraries, with times and memory on
 one thread and on eight, and how they moved from build to build.

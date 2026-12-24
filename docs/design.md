@@ -940,8 +940,10 @@ value on the other side counts as equal.
 is sound only for the declaration Lean's core library gives the name. Nothing is trusted because of
 its name. The driver reserves the names before the first declaration (`ReserveBuiltins`). A
 declaration with a reserved name is admitted only if it passes the check below; otherwise it is
-rejected, with the reason. The kernel computes with a built-in only after that, reading names that
-stay anonymous until then (`TypeChecker.Builtins.cs`). If an inductive admission is withdrawn, any
+rejected, with the reason. The kernel computes with a built-in only after that. Until then it reads
+in the place of the name one that no constant can have (`NameId.None`, `TypeChecker.Builtins.cs`).
+Up to version 1.7.0 this was the anonymous name, which a file may give to a constant of its own, and
+such a constant was then taken for the built-in. If an inductive admission is withdrawn, any
 built-in in it is forgotten. The checks follow Lean4Lean's `checkPrimitiveInductive` and
 `checkPrimitiveDef` (`Lean4Lean/Primitive.lean`, written against Lean 4.36), restated here; no code
 is shared. This is the complete list of names the kernel trusts:

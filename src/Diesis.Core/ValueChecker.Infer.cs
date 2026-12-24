@@ -1247,12 +1247,12 @@ internal sealed partial class ValueChecker
                 LiteralValue lit = _a.Literal(expr);
                 if (lit.Kind == LiteralKind.Nat)
                 {
-                    if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                    if (_natName.IsNone || FindConstant(_natName) is null)
                         throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
                     return NatConstVal();
                 }
 
-                if (_stringName.IsAnonymous || FindConstant(_stringName) is null)
+                if (_stringName.IsNone || FindConstant(_stringName) is null)
                     throw new TypeCheckException(
                         "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
                 return StringConstVal();
@@ -3466,7 +3466,7 @@ internal sealed partial class ValueChecker
                 return MkSort(_lv.Succ(new LevelId((int)n.A)));
 
             case ValKind.LitNatSmall:
-                if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                if (_natName.IsNone || FindConstant(_natName) is null)
                     throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
                 return NatConstVal();
 
@@ -3475,11 +3475,11 @@ internal sealed partial class ValueChecker
                 LiteralValue lit = _store.RefLiterals[(int)n.A];
                 if (lit.Kind == LiteralKind.Nat)
                 {
-                    if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                    if (_natName.IsNone || FindConstant(_natName) is null)
                         throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
                     return NatConstVal();
                 }
-                if (_stringName.IsAnonymous || FindConstant(_stringName) is null)
+                if (_stringName.IsNone || FindConstant(_stringName) is null)
                     throw new TypeCheckException(
                         "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
                 return StringConstVal();
