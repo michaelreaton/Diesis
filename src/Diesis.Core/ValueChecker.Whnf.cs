@@ -3658,7 +3658,7 @@ internal sealed partial class ValueChecker
     private bool IsAcceleratedNatOp(NameId op)
     {
         NatOps? nat = _nat;
-        if (nat is null || op.IsAnonymous) return false;
+        if (nat is null) return false;
         if (!ReferenceEquals(_natMaskOwner, nat)) RefreshNatMask(nat);
         return ((_natMask >> (op.Value & 63)) & 1) != 0 && IsAcceleratedNatOpExact(nat, op);
     }
@@ -3670,7 +3670,7 @@ internal sealed partial class ValueChecker
         foreach (NameId name in (ReadOnlySpan<NameId>)[nat.Add, nat.Sub, nat.Mul, nat.Div, nat.Mod, nat.Pow, nat.Gcd,
             nat.Beq, nat.Ble, nat.Land, nat.Lor, nat.Xor, nat.ShiftLeft, nat.ShiftRight])
         {
-            if (!name.IsAnonymous) mask |= 1UL << (name.Value & 63);
+            if (!name.IsNone) mask |= 1UL << (name.Value & 63);
         }
         _natMask = mask;
         _natMaskOwner = nat;
@@ -3684,7 +3684,7 @@ internal sealed partial class ValueChecker
          || op == nat.ShiftLeft || op == nat.ShiftRight;
 #else
     private bool IsAcceleratedNatOp(NameId op)
-        => _nat is not null && !op.IsAnonymous
+        => _nat is not null
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
          || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
          || op == _nat.Beq || op == _nat.Ble

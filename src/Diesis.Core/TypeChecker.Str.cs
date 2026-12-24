@@ -27,11 +27,11 @@ internal sealed class StringOps
     /// before its declaration. `String.ofList` is in `Init.Prelude`, immediately after the
     /// structure itself, so it precedes anything that could mention a string.
     /// </remarks>
-    public NameId StringOfList { get; init; }
-    public NameId CharType { get; init; }
-    public NameId CharOfNat { get; init; }
-    public NameId ListNil { get; init; }
-    public NameId ListCons { get; init; }
+    public NameId StringOfList { get; init; } = NameId.None;
+    public NameId CharType { get; init; } = NameId.None;
+    public NameId CharOfNat { get; init; } = NameId.None;
+    public NameId ListNil { get; init; } = NameId.None;
+    public NameId ListCons { get; init; } = NameId.None;
 }
 
 public sealed partial class TypeChecker

@@ -2,6 +2,26 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 1.7.1
+
+**This version repairs wrong verdicts. Please update.** Every earlier version accepts some invalid
+files, among them proofs of `False`. The Lean Kernel Arena added tests for this on 24 December 2026.
+The files are made by hand. Lean does not produce such declarations from ordinary source, and the
+verdict on Mathlib is the same as before.
+
+- A constant may have the anonymous name. The checker used this name for every built-in constant
+  that a file does not declare, such as `Bool.true`, `Nat.ble`, `Quot.lift` or `optParam`, and so took
+  a constant with the anonymous name for the built-in. It accepted three invalid files of the Arena
+  and refused a valid one.
+- A recursor stated with the same universe parameter twice was accepted. We know of no proof of
+  `False` from this.
+
+1.7.0 could also run almost without end on a small valid file for Lean 4.38, where functions that call
+several functions of the same kind are nested about twenty deep. That is repaired too. Earlier
+versions and the builds for other Lean versions do not have this fault.
+
+The speed on Mathlib is unchanged.
+
 ## Changes in 1.7.0
 
 The native build takes 16.1% fewer instructions on full Mathlib than 1.6.0 in a local measurement

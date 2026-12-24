@@ -197,6 +197,10 @@ internal sealed partial class ValueChecker
     private const ulong RevPlanSeen2 = RevPlanTag | (uint.MaxValue - 2);
     private const ulong RevPlanSeen3 = RevPlanTag | (uint.MaxValue - 1);
     private const ulong RevPlanUncompilable = RevPlanTag | uint.MaxValue;
+    // Beside the number of a plan that applies several functions to one argument each. Its run
+    // leaves nothing behind, and such a function can be another one of this kind. Run for a call,
+    // it would multiply the work at every level, so a call is evaluated by the way that remembers.
+    private const ulong RevPlanBranches = 1UL << 32;
     private const byte RetTagAppBVar1 = 128;
     private const byte RetTagAppBVar2 = 129;
 
@@ -4437,6 +4441,14 @@ internal sealed partial class ValueChecker
         return EvalRev(code.Body, revEnv, sub, NextRevEpoch());
     }
 
+    private bool AppliesSeveralFunctions(in TelePlan plan)
+    {
+        int count = 0;
+        foreach (ref readonly TeleOp op in _teleOps.AsSpan(plan.OpStart, plan.OpCount))
+            if (op.Kind == TeleOpKind.AppVal1 && ++count == 2) return true;
+        return false;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint TryCompileRevAppPlan(ExprId expr, ulong currentOps, bool immediate = false)
     {
@@ -4454,7 +4466,9 @@ internal sealed partial class ValueChecker
             return 0;
         }
         int compiled = TryCompileExprPlan(expr);
-        ulong stored = compiled > 0 ? (RevPlanTag | (uint)compiled) : RevPlanUncompilable;
+        ulong stored = compiled <= 0 ? RevPlanUncompilable
+            : AppliesSeveralFunctions(in _telePlans[compiled]) ? RevPlanTag | RevPlanBranches | (uint)compiled
+            : RevPlanTag | (uint)compiled;
         slot = new ApplicationCode(slot.Key, slot.Head, stored);
         if (compiled > 0) RecordCodeId(expr);
         return compiled > 0 ? (uint)compiled : 0;

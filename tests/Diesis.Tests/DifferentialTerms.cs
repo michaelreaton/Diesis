@@ -637,6 +637,7 @@ internal sealed class DiffWorld
         Axiom("UTag", justU, type);
         Axiom("UFn", justU, b.Arrow(nat, type));
         Define("UDef", justU, b.Arrow(nat, type), b.Lam(nat, n => Tm.Ap(Tm.C("UFn", u), n)));
+        Tc.MotiveUniverse = Name("v");
         Inductive("UBox", justU, type, 0, 0, ("UBox.mk", b.Arrow(Tm.C("UTag", u), Tm.C("UBox", u))));
         Axiom("hEq", Tm.Ap(Tm.C("Eq", one), a, Tm.C("a0"), Tm.C("a1")));
         Tc.AddDeclaration(ConstantKind.Theorem, Name("twoIsTwo"), [],

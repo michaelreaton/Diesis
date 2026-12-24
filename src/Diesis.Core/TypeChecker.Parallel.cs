@@ -540,7 +540,7 @@ public sealed partial class TypeChecker
     // Marks as scheduled the declaration of that name, if it is waiting for its check.
     private ConstantInfo? Pending(NameId name)
     {
-        ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
+        ConstantInfo? c = name.IsNone ? null : _env.Find(name);
         if (c is null || c.Order >= _checkState!.Length || _checkState[c.Order] != StatePending) return null;
         _checkState[c.Order] = StateScheduled;
 #if DIESIS_V5
@@ -1263,8 +1263,8 @@ public sealed partial class TypeChecker
                         // A string literal is typed and expanded through all of these.
                         RequireEarlier(order, NatName);
                         RequireEarlier(order, StringName);
-                        RequireEarlier(order, _str?.CharOfNat ?? NameId.Anonymous);
-                        RequireEarlier(order, _str?.StringOfList ?? NameId.Anonymous);
+                        RequireEarlier(order, _str?.CharOfNat ?? NameId.None);
+                        RequireEarlier(order, _str?.StringOfList ?? NameId.None);
                     }
                     break;
                 case ExprKind.App:
@@ -1291,8 +1291,7 @@ public sealed partial class TypeChecker
 
     private void RequireEarlier(int order, NameId name)
     {
-        // An anonymous name is that of a built-in not yet admitted: no constant at all.
-        ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
+        ConstantInfo? c = name.IsNone ? null : _env.Find(name);
         if (c is null || c.Order >= order)
             throw new TypeCheckException($"Unknown constant #{name.Value}.");
     }

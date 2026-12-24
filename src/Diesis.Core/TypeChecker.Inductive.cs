@@ -1484,7 +1484,7 @@ public sealed partial class TypeChecker
         bool largeElim = flags?.LargeElim ?? IsNeverZero(family[0].Level);
         NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
-        NameId[] recLevels = largeElim ? Prepend(motiveUniverse, levelParams) : levelParams;
+        NameId[] recLevels = largeElim ? RecursorLevels(motiveUniverse, levelParams) : levelParams;
 
         var motives = new List<Binder>(family.Count);
         foreach (FamilyMember member in family)
@@ -3340,7 +3340,7 @@ public sealed partial class TypeChecker
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
         NameId[] recLevelParams = largeElim
-            ? Prepend(motiveUniverse, decl.LevelParams)
+            ? RecursorLevels(motiveUniverse, decl.LevelParams)
             : decl.LevelParams;
 
         // ---- recursor type (built directly in closed BVar form) ----
@@ -3836,7 +3836,7 @@ public sealed partial class TypeChecker
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
         NameId[] recLevelParams = largeElim
-            ? Prepend(motiveUniverse, decl.LevelParams)
+            ? RecursorLevels(motiveUniverse, decl.LevelParams)
             : decl.LevelParams;
 
         // ---- recursor type ----
@@ -4559,8 +4559,8 @@ public sealed partial class TypeChecker
 
     /// <summary>
     /// The names of Lean's four type annotation gadgets, which the kernel strips from the type
-    /// of every local it builds a recursor from. Each is anonymous, and nothing is stripped for
-    /// it, until its declaration has been admitted as the built-in.
+    /// of every local it builds a recursor from. Each is the name of no constant, and nothing is
+    /// stripped for it, until its declaration has been admitted as the built-in.
     /// </summary>
     public TypeAnnotationNames? TypeAnnotations { get; private set; }
 
@@ -4646,12 +4646,16 @@ public sealed partial class TypeChecker
         return result;
     }
 
-    private static NameId[] Prepend(NameId head, NameId[] rest)
+    /// <summary>The universe parameters of a recursor whose motive has one of its own.</summary>
+    /// <remarks>
+    /// The motive's name can come from the recursor a file states. If it is one of the family's
+    /// own, two parameters have one name, and every use of the second reads the first.
+    /// </remarks>
+    private static NameId[] RecursorLevels(NameId motive, NameId[] family)
     {
-        var result = new NameId[rest.Length + 1];
-        result[0] = head;
-        Array.Copy(rest, 0, result, 1, rest.Length);
-        return result;
+        if (Array.IndexOf(family, motive) >= 0)
+            throw new TypeCheckException("The universe of the recursor's motive has the name of a universe parameter of the family.");
+        return [motive, .. family];
     }
 
     /// <summary>

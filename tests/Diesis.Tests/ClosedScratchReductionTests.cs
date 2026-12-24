@@ -29,7 +29,7 @@ public sealed class ClosedScratchReductionTests
         public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u_motive"), UseValueChecker = useValueChecker };
             B = TestBuiltins.Reserve(Names, Arena, Tc).AddNat().AddBool();
             One = Levels.Literal(1);
 

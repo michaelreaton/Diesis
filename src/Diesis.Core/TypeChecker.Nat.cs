@@ -18,24 +18,24 @@ namespace Diesis;
 /// </remarks>
 internal sealed class NatOps
 {
-    public NameId Zero { get; init; }
-    public NameId Succ { get; init; }
-    public NameId Add { get; init; }
-    public NameId Sub { get; init; }
-    public NameId Mul { get; init; }
-    public NameId Div { get; init; }
-    public NameId Mod { get; init; }
-    public NameId Pow { get; init; }
-    public NameId Gcd { get; init; }
-    public NameId Beq { get; init; }
-    public NameId Ble { get; init; }
-    public NameId Land { get; init; }
-    public NameId Lor { get; init; }
-    public NameId Xor { get; init; }
-    public NameId ShiftLeft { get; init; }
-    public NameId ShiftRight { get; init; }
-    public NameId BoolTrue { get; init; }
-    public NameId BoolFalse { get; init; }
+    public NameId Zero { get; init; } = NameId.None;
+    public NameId Succ { get; init; } = NameId.None;
+    public NameId Add { get; init; } = NameId.None;
+    public NameId Sub { get; init; } = NameId.None;
+    public NameId Mul { get; init; } = NameId.None;
+    public NameId Div { get; init; } = NameId.None;
+    public NameId Mod { get; init; } = NameId.None;
+    public NameId Pow { get; init; } = NameId.None;
+    public NameId Gcd { get; init; } = NameId.None;
+    public NameId Beq { get; init; } = NameId.None;
+    public NameId Ble { get; init; } = NameId.None;
+    public NameId Land { get; init; } = NameId.None;
+    public NameId Lor { get; init; } = NameId.None;
+    public NameId Xor { get; init; } = NameId.None;
+    public NameId ShiftLeft { get; init; } = NameId.None;
+    public NameId ShiftRight { get; init; } = NameId.None;
+    public NameId BoolTrue { get; init; } = NameId.None;
+    public NameId BoolFalse { get; init; } = NameId.None;
 }
 
 public sealed partial class TypeChecker
@@ -284,7 +284,7 @@ public sealed partial class TypeChecker
     }
 
     private bool IsAcceleratedNatOp(NameId op)
-        => _nat is not null && !op.IsAnonymous
+        => _nat is not null
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
          || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
          || op == _nat.Beq || op == _nat.Ble

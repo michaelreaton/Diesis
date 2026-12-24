@@ -169,7 +169,7 @@ internal sealed partial class ValueChecker
             {
                 bool leftApp = leftKind == ValKind.NeuApp;
                 if (leftApp != (rightKind == ValKind.NeuApp)
-                    && _nat is { Pow.IsAnonymous: false })
+                    && _nat is { Pow.IsNone: false })
                 {
                     ValKind otherKind = leftApp ? rightKind : leftKind;
                     if (otherKind is ValKind.LitNatSmall or ValKind.LitRef or ValKind.NeuConst
@@ -183,7 +183,7 @@ internal sealed partial class ValueChecker
 #else
         Verdict quick = QuickIsDefEq(t, s);
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
-        if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
+        if (LeanProfile.Renovated && _nat is { Pow.IsNone: false }
             && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
         uint wt = _store.Memos[t].WhnfPlus1;
         if (wt != 0 && wt == _store.Memos[s].WhnfPlus1) return true;
@@ -2441,7 +2441,7 @@ internal sealed partial class ValueChecker
     // reach, so it is final both ways.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Verdict CompareNatSums(uint t, uint s, ConstantInfo unfolded)
-        => _nat is null || unfolded.Name != _nat.Add || _nat.Add.IsAnonymous ? Verdict.Unknown : CompareNatSumsCore(t, s);
+        => _nat is null || unfolded.Name != _nat.Add || _nat.Add.IsNone ? Verdict.Unknown : CompareNatSumsCore(t, s);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private Verdict CompareNatSumsCore(uint t, uint s)
