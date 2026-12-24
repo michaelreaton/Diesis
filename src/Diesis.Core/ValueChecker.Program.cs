@@ -3951,6 +3951,7 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_proofArgMaskSlots);
         LargePages.Discard(_prefix);
         LargePages.Discard(_shifted);
+        LargePages.Discard(_shapeChecks);
         LargePages.Discard(_familySlots);
     }
 #endif

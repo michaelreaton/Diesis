@@ -34,6 +34,7 @@ internal sealed partial class ValueStore
     private int[] _graphIndex;
     private readonly int[] _recentClosure;
     private int _graphCount;
+    internal int GraphCount => _graphCount;
 
 #if DIESIS_V5
     // The node that an exact expression and environment resolved to under
@@ -118,6 +119,11 @@ internal sealed partial class ValueStore
     // Room behind the count: the hash, all values, and the rest of a block
     // that a comparison reads past the last one.
     private const int CaptureRoom = MaxCaptures + 1 + 8;
+
+    // The values in the key of a node whose Sub is the bare tag, in variable order.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref uint CapturedValues(uint env)
+        => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)(env & ~CaptureTag) + 1);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowCaptures(int used)

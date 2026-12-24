@@ -512,7 +512,8 @@ internal sealed partial class ValueChecker
         _subtreeMaxOrder = -1;
         bool outerAbsent = _absentRead;
         _absentRead = false;
-        uint res = InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
+        uint res = CheckedUnderOthers(expr, in node, envId, closure, in entry, false);
+        if (res == ValueStore.DummyVal) res = InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
 
         int myMax = _subtreeMaxOrder;
         _subtreeMaxOrder = Math.Max(outerMax, myMax);
@@ -523,6 +524,7 @@ internal sealed partial class ValueChecker
         {
             uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
             _store.CheckClosure(closure, res, myMax, upSet);
+            RememberShapeCheck(closure);
         }
         return res;
     }
@@ -604,7 +606,8 @@ internal sealed partial class ValueChecker
         _subtreeMaxOrder = -1;
         bool outerAbsent = _absentRead;
         _absentRead = false;
-        uint res = entry.ValuePlusOne == 0
+        uint res = CheckedUnderOthers(expr, in node, envId, closure, in entry, true);
+        if (res == ValueStore.DummyVal) res = entry.ValuePlusOne == 0
             ? InferAppSpecialized<MaterializeMode>(expr, in node, envId, ValueStore.EmptySub, closure)
             : InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
 
@@ -617,6 +620,7 @@ internal sealed partial class ValueChecker
         {
             uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
             _store.CheckClosure(closure, res, myMax, upSet);
+            RememberShapeCheck(closure);
         }
         uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
         if (forced != 0) available = forced - 1;
@@ -678,7 +682,8 @@ internal sealed partial class ValueChecker
         bool outerAbsent = _absentRead;
         _absentRead = false;
 #if DIESIS_V5
-        uint res = node.Tag == ExprKind.App
+        uint res = node.Tag != ExprKind.App || subId != ValueStore.EmptySub ? ValueStore.DummyVal : CheckedUnderOthers(expr, in node, envId, closure, in entry, demand);
+        if (res == ValueStore.DummyVal) res = node.Tag == ExprKind.App
             ? InferApp(expr, in node, envId, subId, checkMode: true,
                 demand: demand && entry.ValuePlusOne == 0 ? closure : 0)
             : InferCore(expr, envId, subId, checkMode: true);
@@ -703,6 +708,9 @@ internal sealed partial class ValueChecker
 #if DIESIS_GRAPH
             // Recursive verification can move the node array. Resolve the id again.
             _store.CheckClosure(closure, res, myMax, upSet);
+#if DIESIS_V5
+            if (node.Tag == ExprKind.App && subId == ValueStore.EmptySub) RememberShapeCheck(closure);
+#endif
 #else
             _store.PutInferCheckOpen(expr, envId, effSub, res, myMax, upSet);
 #endif
