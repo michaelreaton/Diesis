@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 // Copied only into the temporary V5 build by trace-kernel.py.
 // With --jobs 1 the checker has one active owner, including scratch stores.
 using System;

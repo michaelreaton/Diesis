@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 // Standalone Cachegrind harness. Never linked into a submitted checker.
 using System;
 using System.Runtime.InteropServices;

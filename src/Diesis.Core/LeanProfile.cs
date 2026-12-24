@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 namespace Diesis;
 
 /// <summary>The upstream kernel this assembly implements. Export metadata never selects a rule.</summary>

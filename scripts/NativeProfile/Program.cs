@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 // NativeProfile OUT.mibc RSP RUN [RUN ...]: a static profile for the native compiler from instrumented runs of
 // the managed build. scripts/arena-profile.sh makes the runs and calls this. Never linked into the checker.
 //

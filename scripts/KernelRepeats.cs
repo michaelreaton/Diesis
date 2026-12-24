@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 // Temporary one-worker diagnostic only. No checker reads these observations.
 using System;
 using System.Collections.Generic;
