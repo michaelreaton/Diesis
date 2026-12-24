@@ -36,8 +36,9 @@ public sealed class Round39Slot303Tests
             T = Axiom("T", Type); S = Axiom("S", Type); U = Axiom("U", Type); G = Axiom("G", Type);
             Fn = Pi(T, T);
             Axiom("a", T); Axiom("b", T); Axiom("s", Fn); Axiom("t", Pi(S, T)); Axiom("c", Pi(T, Fn));
-            Axiom("c9", Pis(9, T, T)); Axiom("c60", Pis(60, T, T));
+            Axiom("c9", Pis(9, T, T)); Axiom("c60", Pis(60, T, T)); Axiom("c40", Pis(40, T, T));
             Axiom("H", Prop); Axiom("proof", Pi(T, C("H"))); Axiom("with", Pi(T, Pi(C("H"), T)));
+            Axiom("over", Pi(Fn, T)); Axiom("two", Pi(T, Fn));
             Axiom("g", G); Axiom("on", Pi(T, G)); Axiom("both", Pi(G, Pi(G, G))); Axiom("under", Pi(Pi(T, G), G));
             Axiom("keep", Pi(G, G)); Axiom("last", Pi(U, Pi(G, G)));
             Axiom("any", Pi(Type, Pi(V(0), G)));
@@ -365,7 +366,7 @@ public sealed class Round39Slot303Tests
             "field of a field" => (w.Pi(w.T, w.Pair), w.T, 1, i => w.First(w.App(w.V(i), w.C("a")))),
             "function" => (w.T, w.Fn, 1, i => w.Lam(w.T, w.App(w.C("c"), w.V(0), w.V(i + 1)))),
             "function of two" => (w.T, w.Pi(w.T, w.Fn), 1, i => w.Lam(w.T, w.Lam(w.T, w.App(w.C("c"), w.App(w.C("c"), w.V(0), w.V(1)), w.V(i + 2))))),
-            "deep" => (w.T, w.T, 1, i => Enumerable.Range(0, 60).Aggregate(w.V(i), (e, _) => w.App(w.C("s"), e))),
+            "deep" => (w.T, w.T, 1, i => Enumerable.Range(0, 130).Aggregate(w.V(i), (e, _) => w.App(w.C("s"), e))),
             // With lambda z in the body: c z (c a x), then the same with values at places that lie apart.
             "function over two" => (w.T, w.Fn, 1, i => w.App(w.Lam(w.T, w.Lam(w.T,
                 w.App(w.C("c"), w.V(0), w.App(w.C("c"), w.V(1), w.V(i + 2))))), w.C("a"))),
@@ -472,10 +473,20 @@ public sealed class Round39Slot303Tests
     }
 
     // Three places filled with three variables in all 27 ways, one after the other in one session.
-    [Fact]
-    public void All_ways_to_fill_three_places()
+    // Also with a value made of each variable, so that the variables are met inside of others.
+    [Theory]
+    [InlineData("the variable")]
+    [InlineData("a value of it")]
+    [InlineData("a function over it")]
+    public void All_ways_to_fill_three_places(string filled)
     {
         var w = new World();
+        ExprId Fill(int i) => filled switch
+        {
+            "the variable" => w.V(i),
+            "a value of it" => w.App(w.C("s"), w.V(i)),
+            _ => w.App(w.C("over"), w.Lam(w.T, w.App(w.C("c"), w.V(0), w.V(i + 1)))),
+        };
         var runs = new List<List<Step>>();
         foreach (var (padding, gap) in new[] { (0, 0), (1, 0), (28, 0), (2, 70) })
         {
@@ -500,7 +511,7 @@ public sealed class Round39Slot303Tests
                     int a = code / 9, b = code / 3 % 3, c = code % 3;
                     // A let moves the later ones by one.
                     Scope scope = Outer(w, padding, w.T, 3).Below(w.U, below).Below(w.T, more).Add(w.S, gap)
-                        .Let(w.T, w.V(to + a)).Let(w.T, w.V(to + 1 + b)).Let(w.T, w.V(to + 2 + c));
+                        .Let(w.T, Fill(to + a)).Let(w.T, Fill(to + 1 + b)).Let(w.T, Fill(to + 2 + c));
                     string at = $"padding {padding}, gap {gap}, {a} {b} {c}";
                     return copy ? w.Copy(scope, body, good(a, b, c), at) : w.Under(scope, body, good(a, b, c), at);
                 }
@@ -518,6 +529,104 @@ public sealed class Round39Slot303Tests
         }
         Execute(w, runs);
     }
+
+    // Values of one kind that differ in more than a variable, and variables that are met only inside
+    // of a value or a type.
+    [Fact]
+    public void Values_that_differ_in_more_than_the_variable_stay_apart()
+    {
+        // v := F x is asked to be F x. The other v has another part in one place of F.
+        void Differ(Func<World, int, ExprId> right, params Func<World, int, ExprId>[] wrong)
+        {
+            Run((w, n) => (
+                w.Padded(w.Same(right(w, 1), w.V(0)), 2, n),
+                Pads(w, n).Add(w.T).Let(w.T, right(w, 0)),
+                [
+                    (Outer(w, n, w.T).Add(w.T).Let(w.T, right(w, 0)), true),
+                    .. wrong.Select(other => (Outer(w, n, w.T).Add(w.T).Let(w.T, other(w, 0)), false)),
+                ]));
+        }
+        Differ((w, i) => w.App(w.C("c"), w.V(i), w.C("a")),
+            (w, i) => w.App(w.C("c"), w.C("a"), w.V(i)), (w, i) => w.App(w.C("two"), w.V(i), w.C("a")),
+            (w, i) => w.App(w.C("c"), w.V(i), w.C("b")), (w, i) => w.App(w.C("s"), w.V(i)), (w, i) => w.App(w.C("c"), w.V(i), w.V(i)));
+        // A function: another body, another captured value, and the same values at other places.
+        ExprId Over(World w, ExprId body) => w.App(w.C("over"), w.Lam(w.T, body));
+        Differ((w, i) => Over(w, w.App(w.C("c"), w.V(0), w.V(i + 1))),
+            (w, i) => Over(w, w.App(w.C("c"), w.V(i + 1), w.V(0))), (w, i) => Over(w, w.App(w.C("two"), w.V(0), w.V(i + 1))),
+            (w, i) => Over(w, w.V(i + 1)));
+        ExprId Beside(World w, ExprId a, ExprId b) => w.App(w.C("over"), w.App(w.Lam(w.T, w.Lam(w.T, w.Lam(w.T,
+            w.App(w.C("c"), w.V(0), w.App(w.C("c"), w.V(1), w.V(2)))))), a, b));
+        Differ((w, i) => Beside(w, w.V(i), w.C("a")),
+            (w, i) => Beside(w, w.C("a"), w.V(i)), (w, i) => Beside(w, w.V(i), w.C("b")), (w, i) => Beside(w, w.V(i), w.V(i)));
+    }
+
+    // The two fields of a pair, and a variable of a structure.
+    [Fact]
+    public void Another_field_of_the_variable_is_another_value()
+        => Run((w, n) => (
+            w.Padded(w.Same(w.First(w.V(1)), w.V(0)), 2, n),
+            Pads(w, n).Add(w.Pair).Let(w.T, w.First(w.V(0))),
+            [
+                (Outer(w, n, w.Pair).Add(w.Pair).Let(w.T, w.A.Proj(w.N("Pair"), 1, w.V(0))), false),
+                (Outer(w, n, w.Pair).Add(w.Pair).Let(w.T, w.First(w.V(n + 1))), false),
+                (Outer(w, n, w.Pair).Add(w.Pair).Let(w.T, w.First(w.V(0))), true),
+            ]));
+
+    // f a with f : T -> T, and with f : T -> S. Nothing but the type of f, which is not captured, tells them apart.
+    [Fact]
+    public void The_type_of_a_variable_inside_a_value_counts()
+        => Run((w, n) => (
+            w.Padded(w.App(w.C("on"), w.V(0)), 2, n),
+            Pads(w, n).Add(w.Fn).Let(w.T, w.App(w.V(0), w.C("a"))),
+            [
+                (Outer(w, n, w.Pi(w.T, w.S)).Add(w.Pi(w.T, w.S)).Let(w.S, w.App(w.V(0), w.C("a"))), false),
+                (Outer(w, n, w.Fn).Add(w.Fn).Let(w.T, w.App(w.V(0), w.C("a"))), true),
+            ]));
+
+    // h : D x with x met only in the type of h, and D a variable itself.
+    [Fact]
+    public void Types_that_differ_by_the_same_variable_have_to_agree_everywhere()
+        => Run((w, n) => (
+            // x y : T, h : Q (c x y) |- of (c x y) h
+            w.Padded(w.Of(1, w.T, w.App(w.C("c"), w.V(2), w.V(1)), w.V(0)), 3, n),
+            Pads(w, n).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("c"), w.V(1), w.V(0)))),
+            [
+                (Outer(w, n, w.T).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("c"), w.V(1), w.V(0)))), true),
+                (Outer(w, n, w.T).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("c"), w.V(0), w.V(1)))), false),
+                (Outer(w, n, w.T).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("c"), w.V(1), w.V(1)))), false),
+                (Outer(w, n, w.T).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("c"), w.V(n + 2), w.V(0)))), false),
+                (Outer(w, n, w.T).Add(w.T, 2).Add(w.Q(1, w.T, w.App(w.C("two"), w.V(1), w.V(0)))), false),
+            ]));
+
+    // v := c x a, of type T, against v := c x, a function: the first has one argument more.
+    [Fact]
+    public void Fewer_arguments_are_another_value()
+        => Run((w, n) => (
+            w.Padded(w.App(w.C("on"), w.V(0)), 2, n),
+            Pads(w, n).Add(w.T).Let(w.T, w.App(w.C("c"), w.V(0), w.C("a"))),
+            [
+                (Outer(w, n, w.T).Add(w.T).Let(w.Fn, w.App(w.C("c"), w.V(0))), false),
+                (Outer(w, n, w.T).Add(w.T).Let(w.T, w.App(w.C("c"), w.V(0), w.C("a"))), true),
+            ]));
+
+    // x0, v := s x0, y, x := x0, and two values over x with 39 times y before it. Then x is a new
+    // one and the two differ with it. Of all that stays only v, the last one captured, names x0.
+    [Fact]
+    public void The_last_of_many_values_that_stay_counts()
+        => Run((w, n) =>
+        {
+            ExprId s(int i) => w.App(w.C("s"), w.V(i));
+            ExprId Long(int y, ExprId last) => w.App(w.App(w.C("c40"), [.. Enumerable.Repeat(w.V(y), 39)]), last);
+            Scope Start(Scope scope) => scope.Add(w.T).Let(w.T, s(0)).Add(w.T);
+            Scope End(Scope scope) => scope.Let(w.T, Long(1, w.V(0))).Let(w.T, Long(2, s(1)));
+            return (
+                w.Padded(w.App(w.C("both"), w.App(w.C("on"), w.App(w.C("c"), w.V(0), w.App(w.C("c"), w.V(1), w.V(3)))), w.Same(s(2), w.V(4))), 0, 0),
+                End(Start(new Scope()).Let(w.T, w.V(2))),
+                [
+                    (End(Start(new Scope()).Add(w.T)), false),
+                    (End(Start(new Scope().Add(w.T, n + 1)).Let(w.T, w.V(2))), true),
+                ]);
+        });
 
     [Fact]
     public void Variables_of_different_types_stay_apart()
