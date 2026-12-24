@@ -844,6 +844,13 @@ not exceed 128 MB, and the second argument of `pow` and of a `shiftLeft` of a no
 fit 32 bits. Lean reports a violation as an error. Diesis declines the declaration, because the
 refusal says nothing about whether it is valid.
 
+For numerals of 2,048 bits and more, `add`, `sub`, `mul`, `land`, `lor` and `xor` are computed by
+`LargeNat`, a part of the trusted kernel. It works on four machine words at a time and multiplies
+only by the words of a factor that are not zero, because a table of bits is a long number that is
+nearly all zeros. A product of two dense factors and numerals above 8 million bits stay with
+`BigInteger`. It keeps nothing from one call to the next, and its tests compare it with arithmetic
+done digit by digit. The reference checker does not use it.
+
 As in Lean, this arithmetic is part of `Whnf` and not of `WhnfCore`, and inside definitional
 equality it is computed directly only on terms without free variables or in eager mode (rules 2
 and 5.2). Until 10 December 2026 Diesis computed it inside `WhnfCore`, on open terms as well, and

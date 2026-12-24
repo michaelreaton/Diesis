@@ -345,7 +345,29 @@ internal sealed partial class ValueStore
 
         // Each multiplier is odd, so a step loses nothing of what it read.
         Vector256<uint> state = Vector256.Create((uint)length);
-        foreach (Vector256<uint> block in MemoryMarshal.Cast<byte, Vector256<uint>>(bytes))
+        ReadOnlySpan<Vector256<uint>> blocks = MemoryMarshal.Cast<byte, Vector256<uint>>(bytes);
+        if (blocks.Length >= 8)
+        {
+            // Four states side by side for long numerals: none waits for another's product.
+            Vector256<uint> second = state + Vector256<uint>.One, third = second + Vector256<uint>.One, fourth = third + Vector256<uint>.One;
+            for (; blocks.Length >= 4; blocks = blocks[4..])
+            {
+                state = (state ^ blocks[0]) * 0x9E3779B1u;
+                second = (second ^ blocks[1]) * 0x9E3779B1u;
+                third = (third ^ blocks[2]) * 0x9E3779B1u;
+                fourth = (fourth ^ blocks[3]) * 0x9E3779B1u;
+                state ^= state >>> 15;
+                second ^= second >>> 15;
+                third ^= third >>> 15;
+                fourth ^= fourth >>> 15;
+            }
+            foreach (Vector256<uint> other in (ReadOnlySpan<Vector256<uint>>)[second, third, fourth])
+            {
+                Vector256<uint> joined = (state ^ other) * 0x9E3779B1u;
+                state = joined ^ (joined >>> 15);
+            }
+        }
+        foreach (Vector256<uint> block in blocks)
         {
             Vector256<uint> mixed = (state ^ block) * 0x9E3779B1u;
             state = mixed ^ (mixed >>> 15);

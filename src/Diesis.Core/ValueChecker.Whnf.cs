@@ -3179,7 +3179,18 @@ internal sealed partial class ValueChecker
 
     // ---- Nat & String literal expansion and arithmetic -------------------
 
+    // Nearly every value asked about is a constructor application. The kind is
+    // read in line, and only a literal pays for the call.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryExpandNatLit(uint val, out uint result)
+    {
+        if (_store.Nodes[val].Kind is ValKind.LitNatSmall or ValKind.LitRef) return TryExpandNatLitKnown(val, out result);
+        result = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryExpandNatLitKnown(uint val, out uint result)
     {
         result = 0;
         if (_nat is null) return false;
@@ -3219,7 +3230,16 @@ internal sealed partial class ValueChecker
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryExpandStrLit(uint val, out uint result)
+    {
+        if (_store.Nodes[val].Kind is ValKind.LitRef) return TryExpandStrLitKnown(val, out result);
+        result = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryExpandStrLitKnown(uint val, out uint result)
     {
         result = 0;
         if (_str is null) return false;
@@ -3410,18 +3430,18 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ComputeNatOpBig(NameId op, BigInteger x, BigInteger y)
     {
-        if (op == _nat!.Add) return _store.MkLiteral(LiteralValue.Nat(SizedNat(x + y)));
+        if (op == _nat!.Add) return _store.MkLiteral(LiteralValue.Nat(SizedNat(LargeNat.Add(x, y))));
         if (op == _nat.Mul) return _store.MkLiteral(LiteralValue.Nat(SizedNat(MultiplyNat(x, y))));
-        if (op == _nat.Sub) return _store.MkLiteral(LiteralValue.Nat(x > y ? x - y : BigInteger.Zero));
+        if (op == _nat.Sub) return _store.MkLiteral(LiteralValue.Nat(x > y ? LargeNat.Subtract(x, y) : BigInteger.Zero));
         if (op == _nat.Div) return _store.MkLiteral(LiteralValue.Nat(y.IsZero ? BigInteger.Zero : x / y));
         if (op == _nat.Mod) return _store.MkLiteral(LiteralValue.Nat(y.IsZero ? x : x % y));
         if (op == _nat.Gcd) return _store.MkLiteral(LiteralValue.Nat(BigInteger.GreatestCommonDivisor(x, y)));
         if (op == _nat.Pow) return _store.MkLiteral(LiteralValue.Nat(PowNat(x, y)));
         if (op == _nat.Beq) return BoolVal(x == y);
         if (op == _nat.Ble) return BoolVal(x <= y);
-        if (op == _nat.Land) return _store.MkLiteral(LiteralValue.Nat(x & y));
-        if (op == _nat.Lor) return _store.MkLiteral(LiteralValue.Nat(x | y));
-        if (op == _nat.Xor) return _store.MkLiteral(LiteralValue.Nat(x ^ y));
+        if (op == _nat.Land) return _store.MkLiteral(LiteralValue.Nat(LargeNat.And(x, y)));
+        if (op == _nat.Lor) return _store.MkLiteral(LiteralValue.Nat(LargeNat.Or(x, y)));
+        if (op == _nat.Xor) return _store.MkLiteral(LiteralValue.Nat(LargeNat.Xor(x, y)));
         if (op == _nat.ShiftLeft) return _store.MkLiteral(LiteralValue.Nat(ShiftLeftNat(x, y)));
         if (op == _nat.ShiftRight) return _store.MkLiteral(LiteralValue.Nat(ShiftRightNat(x, y)));
         throw new InvalidOperationException("Not an accelerated Nat operation.");
@@ -3496,7 +3516,7 @@ internal sealed partial class ValueChecker
         // Most large products have a power of two as one factor.
         if (y.IsPowerOfTwo) return x << checked((int)(y.GetBitLength() - 1));
         if (x.IsPowerOfTwo) return y << checked((int)(x.GetBitLength() - 1));
-        return x * y;
+        return LargeNat.Multiply(x, y);
     }
 
     private static long CountArgument(BigInteger count, string operation)
