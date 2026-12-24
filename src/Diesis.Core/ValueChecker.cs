@@ -1282,6 +1282,15 @@ internal sealed partial class ValueChecker
         if (here < _stackFloor) CheckStack(here);
     }
 
+    // The same with a variable that the frame of the caller has anyway: a marker
+    // of its own is one more word that every entry sets to zero.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureStack(ref uint local)
+    {
+        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<uint>(), ref local);
+        if (here < _stackFloor) CheckStack(here);
+    }
+
     // On a descending stack, a successful probe covers the same depth or a
     // shallower one, for as long as the thread that made it runs the checker.
     // Keep the marker and runtime call in one fixed frame, independent

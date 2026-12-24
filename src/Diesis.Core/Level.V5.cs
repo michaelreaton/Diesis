@@ -296,6 +296,16 @@ public sealed partial class LevelArena
         return false;
     }
 
+    // Yes only for a level of the first block. No says nothing.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsEarlySuccOf(LevelId l, LevelId inner)
+    {
+        if ((uint)l.Value >= (uint)_lowCount) return false;
+        ref readonly LNode n = ref System.Runtime.CompilerServices.Unsafe.Add(
+            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_low), (nint)(uint)l.Value);
+        return n.Kind == LevelKind.Succ && n.A == inner.Value;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool IsSuccOf(LevelId l, LevelId inner)
     {

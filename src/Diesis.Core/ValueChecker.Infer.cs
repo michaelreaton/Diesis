@@ -204,7 +204,7 @@ internal sealed partial class ValueChecker
             {
 #if DIESIS_V5
                 if (tag == ExprKind.App && subId == ValueStore.EmptySub)
-                    return VerifyOpenAppNoDemand(expr, in node, envId);
+                    return VerifyOpenAppNoDemand<AnySyntax>(expr, in node, envId, ref Unsafe.NullRef<Node>(), ref Unsafe.NullRef<uint>());
 #endif
                 return VerifyClosure(expr, in node, envId, subId, out _);
             }
@@ -430,14 +430,23 @@ internal sealed partial class ValueChecker
             _store.CheckClosure(closure, first.Type, first.Order, first.Parameters);
     }
 
-    [MethodImpl(NativeCode.InlineOnlyThere)]
-    private uint StageCheck(ExprId expr, in Node node, uint env)
+    // The recent judgment of a term that came back, or 0 after moving it to the graph.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint RecentOrKept(ExprId expr, in Node node, uint env)
     {
-        EnsureStack();
-        // This bit is an admission hint only. A collision, absent read or
-        // failed check can never supply a judgment through the bit itself.
-        _store.MarkCheckedOpen(expr);
-        uint result = InferAppSpecialized<VerifyMode>(expr, in node, env, ValueStore.EmptySub);
+        uint known = RecentCheck(expr, in node, env);
+        if (known == 0) KeepRecentCheck(expr, in node);
+        return known;
+    }
+
+    [MethodImpl(NativeCode.InlineOnlyThere)]
+    private uint StageCheck<TSyntax>(ExprId expr, uint env, ref Node loaded, ref uint local) where TSyntax : struct
+    {
+        if (typeof(TSyntax) == typeof(LoadedSyntax)) EnsureStack(ref local);
+        else EnsureStack();
+        uint result = typeof(TSyntax) == typeof(LoadedSyntax)
+            ? CheckApplication<VerifyMode, LoadedSyntax>(expr, ref loaded, env, 0)
+            : InferAppSpecialized<VerifyMode>(expr, in _a[expr], env, ValueStore.EmptySub);
         if (!_absentRead)
         {
             CheckOnly(expr) = new CheckOnlySlot
@@ -467,29 +476,66 @@ internal sealed partial class ValueChecker
     private uint CheckOpenBody(ExprId expr, in Node node, uint envId)
     {
         EnsureStack();
-        return VerifyOpenAppNoDemand(expr, in node, envId);
+        return VerifyOpenAppNoDemand<AnySyntax>(expr, in node, envId, ref Unsafe.NullRef<Node>(), ref Unsafe.NullRef<uint>());
+    }
+
+    // A judgment made under another list of parameters. The caller has tested all else.
+    // It is a call of its own so that a caller keeps nothing for this rare case. If the
+    // list does not serve either, the full lookup follows as for any other miss.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint UnderOtherParameters(ExprId expr, uint envId, int closure, out uint available)
+    {
+        ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
+        if (UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+        {
+            if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
+            available = entry.ValuePlusOne != 0 ? entry.ValuePlusOne - 1 : ValueStore.DummyVal;
+            return entry.CheckedType;
+        }
+        ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+        return VerifyOpenAppDemandResolve(expr, in _a[expr], envId, out available, ref slot);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint UnderOtherParameters(ExprId expr, uint envId, int closure)
+    {
+        ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
+        if (!UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            return VerifyOpenAppNoDemandResolve(expr, in _a[expr], envId, ref _store.ExactClosureSlot(expr, envId));
+        if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
+        return entry.CheckedType;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint VerifyOpenAppNoDemand(ExprId expr, in Node node, uint envId)
+    private uint VerifyOpenAppNoDemand<TSyntax>(ExprId expr, in Node term, uint envId, ref Node loaded, ref uint local) where TSyntax : struct
     {
-        if (!MayHaveCheckedOpen(expr))
+        ref readonly Node node = ref term;
+        ref ulong marks = ref _store.CheckedOpenWord(expr);
+        ulong mark = 1UL << (int)expr.Value;
+        if ((marks & mark) == 0 && !IsRepeated(expr))
         {
-            if (CanStageCheck) return StageCheck(expr, in node, envId);
+            if (CanStageCheck)
+            {
+                // This bit is an admission hint only. A collision, absent read or
+                // failed check can never supply a judgment through the bit itself.
+                marks |= mark;
+                return StageCheck<TSyntax>(expr, envId, ref loaded, ref local);
+            }
         }
         else if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
         {
-            uint known = RecentCheck(expr, in node, envId);
+            uint known = RecentOrKept(expr, in node, envId);
             if (known != 0) return known;
-            KeepRecentCheck(expr, in node);
+            node = ref _a[expr];
         }
         ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
         if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
         {
             ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), slot.Closure);
-            if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
-                && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow)
             {
+                if (entry.Parameters != 0 && entry.Parameters != _currentUParamSetId)
+                    return UnderOtherParameters(expr, envId, slot.Closure);
                 if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
                 return entry.CheckedType;
             }
@@ -565,9 +611,10 @@ internal sealed partial class ValueChecker
         if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
         {
             ref readonly ValueStore.Closure entry = ref _store.Graph[slot.Closure];
-            if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
-                && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow)
             {
+                if (entry.Parameters != 0 && entry.Parameters != _currentUParamSetId)
+                    return UnderOtherParameters(expr, envId, slot.Closure, out available);
                 if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
                 uint value = entry.ValuePlusOne;
                 available = value != 0 ? value - 1 : ValueStore.DummyVal;
@@ -1245,6 +1292,21 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowInferArgBuf() => _inferArgBuf = LargePages.NewArray<ExprId>(_inferArgBuf.Length * 2);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref uint InferArgs(int start, int end)
+    {
+        ExprId[] words = _inferArgBuf;
+        if (end > words.Length) return ref MoreInferArgs(start);
+        return ref Unsafe.As<ExprId, uint>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(words), start));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref uint MoreInferArgs(int start)
+    {
+        GrowInferArgBuf();
+        return ref Unsafe.As<ExprId, uint>(ref _inferArgBuf[start]);
+    }
+
     // Children precede their parents in the loaded array. Below a loaded root
     // every spine node and argument is loaded, so decide once per application
     // rather than once per node which array to read.
@@ -1254,19 +1316,27 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferAppSpecialized<TMode>(ExprId expr, in Node rootNode, uint envId, uint subId, int demand = 0) where TMode : struct
         => typeof(TMode) == typeof(VerifyMode) || typeof(TMode) == typeof(MaterializeMode)
-            ? expr.Value < (uint)_a.LoadedNodes.Length
-                ? CheckApplication<TMode, LoadedSyntax>(expr, in rootNode, envId, demand)
-                : CheckApplication<TMode, AnySyntax>(expr, in rootNode, envId, demand)
+            ? CheckApplication<TMode>(expr, envId, demand)
             : InferAppFrom<TMode>(expr, in rootNode, envId, subId, demand);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ref readonly Node SyntaxNode<TSyntax>(ref Node loaded, uint expr) where TSyntax : struct
-        => ref (typeof(TSyntax) == typeof(LoadedSyntax) ? ref Unsafe.Add(ref loaded, (nint)expr) : ref _a[new ExprId(expr)]);
+    private uint CheckApplication<TMode>(ExprId expr, uint envId, int demand) where TMode : struct
+    {
+        Node[] loaded = _a.LoadedNodes;
+        return expr.Value < (uint)loaded.Length
+            ? CheckApplication<TMode, LoadedSyntax>(expr, ref MemoryMarshal.GetArrayDataReference(loaded), envId, demand)
+            : CheckApplication<TMode, AnySyntax>(expr, ref Unsafe.NullRef<Node>(), envId, demand);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref readonly Node SyntaxNode<TSyntax>(ref Node loaded, nuint expr) where TSyntax : struct
+        => ref (typeof(TSyntax) == typeof(LoadedSyntax) ? ref Unsafe.Add(ref loaded, expr) : ref _a[new ExprId((uint)expr)]);
 
     // What one application needs only before or after its arguments, or for one
     // that does not match. In memory, it leaves the registers to the loop.
-    private struct KeptWords
+    private ref struct KeptWords
     {
+        internal ref Node Loaded;
         internal uint Root, RevEpoch, Head, Argument, Sub;
         internal int Demand, Frame, First, Group, Tele, Start, Arity, Count;
         internal nint Steps;
@@ -1277,28 +1347,32 @@ internal sealed partial class ValueChecker
     // so all else is a call: the frame of this method is entered most of all.
     // InferAppFrom has the rule for all other applications. A change to one
     // belongs in the other too.
-    private uint CheckApplication<TMode, TSyntax>(ExprId expr, in Node root, uint envId, int demand)
+    private uint CheckApplication<TMode, TSyntax>(ExprId expr, ref Node loaded, uint envId, int demand)
         where TMode : struct where TSyntax : struct
     {
-        KeptWords kept = default;
+        scoped KeptWords kept = default;
         kept.Root = expr.Value;
         kept.Demand = demand;
         int frameStart = _inferArgTop;
-        if (frameStart + ArgFrame > _inferArgBuf.Length) GrowInferArgBuf();
+        int frameEnd = frameStart + ArgFrame;
+        // The arguments, from the last to the first, end at word 32.
+        ref uint frame = ref InferArgs(frameStart, frameEnd);
         kept.Frame = frameStart;
-        _inferArgTop = frameStart + ArgFrame;
+        _inferArgTop = frameEnd;
         try
         {
-            // The arguments, from the last to the first, end at word 32.
-            ref uint frame = ref Unsafe.As<ExprId, uint>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_inferArgBuf), frameStart));
-            // The caller proved that a loaded root lies within this array.
-            ref Node loaded = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+            // The caller proved that a loaded root lies within its array.
+            ref readonly Node root = ref SyntaxNode<TSyntax>(ref loaded, expr.Value);
+            kept.Loaded = ref loaded;
             nint first = 31;
             Unsafe.Add(ref frame, 31) = root.B;
-            uint cur = root.A;
-            ref readonly Node head = ref SyntaxNode<TSyntax>(ref loaded, cur);
-            while (head.Tag == ExprKind.App)
+            nuint cur = root.A;
+            // The node of the spine lives for one round only. The calls below are rare,
+            // and a node that outlives one of them is written to memory in every round.
+            while (true)
             {
+                ref readonly Node head = ref SyntaxNode<TSyntax>(ref loaded, cur);
+                if (head.Tag != ExprKind.App) break;
                 if (head.LooseBVars == 0 && first > 0)
                 {
                     // A closed prefix is checked once, whoever applies it to more.
@@ -1306,47 +1380,51 @@ internal sealed partial class ValueChecker
                     Span<ExprId> suffix = MemoryMarshal.CreateSpan(ref Unsafe.As<uint, ExprId>(ref frame), 32);
                     if (root.LooseBVars != 0)
                     {
-                        ResolvedPrefix resolved = ResolveClosedPrefix(new ExprId(cur), in head, 32 - (int)first, kept.Demand, suffix);
-                        int i = resolved.Arity;
+                        int i = ResolveClosedPrefix(new ExprId((uint)cur), in head, 32 - (int)first, kept.Demand, suffix);
                         kept.First = i;
-                        kept.Tele = resolved.TeleIndex;
-                        kept.Sub = resolved.PiSub;
-                        if (i == 0) return ApplyRemaining(new ExprId(cur), ref frame, first, resolved.PrefixType, envId);
-                        first -= i;
-                        cur = head.C;
-                        break;
-                    }
-                    if (_scratchDepth == 0 && _store.MayHaveCheckedClosed(new ExprId(cur))
-                        && TryResolveClosedPrefix(new ExprId(cur), in head, 32 - (int)first, kept.Demand, suffix))
-                    {
-                        int i = _outArity;
-                        kept.First = i;
-                        if (i == 0) return ApplyRemaining(new ExprId(cur), ref frame, first, _outType, envId);
+                        if (i == 0) return ApplyRemaining(new ExprId((uint)cur), ref frame, first, _outType, envId);
                         kept.Tele = _outTele;
                         kept.Sub = _outSub;
                         first -= i;
-                        cur = head.C;
+                        cur = _a[new ExprId((uint)cur)].C;
+                        break;
+                    }
+                    if (_scratchDepth == 0 && _store.MayHaveCheckedClosed(new ExprId((uint)cur)))
+                    {
+                        if (!TryResolveClosedPrefix(new ExprId((uint)cur), in head, 32 - (int)first, kept.Demand, suffix))
+                        {
+                            head = ref _a[new ExprId((uint)cur)];
+                            goto next;
+                        }
+                        int i = _outArity;
+                        kept.First = i;
+                        if (i == 0) return ApplyRemaining(new ExprId((uint)cur), ref frame, first, _outType, envId);
+                        kept.Tele = _outTele;
+                        kept.Sub = _outSub;
+                        first -= i;
+                        cur = _a[new ExprId((uint)cur)].C;
                         break;
                     }
                 }
-                if (first == 0) return CheckLongApplication(new ExprId(kept.Root), new ExprId(cur), ref frame, envId);
+            next:
+                if (first == 0) return CheckLongApplication(new ExprId(kept.Root), new ExprId((uint)cur), ref frame, envId);
                 first--;
                 Unsafe.Add(ref frame, first) = head.B;
                 cur = head.A;
-                head = ref SyntaxNode<TSyntax>(ref loaded, cur);
             }
 
             if (kept.First == 0)
             {
+                ref readonly Node head = ref SyntaxNode<TSyntax>(ref loaded, cur);
                 if (head.Tag != ExprKind.Const)
-                    return CheckOtherHead(new ExprId(cur), ref frame, first, envId);
-                if (!TryLinkTelescope(new ExprId(cur), in head, ValueStore.EmptySub, check: true, out kept.Tele, out kept.Sub, out uint constType))
-                    return ApplyRemaining(new ExprId(cur), ref frame, first, constType, envId);
+                    return CheckOtherHead(new ExprId((uint)cur), ref frame, first, envId);
+                if (!TryLinkTelescope(new ExprId((uint)cur), in head, ValueStore.EmptySub, check: true, out kept.Tele, out kept.Sub, out uint constType))
+                    return ApplyRemaining(new ExprId((uint)cur), ref frame, first, constType, envId);
             }
 
             // Each register replaces one consumed expression id.
             // If the telescope ends early, the ids after it are still untouched.
-            kept.Head = cur;
+            kept.Head = (uint)cur;
             int count = 32 - (int)first;
             ref uint regs = ref Unsafe.Add(ref frame, first);
             ref readonly TelescopeHeader header = ref _telescopes[kept.Tele];
@@ -1386,22 +1464,22 @@ internal sealed partial class ValueChecker
             // value the caller would rebuild by walking the spine again. Its
             // type is a function of that value alone, so a type already known
             // for it answers without running the telescope's result again.
-            uint spine = 0;
             if (typeof(TMode) == typeof(MaterializeMode) && kept.Count <= kept.Arity)
             {
-                spine = MaterializeDemandedSpine(new ExprId(kept.Root), new ExprId(kept.Head), ValueStore.EmptySub, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Demand);
+                uint spine = MaterializeDemandedSpine(new ExprId(kept.Root), new ExprId(kept.Head), ValueStore.EmptySub, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Demand);
                 uint known = _store.Memos[spine].TypePlus1;
                 if (known != 0) return known - 1;
+                known = kept.Count < kept.Arity
+                    ? EvalPartialTelescope(kept.Tele, kept.Start, kept.Count, kept.Arity, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Sub, ref kept.RevEpoch)
+                    : EvalTelescopeReturn(kept.Tele, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Arity), kept.Sub, kept.RevEpoch);
+                // Value 0 is given to nothing, so the application has a place of its own.
+                if (!_absentRead) _store.Memos[spine].TypePlus1 = known + 1;
+                return known;
             }
 
             uint type = kept.Count < kept.Arity
                 ? EvalPartialTelescope(kept.Tele, kept.Start, kept.Count, kept.Arity, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Count), kept.Sub, ref kept.RevEpoch)
                 : EvalTelescopeReturn(kept.Tele, MemoryMarshal.CreateReadOnlySpan(ref regs, kept.Arity), kept.Sub, kept.RevEpoch);
-            if (typeof(TMode) == typeof(MaterializeMode) && spine != 0)
-            {
-                if (!_absentRead) _store.Memos[spine].TypePlus1 = type + 1;
-                return type;
-            }
             return (int)kept.Steps == kept.Count ? type
                 : InferRemaining(new ExprId(kept.Head), MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<uint, ExprId>(ref regs), kept.Count), (int)kept.Steps, type, envId, ValueStore.EmptySub, checkMode: true);
         }
@@ -1522,7 +1600,7 @@ internal sealed partial class ValueChecker
         {
             ExprId arg = new(Unsafe.Add(ref regs, i));
             kept.Argument = arg.Value;
-            ref readonly Node node = ref SyntaxNode<TSyntax>(ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes), arg.Value);
+            ref readonly Node node = ref SyntaxNode<TSyntax>(ref kept.Loaded, arg.Value);
             uint actual;
             if (node.Tag == ExprKind.App)
             {
@@ -1530,10 +1608,14 @@ internal sealed partial class ValueChecker
                     actual = CheckClosedArgument(arg, in node, NeedsValue<TMode>(ref binders, i), out Unsafe.Add(ref regs, i));
                 else
                 {
-                    BurnOnly();
+                    if (++_fuelBurned > _burnLimit)
+                    {
+                        BurnAtLimit();
+                        node = ref _a[arg];
+                    }
                     actual = NeedsValue<TMode>(ref binders, i)
                         ? VerifyOpenAppDemand(arg, in node, envId, out Unsafe.Add(ref regs, i))
-                        : VerifyOpenAppNoDemand(arg, in node, envId);
+                        : VerifyOpenAppNoDemand<TSyntax>(arg, in node, envId, ref kept.Loaded, ref kept.Root);
                 }
             }
             else if (node.Tag == ExprKind.BVar)
@@ -1552,7 +1634,7 @@ internal sealed partial class ValueChecker
                 if (NeedsValue<TMode>(ref binders, i))
                 {
                     CountStep();
-                    Unsafe.Add(ref regs, i) = EvalLambda(arg, in node, envId, ValueStore.EmptySub);
+                    Unsafe.Add(ref regs, i) = EvalLambda(arg, in _a[arg], envId, ValueStore.EmptySub);
                 }
                 continue;
             }
@@ -1572,7 +1654,7 @@ internal sealed partial class ValueChecker
                 }
             }
             else if (operand >= SortDomain
-                ? !MatchesLeafDomain(operand, Unsafe.Add(ref binders, i).Domain, actual, kept.Sub)
+                ? !MatchesLeafDomain(operand, in Unsafe.Add(ref binders, i), actual, kept.Sub)
                 : operand - AppDomainBase < PatDomainBase - AppDomainBase
                     ? !MatchesAppExactly(operand - AppDomainBase, actual, ref Unsafe.Add(ref regs, i), (int)i, kept.Sub)
                         && !MatchBinderApp(kept.Start + (int)i, (int)(operand - AppDomainBase), actual, new ExprId(kept.Argument), MemoryMarshal.CreateReadOnlySpan(ref regs, (int)i), kept.Sub)
@@ -1594,13 +1676,19 @@ internal sealed partial class ValueChecker
     private static bool NeedsValue<TMode>(ref TelescopeBinder binders, nint i) where TMode : struct
         => typeof(TMode) == typeof(MaterializeMode) || Unsafe.Add(ref binders, i).NeedsValue;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CountAndCheckClosed(ExprId expr, in Node node)
+    {
+        Burn();
+        return CheckClosed<VerifyMode>(expr, in node);
+    }
+
     [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint CheckClosedArgument(ExprId arg, in Node node, bool needsValue, out uint value)
     {
         if (needsValue) return VerifyClosedApplication(arg, in node, out value);
         value = ValueStore.DummyVal;
-        Burn();
-        return CheckClosed<VerifyMode>(arg, in node);
+        return CountAndCheckClosed(arg, in node);
     }
 
     [MethodImpl(NativeCode.InlineOnlyThere)]
@@ -2028,7 +2116,7 @@ internal sealed partial class ValueChecker
                         else if (argNode.Tag == ExprKind.App && argNode.LooseBVars != 0 && subId == ValueStore.EmptySub)
                         {
                             Burn();
-                            actualVal = VerifyOpenAppNoDemand(argExpr, in argNode, envId);
+                            actualVal = VerifyOpenAppNoDemand<AnySyntax>(argExpr, in argNode, envId, ref Unsafe.NullRef<Node>(), ref Unsafe.NullRef<uint>());
                         }
                         else actualVal = Infer(argExpr, envId, subId, checkMode: true);
                         if (actualVal != domVal)

@@ -2117,9 +2117,13 @@ internal sealed partial class ValueChecker
         return id;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool IsSuccessor(uint actual, LevelId level)
+        => _lv.IsSuccOf(new LevelId((int)actual), level) || SortLevelIsNormal(actual, _lv.Succ(level));
+
     // Domains that are a sort or a constant without levels.
     [MethodImpl(NativeCode.InlineOnlyThere)]
-    private bool MatchesLeafDomain(uint operand, ExprId domain, uint actual, uint sub)
+    private bool MatchesLeafDomain(uint operand, in TelescopeBinder binder, uint actual, uint sub)
     {
         ref readonly ValNode value = ref _store.Nodes[actual];
         if (operand >= MonoDomain)
@@ -2131,16 +2135,16 @@ internal sealed partial class ValueChecker
         if (operand >= SortParamDomain)
         {
             if (sub == ValueStore.EmptySub)
-                return value.A == _a[domain].A;
+                return value.A == _a[binder.Domain].A;
             int pName = (int)(operand & SortPayloadMask);
             ref readonly LevelSubNode s = ref _store.Subs[sub];
             LevelId ev;
             if (s.Param0 == pName) ev = s.Val0;
             else if (s.Param1 == pName) ev = s.Val1;
             else if (s.Param2 == pName) ev = s.Val2;
-            else return MatchesSortLevelSlow(value.A, domain, sub);
+            else return MatchesSortLevelSlow(value.A, binder.Domain, sub);
             return operand >= SortSuccParamDomain
-                ? _lv.IsSuccOf(new LevelId((int)value.A), ev) || SortLevelIsNormal(value.A, _lv.Succ(ev))
+                ? _lv.IsEarlySuccOf(new LevelId((int)value.A), ev) || IsSuccessor(value.A, ev)
                 : value.A == (uint)ev.Value;
         }
         return MatchesSortLevel(value.A, new LevelId((int)(operand ^ SortDomain)), sub);
@@ -2152,7 +2156,7 @@ internal sealed partial class ValueChecker
     {
         uint operand = binder.Operand;
         bool matched = operand >= SortDomain
-            ? MatchesLeafDomain(operand, binder.Domain, actual, piSub)
+            ? MatchesLeafDomain(operand, in binder, actual, piSub)
             : operand - AppDomainBase < PatDomainBase - AppDomainBase
                 ? MatchBinderApp(binderIdx, (int)(operand - AppDomainBase), actual, arg, prior, piSub)
                 : MatchBinderGeneral(binderIdx, binder, actual, arg, prior, piSub);
@@ -3738,9 +3742,9 @@ internal sealed partial class ValueChecker
 
     // Resolve a closed application prefix into (teleIndex, piSub, arity) with its
     // evaluated registers placed at revEnv[..arity]. Arity > 0 continues the
-    // Const-head telescope loop at index `arity`; Arity == 0 uses PrefixType.
+    // Const-head telescope loop at index `arity`; Arity == 0 leaves _outType.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ResolvedPrefix ResolveClosedPrefix(
+    private int ResolveClosedPrefix(
         ExprId prefixExpr,
         in Node prefixNode,
         int suffixCount,
@@ -3767,11 +3771,17 @@ internal sealed partial class ValueChecker
                     // A few words: a call to copy them costs more than they do.
                     ReadOnlySpan<uint> kept = _prefixPool.AsSpan(poolStart, k);
                     for (int i = 0; i < kept.Length && i < dst.Length; i++) dst[i] = kept[i];
-                    return new ResolvedPrefix(slot.TeleIndex, slot.PiSub, k);
+                    _outTele = slot.TeleIndex;
+                    _outSub = slot.PiSub;
+                    return k;
                 }
             }
         }
-        return ResolveClosedPrefixSlow(prefixExpr, in prefixNode, suffixCount, demand, suffix);
+        ResolvedPrefix resolved = ResolveClosedPrefixSlow(prefixExpr, in prefixNode, suffixCount, demand, suffix);
+        _outTele = resolved.TeleIndex;
+        _outSub = resolved.PiSub;
+        _outType = resolved.PrefixType;
+        return resolved.Arity;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4121,12 +4131,14 @@ internal sealed partial class ValueChecker
                 || (slot.Proven & (UParamOverflowBit | ~_uparamMasks[parameters])) == 0))
         {
             int order = slot.Order;
-            if (_checkState is not null) CheckReadableOrder(order, node.A);
             if (order > _subtreeMaxOrder) _subtreeMaxOrder = order;
             slot.Parameters = parameters;
             teleIndex = slot.TeleIndex;
             piSub = slot.Sub;
             fallback = 0;
+            // Last, so that nothing has to outlive a call that is seldom made. What it
+            // throws ends the check, and all that is written above holds without it.
+            if (_checkState is not null) CheckReadableOrder(order, node.A);
             return true;
         }
         bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;

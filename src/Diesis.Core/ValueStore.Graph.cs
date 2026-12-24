@@ -1395,7 +1395,12 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool MayHaveCheckedOpen(ExprId expr)
     {
-        if (_store.MayHaveCheckedOpen(expr)) return true;
+        return _store.MayHaveCheckedOpen(expr) || IsRepeated(expr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsRepeated(ExprId expr)
+    {
         ulong number = ShapeNumber(expr.Value);
         return (long)number >= 0 && (uint)number != expr.Value;
     }

@@ -6188,16 +6188,16 @@ internal sealed partial class ValueStore
         ref uint pool = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ref uint lPtr = ref Unsafe.Add(ref pool, (nint)left.B);
         ref uint rPtr = ref Unsafe.Add(ref pool, (nint)right.B);
-        for (int i = 0; i < count; i++)
+        for (nint i = 0; i < count; i++)
         {
-            uint a = Unsafe.Add(ref lPtr, (nuint)(uint)i);
-            uint b = Unsafe.Add(ref rPtr, (nuint)(uint)i);
+            uint a = Unsafe.Add(ref lPtr, i);
+            uint b = Unsafe.Add(ref rPtr, i);
             if (a == b) continue;
             ulong pair = ConversionKey(a, b);
             Conversion prior = LookupConversion(pair, out int slot);
             if (prior == Conversion.Equal) continue;
             miss = new SpineMiss(a, b, pair, slot, prior);
-            return i;
+            return (int)i;
         }
         miss = default;
         return -1;
@@ -6638,7 +6638,7 @@ internal sealed partial class ValueStore
     // A term whose bit another one has set is numbered and looked up before its
     // first check instead of being staged, which costs far more than the bit.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ref ulong CheckedOpenWord(ExprId expr)
+    internal ref ulong CheckedOpenWord(ExprId expr)
     {
         ulong[] bits = _checkedOpenBits;
         return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(bits), (nint)((expr.Value >> 6) & (uint)(bits.Length - 1)));
