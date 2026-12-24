@@ -13,6 +13,8 @@ verdict on Mathlib is the same as before.
   that a file does not declare, such as `Bool.true`, `Nat.ble`, `Quot.lift` or `optParam`, and so took
   a constant with the anonymous name for the built-in. It accepted three invalid files of the Arena
   and refused a valid one.
+- A file that gives the anonymous name to the universe of a recursor's motive ended with an internal
+  error instead of a verdict.
 - A recursor stated with the same universe parameter twice was accepted. We know of no proof of
   `False` from this.
 

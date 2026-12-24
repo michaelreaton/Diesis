@@ -1482,7 +1482,7 @@ public sealed partial class TypeChecker
         foreach (InductiveDecl member in members)
             ValidateFeatures(member, familyLevel, familyIsRecursive, true, false);
         bool largeElim = flags?.LargeElim ?? IsNeverZero(family[0].Level);
-        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.None;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
         NameId[] recLevels = largeElim ? RecursorLevels(motiveUniverse, levelParams) : levelParams;
 
@@ -3336,7 +3336,7 @@ public sealed partial class TypeChecker
             }
         }
 
-        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.None;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
         NameId[] recLevelParams = largeElim
@@ -3832,7 +3832,7 @@ public sealed partial class TypeChecker
         ValidateFeatures(decl, indLevel, isRec, false, ctorFieldBinders.Count == 1 && ctorFieldBinders[0].Count == 0);
         bool largeElim = decl.Features?.LargeElim
             ?? (IsNeverZero(indLevel) || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs));
-        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.None;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
         NameId[] recLevelParams = largeElim
@@ -4662,11 +4662,11 @@ public sealed partial class TypeChecker
     /// The universe parameter the motive eliminates into. Supplied by the caller when the
     /// exported recursor's own parameter name must be matched.
     /// </summary>
-    public NameId MotiveUniverse { get; set; } = NameId.Anonymous;
+    public NameId MotiveUniverse { get; set; } = NameId.None;
 
     private NameId MotiveUniverseName()
     {
-        if (!MotiveUniverse.IsAnonymous) return MotiveUniverse;
+        if (!MotiveUniverse.IsNone) return MotiveUniverse;
         throw new InvalidOperationException(
             "Set MotiveUniverse to the name the generated recursor's motive universe should carry.");
     }

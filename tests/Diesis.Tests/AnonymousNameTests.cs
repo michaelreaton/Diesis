@@ -234,6 +234,52 @@ public abstract class AnonymousNameTestsBase(ValueKernelClassGuard guard) : Dual
         Add();
         Assert.Equal([w.N("v"), u], w.Env.Get(w.N("T", "rec")).LevelParams);
     }
+
+    // T.{u} (a : Sort u) again, where either universe may have the anonymous name. That is a name like any other.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_universe_may_have_the_anonymous_name(bool mutual, bool ofTheMotive)
+    {
+        World w = NewWorld();
+        NameId u = ofTheMotive ? w.N("u") : NameId.Anonymous, motive = ofTheMotive ? NameId.Anonymous : w.N("v");
+        LevelId lu = w.A.Levels.Param(u);
+        InductiveDecl Family(string name) => new(w.N(name), [u],
+            w.Pi(w.A.Sort(lu), w.A.Sort(w.A.Levels.Max(w.Level(1), lu))), 1, 0,
+            [new ConstructorDecl(w.N(name, "mk"), w.Pi(w.A.Sort(lu), w.Pi(w.V(0), w.A.App(w.C(name, lu), w.V(1)))))]);
+
+        w.Tc.MotiveUniverse = motive;
+        if (mutual) w.Tc.AddInductiveFamily([Family("T"), Family("S")], [w.N("T", "rec"), w.N("S", "rec")]);
+        else w.Tc.AddInductive(Family("T"), w.N("T", "rec"));
+        Assert.Equal([motive, u], w.Env.Get(w.N("T", "rec")).LevelParams);
+
+        // Each universe takes its own value: (a : Sort 2) (C : T a -> Sort 3) (h : (x : a) -> C (mk a x)) (t : T a) -> C t
+        LevelId two = w.Level(2), three = w.Level(3);
+        ExprId Of(string name, uint a) => w.A.App(w.C(name, two), w.V(a));
+        ExprId Case(string name, uint a, uint motive) => w.Pi(w.V(a), w.A.App(w.V(motive + 1), w.Ap(w.C(name + ".mk", two), w.V(a + 1), w.V(0))));
+        ExprId type = mutual
+            // With a motive and a case for S beside those for T.
+            ? w.Pi(w.A.Sort(two), w.Pi(w.Pi(Of("T", 0), w.A.Sort(three)), w.Pi(w.Pi(Of("S", 1), w.A.Sort(three)),
+                w.Pi(Case("T", 2, 1), w.Pi(Case("S", 3, 1), w.Pi(Of("T", 4), w.A.App(w.V(4), w.V(0))))))))
+            : w.Pi(w.A.Sort(two), w.Pi(w.Pi(Of("T", 0), w.A.Sort(three)),
+                w.Pi(Case("T", 1, 0), w.Pi(Of("T", 2), w.A.App(w.V(2), w.V(0))))));
+        w.Define(w.N("right"), type, w.C("T.rec", three, two));
+        Assert.Throws<TypeCheckException>(() => w.Define(w.N("swapped"), type, w.C("T.rec", two, three)));
+        Assert.Throws<TypeCheckException>(() => w.Define(w.N("both"), type, w.C("T.rec", three, three)));
+    }
+
+    [Fact]
+    public void A_recursor_without_a_name_for_its_motive_universe_is_not_made()
+    {
+        var names = new NameTable();
+        var a = new ExprArena(new LevelArena());
+        var tc = new TypeChecker(new Env(), a) { UseValueChecker = UseValueChecker };
+        NameId t = names.FromParts("T"), rec = names.FromParts("T", "rec");
+        var decl = new InductiveDecl(t, [], a.Sort(a.Levels.Literal(1)), 0, 0, []);
+        Assert.Throws<InvalidOperationException>(() => tc.AddInductive(decl, rec));
+    }
 }
 
 public sealed class AnonymousNameTests(ValueKernelClassGuard guard) : AnonymousNameTestsBase(guard)

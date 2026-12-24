@@ -542,8 +542,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.7.1, the default Release build passed 4,790 tests. The V5 build for
-Lean 4.38.0-rc1 passed 6,660 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.7.1, the default Release build passed 4,800 tests. The V5 build for
+Lean 4.38.0-rc1 passed 6,670 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 The [earlier results](docs/results.md) on Lean 4.36.0 cover eight libraries, with times and memory on
 one thread and on eight, and how they moved from build to build.
