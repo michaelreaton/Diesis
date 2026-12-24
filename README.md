@@ -47,6 +47,9 @@ include process startup. Wall time measures how long each check took.
 
 ### Not yet released
 
+`diesis --seal NAME EXPORT` finds the proofs that fail when a definition can no longer
+unfold. See [Which proofs need a definition to unfold?](#which-proofs-need-a-definition-to-unfold).
+
 `diesis --changed EXPORT` checks an export again after an edit and leaves out what is still the same.
 On Mathlib, a changed proof near the end took 3.8 s instead of 41 s. A change that a
 large part of the library rests on gains nothing. See
@@ -213,7 +216,7 @@ are declined, with explicit exceptions for historical Arena inputs in the defaul
 See [Lean versions and releases](docs/lean-versions.md) for exact pins and checks.
 
 Lean 4.38.0-rc1 uses `lean4export` format 3.2.0. Earlier profiles use 3.1.0. When the check runs to its end, the last line of
-output is `VERDICT accepted`, `rejected` or `declined` (or, with gate options, `refused`), and the
+output is `VERDICT accepted`, `rejected` or `declined` (or, for the additional checks below, `refused`), and the
 exit code follows the Lean Kernel Arena's convention. Every other outcome has a status from the
 `sysexits` range, so it cannot be read as a verdict, and prints no `VERDICT` line:
 
@@ -222,7 +225,7 @@ exit code follows the Lean Kernel Arena's convention. Every other outcome has a 
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
 | 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
-| 3 | Refused: only with gate options, `--compare` or `--why` (below). The kernel accepted every declaration and a target broke the policy or is not in the file, or a theorem lost its meaning, or the manifest or old export given cannot be used. |
+| 3 | Refused: only with gate options, `--compare`, `--why` or `--seal` (below). The kernel accepted every declaration. A target broke the policy or is missing, a theorem lost its meaning, the manifest or old export cannot be used, or an opacity trial failed or could not finish. |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
@@ -488,6 +491,47 @@ Exit 0 means that the kernel accepted the export and the report was made, whatev
 `--allow-axioms` to refuse an axiom. A target that is not in the file is refused (3). On Mathlib the report
 took about 6 seconds and 0.3 GB on top of the check. How it counts is in
 [docs/design.md](docs/design.md#13-why-a-theorem-rests-on-an-axiom).
+
+### Which proofs need a definition to unfold?
+
+Before changing a definition, try hiding its body from the kernel. A theorem may
+mention `sort` in its statement without caring how it works. A proof of
+`sort [a] = [a]` by reflexivity needs the implementation of both `sort` and `insert`.
+
+```sh
+diesis --seal sort before.ndjson --seal insert --json seals.json
+```
+
+On the [sorting example](tests/fixtures/compare/before.lean), the trial for `sort`
+flags `sort_nil`, `sort_singleton` and `sort_sorted`. The trial for `insert` flags
+`sort_singleton` and `sort_sorted`. Both leave `zero_le_sort_length` alone.
+The command shows the failing statements and separates equations with the subject
+on one side from other proofs and from definitions.
+
+On Mathlib for Lean 4.38.0-rc1, `--seal Array.map` examined 50,309 dependent
+declarations and flagged just `Array.map.eq_1` and `Array.map_eq_foldl` (measured, M).
+The latter proof uses a lemma about `Array.mapM`. The kernel needs to unfold
+`Array.map` for the types to agree.
+
+Diesis checks the original export in full, then tries **each definition separately**
+as an opaque constant of the same type and value. Repeating `--seal` shares the full
+check and dependency search. `--jobs N` or `--jobs auto` applies to that full check.
+Use `--list N` or `--list all` for the entries per group in both text and JSON.
+Counts include the omitted entries. `--memory-limit BYTES` applies to the whole run.
+
+If a proof fails, the trial checks its statement and assumes it so that clients
+can still be tested. A failed definition can likewise keep its type. Further
+failures that could come from the lost body are marked as possible fallout.
+When even the type fails, or an inductive family is unavailable, the report
+names users it could not examine. These assumptions last only for the trial.
+
+Exit 0 requires every trial to pass without repairs. Exit 3 means that the original
+passed but a trial failed, could not finish, or was requested for something other
+than a non-reserved definition. Input failures keep the usual checker status.
+This tests compiled proof terms. Changing the source can make a tactic choose a
+different proof, or break a tactic whose old proof still checks. There is little
+to learn from a small export missing the clients you care about.
+See [how the trials work](docs/design.md#15-which-proofs-need-a-definition-to-unfold).
 
 ## Measured results
 

@@ -20,7 +20,7 @@ namespace Diesis.Cli;
 /// so that no caller can read it as a verdict: <see cref="CheckExport.ExitUsage"/> (64),
 /// <see cref="CheckExport.ExitNoInput"/> (66), <see cref="CheckExport.ExitInternalError"/> (70)
 /// and <see cref="ResourceGuard.ResourceLimitExitCode"/> (75). A run with gate options,
-/// <c>--compare</c> or <c>--why</c> can also end with <see cref="CheckExport.ExitRefused"/> (3):
+/// <c>--compare</c>, <c>--seal</c> or <c>--why</c> can also end with <see cref="CheckExport.ExitRefused"/> (3):
 /// the kernel accepted the file and what was asked of it does not hold.
 /// </para>
 /// </remarks>
@@ -34,6 +34,8 @@ public static class Program
             return Compare.CompareCommand.Run(args.AsSpan(1), RunGuarded);
         if (args.Length >= 1 && args[0] == "--why")
             return Why.WhyCommand.Run(args.AsSpan(1), RunGuarded);
+        if (args.Length >= 1 && args[0] == "--seal")
+            return Seal.SealCommand.Run(args.AsSpan(1), RunGuarded);
         if (args.Length >= 1 && args[0] == "--changed")
             return Changed.ChangedCommand.Run(args.AsSpan(1), RunGuarded);
 
@@ -112,6 +114,7 @@ public static class Program
         Console.Error.WriteLine(GateOptions.Usage);
         Console.Error.WriteLine(Compare.CompareOptions.Usage);
         Console.Error.WriteLine(Why.WhyOptions.Usage);
+        Console.Error.WriteLine(Seal.SealCommand.Usage);
         Console.Error.WriteLine(Changed.ChangedOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;
