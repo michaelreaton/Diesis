@@ -4,7 +4,15 @@ The newest come first. Lines about speed are explained in [performance](performa
 
 ## Changes in 1.7.0
 
-@@SPEED: Mathlib against 1.6.0, native; .NET; memory@@
+The native build takes 16.1% fewer instructions on full Mathlib than 1.6.0 in a local measurement
+with eight workers, 105.44 in place of 125.70 billion, and 11% less time. The workers of a large
+file keep what they have found for longer, related declarations are checked closer together, and most
+steps of the checker became shorter. Some comparisons that never seemed to end are now short: 444
+small Arena inputs together take 65% fewer instructions.
+
+This costs memory on large files. Mathlib needs 9.0 GB in place of 6.4, and 9.5 in place of 6.8
+with the NuGet tools. Those take 6% less time on Mathlib than before, 10% less on `Init` and about
+the same on the first 100,000 declarations of Mathlib.
 See the [release measurements](performance.md#diesis-170).
 
 `diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
@@ -29,6 +37,9 @@ checker keeps results from one declaration to the next, and a term that stayed s
 failure was kept too. We know of no export where this happened, and it could not make the checker
 accept anything. A refusal after an earlier failure is now checked again from the start, so some
 invalid files take longer to be refused.
+
+A GitHub Action checks the proofs of a Lean project on every push and pull request. It marks an
+unfinished proof or a new axiom at its line. See [the action](github-action.md).
 
 The package `Diesis.Kernel` offers the checker to .NET programs. See [the library](library.md).
 

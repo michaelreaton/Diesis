@@ -23,7 +23,8 @@ Version 1.7.0 checks faster and answers new questions:
 [`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
 [`--changed`](#check-again-after-an-edit) checks only what an edit can have broken, and
 [`--seal`](#see-which-proofs-need-a-definition-to-unfold) finds the proofs that need a definition to unfold.
-@@DOTNET: time and memory of the .NET tools against 1.6.0@@
+Against 1.6.0, these tools take 6% less time on Mathlib and 10% less on `Init` with eight threads. Mathlib now
+needs 9.5 GB of memory in place of 6.8.
 Each tool still requires its matching Lean profile.
 
 .NET programs can call the checker directly with the package

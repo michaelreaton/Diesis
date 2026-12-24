@@ -143,16 +143,17 @@ name this one so too: write the commit of the release in place of `v1.7.0`.
 
 ## Time
 
-Measured on 24 December 2026 on four processors of a busy server, not on GitHub's machines. Setting
-up .NET is not included.
+On GitHub's own machines, measured on 24 December 2026, a project of a few theorems took about a
+minute from start to end, .NET and Lean included, and a small project on Mathlib about four.
+
+The parts, on four processors of a busy server and without setting up .NET:
 
 | | Lean and exporter | Build | Export | Check |
 |---|---:|---:|---:|---:|
 | Four small theorems, 1,217 declarations with what they rest on | 6 s | 3 s | 1 s | 1.3 s |
 | All of Lean's `Init`, 66,678 declarations, a file of 384 MB | | | 37 s | 8 s |
 
-Fetching and unpacking Lean 4.36.0 took about 35 seconds more. `Init` needed 1.5 GB of memory. A project
-on Mathlib has not been measured.
+Fetching and unpacking Lean 4.36.0 took about 35 seconds more. `Init` needed 1.5 GB of memory.
 
 Only what your project declares and what that rests on is exported, not whole libraries. To make a
 large project faster, name its main `theorems`. The check uses all processors of the machine, at most 8,

@@ -55,6 +55,141 @@ All 505 tests of the current Arena run give the expected outcome with the native
 the .NET build with every round handed out from its start. The default test suite has 4,141 tests and the V5
 suite for Lean 4.38.0-rc1 has 5,557. All pass.
 
+## Diesis 1.7.0
+
+Two rounds of changes on the source of 1.6.0. Counts are whole native runs over
+Lean 4.38.0-rc1 exports, in user mode, with eight workers and as many collector
+heaps as on the Arena. Runs of both builds alternate, and the table gives medians.
+
+| Input | Runs | 1.6.0 | 1.7.0 | Reduction | Peak memory | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 4 | 125.70 billion | 105.44 billion | 16.1% | 6.42 to 8.96 GB | 27.3 to 23.6 s |
+| `Init` | 8 | 7.85 billion | 7.16 billion | 8.7% | 1.50 to 1.69 GB | 2.4 to 2.1 s |
+| First 100,000 declarations | 6 | 13.59 billion | 12.31 billion | 9.3% | 2.09 to 2.22 GB | 4.5 to 3.9 s |
+| 444 small Arena inputs together, one worker | 1 | 118.90 billion | 41.83 billion | 64.8% | | |
+
+Both builds ran at the same moment, each on eight cores of one processor, and changed
+places after each pair. The machine did other work beside them.
+
+Most of the last row comes from five tests, named below. Some refused files became
+dearer, because a refusal after a failed comparison is checked again: `ite-taken-branch-bad`
+from 1.32 to 1.82 billion and `loop-unfolded-once-bad` from 0.30 to 0.72.
+
+All 505 tests of the current Arena run give an accepted outcome with the native
+build, the .NET build, and the .NET build with every round handed out from its
+start. The default test suite has 4,761 tests and the V5 suite for Lean
+4.38.0-rc1 has 6,631. All pass.
+
+**What it costs.** Memory: on Mathlib the peak grows by 2.5 GB, or 40%, for the reason given
+under *Longer sessions*. The .NET build, which the NuGet tools run, with `--check-export`, eight
+workers and all threads of a run on one processor:
+
+| Input | Runs | Time | CPU time | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| Mathlib | 4 | 38.9 to 38.2 s | 154 to 140 s | 6.81 to 9.51 GB |
+| `Init` | 6 | 3.45 to 3.12 s | 14.8 to 12.3 s | 1.56 to 1.75 GB |
+| First 100,000 declarations | 4 | 6.79 to 7.05 s | 28.3 to 27.7 s | 2.09 to 2.20 GB |
+
+Pair by pair, Mathlib took 6.0% ± 5.0 less time and `Init` 9.9% ± 4.3. The middle size is level: another
+six pairs of the same code there, before a change that does not concern it, gave 5.4% ± 3.1 less.
+
+Each row was measured on Mathlib on top of the rows that were in before it, without the
+compiler profile. The rows overlap. Unless a row says otherwise, it was counted with eight
+workers and one collector heap. With one worker a count repeats to 0.001%.
+
+| Change | Mathlib |
+| --- | ---: |
+| Number the loaded terms by the names of their parts, without a hash, and look at each named constant once to see that a file names only earlier ones | 0.75% ± 0.16 |
+| Remember applications evaluated under registers by shape, captured values and universe substitution | 0.83% |
+| Choose places in the tables of closures, frames and type facts with one or two CRC steps | 0.45% ± 0.10 |
+| Compile argument types of up to 127 operations in place of 64, enlarge two code tables, and drop a comparison of level lists that was made twice | 0.39% ± 0.07 |
+| Check a `let` against the expected type, with a local in place of a proof | 0.34% ± 0.15 |
+| Keep the field that a definition reads with the definition, in place of a table in each checker | 0.28% ± 0.12 |
+| Count the open binders of a type in place, send the bodies of functions straight to their check, skip three lookups that always answer no, and drop a memo that cost more than it saved; read a `let` without leaving the reader's main loop | 0.71% ± 0.03 |
+| Drop two early comparisons of argument types that seldom answered | 0.41% ± 0.12 |
+| Leave out the search for the type of an open prefix of an application | 0.06% ± 0.05 |
+| Let a compiled plan apply a function that it takes from the environment | 0.30% ± 0.08 |
+| Give terms with more than 31 variables in reach, and their copies, one name | 0.65% ± 0.11 |
+| Name terms that reach past the 64th variable like their nearer copies | 0.43% ± 0.09 |
+| Take over the check of an application whose captured variables are renamed ones of the same types | 0.16% (one worker) |
+| Read the one selected field of a record straight from its arguments, and compile its plan at once | 0.20% (one worker) |
+| Let functions that read past the 31st variable stand for their copies, and compute long numerals four words at a time | 0.534% (one worker) |
+| Remember the first check of any open application in the flat table | 0.163% (one worker) |
+| Look the constants of a case tree up once in a check | 0.356% (one worker) |
+| Group related declarations by their first instance argument | 1.4% ± 0.1 (eight heaps) |
+| Within those, bring the ones with the very same argument together | 0.11% ± 0.02 (eight heaps) |
+| Shorten two lookups that nearly every check makes | 0.108% (one worker) |
+| Build only the branch that a recursor selects | 0.147% (one worker) |
+| Shorten nine small steps, such as proving the kind and length of a stored value by its hash | 0.314% (one worker) |
+| Remember a failed comparison for the session, and check a refusal after one again from the start | 0.146% (one worker) |
+| Copy up to sixteen words without a call, and start the hash of an application with its head | 0.191% (one worker) |
+| Give three tables of a checker four times as many places | 0.114% (one worker), 0.0 to 0.1% with eight |
+| Keep nothing over a rare call in the check of an application | 0.7% ± 0.1 (eight heaps), 0.737% (one worker) |
+| The same for the evaluation and the check of an open application | 0.74% (one worker), 0.7 to 0.8% with eight |
+| Run a short compiled type in the frame of the application, with fewer copies and a mark in place of an end address | 0.85% (one worker), 0.8% with eight |
+| Read the lines of applications with fewer steps, and match a pattern without a frame while all it needs is known | 0.52% (one worker) |
+| Take buffers that every call cleared from one place in the checker, and return second results without a place in memory | 0.38% (one worker), 0.37% with eight |
+
+**Longer sessions.** A worker keeps its values and memos until its session is full. On a large
+file a session may now hold up to 3,670,016 values, four times as many, and the tables of a
+worker lie on pages of 2 MB. As on the Arena, with eight collector heaps and 16 GB of memory,
+Mathlib goes from 118.25 to 115.76 billion instructions, and the processor time falls by
+7.1% ± 1.7. This costs memory: the peak is 8.9 GB. Still longer sessions reach
+114.8 billion, but need 11.4 GB, which is too close to the 16 GB of that machine.
+The room is made for the last round only. `--check-export` has about 500 short rounds before
+it on Mathlib, and a worker clears its whole table after each. With the large tables, reading and
+these rounds took 102 seconds of processor time in place of 77 in 1.6.0. With small ones they take 73.
+
+**Larger tables for long sessions.** Larger tables had been tried in the round before and
+saved 0.03%, within the error. Now that a session holds four times as much, they pay: the filter of
+checked terms grows from 256 KB to 8 MB and five tables of the checker have four to sixteen times
+as many places on large files. One worker 121.43 to 120.50 billion (0.77%), eight workers
+112.8 to 111.9, time and peak memory level. In a trial, long sessions alone saved 1.79 billion and
+the larger filter alone 0.10, but both together 2.44.
+
+**Two routes to one answer.** Some comparisons are endless in Lean's order of rules and short in
+another. The other way now gets a turn after a few steps ([design](design.md#3-the-checker)). This
+is for single files and not for Mathlib, which takes 0.035% more instructions. One worker,
+billions of instructions; the first row is the arithmetic on long numerals:
+
+| Arena test | before | now |
+| --- | ---: | ---: |
+| `gf3-matrix-product` | 38.80 | 4.78 |
+| `unfold-before-literal` | 10.37 | 0.05 |
+| `unfold-before-literal-fallback` | 10.37 | 0.05 |
+| `short-circuit-and` | 7.42 | 0.19 |
+| `discarded-argument-chain` | 6.08 | 0.17 |
+| `proj-applied-struct-arg-bad` | 10.38 | 6.37 |
+
+Five short tests became dearer, by 0.27 billion together. The largest is
+`loop-unfolded-once-bad`, from 0.31 to 0.44.
+
+**The young generation.** Each collector heap now starts with 64 MB for new
+objects and keeps to it. Before, the limit was 32 MB and the start smaller. A
+Mathlib run then makes no collection because of small objects. Three runs each on
+the same source, without the compiler profile: 122.51 to 120.11 billion
+instructions in all, 6.49 to 6.62 GB at the peak, and the same CPU time. One of the 480 inputs,
+`gf3-matrix-product`, goes from 1.8 to 2.6 GB. The same build needs 2.4 GB
+there with 32 MB and 1.7 GB with 16 MB.
+
+**Cycles.** Instructions are the Arena's measure and not the whole story. Both builds
+ran on Mathlib at the same moment on two halves of one processor, and changed halves
+after each pair. In four pairs 1.7.0 needed 12.7% ± 7.2 fewer cycles than 1.6.0,
+8.6% ± 2.3 fewer reads from main memory and 11.0% ± 8.2 less time.
+
+**Proofs given to a recursor.** Lean 4.36 reduces such a proof to find its
+constructor, and never takes a proof of a structure apart. Lean 4.37 does the
+opposite of both. Every earlier Diesis build reduced the proof, and took it apart if
+the branch does not use its fields. Each build now follows its own Lean version
+([design](design.md#3-the-checker)). No Arena test depends on
+the difference.
+
+The first thread lays out the last round while the workers wait. It took 376 ms on Mathlib and
+takes 128 ms now (medians of four to five runs), because the tree of names, the question whether
+sessions may go back, the search for repeated declarations and that for first instances run beside
+it. The instructions stay the same. By the clock a run is 1.85% shorter (66 pairs on a busy
+machine, 95% between 0.38% and 3.46%). The time saved on the first thread accounts for about 1%.
+
 ## Diesis 1.6.0
 
 Two rounds of changes on the source of 1.5.0. Counts are whole native runs over
