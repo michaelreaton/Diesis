@@ -1463,6 +1463,8 @@ representative, over a frame that gives each of its variables the value the
 copy reads in the same place. Equal functions written at different depths
 then have one value id. The evaluator reads those values straight from the
 environment or the registers, without building a frame for the copy first.
+The representative may read up to the 64th variable, and then has a frame of the
+wide layout. One that reads further is not used, and the copy stays itself.
 Scratch stores do not share functions this way.
 
 **Judgments under another list of universe names.** A judgment records the

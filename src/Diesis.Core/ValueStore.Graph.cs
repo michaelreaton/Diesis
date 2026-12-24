@@ -1814,26 +1814,30 @@ internal sealed partial class ValueChecker
         }
         if (rep == expr.Value || support == 0) return expr;
         ref readonly Node node = ref _shapeLoaded[rep];
-        if (node.LooseBVars > 31) return expr;
-        uint mask = (uint)ExactSupport(new ExprId(rep), in node);
+        if (node.LooseBVars > 64) return expr;
+        ulong mask = ExactSupport(new ExprId(rep), in node);
         if (mask == 0) return expr;
-        uint made = store.TryFrame(env, support, mask, wide: false);
+        // As in TrimEnv, a term past the short masks has a frame of the wide layout.
+        bool wide = node.LooseBVars > 31;
+        uint made = store.TryFrame(env, support, mask, wide);
         if (made == ValueStore.EmptyEnv && !TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars, out made)) return expr;
         env = made;
         return new ExprId(rep);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryRepresentativeFrame(ValueStore store, uint env, ulong support, uint mask, int length, out uint frameId)
+    private static bool TryRepresentativeFrame(ValueStore store, uint env, ulong support, ulong mask, int length, out uint frameId)
     {
         frameId = ValueStore.EmptyEnv;
-        Unsafe.SkipInit(out Spine32Val valueBuf);
+        // One value for each variable, of which there are at most 64.
+        Unsafe.SkipInit(out Inline128<uint> valueBuf);
         Span<uint> values = valueBuf;
         if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return false;
-        Unsafe.SkipInit(out Spine32Val frameBuf);
+        Unsafe.SkipInit(out Inline128<uint> frameBuf);
         Span<uint> frame = frameBuf;
         int next = 0;
-        if (DenseSupport((uint)length, mask))
+        // The rule of the general walk for both layouts. A wide one has more than eight places.
+        if (length <= 8 || 2 * BitOperations.PopCount(mask) >= length)
         {
             for (int i = 0; i < length; i++) frame[i] = (mask >> i & 1) != 0 ? values[next++] : ValueStore.DummyVal;
             frameId = store.EnvFrame(frame[..length]);
