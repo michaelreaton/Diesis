@@ -355,14 +355,15 @@ internal sealed partial class ValueChecker
         ValueStore? reuseStore = null,
         int maxValues = 0,
         bool compact = false,
-        int sessionValues = 0)
+        int sessionValues = 0,
+        int valueRoom = 0)
     {
         _owner = owner;
         _env = env;
         _a = arena;
         _lv = levels;
         int initCap = !compact && (!owner.IsFork || sessionValues != 0) && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
-        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues, sessionValues: sessionValues);
+        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues, sessionValues: sessionValues, valueRoom: valueRoom);
         _maxValues = maxValues;
 #if DIESIS_V5
         _wideSupport = new WideSupports(_retired);
@@ -391,6 +392,18 @@ internal sealed partial class ValueChecker
         _teleIndex = LargePages.NewArray<int>(1 << 20);
         // Direct mapped, it does not grow. A plan it loses is compiled again.
         _planMemo = LargePages.NewArray<PlanMemo>(1 << 19);
+        LargePages.Advise(_teleOps);
+        LargePages.Advise(_teleBinders);
+        LargePages.Advise(_teleApps);
+        LargePages.Advise(_telePats);
+        LargePages.Advise(_telePlans);
+        LargePages.Advise(_telescopes);
+        LargePages.Advise(_teleIndex);
+        LargePages.Advise(_planMemo);
+        LargePages.Advise(_links);
+        LargePages.Advise(_calls);
+        LargePages.Advise(_programs);
+        LargePages.Advise(_prefix);
     }
 #endif
 

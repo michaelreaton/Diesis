@@ -676,7 +676,7 @@ internal sealed partial class ValueStore
     private readonly CheckedExprSlot[] _checkedExprSlots;
     private readonly InferOnlySlot[] _inferOnlySlots;
 
-    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0, int sessionValues = 0)
+    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0, int sessionValues = 0, int valueRoom = 0)
     {
         _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
         int s = Math.Clamp(cacheShift, 0, 5);
@@ -782,11 +782,17 @@ internal sealed partial class ValueStore
         bool largeMain = s == 0 && cap >= 65_536;
         // The size the tables would reach within a session of this many values, taken at once.
         int room = largeMain ? Math.Max(cap, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(sessionValues, 0, 1 << 20))) : cap;
+        // A session over a large part of a large file has its room from the start. Growing would
+        // copy each table several times, and what is never touched here takes no memory. The
+        // shares are those of the workers of all of Mathlib, rounded up; each still grows. With
+        // these, a value of the room takes 120 bytes (BytesReservedForValue).
+        bool longSession = largeMain && valueRoom > room;
+        if (longSession) room = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Min(valueRoom, TypeChecker.MostValueRoom));
         Nodes = LargePages.NewArray<ValNode>(room);
         SetNodesLimit();
-        SpinePool = LargePages.NewArray<uint>(room * 2);
-        Envs = LargePages.NewArray<EnvNode>(room);
-        EnvPool = LargePages.NewArray<uint>(largeMain ? room * 4 : cap * 2);
+        SpinePool = LargePages.NewArray<uint>(longSession ? room * 4 : room * 2);
+        Envs = LargePages.NewArray<EnvNode>(longSession ? room / 2 : room);
+        EnvPool = LargePages.NewArray<uint>(longSession ? room * 2 : largeMain ? room * 4 : cap * 2);
 #else
         Nodes = LargePages.NewArray<ValNode>(cap);
         Memos = new ValMemo[cap];
@@ -804,26 +810,32 @@ internal sealed partial class ValueStore
         _valSlots = LargePages.NewArray<ValueSlot>(largeMain ? room == cap ? cap * 4 : room * 2 : cap * 2);
         SetValueThreshold();
         _constMonoSlots = new Key1EpochSlot[largeMain ? 4096 : 512];
-        _constPolySlots = LargePages.NewArray<Key2ValSlot>(largeMain ? 16384 : 1024);
+        _constPolySlots = LargePages.NewArray<Key2ValSlot>(longSession ? room / 8 : largeMain ? 16384 : 1024);
         _lvlList1Slots = new MonoSlot[1 << (s == 0 ? 13 : 11 - s)];
 #else
         _valSlots = LargePages.NewArray<ValueSlot>(cap * 2);
 #endif
+#if DIESIS_V5
+        _envFrameSlots = LargePages.NewArray<Slot>(longSession ? room / 4 : cap);
+#else
         _envFrameSlots = LargePages.NewArray<Slot>(cap);
+#endif
         _lvlListSlots = new Slot[2048];
         _subSlots = new Slot[1024];
 #if DIESIS_V5
-        _canonLocalSlots = LargePages.NewArray<CanonLocalSlot>(largeMain ? 16384 : 2048);
+        _canonLocalSlots = LargePages.NewArray<CanonLocalSlot>(longSession ? room / 8 : largeMain ? 16384 : 2048);
 #else
         _canonLocalSlots = new CanonLocalSlot[2048];
 #endif
         _evalClosedSlots = LargePages.NewArray<Key2ValSlot>(cap * 2);
 #if DIESIS_GRAPH
 #if DIESIS_V5
-        Graph = LargePages.NewArray<Closure>(largeMain ? room : 2048);
+        int closures = longSession ? room / 2 : largeMain ? room : 2048;
+        Graph = LargePages.NewArray<Closure>(closures);
         Graph[0] = default;
-        _graphIndex = LargePages.NewArray<int>(largeMain ? room * 2 : 4096);
-        _pushSlots = LargePages.NewArray<Key2ValSlot>(largeMain ? 32768 : 2048);
+        _graphIndex = LargePages.NewArray<int>(closures * 2);
+        _pushSlots = LargePages.NewArray<Key2ValSlot>(longSession ? room / 4 : largeMain ? 32768 : 2048);
+        if (longSession) _captures = LargePages.NewArray<uint>(room * 2);
         SetPushThreshold();
         _agreements = LargePages.NewArray<CaptureAgreement>(s == 0 ? 16384 : 4096);
 #else
@@ -843,8 +855,46 @@ internal sealed partial class ValueStore
 #if DIESIS_GRAPH
         _recentClosure = LargePages.NewArray<int>(s == 0 ? 262_144 : 65_536);
 #endif
+#if DIESIS_V5
+        if (largeMain && sessionValues != 0) AdviseTables();
+#endif
         InitSentinels();
     }
+
+#if DIESIS_V5
+    /// <summary>What a store reserves for each value of a <c>valueRoom</c>, in bytes.</summary>
+    internal const int BytesReservedForValue = 120;
+
+    // Those of Abandon. The small ones among them stay as they are.
+    private void AdviseTables()
+    {
+        LargePages.Advise(Nodes);
+        LargePages.Advise(SpinePool);
+        LargePages.Advise(Envs);
+        LargePages.Advise(EnvPool);
+        LargePages.Advise(_valSlots);
+        LargePages.Advise(_envFrameSlots);
+        LargePages.Advise(_evalConstSlots);
+        LargePages.Advise(_lvlSubstSlots);
+        LargePages.Advise(_lvlListSubstSlots);
+        LargePages.Advise(_constValSlots);
+        LargePages.Advise(_constTypeSlots);
+        LargePages.Advise(_subFastSlots);
+        LargePages.Advise(_checkedExprSlots);
+        LargePages.Advise(_conversions);
+        LargePages.Advise(_identLevelListSlots);
+        LargePages.Advise(_constPolySlots);
+        LargePages.Advise(_evalClosedSlots);
+        LargePages.Advise(_canonLocalSlots);
+#if DIESIS_GRAPH
+        LargePages.Advise(Graph);
+        LargePages.Advise(_graphIndex);
+        LargePages.Advise(_captures);
+        LargePages.Advise(_pushSlots);
+        LargePages.Advise(_exactClosures);
+#endif
+    }
+#endif
 
     private void InitSentinels()
     {

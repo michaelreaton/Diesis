@@ -2136,28 +2136,68 @@ public sealed partial class TypeChecker
     // Their tables start at the size of one, where those of a short round start small and grow.
     private const int TermsOfLongRounds = 1 << 20;
 
+    /// <summary>
+    /// How many values the store of a fork over a large file makes room for at its start. Zero is
+    /// the size of its session, up to a million. A matter of cost and no limit: a store grows.
+    /// </summary>
+    public int ValueRoom { get; set; }
+
+    /// <summary>The most values a store makes room for at once.</summary>
+    /// <remarks>
+    /// On all of Mathlib with eight threads, room for twice as many saves 0.8% of the instructions,
+    /// but takes 2.5 GB more, and the time for touching that is more than the instructions give back.
+    /// </remarks>
+    public const int MostValueRoom = 1 << 22;
+
+    /// <summary>What a store reserves for each value of its room, in bytes.</summary>
+    public const int BytesReservedForValue = ValueStore.BytesReservedForValue;
+
+    /// <summary>The terms a fork's run may keep unless its session lasts longer (<see cref="ForkRunTerms"/>).</summary>
+    public const int DefaultForkRunTerms = 7 << 20;
+
     private int ValuesToMakeRoomFor
         => _isFork && _a.LoadedNodes.Length > TermsOfLongRounds ? ValueSessionBudget : 0;
 #endif
 
+#if DIESIS_V5
+    // Called with the room before it is made, to test what follows when there is not enough memory.
+    internal Action<int>? MakingRoomForTesting { get; set; }
+
+    private ValueChecker NewValueChecker()
+    {
+        if (ValueRoom != 0 && ValuesToMakeRoomFor != 0)
+        {
+            try
+            {
+                MakingRoomForTesting?.Invoke(ValueRoom);
+                return Make(ValueRoom);
+            }
+            catch (OutOfMemoryException)
+            {
+                // Sessions of the default length need no such room, and nothing was checked yet.
+                ValueRoom = 0;
+                ForkRunTerms = Math.Min(ForkRunTerms, DefaultForkRunTerms);
+                ValueSessionBudget = Math.Min(ValueSessionBudget, DefaultForkRunTerms / 8);
+            }
+        }
+        return Make(0);
+
+        ValueChecker Make(int room) => new(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting,
+            sessionValues: ValuesToMakeRoomFor, valueRoom: room);
+    }
+#endif
+
     private ValueChecker GetValueChecker()
     {
-        if (_valueChecker is null)
 #if DIESIS_V5
-            _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting, sessionValues: ValuesToMakeRoomFor)
+        // The budget is read after the checker is made, which may have to lower it.
+        ValueChecker checker = _valueChecker ??= NewValueChecker();
 #else
-            _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
+        ValueChecker checker = _valueChecker ??= new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting);
 #endif
-            {
-                SessionValueBudget = ValueSessionBudget,
-                UseClosedBoolMachine = UseClosedBoolMachine,
-            };
-        else
-        {
-            _valueChecker.SessionValueBudget = ValueSessionBudget;
-            _valueChecker.UseClosedBoolMachine = UseClosedBoolMachine;
-        }
-        return _valueChecker;
+        checker.SessionValueBudget = ValueSessionBudget;
+        checker.UseClosedBoolMachine = UseClosedBoolMachine;
+        return checker;
     }
 
 #if DIESIS_V5

@@ -1445,6 +1445,10 @@ public sealed partial class TypeChecker
         PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
+#if DIESIS_V5
+        ValueRoom = parent.ValueRoom;
+        MakingRoomForTesting = parent.MakingRoomForTesting;
+#endif
         UseValueChecker = parent.UseValueChecker;
         UseClosedBoolMachine = parent.UseClosedBoolMachine;
         ValueSessionBudget = parent.ForkRunTerms > 0

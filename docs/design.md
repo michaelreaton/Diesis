@@ -2166,7 +2166,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | 131,072 per value worker, including a sequential run (917,504 for the V5 CLI) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | 131,072 per value worker, including a sequential run (917,504 for the V5 CLI, up to 3,670,016 on a large file) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 or 7,340,032 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
@@ -2680,14 +2680,32 @@ forks share. Code for any other term is removed, since its id may name another t
 
 **Runs on worker forks.** The V5 CLI retains up to 917,504 values per worker by default,
 corresponding to 7,340,032 terms. The value kernel defaults to the same session size on every
-worker as on one thread. Each worker checks the threshold between declarations. The [Mathlib
-census](experiment-log.md#where-the-97-million-values-come-from) measured
+worker as on one thread, except on a large file (below). Each worker checks the threshold
+between declarations. The [Mathlib census](experiment-log.md#where-the-97-million-values-come-from) measured
 3.17% fewer value constructions on one worker at this setting. The larger
 tables can increase peak memory. To restore the previous V5 defaults, set
 both `DIESIS_RUN_TERMS` and `DIESIS_FORK_RUN_TERMS` to 4194304.
 The term kernel divides the default term budget among workers. An explicit
 `DIESIS_RUN_TERMS` still divides that budget among workers in either kernel, and
 `DIESIS_FORK_RUN_TERMS` still overrides the per-worker setting.
+
+*Longer sessions on a large file.* A session that ends makes its worker find again what it knew.
+So each worker of a large file makes room at its start for the values of its whole share, the terms
+over twice the number of workers, rounded up to a power of two, and at most 4,194,304
+(`CheckExport.LongSessionRoom`, `TypeChecker.MostValueRoom`). Its session ends at seven eighths of
+that room, so the tables do not grow while it lasts: growing them cost as much as the longer
+session saved. What is reserved and never touched takes no memory. The room is halved, down to
+sessions of the default length, until two things hold. What all workers fill stays a sixth below
+the use at which the collector calls memory scarce, and what they reserve stays a sixteenth below
+the limit the collector keeps to, which in a container is three quarters of the container's and
+counts untouched arrays too. What is in use already is the largest of the process's own memory, the
+collector's last look at the machine, and what `/proc/meminfo` says is not available. A memory
+limit or a session length set by the caller leaves the default. A worker that cannot reserve its
+room goes on with a session of the default length. The pieces in which related declarations lie
+together (`RelatedOrder`) do not grow with it.
+
+The tables of such workers ask for 2 MB pages (`LargePages.Advise`), as those of the loader do.
+They are read at random places, and half of the misses of the translation cache came from them.
 
 Within a round, when `ForkRunTerms > 0`, a worker fork keeps its scratch
 terms and term memos across consecutive accepted declarations on the same fork, just as the

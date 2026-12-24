@@ -252,6 +252,39 @@ public static class ResourceGuard
         }
     }
 
+#if DIESIS_V5
+    /// <summary>Reads what Linux can still give to processes without swapping. False on other systems.</summary>
+    internal static bool TryReadMachineAvailableBytes(out long bytes)
+    {
+        bytes = 0;
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            return TryParseMemAvailable(File.ReadAllText("/proc/meminfo"), out bytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Parses the <c>MemAvailable</c> line of <c>/proc/meminfo</c>, which counts in units of 1024 bytes.</summary>
+    internal static bool TryParseMemAvailable(ReadOnlySpan<char> meminfo, out long bytes)
+    {
+        const string Name = "\nMemAvailable:", Unit = " kB";
+        bytes = 0;
+        int at = meminfo.IndexOf(Name, StringComparison.Ordinal);
+        if (at < 0) return false;
+        ReadOnlySpan<char> rest = meminfo[(at + Name.Length)..];
+        int unit = rest.IndexOf(Unit, StringComparison.Ordinal);
+        if (unit < 0 || !long.TryParse(rest[..unit], NumberStyles.AllowLeadingWhite, CultureInfo.InvariantCulture, out long units)
+            || units > long.MaxValue / 1024)
+            return false;
+        bytes = units * 1024;
+        return true;
+    }
+#endif
+
     /// <summary>
     /// Computes the POSIX address-space ceiling from the current virtual footprint and the
     /// remaining private-memory budget. The result is deliberately pure so overflow and

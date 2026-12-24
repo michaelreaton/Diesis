@@ -66,6 +66,13 @@ internal static class LargePages
 
         T[] array = GC.AllocateArray<T>(length, pinned: true);
 #endif
+        AdvisePinned(array, bytes);
+        return array;
+    }
+
+    // The array is in the pinned heap and has more than two such pages.
+    private static void AdvisePinned<T>(T[] array, long bytes) where T : unmanaged
+    {
         long start = Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
         long from = (start + PageBytes - 1) & ~(PageBytes - 1);
         long to = (start + bytes) & ~(PageBytes - 1);
@@ -75,8 +82,6 @@ internal static class LargePages
         }
         catch (DllNotFoundException) { _unavailable = true; }
         catch (EntryPointNotFoundException) { _unavailable = true; }
-
-        return array;
     }
 
     /// <summary>A zeroed array of any length, for the tables and pools of a checker.</summary>
@@ -90,6 +95,21 @@ internal static class LargePages
     internal static T[] NewArray<T>(int length) where T : unmanaged
 #if DIESIS_V5
         => (long)length * Unsafe.SizeOf<T>() >= LargeObjectBytes ? GC.AllocateArray<T>(length, pinned: true) : new T[length];
+
+    /// <summary>
+    /// Asks for 2 MB pages behind an array of <see cref="NewArray{T}"/> that nothing has touched yet.
+    /// </summary>
+    /// <remarks>
+    /// For the tables of a worker that will fill them over a large file. They are read at random
+    /// places, and with small pages half of the misses of the translation cache came from them. A
+    /// check of a small file touches little of such a table and would pay for clearing whole pages.
+    /// </remarks>
+    internal static void Advise<T>(T[] array) where T : unmanaged
+    {
+        // Every array of that size is pinned (LargeObjectBytes).
+        long bytes = (long)array.Length * Unsafe.SizeOf<T>();
+        if (!_unavailable && bytes >= 2 * PageBytes) AdvisePinned(array, bytes);
+    }
 
     /// <summary>As <c>Array.Resize</c>, for a stack or pool that may double while a declaration is deep.</summary>
     internal static void Resize<T>(ref T[] array, int length) where T : unmanaged

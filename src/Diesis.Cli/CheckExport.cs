@@ -599,7 +599,63 @@ public static class CheckExport
     /// On all of Mathlib with eight threads, chunks of 1.1, 1.6 and 2.4 million terms took
     /// 136.1, 135.9 and 137.6 billion instructions, and file order 138.8.
     /// </summary>
-    internal static long RelatedChunkTerms(int forkRunTerms) => forkRunTerms * 7L / 32;
+    /// <remarks>
+    /// A session longer than the default one goes through many chunks. Theirs is the size at which
+    /// related declarations lie together, and does not grow with the session.
+    /// </remarks>
+    internal static long RelatedChunkTerms(int forkRunTerms) => Math.Min(forkRunTerms, TypeChecker.DefaultForkRunTerms) * 7L / 32;
+
+    /// <summary>
+    /// For how many values each worker makes room, or zero for sessions of the default length.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A session that ends makes its worker find again what it knew. One that lasts for the
+    /// worker's whole share of the file costs less, if its tables need not grow for it. Mathlib
+    /// makes 0.42 values for each of its terms, and its workers between 0.9 and 1.25 times their share.
+    /// </para>
+    /// <para>
+    /// Two things have to fit. What the workers fill must stay a sixth below the use at which the
+    /// collector calls memory scarce, or it is not worth the danger of swapping. And what they
+    /// reserve counts against the limit that the collector keeps to, which in a container is three
+    /// quarters of the container's, though part of it is never touched.
+    /// </para>
+    /// </remarks>
+    /// <param name="terms">The terms of the file.</param>
+    /// <param name="jobs">The workers.</param>
+    /// <param name="limit">The most the process may reserve, in bytes.</param>
+    /// <param name="scarce">The use of the machine or the container at which memory is scarce.</param>
+    /// <param name="used">What of it is in use, by this process or another.</param>
+    internal static int LongSessionRoom(long terms, int jobs, long limit, long scarce, long used)
+    {
+        long room = (long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)Math.Max(1, terms / (2L * jobs)));
+        room = Math.Min(room, TypeChecker.MostValueRoom);
+        for (; room > DefaultRunTerms; room >>= 1)
+        {
+            long values = Math.Min(terms * 42 / 100, room * 7 / 8 * jobs);
+            bool filled = values * BytesFilledForValue + jobs * BytesOfAWorker <= scarce - scarce / 6 - used;
+            bool reserved = (room * TypeChecker.BytesReservedForValue + BytesOfAWorker) * jobs <= limit - limit / 16 - used;
+            if (filled && reserved) return (int)room;
+        }
+        return 0;
+    }
+
+    // Measured on Mathlib: 48 million values took 5 GB more than sessions of the default length,
+    // and the tables that do not follow the session take about 200 MB for each worker.
+    private const int BytesFilledForValue = 112;
+    private const long BytesOfAWorker = 200_000_000;
+
+    /// <summary>What of the memory the process may use is in use, by this process or another.</summary>
+    private static long MemoryInUse()
+    {
+        // The collector looks at the machine or the container only when it collects.
+        GCMemoryInfo last = GC.GetGCMemoryInfo();
+        long now = GC.GetTotalMemory(false);
+        long used = Math.Max(now, last.MemoryLoadBytes + Math.Max(0, now - last.HeapSizeBytes));
+        // In a container the machine may have more to give than the container allows.
+        return ResourceGuard.TryReadMachineAvailableBytes(out long available)
+            ? Math.Max(used, last.TotalAvailableMemoryBytes - available) : used;
+    }
 #endif
 
     // Up to this many terms a file is swept for what its admissions can reach, and begins on the
@@ -1496,6 +1552,17 @@ public static class CheckExport
             tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
                 ? (int)forkRunValue
                 : useValueChecker && limits.RunTerms is null ? defaultTerms : tc.RunTerms / jobs;
+#if DIESIS_V5
+            // A session ends at seven eighths of its room, so that the room is enough for it. A
+            // ceiling on memory or a length somebody asked for leaves it as it is.
+            if (useValueChecker && resourceBudget is null && limits.RunTerms is null && limits.ForkRunTerms is null)
+            {
+                long used = MemoryInUse();
+                GCMemoryInfo memory = GC.GetGCMemoryInfo();
+                tc.ValueRoom = LongSessionRoom(file.Exprs.Count, jobs, memory.TotalAvailableMemoryBytes, memory.HighMemoryLoadThresholdBytes, used);
+                if (tc.ValueRoom != 0) tc.ForkRunTerms = 7 * tc.ValueRoom;
+            }
+#endif
             if (limits.ForkRunTerms is long explicitForkRun)
             {
                 report.WriteLine(explicitForkRun == 0
