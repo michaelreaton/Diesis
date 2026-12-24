@@ -759,6 +759,30 @@ to the declaration's other work): see [performance.md](performance.md). Several 
 Lean Kernel Arena make the same comparison before reducing (nano-lean, sokonanoda and alien among
 them), each under a budget of steps of its own design.
 
+**Two routes, neither followed for ever.** Several comparisons can be decided in two ways, and
+either way can be endlessly longer than the other. V5 gives the way that comes first in Lean's
+order 1,024 steps, then the other one 32,768, and then lets the first run to its end. It does so in
+three places of rule 5:
+
+- Two applications of the same regular definition: the arguments are compared first, and the
+  unfoldings of both sides are the other route. The definition may throw away the argument that
+  makes the comparison long.
+- An operation on numerals with an operand that is still to be reduced: it is computed first. The
+  other route leaves the operation as it stands and unfolds the other side, which may contain it.
+- Two definitions of different height, where the side to be unfolded first stands as it is among
+  the arguments of the other. That other side may return it, as an if-then-else returns a branch,
+  so it is unfolded for up to 1,024 steps to see whether it does.
+
+Only "equal" counts from a route that is not run to its end in Lean's order, and each such answer
+follows from one rule: congruence, a full comparison after unfolding, the computed numeral, or a
+reduct that is the very same value. A route that is given up concludes nothing, and since the first
+one then runs in full, every answer it would have found is still found. A pair is entered among the
+argument failures of rule 5.3 only after such a full run. Steps spent in vain, and 4,096 more for
+leaving a route, are charged to the declaration's allowance for early comparisons. When that is
+used up, only Lean's order is left, as it is throughout with an allowance of 0. A route inside
+another one is bounded by the outer limit, and its own first way gets 64 steps there. A single early
+comparison of arguments, or of the ends of two chains, now stops after 4,096 steps.
+
 **Arguments that are proofs.** Wherever the arguments of two applications of one constant are
 compared (the early comparison, rule 5.3 and rule 9), a pair of differing arguments is not compared
 at all when the constant's own type says the argument is a proof. `TypeChecker.ProofArgumentMask`
@@ -2185,7 +2209,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
 | Value-store session retention budget | 131,072 per value worker, including a sequential run (917,504 for the V5 CLI, up to 3,670,016 on a large file) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
-| Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
+| Steps a declaration spends on routes tried ahead of Lean's order of rules without finding the sides equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The route is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 or 7,340,032 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 

@@ -1299,6 +1299,9 @@ internal sealed partial class ValueChecker
 #endif
         long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
         if (left <= 0) return false;
+#if DIESIS_V5
+        left = Math.Min(left, TrialSteps);
+#endif
 
         SameHeadArgumentChecks++;
         long startFuel = _fuelBurned;
@@ -1483,6 +1486,7 @@ internal sealed partial class ValueChecker
 
         long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
         if (left <= 0) return Verdict.Different;
+        left = Math.Min(left, TrialSteps);
         long startFuel = _fuelBurned;
         _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
         int latestRead = _subtreeMaxOrder;
@@ -1714,6 +1718,200 @@ internal sealed partial class ValueChecker
         => n.Kind is ValKind.LitNatSmall or ValKind.LitRef or ValKind.NeuConst
             || (n.Kind == ValKind.NeuApp && n.C == 1);
 
+    // How far one trial goes that the rules do not ask for: comparing the
+    // arguments before anything is unfolded, or the ends of two chains. One that
+    // takes longer has mostly run into a computation, thousands of calls deep.
+    private const long TrialSteps = 4096;
+
+    // Two routes can decide a comparison, and either can be endlessly longer than
+    // the other. So the route that goes first in Lean's order gets a few steps, then
+    // the other one gets a limited number, and then the first runs to its end. Only an
+    // equality counts before that, so every answer is still found that was found in
+    // Lean's order. What the trials cost in vain comes out of the declaration's
+    // allowance for early comparisons. Once that is used up, Lean's order is all.
+    private const long FirstRouteSteps = 1024, OtherRouteSteps = 32_768;
+
+    // The same for a comparison met on the other route. There can be one for each
+    // definition of a chain, and all of them have to fit into that route's steps.
+    private const long InnerRouteSteps = 64;
+
+    // Leaving a trial unwinds the stack, which takes about as long as this many steps.
+    private const long UnwindSteps = 4096;
+
+    // In place of the value of an operation: the two sides are equal without it.
+    private const uint Met = uint.MaxValue;
+
+    private enum Route : byte { Arguments, Unfoldings, Arithmetic, WithoutArithmetic, Reduct }
+
+    // Runs one route for at most so many steps. False if it was given up, and then
+    // nothing is known. A trial inside another ends the outer one when that is out
+    // of steps. Any other exception is an answer about the whole check and passes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool RunLimited(Route route, long steps, uint val, uint t, uint s, ConstantInfo? dt, ConstantInfo? ds, out uint result)
+    {
+        long outer = _earlyDeadline, start = _fuelBurned, spent = _earlyStepsSpent;
+        bool counted = outer == long.MaxValue;
+        int latestRead = _subtreeMaxOrder;
+        bool useful = false, onOther = _onOtherRoute;
+        result = 0;
+        if (route is Route.Unfoldings or Route.WithoutArithmetic) _onOtherRoute = true;
+        _earlyDeadline = Math.Min(outer, start > long.MaxValue - 1 - steps ? long.MaxValue - 1 : start + steps);
+        try
+        {
+            result = RunRoute(route, val, t, s, dt, ds);
+            // Lean's order needs the first route to its end in any case.
+            useful = result != 0 || route is Route.Arguments or Route.Arithmetic;
+            return true;
+        }
+        catch (EarlyAbandoned) when (_fuelBurned <= outer)
+        {
+            ResumeAfterException(latestRead);
+            _earlyStepsSpent += UnwindSteps;
+            return false;
+        }
+        finally
+        {
+            _earlyDeadline = outer;
+            _onOtherRoute = onOther;
+            // Trials given up inside one that found the answer were on the way to it.
+            if (useful) _earlyStepsSpent = spent;
+            else if (counted) _earlyStepsSpent += _fuelBurned - start;
+        }
+    }
+
+    // Zero if the route shows nothing, Met if the sides are equal, or the value of
+    // the operation plus one.
+    private uint RunRoute(Route route, uint val, uint t, uint s, ConstantInfo? dt, ConstantInfo? ds)
+    {
+        switch (route)
+        {
+            case Route.Arguments:
+                return IsDefEqArgs(t, s) ? Met : 0;
+            case Route.Unfoldings:
+                Verdict sums = CompareNatSums(t, s, dt!);
+                if (sums != Verdict.Unknown) return sums == Verdict.Equal ? Met : 0;
+                uint a = UnfoldAndCheapWhnf(t, dt!, s, allowMultiAbbrev: false, out ConstantInfo? da);
+                if (a == s) return Met;
+                uint b = UnfoldAndCheapWhnf(s, ds!, a, allowMultiAbbrev: false, out ConstantInfo? db);
+                if (a == b) return Met;
+                if (a == t && b == s) return 0;
+                // One definition again: its arguments get no more steps than those before.
+                if (da is not null && ReferenceEquals(da, db) && HintOf(da) == ReducibilityKind.Regular && a != t && b != s
+                    && SameDefinitionApplied(a, b) && !_store.HasArgFail(a, b))
+                    return ArgumentsOrUnfoldingsEqual(a, b, da) ? Met : 0;
+                return IsDefEq(a, b) ? Met : 0;
+            case Route.Arithmetic:
+                return TryReduceNatOp(val, out uint value) ? value + 1 : 0;
+            case Route.WithoutArithmetic:
+                // The operation stays as it is, so that the other side can come to it. If
+                // that is the same operation already, both show what is below them.
+                if (ReferenceEquals(dt, ds)) goto case Route.Unfoldings;
+                bool left = val == t;
+                uint other = left ? s : t;
+                ConstantInfo? unfolded = left ? ds : dt;
+                if (unfolded is null) return 0;
+                uint next = UnfoldAndCheapWhnf(other, unfolded, val, allowMultiAbbrev: false, out _);
+                if (next == val) return Met;
+                return next != other && (left ? IsDefEq(val, next) : IsDefEq(next, val)) ? Met : 0;
+            default:
+                return UnfoldsTo(val, s) ? Met : 0;
+        }
+    }
+
+    // Whether a trial of the other route is going on. RunLimited puts it back.
+    private bool _onOtherRoute;
+
+    private long FirstSteps => _onOtherRoute ? InnerRouteSteps : FirstRouteSteps;
+
+    // A trial inside another one is bounded by that one.
+    private bool TrialsLeft => _earlyDeadline != long.MaxValue || _earlyStepsSpent < _owner.EarlyArgumentSteps;
+
+    // Two applications of one definition, about to be unfolded: rule 5.3 compares
+    // their arguments first. The definition may throw away what makes that long.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ArgumentsOrUnfoldingsEqual(uint t, uint s, ConstantInfo info)
+    {
+        // An early comparison is limited as a whole, and giving up a part of it seldom pays.
+        if (_earlyDeadline == long.MaxValue ? TrialsLeft : _onOtherRoute)
+        {
+            if (RunLimited(Route.Arguments, FirstSteps, 0, t, s, null, null, out uint met)) return met != 0;
+            if (TrialsLeft && RunLimited(Route.Unfoldings, OtherRouteSteps, 0, t, s, info, info, out met) && met != 0) return true;
+        }
+        return IsDefEqArgs(t, s);
+    }
+
+    // Computes an operation on numbers, or finds the sides equal without it. An
+    // operand can take any time to compute, and the other side may contain it as it is.
+    // The caller has seen that the value has one or two arguments.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryArithmeticOrMeet(uint val, uint t, uint s, ConstantInfo? dt, ConstantInfo? ds, out uint result)
+    {
+        result = 0;
+        ref ValNode nodes = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode n = ref Unsafe.Add(ref nodes, (nuint)val);
+        ref readonly ValNode head = ref Unsafe.Add(ref nodes, (nuint)n.A);
+        if (head.Kind != ValKind.NeuConst) return false;
+        NameId op = new((int)head.A);
+        if (n.C == 1 ? op != _nat!.Succ : !IsAcceleratedNatOp(op)) return false;
+
+        if (HasOpenOperand((int)n.B, (int)n.C) && !_eagerReduce && (val == t ? ds : dt) is not null && TrialsLeft)
+        {
+            if (RunLimited(Route.Arithmetic, FirstSteps, val, t, s, null, null, out result))
+            {
+                if (result == 0) return false;
+                result--;
+                return true;
+            }
+            if (TrialsLeft && RunLimited(Route.WithoutArithmetic, OtherRouteSteps, val, t, s, dt, ds, out result) && result == Met)
+                return true;
+        }
+        return TryReduceNatOp(val, out result);
+    }
+
+    // Whether one of the operands is still to be reduced.
+    private bool HasOpenOperand(int start, int count)
+    {
+        foreach (uint operand in _store.SpinePool.AsSpan(start, count))
+        {
+            ref readonly ValNode n = ref _store.Nodes[operand];
+            if (n.Kind is ValKind.NeuApp or ValKind.NeuConst or ValKind.NeuProj && n.Memo.WhnfPlus1 == 0) return true;
+        }
+        return false;
+    }
+
+    // Of two different definitions the higher one is unfolded first. If it stands
+    // among the arguments of the lower one, that one may return it as it is, as an
+    // if-then-else returns a branch, and unfolding it first would only lose the match.
+    // An argument is always older than the call, so its number is lower.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ReturnsArgument(uint call, uint wanted)
+    {
+        ref ValNode nodes = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode n = ref Unsafe.Add(ref nodes, (nuint)call);
+        if (n.Kind != ValKind.NeuApp) return false;
+        ref uint args = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nuint)n.B);
+        uint i = n.C;
+        do
+        {
+            if (i == 0) return false;
+        }
+        while (Unsafe.Add(ref args, (nuint)(--i)) != wanted);
+        return TrialsLeft && RunLimited(Route.Reduct, FirstSteps, call, call, wanted, null, null, out uint met) && met != 0;
+    }
+
+    private bool UnfoldsTo(uint val, uint wanted)
+    {
+        while (DeltaTarget(val) is { } info)
+        {
+            Burn();
+            uint next = UnfoldAndCheapWhnf(val, info, wanted, allowMultiAbbrev: false, out _);
+            if (next == wanted) return true;
+            if (next == val) return false;
+            val = next;
+        }
+        return false;
+    }
+
     private Verdict LazyDeltaReduction(ref uint tn, ref uint sn, ConstantInfo? dt, ConstantInfo? ds, bool follow)
     {
         bool tNatChecked = false;
@@ -1739,15 +1937,15 @@ internal sealed partial class ValueChecker
                     if (!tNatChecked)
                     {
                         if (ntn0.Kind == ValKind.NeuApp && (ntn0.C == 1 || ntn0.C == 2)
-                            && TryReduceNatOp(tn, out uint tv))
-                            return Decided(IsDefEq(tv, sn));
+                            && TryArithmeticOrMeet(tn, tn, sn, dt, ds, out uint tv))
+                            return tv == Met ? Verdict.Equal : Decided(IsDefEq(tv, sn));
                         tNatChecked = true;
                     }
                     if (!sNatChecked)
                     {
                         if (nsn0.Kind == ValKind.NeuApp && (nsn0.C == 1 || nsn0.C == 2)
-                            && TryReduceNatOp(sn, out uint sv))
-                            return Decided(IsDefEq(tn, sv));
+                            && TryArithmeticOrMeet(sn, tn, sn, dt, ds, out uint sv))
+                            return sv == Met ? Verdict.Equal : Decided(IsDefEq(tn, sv));
                         sNatChecked = true;
                     }
                 }
@@ -1949,6 +2147,7 @@ internal sealed partial class ValueChecker
             if (order < 0)
             {
 #if DIESIS_V5
+                if (tn < sn && ReturnsArgument(sn, tn)) return Verdict.Equal;
                 tn = UnfoldAndCheapWhnf(tn, dt!, sn, HintOf(dt!) == ReducibilityKind.Abbrev, out next.Left);
 #else
                 tn = UnfoldAndCheapWhnf(tn, dt!);
@@ -1957,6 +2156,7 @@ internal sealed partial class ValueChecker
             else if (order > 0)
             {
 #if DIESIS_V5
+                if (sn < tn && ReturnsArgument(tn, sn)) return Verdict.Equal;
                 sn = UnfoldAndCheapWhnf(sn, ds!, tn, HintOf(ds!) == ReducibilityKind.Abbrev, out next.Right);
 #else
                 sn = UnfoldAndCheapWhnf(sn, ds!);
@@ -1969,7 +2169,11 @@ internal sealed partial class ValueChecker
                 {
                     if (!_store.HasArgFail(tn, sn))
                     {
+#if DIESIS_V5
+                        if (ConstHeadLevelsEquiv(tn, sn) && ArgumentsOrUnfoldingsEqual(tn, sn, dt!))
+#else
                         if (ConstHeadLevelsEquiv(tn, sn) && IsDefEqArgs(tn, sn))
+#endif
                             return Verdict.Equal;
                         _store.PutArgFail(tn, sn);
                     }
