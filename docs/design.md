@@ -783,6 +783,13 @@ used up, only Lean's order is left, as it is throughout with an allowance of 0. 
 another one is bounded by the outer limit, and its own first way gets 64 steps there. A single early
 comparison of arguments, or of the ends of two chains, now stops after 4,096 steps.
 
+A comparison that ends within a limit has to answer as one without a limit would, because its
+answer is remembered, and so is the value of every term reduced on the way. A recursor that
+compares two types to see whether it can take a step stays as it is when they differ. So the
+rules behind an answer are the same in both cases. Under a limit a closed Boolean is first
+given to the kernel on terms, whose "yes" is a reduction and settles the question. After its
+"no" the values decide.
+
 **Arguments that are proofs.** Wherever the arguments of two applications of one constant are
 compared (the early comparison, rule 5.3 and rule 9), a pair of differing arguments is not compared
 at all when the constant's own type says the argument is a proof. `TypeChecker.ProofArgumentMask`

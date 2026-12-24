@@ -2753,7 +2753,13 @@ internal sealed partial class ValueChecker
         if (TryWhnfClosedIsConst(term, targetConst, out bool matches))
         {
             if (matches && !_absentRead) _store.Memos[term].WhnfPlus1 = constVal + 1;
+#if DIESIS_V5
+            // Only the values decide that the two differ, so that a comparison that ends
+            // within its limit has the same answer as one without.
+            if (matches) return true;
+#else
             return matches;
+#endif
         }
 
         return IsConstVal(Whnf(term), targetConst);
