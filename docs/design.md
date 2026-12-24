@@ -2580,6 +2580,14 @@ last built-in stays where it was. Where a session may not go back (invariant 1 i
 round is cut into chunks of about one session, and each chunk keeps the order of the file. The new
 order is checked to be a permutation, and no verdict depends on it.
 
+Where a session may go back, one more step follows. The declarations after the last built-in are
+grouped by the first instance argument of their type, by the constant that heads it as far as 16
+bits tell it apart. Such declarations use the same projections and conversions even in different
+namespaces. The groups come in the order in which the names first lead to them, those without an
+instance argument come last, and within a group the order of the names stays. Two constants that
+share their 16 bits share a group, which changes the order and nothing else. The search for these
+arguments looks at no more terms than the file has.
+
 What does depend on it is whether a check ends. In file order nothing invalid lies before what a
 thread checks, up to the earliest invalid declaration. In another order a check can meet an invalid
 declaration that nobody has checked yet, and against that one it need not end. So each check gets

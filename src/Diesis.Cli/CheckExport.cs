@@ -1213,7 +1213,7 @@ public static class CheckExport
         if (last && fewCuts)
         {
             work = RelatedOrder.Apply(round, file.Names, tc.AllBuiltinsFrom, RelatedChunkTerms(tc.ForkRunTerms),
-                tc.NamesOnlyEarlierConstants, out anyPlace);
+                tc.NamesOnlyEarlierConstants, out anyPlace, file.Exprs);
             if (work is not null) stepsEach = StepsBeforePostponed;
         }
         var postponed = new List<ConstantInfo>();

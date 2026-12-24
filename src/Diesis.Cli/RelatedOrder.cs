@@ -17,8 +17,9 @@ namespace Diesis.Cli;
 /// </para>
 /// <para>
 /// Where a session may go on at any place (<see cref="TypeChecker.NamesOnlyEarlierConstants"/>), that is
-/// the order. Else, within a chunk they keep the order of the file, because a session goes on only while places
-/// in the file ascend then (<c>ValueChecker.PrepareSession</c>). A chunk that begins at an earlier
+/// the order, but for one more step: declarations with the same first instance argument come
+/// together. Else, within a chunk they keep the order of the file, because a session goes on only while
+/// places in the file ascend then (<c>ValueChecker.PrepareSession</c>). A chunk that begins at an earlier
 /// place than the last one ended begins a new session, as any such step does. A session also
 /// ends where another built-in becomes trusted, so everything up to the last built-in stays
 /// where it was.
@@ -33,6 +34,59 @@ internal static class RelatedOrder
 {
     internal const int FewestChunks = 8;
 
+    // Declarations with the same first instance often use the same projections and
+    // conversions even across namespaces. Keep the name order within each group and
+    // visit groups in order of first mention, followed by those without an instance.
+    // The low word of the head is only a hint. A collision puts two groups together.
+    private static void GroupInstances(int[] holder, int first, ConstantInfo[] file, ExprArena arena)
+    {
+        var groups = new ushort[ushort.MaxValue + 1];
+        var next = new int[groups.Length];
+        var groupOf = new ushort[holder.Length];
+        int used = 0;
+        // A type may have many users and a very long common telescope. Spend at
+        // most one visit per term in the file in total on this ordering hint.
+        int visits = arena.Count;
+        for (int place = first; place < holder.Length; place++)
+        {
+            ExprId type = file[holder[place] - 1].Type;
+            ushort key = 0;
+            while (visits > 0)
+            {
+                visits--;
+                ref readonly Node binder = ref arena[type];
+                if (binder.Tag != ExprKind.ForallE) break;
+                if (binder.Binder == BinderInfo.InstImplicit)
+                {
+                    ref readonly Node domain = ref arena[new ExprId(binder.A)];
+                    key = unchecked((ushort)(domain.Tag == ExprKind.App ? domain.C : binder.A));
+                    break;
+                }
+                type = new ExprId(binder.B);
+            }
+
+            // Zero denotes the last group. Each other key gets a distinct number
+            // in 1..65535, translated to a zero-based index below.
+            if (key != 0 && groups[key] == 0) groups[key] = (ushort)++used;
+            ushort group = unchecked((ushort)(groups[key] - 1));
+            groupOf[place] = group;
+            next[group]++;
+        }
+
+        // Every place in the suffix contributed one count. Each goes to the
+        // next free place in its own disjoint interval. Leave the prefix alone.
+        int start = first;
+        for (int i = 0; i < next.Length; i++)
+        {
+            int size = next[i];
+            next[i] = start;
+            start += size;
+        }
+        var ordered = new int[holder.Length];
+        for (int i = first; i < holder.Length; i++) ordered[next[groupOf[i]]++] = holder[i];
+        ordered.AsSpan(first).CopyTo(holder.AsSpan(first));
+    }
+
     /// <summary>
     /// Puts the round, given in file order, into the new order. Returns the terms up to and
     /// with each declaration in that order, or null when too little of the round comes after
@@ -44,7 +98,8 @@ internal static class RelatedOrder
     /// <param name="chunkTerms">About how many terms of the file make a chunk.</param>
     /// <param name="mayGoBack">Asked only when the order changes: whether a session may go on at an earlier place.</param>
     /// <param name="goesBack">What it said.</param>
-    internal static uint[]? Apply(List<ConstantInfo> round, NameTable names, int allBuiltinsFrom, long chunkTerms, Func<bool> mayGoBack, out bool goesBack)
+    /// <param name="arena">When available, group by first instance where declarations can move freely.</param>
+    internal static uint[]? Apply(List<ConstantInfo> round, NameTable names, int allBuiltinsFrom, long chunkTerms, Func<bool> mayGoBack, out bool goesBack, ExprArena? arena = null)
     {
         goesBack = false;
         int count = round.Count;
@@ -108,6 +163,7 @@ internal static class RelatedOrder
         uint sum = 0;
         if (goesBack)
         {
+            if (arena is not null) GroupInstances(holder, head, before, arena);
             for (int place = 0; place < count; place++)
             {
                 int i = place < head ? place : holder[place] - 1;
