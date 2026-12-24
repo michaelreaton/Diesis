@@ -212,8 +212,6 @@ internal sealed partial class ValueStore
     // ends at any of its values lies in the buffer.
     internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
     {
-        ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
-        ref uint end = ref staged;
         if (env != _flat.EnvId)
         {
             if (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) goto Other;
@@ -221,6 +219,9 @@ internal sealed partial class ValueStore
             if (env != _flat.EnvId) goto Other;
         }
         if (!PicksBlocks) goto Other;
+        // Nothing is held over the calls above, so the two places stay in registers.
+        ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
+        ref uint end = ref staged;
         {
             int pushed = _flat.PushLen;
             int above = 63 - BitOperations.LeadingZeroCount(support) - pushed;
@@ -270,13 +271,19 @@ internal sealed partial class ValueStore
             }
         }
 
-    Search:
         return FindOrAddStaged(expr, ref staged, ref end, create);
 
     Other:
+        return FindOrAddCapturedOneByOne(expr, env, support, create);
+    }
+
+    // The same for an environment that does not lie in blocks.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int FindOrAddCapturedOneByOne(uint expr, uint env, ulong support, bool create)
+    {
+        ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
         if (!TryReadCaptures(env, support, ref staged)) return -1;
-        end = ref Unsafe.Add(ref staged, BitOperations.PopCount(support));
-        goto Search;
+        return FindOrAddStaged(expr, ref staged, ref Unsafe.Add(ref staged, BitOperations.PopCount(support)), create);
     }
 
     // The same for a support of several words. It has at most as many places as
@@ -823,7 +830,13 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void CheckClosure(int id, uint type, int order, uint parameters)
     {
-        ref Closure n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), id);
+        CheckClosure(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), id), type, order, parameters);
+    }
+
+    // The same for a caller that holds the node, as it stands in the graph now.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CheckClosure(ref Closure n, uint type, int order, uint parameters)
+    {
         MarkCheckedOpen(new ExprId(n.Expr));
         if (n.CheckedType == 0) _inferCheckOpenExactCount++;
         n.CheckedType = type;
@@ -1200,7 +1213,11 @@ internal sealed partial class ValueChecker
             }
             if (captured)
             {
-                ExprId key = ShapeOf(expr, in syntax);
+                // Nearly every term was numbered. The others get a call of their own, so
+                // that the captured values stay in registers here.
+                ulong name = ShapeNumber(expr.Value);
+                if ((long)name < 0 || !Shaped(syntax.Tag)) return DemandUnnumbered(expr, in syntax, capEnv, capSub, create);
+                ExprId key = new((uint)name & ShapeNumbers.Name);
                 return create
                     ? _store.FindOrAddClosureNoRecent(key, capEnv, capSub)
                     : _store.FindClosure(key, capEnv, capSub, out _);
@@ -1224,6 +1241,16 @@ internal sealed partial class ValueChecker
             if (id >= 0) return id;
         }
         return DemandEnvironment(expr, in syntax, env, sub, create);
+    }
+
+    // The node of a term with one or two captured values, whose shape has to be found first.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandUnnumbered(ExprId expr, in Node syntax, uint capEnv, uint capSub, bool create)
+    {
+        ExprId key = ShapeOf(expr, in syntax);
+        return create
+            ? _store.FindOrAddClosureNoRecent(key, capEnv, capSub)
+            : _store.FindClosure(key, capEnv, capSub, out _);
     }
 
     // Key a loaded term of more captures by its shape and all their values. A

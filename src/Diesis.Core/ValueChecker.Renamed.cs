@@ -41,12 +41,23 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RememberShapeCheck(int closure)
+        => RememberShapeCheck(closure, in Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RememberShapeCheck(int closure, ref readonly ValueStore.Closure entry)
     {
         if (_store.GraphCount - closure < RememberedClosures) return;
-        ref ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
         if ((entry.Env & ValueStore.CaptureTag) == 0) return;
         uint shape = entry.Expr;
         ShapeCheckSlot(shape) = new ShapeCheck { Shape = shape, Closure = closure };
+    }
+
+    // Whether an application of this shape is remembered. Most are not.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MayBeCheckedUnderOthers(ref readonly ValueStore.Closure entry)
+    {
+        uint shape = entry.Expr;
+        return ShapeCheckSlot(shape).Shape == shape;
     }
 
     /// <summary>

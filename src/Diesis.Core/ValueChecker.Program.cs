@@ -504,7 +504,17 @@ internal sealed partial class ValueChecker
         private uint _first;
     }
 
+    // Compilation is rare, so the caller keeps nothing for it, the place included.
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FillEnvPlan(ExprId expr, in Node node)
+    {
+        ref EnvPlan plan = ref _envPlans[expr.Value & EnvPlanMask];
+        // Compilation can throw at the stack limit. A count left at zero
+        // would reach one on the next visit and name an unrelated plan.
+        plan.State = EnvPlanRefused;
+        plan.State = CompileEnvPlan(expr, in node);
+    }
+
     private int CompileEnvPlan(ExprId expr, in Node node)
     {
         // A scratch id can name another term later.
@@ -517,31 +527,23 @@ internal sealed partial class ValueChecker
         return id;
     }
 
+    // The value, or DummyVal when the plan cannot run here.
     // Copy the bindings before anything runs. A nested evaluation can move
     // both the flat view and the environment pool.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryRunEnvPlan(int id, uint envId, uint sub, out uint result)
+    private uint TryRunEnvPlan(int id, uint envId, uint sub)
     {
         // A compiled operation and an ordinary traversal can charge different
         // step counts. Keep the original path for explicit traversal limits.
-        if (_maxTraverseSteps != TypeChecker.NoLimit)
-        {
-            result = 0;
-            return false;
-        }
+        if (_maxTraverseSteps != TypeChecker.NoLimit) return ValueStore.DummyVal;
         TelePlan plan = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePlans), (nint)id);
         int count = plan.MinRegs;
         Unsafe.SkipInit(out EnvPlanRegisters registers);
         ref uint first = ref Unsafe.As<EnvPlanRegisters, uint>(ref registers);
-        if (!_store.TryReadBindings(envId, ref first, count, EnvPlanWidth))
-        {
-            result = 0;
-            return false;
-        }
+        if (!_store.TryReadBindings(envId, ref first, count, EnvPlanWidth)) return ValueStore.DummyVal;
         _traverseSteps += plan.OpCount;
         if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
-        result = ExecTelePlanUnified(plan, sub, ref Unsafe.Add(ref first, count));
-        return true;
+        return ExecTelePlanUnified(plan, sub, ref Unsafe.Add(ref first, count));
     }
 
     private int CompileExprPlan(ExprId rootExpr)

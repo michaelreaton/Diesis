@@ -550,22 +550,31 @@ internal sealed partial class ValueChecker
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.Expr == expr.Value && entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
-            && expr.Value >= (uint)_shapeLoaded.Length)
-            ReuseRenamedApplication(expr, in node, closure, in entry);
-        if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
+        // Nearly every application was loaded, and then only the search at the load
+        // looks for copies of it.
+        if (entry.CheckedType == 0
+            && (expr.Value < (uint)_shapeLoaded.Length || !ReusedRenamedApplication(expr, in node, closure))) goto Check;
+        if (entry.MaxOrder < _visibleBelow
             && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId) || AdoptClosure(expr, closure)))
         {
             if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
             return entry.CheckedType;
         }
 
+    Check:
         int outerMax = _subtreeMaxOrder;
         _subtreeMaxOrder = -1;
         bool outerAbsent = _absentRead;
         _absentRead = false;
-        uint res = CheckedUnderOthers(expr, in node, envId, closure, in entry, false);
-        if (res == ValueStore.DummyVal) res = InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
+        uint res;
+        if (MayBeCheckedUnderOthers(in entry))
+        {
+            res = CheckedUnderOthers(expr, in node, envId, closure, in entry, false);
+            if (res != ValueStore.DummyVal) goto Checked;
+        }
+        res = InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
+
+    Checked:
 
         int myMax = _subtreeMaxOrder;
         _subtreeMaxOrder = Math.Max(outerMax, myMax);
@@ -575,8 +584,10 @@ internal sealed partial class ValueChecker
         if (!hadAbsent)
         {
             uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
-            _store.CheckClosure(closure, res, myMax, upSet);
-            RememberShapeCheck(closure);
+            // Checking the arguments can move the graph. Find the node again.
+            ref ValueStore.Closure done = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nint)(uint)closure);
+            _store.CheckClosure(ref done, res, myMax, upSet);
+            RememberShapeCheck(closure, in done);
         }
         return res;
     }
@@ -632,10 +643,11 @@ internal sealed partial class ValueChecker
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.Expr == expr.Value && entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
-            && expr.Value >= (uint)_shapeLoaded.Length)
-            ReuseRenamedApplication(expr, in node, closure, in entry);
-        if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
+        // Nearly every application was loaded, and then only the search at the load
+        // looks for copies of it.
+        if (entry.CheckedType == 0
+            && (expr.Value < (uint)_shapeLoaded.Length || !ReusedRenamedApplication(expr, in node, closure))) goto Check;
+        if (entry.MaxOrder < _visibleBelow
             && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId) || AdoptClosure(expr, closure)))
         {
             if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
@@ -644,6 +656,7 @@ internal sealed partial class ValueChecker
             return entry.CheckedType;
         }
 
+    Check:
         if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
         {
             uint known = RecentCheck(expr, in node, envId);
@@ -659,23 +672,32 @@ internal sealed partial class ValueChecker
         _subtreeMaxOrder = -1;
         bool outerAbsent = _absentRead;
         _absentRead = false;
-        uint res = CheckedUnderOthers(expr, in node, envId, closure, in entry, true);
-        if (res == ValueStore.DummyVal) res = entry.ValuePlusOne == 0
+        uint res;
+        if (MayBeCheckedUnderOthers(in entry))
+        {
+            res = CheckedUnderOthers(expr, in node, envId, closure, in entry, true);
+            if (res != ValueStore.DummyVal) goto Checked;
+        }
+        res = entry.ValuePlusOne == 0
             ? InferAppSpecialized<MaterializeMode>(expr, in node, envId, ValueStore.EmptySub, closure)
             : InferAppSpecialized<VerifyMode>(expr, in node, envId, ValueStore.EmptySub, 0);
+
+    Checked:
 
         int myMax = _subtreeMaxOrder;
         _subtreeMaxOrder = Math.Max(outerMax, myMax);
         bool hadAbsent = _absentRead;
         _absentRead = outerAbsent | hadAbsent;
 
+        // Checking the arguments can move the graph. Find the node again.
+        ref ValueStore.Closure done = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nint)(uint)closure);
         if (!hadAbsent)
         {
             uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
-            _store.CheckClosure(closure, res, myMax, upSet);
-            RememberShapeCheck(closure);
+            _store.CheckClosure(ref done, res, myMax, upSet);
+            RememberShapeCheck(closure, in done);
         }
-        uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
+        uint forced = done.ValuePlusOne;
         if (forced != 0) available = forced - 1;
         _outClosure = closure;
         return res;
@@ -925,6 +947,16 @@ internal sealed partial class ValueChecker
         }
         argSig = 0;
         return false;
+    }
+
+    // Whether an unchecked node has the judgment of a renamed copy now.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ReusedRenamedApplication(ExprId expr, in Node node, int closure)
+    {
+        ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
+        if (entry.Expr != expr.Value || (entry.Env & ValueStore.CaptureTag) == 0 || _scratchDepth != 0) return false;
+        ReuseRenamedApplication(expr, in node, closure, in entry);
+        return entry.CheckedType != 0;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
