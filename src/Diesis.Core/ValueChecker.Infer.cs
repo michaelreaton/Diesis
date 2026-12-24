@@ -261,15 +261,10 @@ internal sealed partial class ValueChecker
         return VerifyClosureResolve(expr, in node, envId, subId, out closure, out available, demand);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool ManyCaptures(ExprTraits flags)
-        => (flags & ExprTraits.InlineSupportOverflow) == 0
-            ? System.Numerics.BitOperations.PopCount((uint)flags >> 4) > 2
-            : (((uint)flags >> 5) & 31u) == ExprArena.OverflowCaptureMany;
-
-    // A check-only use need not construct a delayed evaluation. Keep the
-    // first judgment in a flat slot. Repeat misses use the ordinary graph,
-    // bounding rechecking even when unrelated terms collide.
+    // A check-only use need not construct a delayed evaluation, however few
+    // values the term captures. Keep the first judgment in a flat slot. Repeat
+    // misses use the ordinary graph, bounding rechecking even when unrelated
+    // terms collide.
     private struct CheckOnlySlot
     {
         internal uint Epoch, Expr, Env, Type, Parameters;
@@ -412,6 +407,20 @@ internal sealed partial class ValueChecker
         return slot.Type;
     }
 
+    // The term has come back under other values, so it may come back under the
+    // first ones too. Their judgment moves to the graph, where no other term
+    // can take its place. It keeps its own order and parameters.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeepRecentCheck(ExprId expr, in Node node)
+    {
+        CheckOnlySlot first = CheckOnly(expr);
+        if (first.Epoch != _generation) return;
+        CheckOnly(expr) = default;
+        int closure = DemandNode(expr, in node, first.Env, ValueStore.EmptySub, create: true);
+        if (_store.Graph[closure].CheckedType == 0)
+            _store.CheckClosure(closure, first.Type, first.Order, first.Parameters);
+    }
+
     [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint StageCheck(ExprId expr, in Node node, uint env)
     {
@@ -455,17 +464,15 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyOpenAppNoDemand(ExprId expr, in Node node, uint envId)
     {
-        if (ManyCaptures(node.Flags))
+        if (!MayHaveCheckedOpen(expr))
         {
-            if (!MayHaveCheckedOpen(expr))
-            {
-                if (CanStageCheck) return StageCheck(expr, in node, envId);
-            }
-            else if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
-            {
-                uint known = RecentCheck(expr, in node, envId);
-                if (known != 0) return known;
-            }
+            if (CanStageCheck) return StageCheck(expr, in node, envId);
+        }
+        else if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
+        {
+            uint known = RecentCheck(expr, in node, envId);
+            if (known != 0) return known;
+            KeepRecentCheck(expr, in node);
         }
         ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
         if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
