@@ -639,6 +639,17 @@ constructor's fields. The induction hypotheses are built at reduction time by in
 of each recursive field. Lean instead instantiates a rule right-hand side stored with the
 recursor.
 
+**A recursor that leads to a recursor.** What a step leads to is often the call of another
+recursor, such as an if-then-else in the body of a loop. V5 then reduces the major premise before
+it builds that call, and builds only the branch that the constructor selects (`EvalChosen`), in a
+loop as long as branches lead to further calls. It does so under the conditions of the step above:
+the same reduction of the major premise, the constructor, its numbers of parameters and fields,
+and the number of universe levels. Whatever does not meet them is built as a whole and goes the
+ordinary way: a stuck major premise, a recursor with the K property, one whose major premise can be
+a proof, constant minor premises, recursive fields, and more than 32 values. The positions and
+branch bodies of a call are kept by the id of its term until the session is reset. They are syntax
+alone, and an entry is used only for the same term and the same recursor.
+
 **Proofs as major premises.** Lean 4.36 reduces a proof to find its constructor and never takes
 one apart. From Lean 4.37 on both are the other way round (`LeanProfile.ProofMajorsAsWritten`).
 A proof stays as it is written, so a recursor over a theorem of `Acc` or of another recursive or

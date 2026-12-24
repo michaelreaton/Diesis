@@ -2781,6 +2781,7 @@ internal sealed partial class ValueChecker
         _shapeRec = null;
         _shapeRow = null;
         if (_ruleShapes.Count > 0) _ruleShapes.Clear();
+        if (_recursorCalls is { } calls) Array.Clear(calls);
     }
 
     private sealed class RuleShape(int prefix, int fields, int minor, int[] hypFields)
@@ -2903,7 +2904,7 @@ internal sealed partial class ValueChecker
     private uint EvalBound(ExprId body, uint env, uint sub, ReadOnlySpan<uint> bounds)
     {
         int captured = (int)_a.LooseBVars(body) - bounds.Length;
-        if (captured <= 0) return EvalRev(body, bounds, sub, NextRevEpoch());
+        if (captured <= 0) return EvalChosen(body, bounds, sub);
         uint support = _a.SupportMask(body);
         if (captured + bounds.Length < 31 && (support & ExprArena.SupportWideBit) == 0)
         {
@@ -2919,10 +2920,163 @@ internal sealed partial class ValueChecker
                 registers[captured - 1 - index] = _store.EnvLookup(env, (uint)index);
             }
             bounds.CopyTo(registers[captured..]);
-            return EvalRev(body, registers, sub, NextRevEpoch());
+            return EvalChosen(body, registers, sub);
         }
         foreach (uint bound in bounds) env = _store.EnvPush(env, bound);
         return Eval(body, env, sub);
+    }
+#endif
+
+#if DIESIS_V5
+    // A call of a recursor as it is written: which argument is the major premise, and
+    // what each branch is once the fields and the arguments after the major premise
+    // are bound. Read from the term alone. A kept one belongs to the code of a value of
+    // this session, whose terms stay, and goes when the session is reset.
+    private sealed class RecursorCall(ExprId body, ConstantInfo info, RecursorMeta? rec, ExprId major, ExprId[] trailing, RecursorBranch[] branches)
+    {
+        internal readonly ExprId Body = body;
+        internal readonly ConstantInfo Info = info;
+        // Null if the ordinary step has to reduce the call.
+        internal readonly RecursorMeta? Rec = rec;
+        internal readonly ExprId Major = major;
+        internal readonly ExprId[] Trailing = trailing;
+        internal readonly RecursorBranch[] Branches = branches;
+    }
+
+    private readonly struct RecursorBranch(ExprId body, int bound, uint unused)
+    {
+        internal readonly ExprId Body = body;
+        // How many of its inputs it binds, and which of them it does not use.
+        internal readonly int Bound = bound;
+        internal readonly uint Unused = unused;
+    }
+
+    private const int RecursorCallsKept = 4096;
+    private RecursorCall?[]? _recursorCalls;
+
+    // Evaluates what a step of a recursor leads to, which the next step reduces at once.
+    // If that is another recursor's call, its major premise tells which branch is
+    // needed, and the motive and the other branches need not be built.
+    private uint EvalChosen(ExprId body, ReadOnlySpan<uint> revEnv, uint sub)
+        => CalledRecursor(body) is { } info ? EvalRecursorCall(body, info, revEnv, sub) : EvalRev(body, revEnv, sub, NextRevEpoch());
+
+    [MethodImpl(NativeCode.Inline)]
+    private ConstantInfo? CalledRecursor(ExprId body)
+    {
+        ref readonly Node n = ref _a[body];
+        if (n.Tag != ExprKind.App) return null;
+        ref readonly Node head = ref _a[new ExprId(n.C)];
+        return head.Tag == ExprKind.Const && FindConstant(new NameId((int)head.A)) is { Kind: ConstantKind.Recursor } info ? info : null;
+    }
+
+    // The conditions are those of TryReduceRec, without the rules it has for a proof as major
+    // premise, for a constant minor premise and for hypotheses. Whatever does not meet them
+    // is built as a whole, and reduced or left as it is by the ordinary step.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalRecursorCall(ExprId body, ConstantInfo info, ReadOnlySpan<uint> given, uint sub)
+    {
+        Unsafe.SkipInit(out Inline32<uint> frame);
+        Span<uint> registers = frame;
+        scoped ReadOnlySpan<uint> revEnv = given;
+        while (true)
+        {
+            RecursorCall call = ReadRecursorCall(body, info);
+            if (call.Rec is not { } rec) break;
+
+            Burn();
+            uint major = Whnf(EvalRev(call.Major, revEnv, sub, NextRevEpoch()));
+            ConstructorMeta? ctor = ConstructorHead(major);
+            if (ctor is null)
+            {
+                if (TryExpandNatLit(major, out uint expNat)) major = expNat;
+                else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
+                else if (TryEtaExpandStructure(rec, major, out uint reassembled)) major = reassembled;
+                else break;
+                if ((ctor = ConstructorHead(major)) is null) break;
+            }
+            ref readonly ValNode made = ref _store.Nodes[major];
+            bool applied = made.Kind == ValKind.NeuApp;
+            int fields = (int)ctor.NumFields;
+            if (ctor.InductiveName != rec.InductiveName || (applied ? made.C : 0) != ctor.NumParams + ctor.NumFields
+                || ctor.Cidx >= (uint)rec.CtorNames.Length || rec.CtorNames[ctor.Cidx] != ctor.Name
+                || rec.RecursiveFields[ctor.Cidx].Length != 0 || rec.CtorFieldCounts[ctor.Cidx] != ctor.NumFields) break;
+
+            RecursorBranch branch = call.Branches[ctor.Cidx];
+            ExprId[] trailing = call.Trailing;
+            int total = fields + trailing.Length;
+            if (total != 0)
+            {
+                int bound = revEnv.Length, first = applied ? (int)made.B + (int)ctor.NumParams : 0;
+                if (bound + total > registers.Length) break;
+                if (!Unsafe.AreSame(ref MemoryMarshal.GetReference(revEnv), ref MemoryMarshal.GetReference(registers)))
+                {
+                    revEnv.CopyTo(registers);
+                    revEnv = registers[..bound];
+                }
+                // The fields and then what follows the major premise go to the chosen branch.
+                uint epoch = trailing.Length == 0 ? 0 : NextRevEpoch();
+                for (int i = 0; i < trailing.Length; i++)
+                    registers[bound + fields + i] = EvalRev(trailing[i], revEnv, sub, epoch);
+                _store.SpinePool.AsSpan(first, fields).CopyTo(registers[bound..]);
+                for (uint unused = branch.Unused; unused != 0; unused &= unused - 1)
+                    registers[bound + BitOperations.TrailingZeroCount(unused)] = ValueStore.DummyVal;
+                revEnv = registers[..(bound + branch.Bound)];
+                if (branch.Bound != total)
+                    return ApplyMany(EvalRev(branch.Body, revEnv, sub, NextRevEpoch()), registers.Slice(bound + branch.Bound, total - branch.Bound));
+            }
+            body = branch.Body;
+            if (CalledRecursor(body) is not { } inner) break;
+            info = inner;
+        }
+        return EvalRev(body, revEnv, sub, NextRevEpoch());
+    }
+
+    private RecursorCall ReadRecursorCall(ExprId body, ConstantInfo info)
+    {
+        RecursorCall?[] kept = _recursorCalls ??= new RecursorCall?[RecursorCallsKept];
+        ref RecursorCall? place = ref kept[body.Value & (RecursorCallsKept - 1)];
+        if (place is { } known && known.Body == body && ReferenceEquals(known.Info, info)) return known;
+        RecursorCall read = DecodeRecursorCall(body, info);
+        if (body.Value < (uint)_a.ScratchStart) place = read;
+        return read;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private RecursorCall DecodeRecursorCall(ExprId body, ConstantInfo info)
+    {
+        var args = new List<ExprId>();
+        ExprId walk = body;
+        for (; _a.Kind(walk) == ExprKind.App; walk = _a.AppFn(walk))
+        {
+            CountTraverse();
+            args.Add(_a.AppArg(walk));
+        }
+        args.Reverse();
+        RecursorMeta? rec = _owner.FindRecursor(info.Name);
+        int trailing = rec is null ? 0 : args.Count - rec.Arity;
+        if (rec is null || trailing < 0 || rec.IsK || rec.WrittenProof != ProofMajor.Never
+            || rec.ConstantMinorArity != 0 || rec.MutualCases is not null || rec.RuleRightHandSides.Length == 0
+            || rec.NumMinors != (uint)rec.CtorNames.Length
+            || _a.ConstLevels(walk).Length != info.LevelParams.Length)
+            return new RecursorCall(body, info, null, default, [], []);
+
+        var branches = new RecursorBranch[rec.CtorNames.Length];
+        for (int c = 0; c < branches.Length; c++)
+        {
+            ExprId branch = args[(int)(rec.NumParams + rec.NumMotives) + c];
+            int total = (int)rec.CtorFieldCounts[c] + trailing, bound = 0;
+            uint unused = 0;
+            // More inputs than there is room for are turned down before this is read.
+            while (bound < total && bound < 32 && _a.Kind(branch) == ExprKind.Lam)
+            {
+                CountTraverse();
+                branch = _a.BindingBody(branch);
+                if (!_a.UsesBVar0(branch)) unused |= 1u << bound;
+                bound++;
+            }
+            branches[c] = new RecursorBranch(branch, bound, unused);
+        }
+        return new RecursorCall(body, info, rec, args[rec.MajorPosition], [.. args[rec.Arity..]], branches);
     }
 #endif
 
