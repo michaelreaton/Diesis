@@ -2158,8 +2158,14 @@ public sealed partial class TypeChecker
     /// <summary>The terms a fork's run may keep unless its session lasts longer (<see cref="ForkRunTerms"/>).</summary>
     public const int DefaultForkRunTerms = 7 << 20;
 
+    /// <summary>
+    /// Whether the rounds to come are the short ones before the last. A worker clears its table of
+    /// values after each round, all of it, so the tables stay small until the last round begins.
+    /// </summary>
+    public bool ShortRounds { get; set; }
+
     private int ValuesToMakeRoomFor
-        => _isFork && _a.LoadedNodes.Length > TermsOfLongRounds ? ValueSessionBudget : 0;
+        => _isFork && !ShortRounds && _a.LoadedNodes.Length > TermsOfLongRounds ? ValueSessionBudget : 0;
 #endif
 
 #if DIESIS_V5

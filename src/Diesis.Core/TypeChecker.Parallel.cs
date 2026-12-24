@@ -1411,6 +1411,15 @@ public sealed partial class TypeChecker
         if (spent._valueChecker is { } spentVc)
         {
             spent._valueChecker = null;
+#if DIESIS_V5
+            if (spent.ShortRounds != ShortRounds)
+            {
+                // Its tables have the size for the other kind of round. A new checker is made
+                // when the first declaration asks for one.
+                spentVc.Abandon();
+            }
+            else
+#endif
             if (_lv.ReusedForkLevelsFrom(spent._lv))
             {
                 spentVc.RebindForNextRound(this, _a, _lv);
@@ -1495,6 +1504,7 @@ public sealed partial class TypeChecker
         ForkRunTerms = parent.ForkRunTerms;
 #if DIESIS_V5
         ValueRoom = parent.ValueRoom;
+        ShortRounds = parent.ShortRounds;
         MakingRoomForTesting = parent.MakingRoomForTesting;
 #endif
         UseValueChecker = parent.UseValueChecker;

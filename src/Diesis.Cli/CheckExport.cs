@@ -75,6 +75,14 @@ public static class CheckExport
     /// </summary>
     internal static Action<string>? BeforeDeclarationForTesting { get; set; }
 
+#if DIESIS_V5
+    /// <summary>
+    /// Called before each round on several threads: whether it is the last, and the checker whose
+    /// forks do the work.
+    /// </summary>
+    internal static Action<bool, TypeChecker>? BeforeRoundForTesting { get; set; }
+#endif
+
     /// <summary>
     /// The largest the reader's term table may grow, when set. Tests use a small table to reach
     /// what a file with more distinct terms than the real one holds does.
@@ -1784,6 +1792,10 @@ public static class CheckExport
         // share them in file order. A small file never gets there.
         bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
         bool largeFile = file.Exprs.Count > SweptTerms;
+#if DIESIS_V5
+        // The Arena's mode has no round before the last on a large file.
+        tc.ShortRounds = onThreads && !arena;
+#endif
         OrderAhead? orderAhead = null;
         if (mayAdmitAhead && largeFile)
         {
@@ -1848,6 +1860,10 @@ public static class CheckExport
                 if (last) tc.ReleaseIdleCheckers();
             }
 
+#if DIESIS_V5
+            if (last) tc.ShortRounds = false;
+            BeforeRoundForTesting?.Invoke(last, tc);
+#endif
             if (!CheckRoundOnThreads(
                     file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, StartedThreads(), jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds, host, last ? orderAhead : null))

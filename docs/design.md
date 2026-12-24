@@ -2810,6 +2810,11 @@ limit or a session length set by the caller leaves the default. A worker that ca
 room goes on with a session of the default length. The pieces in which related declarations lie
 together (`RelatedOrder`) do not grow with it.
 
+Outside the Arena's mode, short rounds come before the last one, some 500 on Mathlib. A worker
+clears its table of values after each, all of it, however little a round has used. So its tables
+start small in these rounds (`TypeChecker.ShortRounds`), and for the last round it makes a new
+checker with the room.
+
 The tables of such workers ask for 2 MB pages (`LargePages.Advise`), as those of the loader do.
 They are read at random places, and half of the misses of the translation cache came from them.
 

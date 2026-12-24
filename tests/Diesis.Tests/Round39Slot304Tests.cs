@@ -261,6 +261,17 @@ public sealed class Round39Slot304Tests
             return Tc.Fork(Arena.Fork(Levels.Fork()));
         }
 
+        // As the driver does between two rounds: the fork of the last one gives up its storage.
+        public TypeChecker NextRound(ref LevelArena? levels, ref ExprArena? arena, TypeChecker? spent)
+        {
+            if (spent is not null) { Env.Thaw(); Arena.Thaw(); }
+            Arena.Freeze();
+            Env.Freeze();
+            levels = Levels.ForkReusable(levels);
+            arena = Arena.Fork(levels, arena);
+            return Tc.Fork(arena, spent: spent);
+        }
+
         public void AcceptsAndRefuses(TypeChecker fork)
         {
             foreach (ConstantInfo c in Good) fork.CheckRegistered(c);
@@ -303,6 +314,44 @@ public sealed class Round39Slot304Tests
         // Another failure is not taken for that one.
         k.Tc.MakingRoomForTesting = _ => throw new InvalidOperationException("other");
         Assert.Throws<InvalidOperationException>(() => k.Fork().CheckRegistered(k.Good[0]));
+        k.Env.Thaw();
+        k.Arena.Thaw();
+    }
+
+    [Fact]
+    public void Short_rounds_have_small_tables_and_the_last_begins_with_the_room()
+    {
+        var k = new LargeFile(large: true);
+        var asked = new List<int>();
+        k.Tc.MakingRoomForTesting = asked.Add;
+        k.Tc.ShortRounds = true;
+        LevelArena? levels = null;
+        ExprArena? arena = null;
+        TypeChecker first = k.NextRound(ref levels, ref arena, null);
+        k.AcceptsAndRefuses(first);
+        ValueStore small = StoreOf(first);
+        Assert.Equal(2_048, small.Nodes.Length);
+
+        // The next short round goes on in the same tables.
+        TypeChecker second = k.NextRound(ref levels, ref arena, first);
+        k.AcceptsAndRefuses(second);
+        Assert.Same(small, StoreOf(second));
+        Assert.Empty(asked);
+
+        // The last round does not take them over, and what they knew is found again.
+        k.Tc.ShortRounds = false;
+        TypeChecker last = k.NextRound(ref levels, ref arena, second);
+        k.AcceptsAndRefuses(last);
+        Assert.Equal([1 << 21], asked);
+        Assert.NotSame(small, StoreOf(last));
+        Assert.Equal(1 << 21, StoreOf(last).Nodes.Length);
+        Assert.Throws<InvalidOperationException>(() => second.CheckRegistered(k.Good[0]));
+
+        // And the other way round, which the driver does not do.
+        k.Tc.ShortRounds = true;
+        TypeChecker again = k.NextRound(ref levels, ref arena, last);
+        k.AcceptsAndRefuses(again);
+        Assert.Equal(2_048, StoreOf(again).Nodes.Length);
         k.Env.Thaw();
         k.Arena.Thaw();
     }

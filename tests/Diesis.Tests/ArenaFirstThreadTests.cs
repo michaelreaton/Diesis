@@ -40,6 +40,9 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
 
     protected override void DisposeCore()
     {
+#if DIESIS_V5
+        CheckExport.BeforeRoundForTesting = null;
+#endif
         Environment.SetEnvironmentVariable(Steps, null);
         Directory.Delete(_dir, recursive: true);
     }
@@ -157,6 +160,38 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
         Assert.Equal(0, Run(null, "--arena-export", path, "--jobs", "4").Exit);
         Assert.Equal(between, CheckExport.RoundThreadsStarted);
     }
+
+#if DIESIS_V5
+    /// <summary>
+    /// A worker clears its whole table of values after each round. With the tables of a long session,
+    /// the short rounds before the last cost Mathlib a quarter more processor time.
+    /// </summary>
+    [Fact]
+    public void Only_the_last_round_has_the_tables_of_a_long_session()
+    {
+        string path = Path.Combine(_dir, "rounds.ndjson");
+        File.WriteAllText(path, LeanCorePrelude.Text());
+        var rounds = new List<(bool Last, bool Short)>();
+        CheckExport.BeforeRoundForTesting = (last, checker) => rounds.Add((last, checker.ShortRounds));
+
+        (int exit, string output, _) = Run(null, "--check-export", path, "--jobs", "2");
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+        // The last round of this file is so short that the first thread checks it.
+        Assert.True(rounds.Count > 2);
+        Assert.All(rounds, r => Assert.Equal((false, true), r));
+
+        rounds.Clear();
+        Assert.Equal(0, Run(null, "--check-export", WriteDefinitions(bad: -1), "--jobs", "2").Exit);
+        Assert.Equal([(true, false)], rounds);
+
+        // The Arena's mode keeps its tables as they were.
+        rounds.Clear();
+        Assert.Equal(0, Run("0", "--arena-export", path, "--jobs", "2").Exit);
+        Assert.NotEmpty(rounds);
+        Assert.All(rounds, r => Assert.False(r.Short));
+    }
+#endif
 
     [Theory]
     [InlineData("-1")]
