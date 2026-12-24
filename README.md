@@ -509,7 +509,7 @@ The command shows the failing statements and separates equations with the subjec
 on one side from other proofs and from definitions.
 
 On Mathlib for Lean 4.38.0-rc1, `--seal Array.map` examined 50,309 dependent
-declarations and flagged just `Array.map.eq_1` and `Array.map_eq_foldl` (measured, M).
+declarations and flagged just `Array.map.eq_1` and `Array.map_eq_foldl` (measured).
 The latter proof uses a lemma about `Array.mapM`. The kernel needs to unfold
 `Array.map` for the types to agree.
 

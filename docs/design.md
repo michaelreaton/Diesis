@@ -3449,11 +3449,11 @@ value. These abbreviated renderings play no part in checking. An ellipsis marks 
 In the [sorting example](../tests/fixtures/compare/before.lean), changing one
 `def` to `opaque` at a time in Lean 4.36.0 gave exactly the same failing declarations
 as the trials. Counts are by declaration, grouping several errors in the same proof.
-The measurements (M) were single runs on a busy machine. Lean took M 0.53 s for
-`sort` (M 3 failures), M 0.58 s for `insert` (M 2) and M 0.67 s for `twice` (M 1).
-One .NET invocation on the existing export took M 1.10 s for all three trials.
-For a separate tiny file with a definition `price`, both found the same M 3 failures.
-Lean was faster there, M 0.53 s against M 0.99 s.
+The measurements were single runs on a busy machine. Lean took 0.53 s for
+`sort` (3 failures), 0.58 s for `insert` (2) and 0.67 s for `twice` (1).
+One .NET invocation on the existing export took 1.10 s for all three trials.
+For a separate tiny file with a definition `price`, both found the same 3 failures.
+Lean was faster there, 0.53 s against 0.99 s.
 
 Here is a case where the lists disagree in both directions.
 
@@ -3473,14 +3473,14 @@ theorem looksInside (n : Nat) (h : ticket n = n + 1) : ticket n = n + 1 := by
 Lean rejected only `looksInside`, at the `change` tactic. Its old proof, `fun n h => id h`,
 still checks. Source locations and tactics are absent from the export.
 
-For a separate test of the trial verdict, I edited these three exports directly.
-For each non-reserved definition I changed just its declaration to opaque and ran
-`--check-export` from scratch, without any repairs. The individual `passed` flags in
-the batched reports agreed in all M 116 cases, M 49 acceptances and M 67 rejections.
+For a separate test of the trial verdict, the exports of three small files (this sorting
+example, `price` and `ticket`) were edited directly. For each definition that is not reserved,
+just its declaration was made opaque, and `--check-export` ran from scratch, without any repairs. The individual `passed` flags in
+the batched reports agreed in all 116 cases, 49 acceptances and 67 rejections.
 
 ### 15.5 What it finds in a library
 
-These are measurements (M) from the .NET Release build on exports for Lean 4.38.0-rc1.
+These are measurements from the .NET Release build on exports for Lean 4.38.0-rc1.
 Each row is one trial after the shared check and dependency search. “Other proofs”
 excludes equations. Failures classified as possible fallout are separate from both
 proof columns and the definitions column. The last column counts records left out.
@@ -3501,12 +3501,17 @@ As a control, a separate edit made `Real.log` opaque and those statements axioms
 An ordinary full check of the resulting export succeeded.
 
 Making `List.reverse` opaque in Init and running a plain check without repairs produced
-M 9,003 failures, M 8,923 of them reported as cascades. The trials let the checker
+9,003 failures, 8,923 of them reported as cascades. The trials let the checker
 reach the clients of a broken lemma. A definition used throughout the library, such
 as `List.map`, can still leave thousands of proofs to inspect.
 
-On a busy host a batch of M 10 Mathlib trials took M 427.59 s including the full
-check on M 2 workers and M 20.75 s of indexing. Replays ran on one thread each in
-turn. `Real.log` took M 10.74 s and `Array.map` M 7.10 s after setup. A separate plain
-check took M 165.14 s. Peak resident memory was M 8,665,924 KiB for the batch and
-M 5,701,280 KiB for the plain check. These timings include variable contention.
+On a busy host a batch of 10 Mathlib trials took 427.59 s including the full
+check on 2 workers and 20.75 s of indexing. Replays ran on one thread each in
+turn. `Real.log` took 10.74 s and `Array.map` 7.10 s after setup. A separate plain
+check took 165.14 s. Peak resident memory was 8,665,924 KiB for the batch and
+5,701,280 KiB for the plain check. These timings include variable contention.
+
+The native build gave the same counts for `Real.log`, `Array.map`, `Real.sqrt` and `Nat.choose`.
+These four trials took 57 s together after the full check and 24 s of indexing, on the same busy
+host. With eight workers for the full check the peak was 12.7 GB. We take the reason to be that
+what the workers used is not given back before the trials.
