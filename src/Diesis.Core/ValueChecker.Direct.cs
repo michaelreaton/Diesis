@@ -86,6 +86,7 @@ internal sealed partial class ValueChecker
         }
 
         _visibleBelow = visibleBelow;
+        _lookupsFrom++;
         _checkState = checkState;
         _readableState = readableState;
         _cancellation = cancellation;

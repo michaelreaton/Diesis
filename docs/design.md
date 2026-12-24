@@ -1529,6 +1529,15 @@ met at the end. Constructors of `Nat` are left out: full reduction looks for a
 literal below every successor, so `x + 2^64` would take 2^64 steps
 (`Round35FullReductionTests`, `Round33Slot253NatOffsetTests`).
 
+**Lookups kept for one check.** A definition that chooses by cases is compiled
+to a tree. A node of it remembers its recursor and each branch its constructor,
+once they were found and compared with what the tree was made for. They hold only
+under the current stamp. The stamp advances when a check starts, because that is
+where the limit on visible constants and the state of earlier checks change, and
+when names are withdrawn. Within one check a constant that was visible stays so.
+Only a success is kept. A later use still records the latest constant read, on
+which the reuse of judgments depends, and counts the same steps.
+
 **Counting steps.** A step that only walks syntax adds one to the traversal
 count and does not compare it with `MaxTraverseStepsPerDeclaration`. The
 comparison comes at every step that burns fuel, in everything that applies a

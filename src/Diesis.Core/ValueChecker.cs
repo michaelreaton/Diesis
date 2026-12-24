@@ -69,6 +69,12 @@ internal sealed partial class ValueChecker
 
     // Declaration state
     private int _visibleBelow = int.MaxValue;
+
+    // Advances whenever what a check may read can have changed: at the start of every check and
+    // when the environment gives names back. A constant found since then is found again: within
+    // one check nothing is withdrawn, the bound on places stands, and a check state only moves
+    // on towards checked. It never repeats, so a stamp from an earlier check is never current.
+    private long _lookupsFrom = 1;
     private byte[]? _checkState;
     private byte _readableState;
     private CheckCancellation? _cancellation;
@@ -463,11 +469,13 @@ internal sealed partial class ValueChecker
     /// <summary>Forces a fresh session on the next declaration (e.g. after withdrawal or inductive admission).</summary>
     public void InvalidateSession()
     {
+        _lookupsFrom++;
         _sessionDirty = true;
     }
 
     public void InvalidateEnvironmentCaches()
     {
+        _lookupsFrom++;
         BumpEnvCacheEpoch();
 #if DIESIS_V5
         ClearRuleShapes();
@@ -735,6 +743,7 @@ internal sealed partial class ValueChecker
         PrepareSession(order, visibleBelow, builtinsMask, nat, str, natName, stringName);
 
         _visibleBelow = visibleBelow;
+        _lookupsFrom++;
         _checkState = checkState;
         _readableState = readableState;
         _cancellation = cancellation;
@@ -971,6 +980,7 @@ internal sealed partial class ValueChecker
         PrepareSession(order, int.MaxValue, builtinsMask, nat, str, natName, stringName);
 
         _visibleBelow = int.MaxValue;
+        _lookupsFrom++;
         _checkState = checkState;
         _readableState = readableState;
         _cancellation = cancellation;
@@ -1451,7 +1461,11 @@ internal sealed partial class ValueChecker
 
     internal ValueStore StoreForTesting => _store;
 
-    internal void SetVisibilityForTesting(int visibleBelow) => _visibleBelow = visibleBelow;
+    internal void SetVisibilityForTesting(int visibleBelow)
+    {
+        _visibleBelow = visibleBelow;
+        _lookupsFrom++;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ConstructorMeta? FindVisibleConstructor(NameId ctorName)
