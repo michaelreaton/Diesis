@@ -21,6 +21,7 @@
     </references>
   </metadata>
   <files>
+    <file src="../../NOTICE" target="NOTICE" />
     <file src="../../docs/library.md" target="README.md" />
     <file src="$interface$" target="ref/$framework$/" />
     <file src="$output$Diesis.Kernel.xml" target="ref/$framework$/" />

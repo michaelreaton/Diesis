@@ -64,6 +64,7 @@
 
   <ItemGroup>
     <None Include="../../docs/nuget.md" Pack="true" PackagePath="README.md" />
+    <None Include="../../NOTICE" Pack="true" PackagePath="/" />
     <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
     <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />

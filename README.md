@@ -898,4 +898,5 @@ accordingly: the measurements above are the evidence there is.
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). Whoever passes on Diesis or parts of it keeps the text of
+[NOTICE](NOTICE) with it, as section 4 of the licence asks.
