@@ -281,7 +281,7 @@ internal sealed partial class ValueChecker
         public ulong Mask;
     }
 
-    private const int EnvConstCacheMask = (1 << 14) - 1; // 16,384 slots
+    private const int EnvConstCacheMask = (1 << 16) - 1; // 65,536 slots
     private readonly NotProofSlot[] _notProofSlots = LargePages.NewArray<NotProofSlot>(EnvConstCacheMask + 1);
     private readonly ProofArgMaskSlot[] _proofArgMaskSlots = LargePages.NewArray<ProofArgMaskSlot>(EnvConstCacheMask + 1);
     private uint _envCacheEpoch = 1;
@@ -386,7 +386,7 @@ internal sealed partial class ValueChecker
         bool large = initCap == 65_536 && arena.LoadedNodes.Length > TypeChecker.TermsOfLongRounds;
         _cases = new CasesEntry[large ? 65_536 : 4_096];
         _defProjs = new DefProjEntry[large ? 32_768 : 2_048];
-        _fieldReads = LargePages.NewArray<FieldRead>(large ? 16_384 : 4_096);
+        _fieldReads = LargePages.NewArray<FieldRead>(large ? 65_536 : 4_096);
         _chainEnds = LargePages.NewArray<ChainEnd>(large ? 8_192 : 2_048);
         _revLambdas = LargePages.NewArray<RevLambda>(large ? 32_768 : 8_192);
 #endif

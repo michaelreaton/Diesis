@@ -1543,7 +1543,7 @@ constants and universe substitutions as before. Smaller scratch stores
 keep their existing cache sizes.
 
 An application that reads universe parameters is seldom asked for twice. V5
-keeps its value in a table of 8,192 entries instead of making a closure. A hit
+keeps its value in a table of 32,768 entries instead of making a closure. A hit
 needs the same term, environment, substitution and generation of the store.
 An entry made by the running declaration is never replaced. A term that finds
 its place taken by one becomes a closure, so no declaration evaluates such a
