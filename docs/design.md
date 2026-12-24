@@ -3351,3 +3351,147 @@ is after it, the comparison, and a part of the export that grows fast with what 
 For some 14,600 affected declarations of Mathlib the part has 144,000, with 22% of all terms, and such a run is slower than a
 full check. The bound of one half is about where a check of everything on top of the comparison becomes cheaper than the part.
 A lower one would not make those runs faster than a full check, since most of the comparison is done by the time their size is known.
+
+## 15. Which proofs need a definition to unfold?
+
+`--seal D EXPORT` asks about the terms **already in the export**. Replace the declaration of
+`D` by an opaque constant with the same name, universes, type and value. The kernel must still
+check the value. Other terms can use the constant, but conversion can no longer unfold it.
+This is a stronger test than asking the elaborator to treat a definition as irreducible.
+
+### 15.1 One check, several independent trials
+
+`QuietCheck` runs the ordinary full check. Only its acceptance callback can start a trial.
+Rejection, decline or interruption of that check produces no trial results. Each subject
+must be a definition whose name the kernel has not reserved. Subjects are tried separately,
+in order of first occurrence. They share the original terms and a dependency index.
+
+`SealIndex` visits declarations in file order. It records edges to earlier declarations
+in the union of the subjects and their users. The walk is that of
+`ExportSide.EverythingNamedBy` in section 12. It includes types, bodies, proofs, projections,
+the dependencies of literals and whole inductive families with their recursor rules.
+A family counts once. As in section 14, any name in `CheckExport.NamesKnownToKernel`
+(including its prefixes) is conservatively a dependency of everything after it. One edge
+to the latest such affected record suffices since that record has the preceding edge.
+These are potential users. The kernel may never need to unfold the definition in them.
+
+`SealTrial` runs the ordinary declaration loop on the accepting worker with a fresh
+environment and checker. It follows those edges to find the users of this subject alone.
+With all dependencies unchanged, the very same ordinary declaration already
+passed in the full check. The trial can use `AdmitVouched` for it. The altered definition
+and each affected ordinary declaration go to `AddDeclaration`. The driver still checks
+built-ins, quotient constants and inductive families, including comparison of the
+regenerated recursors. A trial cannot write a manifest or a record or call the acceptance
+callback. It reads no second copy of the file. A `--changed` record alone supplies neither
+the proof terms nor the environment that the trials need.
+
+### 15.2 Continuing after a failure
+
+If an ordinary value fails, the trial asks the kernel to check the type again as the
+type of an axiom. Only if that succeeds does it keep the statement as an assumption.
+It never installs the failed body. A theorem is already opaque to conversion. Its clients
+can therefore be tried under exactly the statement they had before. Dropping a definition
+body can itself change conversion. Failures downstream of such a loss go into **possible
+fallout**, with one earlier missing body named. This conservative group can include
+genuine uses of the subject. The same caution applies to lost opaque values.
+
+A type that fails, a failed family or built-in, or a check that runs out of budget is
+**unavailable**. Its users are **blocked** and no claim is made about them. If a reserved
+name or a declaration outside the marked set becomes unavailable, the trial leaves the
+rest of the file unexamined. Each trial starts again from the original export.
+
+An assumption, unavailable declaration, blocked user or invalid subject always refuses
+the request (exit 3), however many other checks succeeded. Exit 0 requires the original
+kernel acceptance and success in every trial without any of these concessions. Thus no
+trial can turn a bad input into an accepted proof. A report with failures is a repair
+list conditional on the indicated assumptions. It gives no certificate for an edited file.
+
+### 15.3 Reading a report
+
+The JSON schema is `diesis-seal-report-1`. `reported` distinguishes a completed report
+from an input failure. `failures` lists invalid subjects. `indexSeconds` is shared.
+Each entry of `trials` gives the definition, `passed`, the number of dependent records
+`examined`, wall time in `seconds`, and how many failed values became `assumptions`.
+These arrays have corresponding counts such as `proofsCount`, even with `--list N`.
+
+| Array | Entries in file order |
+|---|---|
+| `equations` | Failed proofs of an equality with the subject at the head of either side, after initial binders |
+| `proofs` | Other failed proofs |
+| `definitions` | Failed definitions and opaque values |
+| `possibleFallout` | Failed values downstream of another lost body |
+| `unavailable` | Declarations the trial could not retain |
+| `blocked` | Declarations the trial left unexamined |
+
+The equation test recognises a shape, including many unfolding lemmas. It can group a
+handwritten algebraic identity there and miss a lemma behind an abbreviation. No source
+provenance is inferred from the name. The report shows the type and, when the kernel
+provides live references to a mismatch, both terms. Otherwise it shows the exported
+value. These abbreviated renderings play no part in checking. An ellipsis marks a cut.
+
+### 15.4 Comparing with a Lean build
+
+In the [sorting example](../tests/fixtures/compare/before.lean), changing one
+`def` to `opaque` at a time in Lean 4.36.0 gave exactly the same failing declarations
+as the trials. Counts are by declaration, grouping several errors in the same proof.
+The measurements (M) were single runs on a busy machine. Lean took M 0.53 s for
+`sort` (M 3 failures), M 0.58 s for `insert` (M 2) and M 0.67 s for `twice` (M 1).
+One .NET invocation on the existing export took M 1.10 s for all three trials.
+For a separate tiny file with a definition `price`, both found the same M 3 failures.
+Lean was faster there, M 0.53 s against M 0.99 s.
+
+Here is a case where the lists disagree in both directions.
+
+```lean
+def ticket (n : Nat) : Nat := n + 1
+
+theorem fallback (n : Nat) (h : ticket n = n + 1) : ticket n = n + 1 := by
+  first | rfl | exact h
+
+theorem looksInside (n : Nat) (h : ticket n = n + 1) : ticket n = n + 1 := by
+  change n + 1 = n + 1
+  exact h
+```
+
+`--seal ticket` flagged only `fallback`. Its stored proof uses reflexivity. When
+`ticket` became opaque in the source, Lean chose `exact h` instead and accepted it.
+Lean rejected only `looksInside`, at the `change` tactic. Its old proof, `fun n h => id h`,
+still checks. Source locations and tactics are absent from the export.
+
+For a separate test of the trial verdict, I edited these three exports directly.
+For each non-reserved definition I changed just its declaration to opaque and ran
+`--check-export` from scratch, without any repairs. The individual `passed` flags in
+the batched reports agreed in all M 116 cases, M 49 acceptances and M 67 rejections.
+
+### 15.5 What it finds in a library
+
+These are measurements (M) from the .NET Release build on exports for Lean 4.38.0-rc1.
+Each row is one trial after the shared check and dependency search. “Other proofs”
+excludes equations. Failures classified as possible fallout are separate from both
+proof columns and the definitions column. The last column counts records left out.
+
+| Library and subject | Examined | Equations | Other proofs | Definitions | Possible fallout | Unavailable | Blocked |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Init, `List.reverse` | 9,198 | 19 | 98 | 4 | 13 | 0 | 0 |
+| Init, `List.map` | 68,248 | 24 | 3,793 | 16 | 5 | 0 | 0 |
+| Std, `Array.map` | 10,885 | 2 | 0 | 0 | 0 | 0 | 0 |
+| Mathlib, `Array.map` | 50,309 | 2 | 0 | 0 | 0 | 0 | 0 |
+| Mathlib, `Real.log` | 20,794 | 3 | 0 | 0 | 0 | 0 | 0 |
+| Mathlib, `Real.sqrt` | 40,373 | 1 | 4 | 0 | 0 | 0 | 0 |
+| Mathlib, `Nat.choose` | 42,033 | 13 | 14 | 5 | 16 | 0 | 0 |
+| Mathlib, `Complex.normSq` | 23,303 | 1 | 37 | 1 | 350 | 194 | 5,437 |
+
+For `Real.log` the list was `Real.log_zero`, `Real.log_of_ne_zero` and `Real.log.eq_1`.
+As a control, a separate edit made `Real.log` opaque and those statements axioms.
+An ordinary full check of the resulting export succeeded.
+
+Making `List.reverse` opaque in Init and running a plain check without repairs produced
+M 9,003 failures, M 8,923 of them reported as cascades. The trials let the checker
+reach the clients of a broken lemma. A definition used throughout the library, such
+as `List.map`, can still leave thousands of proofs to inspect.
+
+On a busy host a batch of M 10 Mathlib trials took M 427.59 s including the full
+check on M 2 workers and M 20.75 s of indexing. Replays ran on one thread each in
+turn. `Real.log` took M 10.74 s and `Array.map` M 7.10 s after setup. A separate plain
+check took M 165.14 s. Peak resident memory was M 8,665,924 KiB for the batch and
+M 5,701,280 KiB for the plain check. These timings include variable contention.

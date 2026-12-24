@@ -389,6 +389,10 @@ public static class CheckExport
             return RunWithJobs(path, 10, resourceBudget, null, jobs, host);
         });
 
+    // A seal runs inside the accepting worker, with its reserved stack and its memory ceiling.
+    internal static int Replay(Seal.SealReplay replay, IResourceBudget? budget)
+        => RunWithJobs("", 10, budget, null, 1, replay);
+
     internal static int RunCli(
         string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false, CheckHost? host = null)
     {
@@ -1444,7 +1448,14 @@ public static class CheckExport
                 InternLoadedNodes = internLoaded,
                 NumberAhead = jobs > 1,
             };
-            if (part is null)
+            // A separate diagnostic run, only after this file passed in full. Give the
+            // ordinary driver a fresh environment and the very terms that passed.
+            if (host is Seal.SealReplay replay)
+            {
+                file = replay.File;
+                gate = replay.Trial;
+            }
+            else if (part is null)
             {
                 file = ExportReader.ReadFile(path, readerOptions);
             }
