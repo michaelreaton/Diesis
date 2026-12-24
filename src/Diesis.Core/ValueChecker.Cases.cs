@@ -1495,7 +1495,7 @@ internal sealed partial class ValueChecker
         Span<uint> ihArgs = rented is null ? stackalloc uint[arity] : rented.AsSpan(0, arity);
         try
         {
-            workArgs[..arity].CopyTo(ihArgs);
+            workArgs[..arity].CopyWords(ihArgs);
             ihArgs[code.RecMajorPos] = fieldVal;
             return _store.MkApp(ownerHead, ihArgs);
         }
@@ -1519,10 +1519,10 @@ internal sealed partial class ValueChecker
         Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
         try
         {
-            workArgs[..code.MinArity].CopyTo(callArgs);
+            workArgs[..code.MinArity].CopyWords(callArgs);
             for (int i = 0; i < extra; i++)
                 callArgs[code.MinArity + i] = args.Get(this, code.MinArity + i);
-            tail.CopyTo(callArgs[(code.MinArity + extra)..]);
+            tail.CopyWords(callArgs[(code.MinArity + extra)..]);
             return _store.MkApp(ownerHead, callArgs);
         }
         finally
@@ -2573,14 +2573,14 @@ internal sealed partial class ValueChecker
             for (int i = 0; i < goArity; i++)
                 revEnv[i] = i == goCode.MajorPos ? major : args.Get(this, plan.GoArgSlots[i]);
             if (fields > 0)
-                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyTo(revEnv[goArity..]);
+                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyWords(revEnv[goArity..]);
 
             uint field = plan.Field;
             if (hyps > 0)
             {
                 uint hmask = branch.FieldHypMask[field];
                 uint goHead = uint.MaxValue;
-                revEnv[..goArity].CopyTo(ihArgs);
+                revEnv[..goArity].CopyWords(ihArgs);
                 for (int j = 0; j < hyps; j++)
                 {
                     if (hyps <= 32 && ((hmask >> j) & 1u) == 0)
@@ -2707,13 +2707,13 @@ internal sealed partial class ValueChecker
         Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? ihArgsFrame[..code.Arity] : rentedIh.AsSpan(0, code.Arity));
         try
         {
-            _store.SpinePool.AsSpan(argsStart, code.Arity).CopyTo(revEnv);
+            _store.SpinePool.AsSpan(argsStart, code.Arity).CopyWords(revEnv);
             if (fields > 0)
-                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyTo(revEnv[code.Arity..]);
+                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyWords(revEnv[code.Arity..]);
             if (hyps > 0)
             {
                 uint hmask = branch.FieldHypMask[field];
-                revEnv[..code.Arity].CopyTo(ihArgs);
+                revEnv[..code.Arity].CopyWords(ihArgs);
                 for (int j = 0; j < hyps; j++)
                 {
                     if (hyps <= 32 && ((hmask >> j) & 1u) == 0)

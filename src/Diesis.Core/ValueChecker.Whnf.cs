@@ -1302,7 +1302,7 @@ internal sealed partial class ValueChecker
         try
         {
             if (tailLen > 0)
-                _store.SpinePool.AsSpan(spineStart + body.Arity, tailLen).CopyTo(tail);
+                _store.SpinePool.AsSpan(spineStart + body.Arity, tailLen).CopyWords(tail);
             var args = new SpineBodyCaseArgs(body.Args, body.Places!, spineStart, body.Arity, sub, values);
             return TryReduceCasesCore(calleeInfo, calleeLevels, ref args, tail, out result);
         }
@@ -2308,8 +2308,8 @@ internal sealed partial class ValueChecker
                 try
                 {
                     if (arity > 0)
-                        _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyTo(revEnv);
-                    _store.SpinePool.AsSpan(restStart, peeled).CopyTo(revEnv[(int)arity..]);
+                        _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyWords(revEnv);
+                    _store.SpinePool.AsSpan(restStart, peeled).CopyWords(revEnv[(int)arity..]);
 
                     // Fast chain: if the peeled body directly applies a projection wrapper
                     // (e.g. instHAdd's `Add.add α inst x y`), project `inst` directly
@@ -2359,7 +2359,7 @@ internal sealed partial class ValueChecker
             // the field does not read is not evaluated.
             Unsafe.SkipInit(out Inline32<uint> frame);
             Span<uint> registers = frame;
-            if (arity != 0) _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyTo(registers);
+            if (arity != 0) _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyWords(registers);
             int count = (int)arity;
             uint epoch = NextRevEpoch();
             for (; body != record; wanted >>= 1)
@@ -2739,9 +2739,9 @@ internal sealed partial class ValueChecker
             try
             {
                 if (ctor.NumFields > 0)
-                    _store.SpinePool.AsSpan(ctorSpineStart + (int)ctor.NumParams, (int)ctor.NumFields).CopyTo(callArgs);
+                    _store.SpinePool.AsSpan(ctorSpineStart + (int)ctor.NumParams, (int)ctor.NumFields).CopyWords(callArgs);
                 if (extra > 0)
-                    _store.SpinePool.AsSpan(spineStart + rec.Arity, extra).CopyTo(callArgs[(int)ctor.NumFields..]);
+                    _store.SpinePool.AsSpan(spineStart + rec.Arity, extra).CopyWords(callArgs[(int)ctor.NumFields..]);
                 result = ApplyMany(minorVal, callArgs);
                 return true;
             }
@@ -2781,13 +2781,13 @@ internal sealed partial class ValueChecker
         Span<uint> allArgs = rentedAll is null ? allArgsFrame[..total] : rentedAll.AsSpan(0, total);
         try
         {
-            _store.SpinePool.AsSpan(spineStart, prefix).CopyTo(allArgs);
+            _store.SpinePool.AsSpan(spineStart, prefix).CopyWords(allArgs);
             if (ctor.NumFields > 0)
                 _store.SpinePool.AsSpan(ctorSpineStart + (int)ctor.NumParams, (int)ctor.NumFields)
-                    .CopyTo(allArgs[prefix..]);
+                    .CopyWords(allArgs[prefix..]);
             if (trailing > 0)
                 _store.SpinePool.AsSpan(spineStart + rec.Arity, trailing)
-                    .CopyTo(allArgs[(prefix + (int)ctor.NumFields)..]);
+                    .CopyWords(allArgs[(prefix + (int)ctor.NumFields)..]);
             result = ApplyMany(ruleVal, allArgs);
             return true;
         }
@@ -2949,7 +2949,7 @@ internal sealed partial class ValueChecker
                 int index = BitOperations.TrailingZeroCount(support);
                 registers[captured - 1 - index] = _store.EnvLookup(env, (uint)index);
             }
-            bounds.CopyTo(registers[captured..]);
+            bounds.CopyWords(registers[captured..]);
             return EvalChosen(body, registers, sub);
         }
         foreach (uint bound in bounds) env = _store.EnvPush(env, bound);
@@ -3040,14 +3040,14 @@ internal sealed partial class ValueChecker
                 if (bound + total > registers.Length) break;
                 if (!Unsafe.AreSame(ref MemoryMarshal.GetReference(revEnv), ref MemoryMarshal.GetReference(registers)))
                 {
-                    revEnv.CopyTo(registers);
+                    revEnv.CopyWords(registers);
                     revEnv = registers[..bound];
                 }
                 // The fields and then what follows the major premise go to the chosen branch.
                 uint epoch = trailing.Length == 0 ? 0 : NextRevEpoch();
                 for (int i = 0; i < trailing.Length; i++)
                     registers[bound + fields + i] = EvalRev(trailing[i], revEnv, sub, epoch);
-                _store.SpinePool.AsSpan(first, fields).CopyTo(registers[bound..]);
+                _store.SpinePool.AsSpan(first, fields).CopyWords(registers[bound..]);
                 for (uint unused = branch.Unused; unused != 0; unused &= unused - 1)
                     registers[bound + BitOperations.TrailingZeroCount(unused)] = ValueStore.DummyVal;
                 revEnv = registers[..(bound + branch.Bound)];
@@ -3193,7 +3193,7 @@ internal sealed partial class ValueChecker
         Span<uint> args = rented is null ? stackalloc uint[prefix + 1] : rented.AsSpan(0, prefix + 1);
         try
         {
-            _store.SpinePool.AsSpan(spineStart, prefix).CopyTo(args);
+            _store.SpinePool.AsSpan(spineStart, prefix).CopyWords(args);
             args[prefix] = _store.SpinePool[fieldBase + shape.HypFields[hyp]];
             return _store.MkApp(headVal, args);
         }
@@ -3320,7 +3320,7 @@ internal sealed partial class ValueChecker
         try
         {
             if (meta.NumParams > 0)
-                _store.SpinePool.AsSpan(spineStart, (int)meta.NumParams).CopyTo(args);
+                _store.SpinePool.AsSpan(spineStart, (int)meta.NumParams).CopyWords(args);
             for (uint i = 0; i < meta.NumFields; i++)
                 args[(int)(meta.NumParams + i)] = _store.MkProj(inductiveName, i, val);
             rebuilt = _store.MkApp(ctorHead, args);
@@ -3368,7 +3368,7 @@ internal sealed partial class ValueChecker
         try
         {
             args[0] = argVal;
-            _store.SpinePool.AsSpan(spineStart + majorPos + 1, trailing).CopyTo(args[1..]);
+            _store.SpinePool.AsSpan(spineStart + majorPos + 1, trailing).CopyWords(args[1..]);
             result = ApplyMany(fnVal, args);
             return true;
         }

@@ -1905,7 +1905,7 @@ internal sealed partial class ValueChecker
     {
         uint domVal = EvalRev(new ExprId(node.A), revEnv, subId, revEpoch);
         Span<uint> ext = stackalloc uint[revEnv.Length + 1];
-        revEnv.CopyTo(ext);
+        revEnv.CopyWords(ext);
         ext[revEnv.Length] = ValueStore.DummyVal;
         uint codVal = EvalRev(bodyExpr, ext, subId, revEpoch);
         return _store.MkForallConst(domVal, codVal);

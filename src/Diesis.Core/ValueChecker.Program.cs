@@ -3243,7 +3243,7 @@ internal sealed partial class ValueChecker
         if (tempBase + MaxTelePlanTemps > _planTempBuf.Length) GrowPlanTempBuf(tempBase + MaxTelePlanTemps);
         _planTempTop = tempBase + MaxTelePlanTemps;
         Span<uint> ext = _planTempBuf.AsSpan(tempBase, MaxTelePlanTemps);
-        revEnv.CopyTo(ext);
+        revEnv.CopyWords(ext);
         uint savedDepth = _depth;
         uint revEpoch = 0;
         try
@@ -3702,7 +3702,7 @@ internal sealed partial class ValueChecker
                 int poolStart = (int)(meta & 0x00FF_FFFFu);
                 Span<uint> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(
                     suffix.Slice(suffix.Length - suffixCount - k, k));
-                _prefixPool.AsSpan(poolStart, k).CopyTo(dst);
+                _prefixPool.AsSpan(poolStart, k).CopyWords(dst);
                 arity = k;
                 teleIndex = slot.TeleIndex;
                 piSub = slot.PiSub;
@@ -3724,7 +3724,7 @@ internal sealed partial class ValueChecker
         if (!lastBinder.NeedsValue)
         {
             Span<uint> ext = stackalloc uint[revEnv.Length + 1];
-            revEnv.CopyTo(ext);
+            revEnv.CopyWords(ext);
             ext[revEnv.Length] = ValueStore.DummyVal;
             uint codVal = EvalTelescopeReturn(teleIndex, ext, piSub, revEpoch);
             return _store.MkForallConst(domVal, codVal);
@@ -3853,7 +3853,7 @@ internal sealed partial class ValueChecker
                             }
                             if (poolStart >= 0)
                             {
-                                dst.CopyTo(_prefixPool.AsSpan(poolStart, k));
+                                dst.CopyWords(_prefixPool.AsSpan(poolStart, k));
                                 slot = new ClosedPrefixSlot
                                 {
                                     Generation = _generation,

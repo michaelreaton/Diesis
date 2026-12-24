@@ -2094,7 +2094,7 @@ internal sealed partial class ValueStore
                 poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
             }
             start = poolCount;
-            pool.AsSpan(pStart, prefixLength).CopyTo(pool.AsSpan(start, prefixLength));
+            pool.AsSpan(pStart, prefixLength).CopyWords(pool.AsSpan(start, prefixLength));
             Unsafe.Add(ref poolRef, start + prefixLength) = arg0;
             SpinePoolCount = start + total;
         }
@@ -2153,7 +2153,7 @@ internal sealed partial class ValueStore
                     id = AllocVal();
                     start = SpinePoolCount;
                     uint[] dstPool = SpinePool;
-                    dstPool.AsSpan(pStart, prefixLength).CopyTo(dstPool.AsSpan(start, prefixLength));
+                    dstPool.AsSpan(pStart, prefixLength).CopyWords(dstPool.AsSpan(start, prefixLength));
                     dstPool[start + prefixLength] = arg0;
                     dstPool[start + prefixLength + 1] = arg1;
                     SpinePoolCount = start + total;
@@ -2440,8 +2440,8 @@ internal sealed partial class ValueStore
             int total = (int)hn.C + args.Length;
             uint[]? rented = total <= 32 ? null : System.Buffers.ArrayPool<uint>.Shared.Rent(total);
             Span<uint> combined = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
-            SpinePool.AsSpan((int)hn.B, (int)hn.C).CopyTo(combined);
-            args.CopyTo(combined[(int)hn.C..]);
+            SpinePool.AsSpan((int)hn.B, (int)hn.C).CopyWords(combined);
+            args.CopyWords(combined[(int)hn.C..]);
             try
             {
                 return MkAppFlat(hn.A, combined);
@@ -2923,7 +2923,8 @@ internal sealed partial class ValueStore
     internal struct SpineHash(uint head, int length)
     {
         private readonly uint _tag = SpineTag(length);
-        private uint _hash = StartHash((uint)length, head);
+        // The length is in the tag.
+        private uint _hash = unchecked(head * 0x9E3779B1u);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Add(uint arg) => _hash = BitOperations.Crc32C(_hash, arg);
@@ -3002,7 +3003,7 @@ internal sealed partial class ValueStore
         bool open = !headClosed && Unsafe.Add(ref nodesRef, (nuint)headValId).IsOpen;
         for (int i = 0; !open && i < len; i++)
             open = Unsafe.Add(ref nodesRef, (nuint)args[i]).IsOpen;
-        args.CopyTo(SpinePool.AsSpan(start, len));
+        args.CopyWords(SpinePool.AsSpan(start, len));
         SpinePoolCount = start + len;
         Unsafe.Add(ref nodesRef, (nuint)id) = new ValNode
         {
@@ -3138,7 +3139,7 @@ internal sealed partial class ValueStore
                     EnsureSpineCapacity((long)SpinePoolCount + args.Length);
                     id = AllocVal();
                     start = (int)p.B;
-                    args.CopyTo(SpinePool.AsSpan(SpinePoolCount, args.Length));
+                    args.CopyWords(SpinePool.AsSpan(SpinePoolCount, args.Length));
                     SpinePoolCount += args.Length;
                 }
                 else
@@ -3147,8 +3148,8 @@ internal sealed partial class ValueStore
                     id = AllocVal();
                     start = SpinePoolCount;
                     Span<uint> target = SpinePool.AsSpan(start, total);
-                    SpinePool.AsSpan((int)p.B, prefixLength).CopyTo(target);
-                    args.CopyTo(target[prefixLength..]);
+                    SpinePool.AsSpan((int)p.B, prefixLength).CopyWords(target);
+                    args.CopyWords(target[prefixLength..]);
                     SpinePoolCount = start + total;
                 }
                 Nodes[id] = new ValNode
@@ -5896,7 +5897,11 @@ internal sealed partial class ValueStore
                     if (LevelPool[start] == levels[0] && LevelPool[start + 1] == levels[1] && LevelPool[start + 2] == levels[2])
                         return s.Id;
                 }
+#if DIESIS_V5
+                else if (SameWords(MemoryMarshal.Cast<LevelId, uint>(LevelPool.AsSpan(start, len)), MemoryMarshal.Cast<LevelId, uint>(levels)))
+#else
                 else if (LevelPool.AsSpan(start, len).SequenceEqual(levels))
+#endif
                 {
                     return s.Id;
                 }
