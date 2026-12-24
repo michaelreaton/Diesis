@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -47,6 +50,8 @@ internal sealed class ExportText
     public static ExportText Load(string file) => new([.. File.ReadAllLines(FixturePath(file))]);
 
     public ExportText Copy() => new([.. Lines]);
+
+    public string NameText(int index) => _names[index];
 
     public int Name(string dotted)
         => _names.First(kv => kv.Value == dotted).Key;

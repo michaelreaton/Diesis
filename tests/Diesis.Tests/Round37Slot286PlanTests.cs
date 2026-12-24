@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Collections.Generic;
@@ -8,13 +11,13 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// A plan taken from the shared store is told by one word which of its operations name their
+/// A plan taken from the shared store is told by one word or two which of its operations name their
 /// arguments by position. A plan found by its term in the memo of a checker is that term's own.
 /// </summary>
 public sealed class Round37Slot286PlanTests
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-    private const int MostOperations = 64;
+    private const int MostOperations = 127;
     private static readonly NameTable Names = new();
 
     private static FieldInfo Field(string name)
@@ -53,7 +56,7 @@ public sealed class Round37Slot286PlanTests
         object plan = ((Array)Get(checker, "_telePlans")).GetValue(id)!;
         var ops = (Array)Get(checker, "_teleOps");
         var arguments = (byte[])Get(checker, "_teleArgOps");
-        int start = (int)Get(plan, "OpStart"), count = (ushort)Get(plan, "OpCount");
+        int start = (int)Get(plan, "OpStart"), count = (byte)Get(plan, "OpCount");
         var text = new List<string> { $"{Get(plan, "MinRegs")} {Get(plan, "ResultSlot")}" };
         for (int i = 0; i < count; i++)
         {
@@ -62,7 +65,7 @@ public sealed class Round37Slot286PlanTests
             byte arity = (byte)Get(op, "ArityOrFlags");
             uint b = (uint)Get(op, "B");
             string last = kind is "AppConstN" or "AppValN" ? string.Join(",", arguments.AsSpan((int)b, arity & 0x3F).ToArray()) : $"at {b}";
-            text.Add($"{kind} {Get(op, "Dst")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
+            text.Add($"{kind} {Get(op, "Target")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
         }
         return text;
     }
@@ -82,12 +85,14 @@ public sealed class Round37Slot286PlanTests
     [Fact]
     public void Each_wide_operation_of_a_shared_plan_finds_its_arguments()
     {
-        Func<int, bool>[] choices = [_ => true, _ => false, i => i % 2 == 0, i => i is 0 or 30 or 31 or 59, i => i >= 32, i => i < 32];
+        Func<int, bool>[] choices = [_ => true, _ => false, i => i % 2 == 0, i => i is 0 or 30 or 31 or 59, i => i >= 32, i => i < 32, i => i >= 64, i => i is 60 or 61 or 119];
         List<ExprId> Terms(ExprArena a)
         {
             var roots = new List<ExprId>();
             foreach (Func<int, bool> wide in choices)
-                foreach (int children in (int[])[1, 5, 6, 28, 29, 30, 31, 59, 60, 61]) roots.Add(Row(a, roots.Count, children, wide));
+                foreach (int children in (int[])[1, 5, 6, 28, 29, 30, 31, 59, 60, 61, 62, 90, 118, 119, 120, 121]) roots.Add(Row(a, roots.Count, children, wide));
+            // The largest plan with one more operation around it.
+            roots.Add(a.App(a.Const(N("around"), []), Row(a, roots.Count, 120, _ => false)));
             // And one that needs no word at all.
             roots.Add(a.App(a.Const(N("narrow"), []), a.App(a.Const(N("child"), []), a.BVar(3))));
             return roots;
@@ -106,13 +111,18 @@ public sealed class Round37Slot286PlanTests
         // In the other order, so that nothing lies where it lay in the first checker.
         foreach (ExprId root in Enumerable.Reverse(roots)) Assert.Equal(expected[root], Text(second, (int)compile.Invoke(second, [root])!));
         Assert.Same(Field("_sharedCode").GetValue(first), Field("_sharedCode").GetValue(second));
-        // Both ends of the word and both sides of its middle, in plans of the largest size as well.
+        // Both ends of each word and both sides of its middle, in plans of the largest size as well.
         List<string>[] full = [.. expected.Values.Where(t => t.Count == 1 + MostOperations)];
         Assert.True(full.Length >= 4);
-        foreach (int bit in (int[])[0, 31, 32, 63]) Assert.Contains(full, t => Wide(t[1 + bit]));
-        foreach (int bit in (int[])[0, 31, 32]) Assert.Contains(full, t => !Wide(t[1 + bit]));
+        foreach (int bit in (int[])[0, 31, 32, 63, 64, 95, 96, 126]) Assert.Contains(full, t => Wide(t[1 + bit]));
+        foreach (int bit in (int[])[0, 31, 32, 63, 64, 95, 96]) Assert.Contains(full, t => !Wide(t[1 + bit]));
         Assert.Contains(expected.Values, t => t.Count > 1 && !t.Exists(Wide));
+        // And the size at which one word no longer suffices.
+        Assert.Contains(expected.Values, t => t.Count == 1 + 64 && t.Exists(Wide));
+        Assert.Contains(expected.Values, t => t.Count == 1 + 66 && t.Exists(Wide));
         // One more than that is refused, and the store says so to the second checker.
+        Assert.Equal(["refused"], expected[roots[^2]]);
+        Assert.Equal(1 + MostOperations, Text(plain, (int)compile.Invoke(plain, [alone.AppArg(roots[^2])])!).Count);
         Assert.Contains(expected.Values, t => t[0] == "refused");
         Assert.DoesNotContain(expected.Values, t => t.Count > 1 + MostOperations);
     }

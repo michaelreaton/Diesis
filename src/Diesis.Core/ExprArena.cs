@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -431,6 +434,8 @@ public sealed class ExprArena
 #if DIESIS_V5
         _firstConstants = parent._firstConstants;
         _firstConstantsKnown = parent._firstConstantsKnown;
+        _projections = parent._projections;
+        _projectionCount = parent._projectionCount;
         _shapeNumbers = parent._shapeNumbers;
         _maskWords = parent._maskWords;
         _masked = parent._masked;
@@ -689,7 +694,7 @@ public sealed class ExprArena
 #if DIESIS_V5
             if (_bulkLevels is not null)
                 levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
-            levelSideTableBytes += (long)_firstConstants.Length * UIntBytes;
+            levelSideTableBytes += ((long)_firstConstants.Length + _projections.Length) * UIntBytes;
             levelSideTableBytes += (long)Math.Max(_shapeNumbers.Length, _maskWords.Length) * sizeof(ulong);
 #endif
             long literalSideTableBytes = checked(
@@ -988,6 +993,9 @@ public sealed class ExprArena
     // that can take back a loaded term drops the table, after which nothing is claimed.
     private uint[] _firstConstants = [];
     private bool _firstConstantsKnown;
+    // The loaded projections, known under the same condition. There are few of them.
+    private uint[] _projections = [];
+    private int _projectionCount;
 
     /// <summary>
     /// An id such that no term below it mentions the constant. Zero when nothing is known.
@@ -1032,6 +1040,27 @@ public sealed class ExprArena
         }
     }
 
+    /// <summary>Notes a projection added while loading. Each caller names the id it writes.</summary>
+    internal void NoteBulkProjection(uint id)
+    {
+        if (!_firstConstantsKnown) return;
+        if (_projectionCount == _projections.Length) Array.Resize(ref _projections, Math.Max(256, 2 * _projectionCount));
+        _projections[_projectionCount++] = id;
+    }
+
+    /// <summary>
+    /// Which loaded terms name a constant themselves: by name, one more than the first constant
+    /// with it, and every projection. Returns the first term that this does not cover, zero when
+    /// nothing is known.
+    /// </summary>
+    internal uint NamingTerms(out ReadOnlySpan<uint> firstConstants, out ReadOnlySpan<uint> projections)
+    {
+        bool known = _firstConstantsKnown && !_bulkLoading;
+        firstConstants = known ? _firstConstants : [];
+        projections = known ? _projections.AsSpan(0, _projectionCount) : [];
+        return known ? _internOrigin : 0;
+    }
+
     /// <summary>What <see cref="NoteBulkConstant"/> writes, by name, for one that has room.</summary>
     internal uint[] BulkFirstConstants => _firstConstants;
 
@@ -1039,6 +1068,8 @@ public sealed class ExprArena
     {
         _firstConstants = [];
         _firstConstantsKnown = false;
+        _projections = [];
+        _projectionCount = 0;
     }
 
     // One word for each term of the loaded array, or none: see ShapeNumbers. Dropped with the
@@ -1061,9 +1092,10 @@ public sealed class ExprArena
     /// The words for a reader that enters terms in the contiguous storage itself, with the masks
     /// of all terms so far, or none. It says with <see cref="Masked"/> how many it has written.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ulong[] BulkMaskWords(int count)
     {
-        MaskTo(count);
+        if (_masked < count) MaskTo(count);
         return _maskWords;
     }
 
@@ -1180,6 +1212,8 @@ public sealed class ExprArena
         // A budget counts what the arena takes, so under one the table is not kept.
         _firstConstants = [];
         _firstConstantsKnown = _resourceBudget is null;
+        _projections = [];
+        _projectionCount = 0;
 #endif
         _bulkLoading = true;
     }
@@ -2321,6 +2355,7 @@ public sealed class ExprArena
             RequireWritable();
 #if DIESIS_V5
             if (tag == ExprKind.Const) NoteBulkConstant(a, (uint)_count);
+            else if (tag == ExprKind.Proj) NoteBulkProjection((uint)_count);
 #endif
             return AppendNew(tag, binder, a, b, c);
         }

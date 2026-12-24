@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -392,7 +395,7 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;
         Assert.Equal(0, exit);
-        Assert.Contains("adapting: False, young budget: 32 MB a heap)", output, StringComparison.Ordinal);
+        Assert.Contains("adapting: False, young budget: 64 MB a heap)", output, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -597,19 +600,40 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     }
 
     [Fact]
-    public void A_run_with_gate_options_is_checked_on_one_thread()
+    public void A_run_with_a_manifest_is_checked_on_one_thread()
+    {
+        string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
+        string manifest = Path.Combine(_dir, "manifest.json");
+        string sha = "";
+
+        void Same(params string[] options)
+        {
+            (int single, string reference, _) = Run(["--check-export", path, .. options]);
+            (int exit, string output, _) = Run(["--check-export", path, "--jobs", "4", .. options]);
+
+            Assert.Equal(CheckExport.ExitAccepted, exit);
+            Assert.Equal(single, exit);
+            Assert.Equal(Results(reference), Results(output));
+            Assert.Contains("Checking on one thread: a manifest is read and written in file order.",
+                output, StringComparison.Ordinal);
+            Assert.DoesNotContain("checking on 4 threads", output, StringComparison.Ordinal);
+        }
+
+        Same("--write-manifest", manifest);
+        sha = Fingerprint.Of(File.ReadAllBytes(manifest)).ToHex();
+        Same("--manifest", manifest, "--manifest-sha256", sha);
+    }
+
+    [Fact]
+    public void A_run_with_a_memory_limit_and_a_target_is_checked_on_one_thread()
     {
         string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
 
-        (int single, string reference, _) = Run("--check-export", path, "--target", "x");
-        (int exit, string output, _) = Run("--check-export", path, "--jobs", "4", "--target", "x");
+        (int exit, string output, _) = Run(
+            "--check-export", path, "--jobs", "4", "--memory-limit", "64000000000", "--expect-kind", "x=definition");
 
-        Assert.NotEqual(CheckExport.ExitUsage, exit);
-        Assert.Equal(single, exit);
-        Assert.Equal(Results(reference), Results(output));
-        Assert.Contains("Checking on one thread: gate options are judged by the single-threaded check.",
-            output, StringComparison.Ordinal);
-        Assert.DoesNotContain("checking on 4 threads", output, StringComparison.Ordinal);
+        Assert.Equal(CheckExport.ExitAccepted, exit);
+        Assert.Contains("Checking on one thread: a memory limit is accounted on one thread.", output, StringComparison.Ordinal);
     }
 }
 

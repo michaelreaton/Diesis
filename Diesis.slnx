@@ -5,6 +5,7 @@
   <Folder Name="/src/">
     <Project Path="src/Diesis.Cli/Diesis.Cli.csproj" />
     <Project Path="src/Diesis.Core/Diesis.Core.csproj" />
+    <Project Path="src/Diesis.Kernel/Diesis.Kernel.csproj" />
     <Project Path="src/Diesis.Load/Diesis.Load.csproj" />
     <Project Path="src/Diesis.Ref/Diesis.Ref.csproj" />
   </Folder>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 816 404" width="816" height="404" role="img" aria-label="A theorem that Lean builds without a warning. Diesis refuses it, because it rests on an axiom in another file.">
+<style>
+text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace;white-space:pre}
+@media (prefers-reduced-motion:no-preference){text{animation:light .3s backwards}}
+@keyframes light{from{opacity:.3}}
+</style>
+<rect x=".5" y=".5" width="815" height="403" rx="8" fill="#0d1117" stroke="#30363d"/>
+<circle cx="26" cy="22" r="6" fill="#ff5f57"/>
+<circle cx="46" cy="22" r="6" fill="#febc2e"/>
+<circle cx="66" cy="22" r="6" fill="#28c840"/>
+<text x="20" y="56" fill="#f0f6fc" xml:space="preserve" textLength="177.0" style="animation-delay:0.0s"><tspan fill="#7ee787">$</tspan> tail -2 Fermat.lean</text>
+<text x="20" y="77" fill="#b1bac4" xml:space="preserve" textLength="598.5" style="animation-delay:0.8s">theorem fermat (a b c n : Nat) (ha : 0 &lt; a) (hb : 0 &lt; b) (hn : 2 &lt; n) :</text>
+<text x="20" y="98" fill="#b1bac4" xml:space="preserve" textLength="455.2" style="animation-delay:0.8s">    a ^ n + b ^ n ≠ c ^ n := key_step a b c n ha hb hn</text>
+<text x="20" y="129" fill="#f0f6fc" xml:space="preserve" textLength="185.5" style="animation-delay:1.7s"><tspan fill="#7ee787">$</tspan> lake build | tail -1</text>
+<text x="20" y="150" fill="#7ee787" xml:space="preserve" textLength="320.3" style="animation-delay:2.5s">Build completed successfully (8 jobs).</text>
+<text x="20" y="181" fill="#f0f6fc" xml:space="preserve" textLength="455.2" style="animation-delay:3.4s"><tspan fill="#7ee787">$</tspan> lake env leanexport Fermat -- fermat &gt; fermat.ndjson</text>
+<text x="20" y="212" fill="#f0f6fc" xml:space="preserve" textLength="522.7" style="animation-delay:4.2s"><tspan fill="#7ee787">$</tspan> diesis-4.37.1 --check-export fermat.ndjson --target fermat \</text>
+<text x="20" y="233" fill="#f0f6fc" xml:space="preserve" textLength="708.1" style="animation-delay:4.2s">      --allow-axioms propext,Quot.sound,Classical.choice | grep -E 'REFUSED|VERDICT'</text>
+<text x="20" y="254" fill="#ffa198" xml:space="preserve" textLength="514.2" style="animation-delay:5.0s">    REFUSED: fermat depends on an axiom not allowed: key_step</text>
+<text x="20" y="275" fill="#ffa198" xml:space="preserve" textLength="741.8" style="animation-delay:5.0s">VERDICT   refused: the kernel accepted the file (every declaration was checked), and the</text>
+<text x="20" y="296" fill="#ffa198" xml:space="preserve" textLength="261.3" style="animation-delay:5.0s">policy refused it: 1 failure(s)</text>
+<text x="20" y="327" fill="#f0f6fc" xml:space="preserve" textLength="151.7" style="animation-delay:5.9s"><tspan fill="#7ee787">$</tspan> cat Helpers.lean</text>
+<text x="20" y="348" fill="#b1bac4" xml:space="preserve" textLength="269.8" style="animation-delay:6.7s">axiom key_step (a b c n : Nat) :</text>
+<text x="20" y="369" fill="#b1bac4" xml:space="preserve" textLength="413.1" style="animation-delay:6.7s">    0 &lt; a → 0 &lt; b → 2 &lt; n → a ^ n + b ^ n ≠ c ^ n</text>
+</svg>

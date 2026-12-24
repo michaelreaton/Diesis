@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 
@@ -82,6 +85,16 @@ public sealed record InductiveMeta(
 /// rule. The two are equivalent, and computing it keeps a single description of the
 /// eliminator instead of one for generation and another for reduction that could drift.
 /// </remarks>
+/// <summary>What the universe of an inductive type says about whether its values are proofs.</summary>
+internal enum ProofMajor : byte
+{
+    Never,
+
+    /// <summary>It depends on the universe the type is used at.</summary>
+    AtSomeUniverses,
+    Always,
+}
+
 public sealed class RecursorMeta(
     NameId name,
     NameId inductiveName,
@@ -112,9 +125,22 @@ public sealed class RecursorMeta(
 
     /// <summary>
     /// Number of fields for a nonrecursive, unindexed structure admitting elimination
-    /// into every sort. Zero disables the constant-minor rule, including for K.
+    /// into every sort. Zero disables the constant-minor rule, including for K. It is zero as well
+    /// for a type that can be a proposition where the kernel leaves a proof whole (Lean 4.36).
     /// </summary>
     public int ConstantMinorArity { get; internal init; }
+
+    /// <summary>
+    /// Whether the major premise is a proof that stays as it is written
+    /// (<see cref="LeanProfile.ProofMajorsAsWritten"/>).
+    /// </summary>
+    internal ProofMajor WrittenProof { get; init; }
+
+    /// <summary>
+    /// Whether a proof given as the major premise is taken apart into its projections: the type is
+    /// a structure with eta, and the recursor eliminates into every sort. This excludes Exists.
+    /// </summary>
+    internal bool TakesProofsApart { get; init; }
 
     // Eta would supply projections for these binders. When beta discards them all,
     // neither the projections nor the head of the major are needed. A body with

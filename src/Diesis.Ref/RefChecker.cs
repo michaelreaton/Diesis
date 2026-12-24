@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -160,6 +163,20 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         return true;
     }
 
+    /// <summary>Contracts beta redexes and lets at the head, and nothing else.</summary>
+    private ExprId HeadBeta(ExprId e)
+    {
+        while (true)
+        {
+            (ExprId head, List<ExprId> args) = Spine(e);
+            if (_a.Kind(head) == ExprKind.LetE)
+                e = Apply(Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head)), args);
+            else if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
+                e = Apply(Subst.Instantiate1(_a, _a.BindingBody(head), args[0]), args, 1);
+            else return e;
+        }
+    }
+
     private bool TryIota(ExprId e, out ExprId result)
     {
         result = default;
@@ -188,7 +205,10 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             }
         }
 
-        ExprId major = Whnf(args[rec.MajorPosition]);
+        // From Lean 4.37 on a proof stays as it is written: only a constructor that stands there,
+        // K and eta give it one.
+        ExprId major = args[rec.MajorPosition];
+        major = LeanProfile.ProofMajorsAsWritten && IsProofOf(major, out _) ? HeadBeta(major) : Whnf(major);
 
         // No literal acceleration: a numeral is expanded to constructors instead.
         if (_a.Kind(major) == ExprKind.Lit)
@@ -240,9 +260,16 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
                 {
                     ExprId majorType = Whnf(Infer(major));
                     (ExprId th3, List<ExprId> ta3) = Spine(majorType);
+                    // A recursor with one more universe than its type eliminates into every sort, so
+                    // all fields of a proposition are proofs. Lean takes such a proof apart from 4.37 on.
+                    bool everySort = _env.Find(rec.InductiveName) is { } type
+                        && recInfo.LevelParams.Length > type.LevelParams.Length;
+                    bool takesProofs = _meta.FindInductive(rec.InductiveName)?.Features is { } features
+                        ? features.Eta
+                        : LeanProfile.ProofMajorsAsWritten && everySort;
                     if (_a.Kind(th3) == ExprKind.Const && _a.ConstName(th3) == rec.InductiveName
                         && ta3.Count >= sm.NumParams
-                        && (_meta.FindInductive(rec.InductiveName)?.Features is { Eta: true } || !IsProposition(majorType)))
+                        && (takesProofs || !IsProposition(majorType)))
                     {
                         ExprId rebuilt = _a.Const(sole, _a.ConstLevels(th3));
                         for (int i = 0; i < sm.NumParams; i++) rebuilt = _a.App(rebuilt, ta3[i]);
@@ -614,7 +641,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         return IsDefEq(xType, yType);
     }
 
-    /// <summary>Whether a type is a proposition. A proof is never taken apart by eta.</summary>
+    /// <summary>Whether a type is a proposition.</summary>
     private bool IsProposition(ExprId type)
     {
         try

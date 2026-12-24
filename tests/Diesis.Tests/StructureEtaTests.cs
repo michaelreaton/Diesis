@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using Diesis.Ref;
 using Xunit;
@@ -103,14 +106,26 @@ public abstract class StructureEtaTestsBase(ValueKernelClassGuard guard) : DualK
         ExprId id = Lam(nat, a.BVar(0));
         ExprId rec = a.Const(recName, [one]);
         ExprId term = App(rec, Lam(pair, f.Arrow(nat, nat)), Lam(field, Lam(field, id)), slow, a.NatLit(7));
-        f.Tc.ResetFuel(200_000);
-        Assert.Equal(nat, f.Tc.Infer(term));
-        Assert.Equal(a.NatLit(7), f.Tc.Whnf(term));
-        Assert.True(f.Tc.TryIota(term, out ExprId reduct));
-        Assert.Equal(a.App(id, a.NatLit(7)), reduct);
         var reference = new RefChecker(f.Env, a, f.Tc);
-        reference.ResetFuel();
-        Assert.Equal(a.NatLit(7), reference.Whnf(term));
+        if (proof && LeanProfile.Version == "4.36.0")
+        {
+            // Lean 4.36 leaves a proof whole (StructureMajorTests), so the major has to become a constructor.
+            term = App(rec, Lam(pair, f.Arrow(nat, nat)), Lam(field, Lam(field, id)), seed, a.NatLit(7));
+            Assert.Equal(nat, f.Tc.Infer(term));
+            Assert.Equal(term, f.Tc.Whnf(term));
+            Assert.False(f.Tc.TryIota(term, out _));
+            Assert.Equal(term, reference.Whnf(term));
+        }
+        else
+        {
+            f.Tc.ResetFuel(200_000);
+            Assert.Equal(nat, f.Tc.Infer(term));
+            Assert.Equal(a.NatLit(7), f.Tc.Whnf(term));
+            Assert.True(f.Tc.TryIota(term, out ExprId reduct));
+            Assert.Equal(a.App(id, a.NatLit(7)), reduct);
+            reference.ResetFuel();
+            Assert.Equal(a.NatLit(7), reference.Whnf(term));
+        }
 
         // Reduction may discard a well-typed major. Admission must still check its type.
         ExprId bad = App(rec, Lam(pair, nat), Lam(field, Lam(field, a.NatLit(7))), a.NatLit(0));

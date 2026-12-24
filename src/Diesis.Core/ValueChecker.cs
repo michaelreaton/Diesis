@@ -1,6 +1,11 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Numerics;
 
 namespace Diesis;
 
@@ -60,10 +65,19 @@ internal sealed partial class ValueChecker
     private long _lastWithdrawals = -1;
     private int _lastArenaEpoch = -1;
     private bool _absentRead;
+    // Whether this declaration has met an absent constant at all. Unlike the one above it is
+    // never set aside, so an exception cannot lose it.
+    private bool _absentMet;
     private bool _sessionDirty = true;
 
     // Declaration state
     private int _visibleBelow = int.MaxValue;
+
+    // Advances whenever what a check may read can have changed: at the start of every check and
+    // when the environment gives names back. A constant found since then is found again: within
+    // one check nothing is withdrawn, the bound on places stands, and a check state only moves
+    // on towards checked. It never repeats, so a stamp from an earlier check is never current.
+    private long _lookupsFrom = 1;
     private byte[]? _checkState;
     private byte _readableState;
     private CheckCancellation? _cancellation;
@@ -161,6 +175,7 @@ internal sealed partial class ValueChecker
     private bool _eagerReduce;
     private bool _proofArgumentsMasked;
     private uint _depth;
+    private readonly uint[] _leafScratch = new uint[256];
 
     // Bound the cost of a linear scan, never the number of binders.
     private const uint OrdinalDepth = 64;
@@ -177,12 +192,30 @@ internal sealed partial class ValueChecker
         if (!_lastWasDirect && _scratchDepth == 0 && depth < OrdinalDepth)
         {
             int index = _binderBase + (int)depth;
-            if (index >= _binderDomains.Length)
+            if (index + Vector256<uint>.Count > _binderDomains.Length)
                 LargePages.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
             _binderDomains[index] = domain;
-            depth = depth == 0 ? 0u : (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
+            depth = depth == 0 ? 0u : CountOpen(domain, (int)depth);
         }
         return _store.GetOrCreateCanonicalLocal(depth, domain);
+    }
+
+    // How many of the open binders have this domain. OpenLocal keeps the array a whole vector
+    // longer than they are, and the mask drops what lies behind the last one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint CountOpen(uint domain, int depth)
+    {
+        ReadOnlySpan<uint> open = _binderDomains.AsSpan(_binderBase);
+        if (!Vector256.IsHardwareAccelerated) return (uint)open[..depth].Count(domain);
+        Vector256<uint> wanted = Vector256.Create(domain);
+        int found = 0;
+        for (; depth > Vector256<uint>.Count; depth -= Vector256<uint>.Count)
+        {
+            found += BitOperations.PopCount(Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits());
+            open = open[Vector256<uint>.Count..];
+        }
+        uint last = Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits();
+        return (uint)(found + BitOperations.PopCount(last & ((1u << depth) - 1)));
     }
 
     private int _subtreeMaxOrder = -1;
@@ -249,7 +282,7 @@ internal sealed partial class ValueChecker
         public ulong Mask;
     }
 
-    private const int EnvConstCacheMask = (1 << 14) - 1; // 16,384 slots
+    private const int EnvConstCacheMask = (1 << 16) - 1; // 65,536 slots
     private readonly NotProofSlot[] _notProofSlots = LargePages.NewArray<NotProofSlot>(EnvConstCacheMask + 1);
     private readonly ProofArgMaskSlot[] _proofArgMaskSlots = LargePages.NewArray<ProofArgMaskSlot>(EnvConstCacheMask + 1);
     private uint _envCacheEpoch = 1;
@@ -281,23 +314,19 @@ internal sealed partial class ValueChecker
         public uint ExprId;
         public uint Len;
         public uint Val;
-#if DIESIS_V5
-        // An exact key for reusing a result outside its original call.
-        // A substitution id is an array index, so uint.MaxValue is free.
-        public uint First, Mid, Last, Sub;
-#endif
     }
 
 #if DIESIS_V5
-    // Only epochs above this floor may supply results across calls.
-    // A wrapped counter disables that reuse until the next reset.
-    private uint _revFloor;
     private const int RevMemoMask = 65535;
 #else
     private const int RevMemoMask = 255;
 #endif
     private readonly RevMemoSlot[] _revMemo = LargePages.NewArray<RevMemoSlot>(RevMemoMask + 1);
     private uint _revEpoch;
+#if DIESIS_V5
+    // The epochs have started again since the last reset of the session store.
+    private bool _revWrapped;
+#endif
 
     // Counters forwarded to owner for reporting
     public long FuelBurned => _fuelBurned;
@@ -336,14 +365,15 @@ internal sealed partial class ValueChecker
         ValueStore? reuseStore = null,
         int maxValues = 0,
         bool compact = false,
-        int sessionValues = 0)
+        int sessionValues = 0,
+        int valueRoom = 0)
     {
         _owner = owner;
         _env = env;
         _a = arena;
         _lv = levels;
         int initCap = !compact && (!owner.IsFork || sessionValues != 0) && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
-        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues, sessionValues: sessionValues);
+        _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues, sessionValues: sessionValues, valueRoom: valueRoom);
         _maxValues = maxValues;
 #if DIESIS_V5
         _wideSupport = new WideSupports(_retired);
@@ -351,6 +381,15 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _compact = compact;
         _prefix = LargePages.NewArray<PrefixSlot>(initCap == 65_536 ? PrefixSlots : CompactPrefixSlots);
+        // The declarations of a large file need more places than those of a small one, and a
+        // session over many of them more still. An index is always masked with the length of its
+        // own table, and every entry is compared by its full key.
+        bool large = initCap == 65_536 && arena.LoadedNodes.Length > TypeChecker.TermsOfLongRounds;
+        _cases = new CasesEntry[large ? 65_536 : 4_096];
+        _defProjs = new DefProjEntry[large ? 32_768 : 2_048];
+        _fieldReads = LargePages.NewArray<FieldRead>(large ? 65_536 : 4_096);
+        _chainEnds = LargePages.NewArray<ChainEnd>(large ? 8_192 : 2_048);
+        _revLambdas = LargePages.NewArray<RevLambda>(large ? 32_768 : 8_192);
 #endif
         _levelStep = Burn;
 #if DIESIS_V5
@@ -372,6 +411,18 @@ internal sealed partial class ValueChecker
         _teleIndex = LargePages.NewArray<int>(1 << 20);
         // Direct mapped, it does not grow. A plan it loses is compiled again.
         _planMemo = LargePages.NewArray<PlanMemo>(1 << 19);
+        LargePages.Advise(_teleOps);
+        LargePages.Advise(_teleBinders);
+        LargePages.Advise(_teleApps);
+        LargePages.Advise(_telePats);
+        LargePages.Advise(_telePlans);
+        LargePages.Advise(_telescopes);
+        LargePages.Advise(_teleIndex);
+        LargePages.Advise(_planMemo);
+        LargePages.Advise(_links);
+        LargePages.Advise(_calls);
+        LargePages.Advise(_programs);
+        LargePages.Advise(_prefix);
     }
 #endif
 
@@ -431,11 +482,13 @@ internal sealed partial class ValueChecker
     /// <summary>Forces a fresh session on the next declaration (e.g. after withdrawal or inductive admission).</summary>
     public void InvalidateSession()
     {
+        _lookupsFrom++;
         _sessionDirty = true;
     }
 
     public void InvalidateEnvironmentCaches()
     {
+        _lookupsFrom++;
         BumpEnvCacheEpoch();
 #if DIESIS_V5
         ClearRuleShapes();
@@ -495,7 +548,7 @@ internal sealed partial class ValueChecker
     private uint OpenPrefix(uint env, ExprId domain, bool share, out LevelId level)
     {
         PrefixSlot[] slots = _prefix;
-        uint at = ValueStore.Mix(env ^ (domain.Value * 0x9E3779B9u)) & (uint)(slots.Length - 1);
+        uint at = ValueStore.StartHash(domain.Value, env) & (uint)(slots.Length - 1);
         ref PrefixSlot slot = ref slots[at];
         if (share && slot.Domain == domain.Value && slot.Parent == env && slot.Epoch == _prefixEpoch
             && (slot.Parameters == 0 || slot.Parameters == _currentUParamSetId
@@ -520,7 +573,8 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint OpenPrefixSlow(uint env, ExprId domain, bool share, uint at, out LevelId level)
     {
-        uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true, out level);
+        uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true);
+        level = _outLevel;
         uint child = _store.EnvPush(env, OpenLocal(value));
         if (share && !_absentRead)
             _prefix[at] = new PrefixSlot
@@ -540,6 +594,7 @@ internal sealed partial class ValueChecker
 
     private void ResetSessionStore()
     {
+        _comparisonFailed = false;
 #if DIESIS_V5
         if (++_prefixEpoch == 0)
         {
@@ -552,9 +607,13 @@ internal sealed partial class ValueChecker
         ResetPrograms();
 #if DIESIS_V5
         // Value and substitution ids can be reused even if the syntax
-        // programs survive. Neither cache can cross a store reset.
-        if (_revFloor == uint.MaxValue) Array.Clear(_revMemo);
-        _revFloor = _revEpoch;
+        // programs survive. Neither cache can cross a store reset. The other one tells
+        // calls apart by their epochs, which is enough until those start again.
+        if (_revWrapped)
+        {
+            Array.Clear(_revMemo);
+            _revWrapped = false;
+        }
         Array.Clear(_shifted);
         NextShapeEpoch();
         ClearClosedPrefixes();
@@ -661,13 +720,60 @@ internal sealed partial class ValueChecker
         NameId natName,
         NameId stringName)
     {
+        _failedBefore = false;
+#if DIESIS_V5
+        // Explicit limits keep the one traversal they are stated for.
+        _openedLetProof = false;
+        _openLetProofs = resourceBudget is null && _owner.FuelPerDeclaration == TypeChecker.NoLimit
+            && _owner.MaxTraverseStepsPerDeclaration == TypeChecker.NoLimit;
+#endif
+        try
+        {
+            CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
+            return;
+        }
+        // The failed check has ended its session, so the second one starts from nothing. A
+        // comparison is not complete. So a refusal does not stand when one has failed for an
+        // earlier declaration of the session: that failure, or what was stored because of it,
+        // may have answered in this one.
+#if DIESIS_V5
+        catch (TypeCheckException) when (_openedLetProof || _failedBefore) { }
+        finally { _openLetProofs = false; }
+#else
+        catch (TypeCheckException) when (_failedBefore) { }
+#endif
+        CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
+    }
+
+    // Whether a comparison had failed in this session before the declaration began.
+    private bool _failedBefore;
+
+    private void CheckDeclarationOnce(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        int order,
+        int visibleBelow,
+        uint builtinsMask,
+        byte[]? checkState,
+        byte readableState,
+        CheckCancellation? cancellation,
+        IResourceBudget? resourceBudget,
+        NatOps? nat,
+        StringOps? str,
+        NameId natName,
+        NameId stringName)
+    {
         PrepareSession(order, visibleBelow, builtinsMask, nat, str, natName, stringName);
 
         _visibleBelow = visibleBelow;
-        _checkState = checkState;
+        _lookupsFrom++;
+        if (!ReferenceEquals(_checkState, checkState)) _checkState = checkState;
         _readableState = readableState;
-        _cancellation = cancellation;
-        _resourceBudget = resourceBudget;
+        if (!ReferenceEquals(_cancellation, cancellation)) _cancellation = cancellation;
+        if (!ReferenceEquals(_resourceBudget, resourceBudget)) _resourceBudget = resourceBudget;
         // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
         _traverseSteps = 0;
@@ -684,11 +790,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
 
         CheckNoDuplicateLevelParams(levelParams);
-        _currentLevelParams = levelParams;
+        if (!ReferenceEquals(_currentLevelParams, levelParams)) _currentLevelParams = levelParams;
         _currentUParamSetId = InternUParamSet(levelParams);
         _checkDeclaredLevels = true;
 
@@ -900,6 +1006,7 @@ internal sealed partial class ValueChecker
         PrepareSession(order, int.MaxValue, builtinsMask, nat, str, natName, stringName);
 
         _visibleBelow = int.MaxValue;
+        _lookupsFrom++;
         _checkState = checkState;
         _readableState = readableState;
         _cancellation = cancellation;
@@ -920,7 +1027,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
 
         _currentLevelParams = levelParams;
@@ -1023,6 +1130,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
+        _lastRevAppMark = _revAppMark + RevAppsOfDeclaration;
         _store.ReleaseRetired();
         _retired.Release();
 #endif
@@ -1071,12 +1179,18 @@ internal sealed partial class ValueChecker
         }
         else
         {
+#if DIESIS_V5
+            _store.NextDeclaration(keepFailures: true);
+#else
             _store.NextDeclaration();
+#endif
             DeclarationsContinuingARun++;
         }
+        _failedBefore = _comparisonFailed;
 
-        _nat = nat;
-        _str = str;
+        // Nearly always the same as before, and storing a reference costs a call.
+        if (!ReferenceEquals(_nat, nat)) _nat = nat;
+        if (!ReferenceEquals(_str, str)) _str = str;
         _natName = natName;
         _stringName = stringName;
     }
@@ -1168,6 +1282,15 @@ internal sealed partial class ValueChecker
     {
         Unsafe.SkipInit(out byte marker);
         nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref marker);
+        if (here < _stackFloor) CheckStack(here);
+    }
+
+    // The same with a variable that the frame of the caller has anyway: a marker
+    // of its own is one more word that every entry sets to zero.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureStack(ref uint local)
+    {
+        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<uint>(), ref local);
         if (here < _stackFloor) CheckStack(here);
     }
 
@@ -1325,7 +1448,7 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = _env.Find(name);
         if (c is null || c.Order >= _visibleBelow)
         {
-            _absentRead = true;
+            _absentRead = _absentMet = true;
             return null;
         }
 
@@ -1340,6 +1463,19 @@ internal sealed partial class ValueChecker
         if (c.Order > _subtreeMaxOrder) _subtreeMaxOrder = c.Order;
         return c;
     }
+
+    // A judgment sets aside what the one around it has read so far, and puts it back when it
+    // returns. An exception on its way to a catch passes by that. So every catch after which
+    // the declaration goes on ends here, with a place at least as late as any read before.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResumeAfterException(int latestRead)
+    {
+        if (latestRead > _subtreeMaxOrder) _subtreeMaxOrder = latestRead;
+        if (_absentMet) _absentRead = true;
+    }
+
+    // After a failed inference. The place read before is not at hand: none can be later than this.
+    private void ResumeAfterFailure() => ResumeAfterException(_visibleBelow - 1);
 
 #if DIESIS_V5
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
@@ -1367,7 +1503,11 @@ internal sealed partial class ValueChecker
 
     internal ValueStore StoreForTesting => _store;
 
-    internal void SetVisibilityForTesting(int visibleBelow) => _visibleBelow = visibleBelow;
+    internal void SetVisibilityForTesting(int visibleBelow)
+    {
+        _visibleBelow = visibleBelow;
+        _lookupsFrom++;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ConstructorMeta? FindVisibleConstructor(NameId ctorName)
@@ -1492,7 +1632,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool UParamSetIsSubset(uint subSetId, uint superSetId)
     {
-        if (subSetId == 0 || subSetId == superSetId) return true;
+        if (subSetId == superSetId || subSetId == 0) return true;
         if (superSetId == 0) return false;
         ulong[] masks = _uparamMasks;
         ulong subMask = masks[subSetId];

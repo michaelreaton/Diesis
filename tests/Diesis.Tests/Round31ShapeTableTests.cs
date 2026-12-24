@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Collections.Generic;
@@ -462,6 +465,75 @@ public sealed class Round31ShapeTableTests
             store.ResetSession();
         }
         Assert.True(copies > 20_000, $"{copies} copies");
+    }
+
+    // The function that stands for its copies may read past the 31st variable, with few captures or
+    // with many. One whose body reads past the 64th, its own among them, keeps its own.
+    [Theory]
+    [InlineData(1, 62)]
+    [InlineData(3, 40)]
+    [InlineData(3, 32)]
+    [InlineData(3, 30)]
+    [InlineData(20, 40)]
+    [InlineData(30, 33)]
+    public void A_function_that_reads_past_the_short_masks_stands_for_its_copies(int count, int firstFrom)
+    {
+        const int Depth = 70;
+        var random = new Random(count * 100 + firstFrom);
+        var t = new Terms();
+        int x = t.Name("x");
+        Terms.Term g = t.Const(t.Name("g")), b = t.Const(t.Name("B"));
+        var functions = new List<(int Id, int[] At)>();
+        void Add(int from, int to)
+        {
+            var chosen = new SortedSet<int> { to };
+            while (chosen.Count < count) chosen.Add(from + random.Next(to - from + 1));
+            int[] at = [.. chosen];
+            Terms.Term body = g;
+            foreach (int v in at) body = t.App(body, t.Var(v + 1));
+            int id = t.Lam(x, b, t.App(body, t.Var(0))).Id;
+            if (!functions.Exists(f => f.Id == id)) functions.Add((id, at));
+        }
+        Add(firstFrom, 62);
+        for (int i = 0; i < 40; i++)
+        {
+            int to = count + random.Next(Depth - count);
+            Add(Math.Max(0, to - count - random.Next(8)), to);
+        }
+
+        ExportFile file = t.Load();
+        ValueChecker checker = Checker(file);
+        var store = (ValueStore)Field("_store").GetValue(checker)!;
+        int shared = 0;
+        var known = new Dictionary<string, uint>();
+        for (int round = 0; round < 60; round++)
+        {
+            var values = new uint[Depth];
+            for (int k = 0; k < Depth; k++) values[k] = store.MkMVar((uint)random.Next(2));
+            // Some variables are pushed one by one and the others lie in a frame.
+            int pushes = random.Next(Depth + 1);
+            uint env = pushes == Depth ? ValueStore.EmptyEnv : store.EnvFrame(values.AsSpan(pushes));
+            for (int k = pushes; k-- > 0;) env = store.EnvPush(env, values[k]);
+            foreach (var (id, at) in functions)
+            {
+                var fn = new ExprId((uint)id);
+                uint value = store.MkLam(fn, (uint)Call(checker, "TrimEnv", env, fn)!, ValueStore.EmptySub, false);
+                ValNode node = store.Nodes[value];
+                Assert.Equal(ValKind.Lam, node.Kind);
+                int[] own = functions.Find(f => f.Id == (int)node.A).At;
+                for (int k = 0; k < count; k++)
+                {
+                    Assert.True(store.TryEnvLookup(node.B, (uint)own[k], out uint held));
+                    Assert.Equal(values[at[k]], held);
+                }
+                if (at[^1] > 62) { Assert.Equal((uint)id, node.A); continue; }
+                Assert.Equal((uint)functions[0].Id, node.A);
+                if (node.A != (uint)id) shared++;
+                string key = string.Join(' ', Array.ConvertAll(at, v => values[v]));
+                if (!known.TryAdd(key, value)) Assert.Equal(known[key], value);
+            }
+        }
+        Assert.True(shared > 100, $"{shared} shared");
     }
 
     // The same frame under another level substitution is another function.

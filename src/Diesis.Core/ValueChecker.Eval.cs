@@ -1,9 +1,15 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+#if DIESIS_V5
+using System.Runtime.Intrinsics;
+#endif
 
 namespace Diesis;
 
@@ -33,7 +39,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.Inline)]
     private ulong GetWide1Support(ExprId expr)
     {
-        uint idx = ValueStore.Mix(expr.Value) & 16383u;
+        uint idx = expr.Value & 16383u;
         ref Wide1Slot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wide1Slots), (nint)idx);
         return slot.Epoch == _wide1Epoch && slot.Expr == expr.Value ? slot.Mask : ReadWide1Support(expr, idx);
     }
@@ -124,6 +130,7 @@ internal sealed partial class ValueChecker
         uint loose = node.LooseBVars;
         if (loose == 0) return default;
 
+        EnsureStack();
         int words = (int)((loose + 63u) >> 6);
         int start = _wideSupport.Reserve(words);
         switch (node.Tag)
@@ -133,9 +140,20 @@ internal sealed partial class ValueChecker
                 break;
 
             case ExprKind.App:
-                OrChildSupport(start, words, new ExprId(node.A), shift: 0);
+            {
+                // As in ReadWide1Support, a few prefixes are read here.
                 OrChildSupport(start, words, new ExprId(node.B), shift: 0);
+                uint fn = node.A;
+                for (int i = 0; i < SpinePrefixes; i++)
+                {
+                    ref readonly Node prefix = ref _a[new ExprId(fn)];
+                    if (prefix.Tag != ExprKind.App || (prefix.Flags & ExprTraits.InlineSupportOverflow) == 0) break;
+                    OrChildSupport(start, words, new ExprId(prefix.B), shift: 0);
+                    fn = prefix.A;
+                }
+                OrChildSupport(start, words, new ExprId(fn), shift: 0);
                 break;
+            }
 
             case ExprKind.Lam:
             case ExprKind.ForallE:
@@ -165,6 +183,12 @@ internal sealed partial class ValueChecker
         if ((sm & ExprArena.SupportWideBit) == 0 && loose <= 31)
         {
             _wideSupport.Room(start, words)[0] |= (ulong)sm >> shift;
+            return;
+        }
+        if (loose <= 64)
+        {
+            ulong one = GetWide1Support(child) >> shift;
+            _wideSupport.Room(start, words)[0] |= one;
             return;
         }
 
@@ -419,8 +443,7 @@ internal sealed partial class ValueChecker
     {
 #endif
 #if DIESIS_V5
-        Unsafe.SkipInit(out Spine32Val slotBuf);
-        Span<uint> slots = slotBuf;
+        Span<uint> slots = _leafScratch.AsSpan(0, 32);
         ref uint slotsBase = ref MemoryMarshal.GetReference(slots);
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(_store.Envs);
         int lastUsed = -1;
@@ -493,8 +516,7 @@ internal sealed partial class ValueChecker
         if (lastUsed < 0) return ValueStore.EmptyEnv;
         if (lastUsed >= 8 && usedCount * 2 < lastUsed + 1)
         {
-            Unsafe.SkipInit(out Spine32Val pairBuf);
-            Span<uint> pairs = pairBuf;
+            Span<uint> pairs = _leafScratch.AsSpan(32, 32);
             ref uint pairBase = ref MemoryMarshal.GetReference(pairs);
             int p = 0;
             uint m = mask;
@@ -641,8 +663,7 @@ internal sealed partial class ValueChecker
         bool useSparse = usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Unsafe.SkipInit(out Inline128<uint> bufFrame);
-        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
+        Span<uint> buf = rented is null ? _leafScratch.AsSpan(0, bufLen) : rented.AsSpan(0, bufLen);
         try
         {
 #if DIESIS_V5
@@ -862,8 +883,7 @@ internal sealed partial class ValueChecker
         bool useSparse = lastUsed >= 8 && usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Unsafe.SkipInit(out Inline128<uint> bufFrame);
-        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
+        Span<uint> buf = rented is null ? _leafScratch.AsSpan(0, bufLen) : rented.AsSpan(0, bufLen);
         try
         {
             int p = 0;
@@ -1394,9 +1414,9 @@ internal sealed partial class ValueChecker
             Array.Clear(_revMemo);
             ep = _revEpoch = 1;
 #if DIESIS_V5
-            // An older caller can still publish its pre-wrap epoch on
-            // return. Suspend cross-call reuse until the next reset.
-            _revFloor = uint.MaxValue;
+            // A caller from before the wrap can still store a value under its own epoch when it
+            // returns. The next reset, when no caller is left, clears those as well.
+            _revWrapped = true;
 #endif
         }
         return ep;
@@ -1445,13 +1465,13 @@ internal sealed partial class ValueChecker
         if (node.LooseBVars == 0)
             return EvalRevClosed(expr, subId);
 
-        int slot = 0;
-        if (node.Tag is ExprKind.App or ExprKind.Proj)
+        // An expression can read the same locals at different depths.
+        // A lookup still checks the length for hits within a call.
+        int slot = (int)(expr.Value & RevMemoMask);
+        if (node.Tag == ExprKind.App) return EvalRevMiss(expr, in node, revEnv, subId, revEpoch, slot);
+        if (node.Tag == ExprKind.Proj)
         {
             uint rLen = (uint)revEnv.Length;
-            // An expression can read the same locals at different depths.
-            // The lookup below still checks the length for hits within a call.
-            slot = (int)(expr.Value & RevMemoMask);
             ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
             if (ms.Epoch == revEpoch && ms.Len == rLen)
             {
@@ -1459,8 +1479,7 @@ internal sealed partial class ValueChecker
                 return EvalRevCollision(expr, revEnv, subId);
             }
         }
-        else return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
-        return EvalRevMiss(expr, in node, revEnv, subId, revEpoch, slot);
+        return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1476,10 +1495,7 @@ internal sealed partial class ValueChecker
         if (node.LooseBVars == 0)
             return Eval(expr, ValueStore.EmptyEnv, subId);
 #endif
-#if DIESIS_V5
-        if (node.Tag != ExprKind.App)
-            return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
-#else
+#if !DIESIS_V5
         switch (node.Tag)
         {
             case ExprKind.App:
@@ -1490,69 +1506,59 @@ internal sealed partial class ValueChecker
                 int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
 #endif
 #if DIESIS_V5
-                ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
-                // Keep the ordinary per-call collision fallback of the probe. For
-                // small exact supports (up to 3 inline variables, or up to 2 overflow)
-                // we can also reuse a previous call's result by comparing every
-                // register read by this subtree.
-                uint first = 0, mid = 0, last = 0, sub = uint.MaxValue;
-                if (node.LooseBVars <= rLen && _scratchDepth == 0)
+                // Ask for a value that an earlier call made, see RevApp.
+                ref uint kept = ref Unsafe.NullRef<uint>();
+                uint pending = 0;
+                ulong number = ShapeNumber(expr.Value);
+                uint support = (uint)(number >> 32);
+                // A word below that of variable zero names no captured value.
+                if ((long)number >= (long)ShapeNumbers.Support && node.LooseBVars <= rLen && _scratchDepth == 0)
                 {
-                    bool smallSupport = false;
-                    ref uint revBase = ref MemoryMarshal.GetReference(revEnv);
-                    if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
+                    uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                    uint rep = (uint)number & ShapeNumbers.Name;
+                    ulong term = ((ulong)rep << 32) | _generation;
+                    ref uint top = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)rLen - 1);
+                    if (BitOperations.PopCount(support) <= RevAppCaptures)
                     {
-                        uint mask = (uint)node.Flags >> 4;
-                        if (mask != 0)
+                        ulong first = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)), second = 0;
+                        if ((support &= support - 1) != 0)
                         {
-                            uint rem1 = mask & (mask - 1);
-                            uint rem2 = rem1 & (rem1 - 1);
-                            if ((rem2 & (rem2 - 1)) == 0)
+                            first |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+                            if ((support &= support - 1) != 0)
                             {
-                                last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
-                                if (rem1 == 0)
-                                {
-                                    first = last;
-                                    mid = last;
-                                }
-                                else if (rem2 == 0)
-                                {
-                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
-                                    mid = last;
-                                }
-                                else
-                                {
-                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
-                                    mid = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(rem1));
-                                }
-                                smallSupport = true;
+                                second = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+                                if ((support &= support - 1) != 0)
+                                    second |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                             }
                         }
-                    }
-                    else
-                    {
-                        uint ovCode = ((uint)node.Flags >> 5) & 31u;
-                        if (ovCode < ExprArena.OverflowCaptureMany)
+                        uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
+                        ref RevApp known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revApps), (nint)(hash & RevAppMask));
+                        if (known.First == first && known.Term == term && known.Second == second && known.Sub == sub && (int)known.Value >= 0)
+                            return known.Value;
+                        if (_revAppMark != _lastRevAppMark)
                         {
-                            last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
-                            first = ovCode == ExprArena.OverflowCaptureSingle
-                                ? last
-                                : Unsafe.Add(ref revBase, (int)rLen - 1 - (int)ovCode);
-                            mid = last;
-                            smallSupport = true;
+                            pending = NextPending();
+                            known.Term = term;
+                            known.First = first;
+                            known.Second = second;
+                            known.Sub = sub;
+                            known.Value = pending;
+                            kept = ref known.Value;
                         }
                     }
-                    if (smallSupport)
+                    else if (BitOperations.PopCount(support) <= WideRevApp.Captures && _revAppMark != _lastRevAppMark)
                     {
-                        sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        if (ms.ExprId == expr.Value && ms.Sub == sub && ms.First == first && ms.Mid == mid && ms.Last == last
-                            && ms.Epoch > _revFloor)
-                        {
-                            ms.Epoch = revEpoch;
-                            ms.Len = rLen;
-                            return ms.Val;
-                        }
+                        kept = ref WideRevAppPlace(term, support, ref top, sub);
+                        if ((int)kept >= 0) return kept;
+                        pending = kept;
                     }
+                }
+                ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
+                // Any other term is remembered for the call only.
+                if (pending == 0 && ms.Epoch == revEpoch && ms.Len == rLen)
+                {
+                    if (ms.ExprId == expr.Value) return ms.Val;
+                    return EvalRevCollision(expr, revEnv, subId);
                 }
 #else
                 ref RevMemoSlot ms = ref _revMemo[slot];
@@ -1573,10 +1579,10 @@ internal sealed partial class ValueChecker
                 // method. Read such a term by its parts, which ends in the
                 // error for the missing variable instead of a loop.
                 else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
-                    res = ExecTelePlan(_telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
+                    res = ExecTelePlan(in _telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
                 else if (node.LooseBVars <= rLen && (code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(expr, code.Operands) is uint revPlanId && revPlanId != 0)
-                    res = ExecTelePlan(_telePlans[revPlanId], expr, revEnv, subId, revEpoch);
+                    res = ExecTelePlan(in _telePlans[revPlanId], expr, revEnv, subId, revEpoch);
                 else if (_a.Kind(code.Head) == ExprKind.Const)
                     res = EvalNeutral(expr, in node, code.Head, in _a[code.Head],
                         new RegisterArgs(revEnv, revEpoch), subId);
@@ -1600,17 +1606,17 @@ internal sealed partial class ValueChecker
                 }
 
 #if DIESIS_V5
+                if (pending != 0)
+                {
+                    // Unless its own parts took the place in the meantime.
+                    if (kept == pending) kept = res;
+                    return res;
+                }
                 ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
                 ms.Epoch = revEpoch;
                 ms.ExprId = expr.Value;
                 ms.Len = rLen;
                 ms.Val = res;
-                // Scratch ids, loose references and wider supports are valid
-                // only within this call. Invalidate any earlier reusable key.
-                ms.First = first;
-                ms.Mid = mid;
-                ms.Last = last;
-                ms.Sub = sub;
 #else
                 ms = ref _revMemo[slot];
                 ms.Epoch = revEpoch;
@@ -1741,8 +1747,10 @@ internal sealed partial class ValueChecker
         }
         uint rep = (uint)number & ShapeNumbers.Name;
         ulong function = ((ulong)rep << 32) | _generation;
-        uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
-        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revLambdas), (nint)(hash & RevLambdaMask));
+        uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
+        RevLambda[] lambdas = _revLambdas;
+        nint place = (nint)(hash & (uint)(lambdas.Length - 1));
+        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(lambdas), place);
         if (slot.First == first && slot.Function == function && slot.Second == second && slot.Sub == sub)
             return slot.Lambda;
         uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
@@ -1763,9 +1771,82 @@ internal sealed partial class ValueChecker
         internal uint Sub, Lambda;
     }
 
+    // The value of a loaded application over registers, under the key of
+    // RevLambda. It supplies a value and never a judgment.
+    private struct RevApp
+    {
+        internal ulong Term, First, Second;
+        internal uint Sub, Value;
+    }
+
+    // An entry gets its key before its value. Until then the value is a mark
+    // above every value id, which no request takes for an answer. Each request
+    // has a mark of its own, so the value goes only into the entry of its key.
+    private uint _revAppMark;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint NextPending() => ++_revAppMark | (1u << 31);
+
+    // Another term can take a place in these tables, and then a part that a term shares is
+    // evaluated once more. After this many entries a declaration makes no more of them. Its
+    // terms are then remembered for the call, where nothing is lost, so the work for the
+    // parts of a term never multiplies without end.
+    private const uint RevAppsOfDeclaration = 1 << 24;
+    private uint _lastRevAppMark = RevAppsOfDeclaration;
+
+    private const int RevAppCaptures = 4;
+    private const int RevAppMask = (1 << 15) - 1;
+    private readonly RevApp[] _revApps = LargePages.NewArray<RevApp>(RevAppMask + 1);
+
+    [InlineArray(Captures)]
+    private struct WideRevAppValues
+    {
+        internal const int Captures = 12;
+        private uint _first;
+    }
+
+    // The same for more captured values. An unused one is zero.
+    private struct WideRevApp
+    {
+        internal const int Captures = WideRevAppValues.Captures;
+        internal WideRevAppValues Values;
+        internal ulong Term;
+        internal uint Sub, Value;
+    }
+
+    private const int WideRevAppMask = 8191;
+    private readonly WideRevApp[] _wideRevApps = LargePages.NewArray<WideRevApp>(WideRevAppMask + 1);
+
+    // The value of the entry with this key, or its new mark.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref uint WideRevAppPlace(ulong term, uint support, ref uint top, uint sub)
+    {
+        WideRevApp key = default;
+        key.Term = term;
+        key.Sub = sub;
+        ref uint at = ref Unsafe.As<WideRevAppValues, uint>(ref key.Values);
+        do
+        {
+            at = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+            at = ref Unsafe.Add(ref at, 1);
+        } while ((support &= support - 1) != 0);
+        ref ulong words = ref Unsafe.As<WideRevApp, ulong>(ref key);
+        ulong hash = ShapeHash(ShapeHash(ShapeHash(ShapeHash(0, words), Unsafe.Add(ref words, 1)), Unsafe.Add(ref words, 2)), Unsafe.Add(ref words, 3));
+        hash = ShapeHash(ShapeHash(ShapeHash(ShapeHash(hash, Unsafe.Add(ref words, 4)), Unsafe.Add(ref words, 5)), Unsafe.Add(ref words, 6)), Unsafe.Add(ref words, 7));
+        ref WideRevApp slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wideRevApps), (nint)((uint)hash & WideRevAppMask));
+        ref uint a = ref Unsafe.As<WideRevApp, uint>(ref slot);
+        ref uint b = ref Unsafe.As<WideRevApp, uint>(ref key);
+        // Everything but the value, which is the last word.
+        uint same = Vector256.ExtractMostSignificantBits(Vector256.Equals(Vector256.LoadUnsafe(ref a), Vector256.LoadUnsafe(ref b)))
+            & (Vector256.ExtractMostSignificantBits(Vector256.Equals(Vector256.LoadUnsafe(ref a, 8), Vector256.LoadUnsafe(ref b, 8))) | 0x80);
+        if (same == 0xFF && (int)slot.Value >= 0) return ref slot.Value;
+        key.Value = NextPending();
+        slot = key;
+        return ref slot.Value;
+    }
+
     private const int RevLambdaCaptures = 4;
-    private const int RevLambdaMask = 8191;
-    private readonly RevLambda[] _revLambdas = new RevLambda[RevLambdaMask + 1];
+    private readonly RevLambda[] _revLambdas;
 
     // The function of a loaded term over the registers. A copy of another
     // term reads them into the frame of its representative, which has the
@@ -1795,8 +1876,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.Inline)]
     private uint FrameOfCopy(uint mask, int length, ulong support, ReadOnlySpan<uint> revEnv)
     {
-        Unsafe.SkipInit(out Spine32Val frameBuf);
-        Span<uint> frame = frameBuf;
+        Span<uint> frame = _leafScratch.AsSpan(0, 64);
         int last = revEnv.Length - 1;
         if (DenseSupport((uint)length, mask))
         {
@@ -1820,7 +1900,7 @@ internal sealed partial class ValueChecker
     {
         uint domVal = EvalRev(new ExprId(node.A), revEnv, subId, revEpoch);
         Span<uint> ext = stackalloc uint[revEnv.Length + 1];
-        revEnv.CopyTo(ext);
+        revEnv.CopyWords(ext);
         ext[revEnv.Length] = ValueStore.DummyVal;
         uint codVal = EvalRev(bodyExpr, ext, subId, revEpoch);
         return _store.MkForallConst(domVal, codVal);
@@ -2064,8 +2144,8 @@ internal sealed partial class ValueChecker
     {
         ValueChecker? shapes = _store.Shapes;
         if (shapes is null || node.LooseBVars == 0 || envId == ValueStore.EmptyEnv || !shapes.MayBeCopy(expr)) return 0;
-        ExprId source = shapes.Representative(_store, expr, ref envId);
-        return source == expr ? 0 : _store.MkLam(source, envId, sub, (node.Flags & NamesVariable) != 0);
+        ulong packed = shapes.Representative(_store, expr, envId);
+        return packed == 0 ? 0 : _store.MkLam(new ExprId((uint)(packed >> 32)), (uint)packed, sub, (node.Flags & NamesVariable) != 0);
     }
 
 #endif
@@ -2157,15 +2237,21 @@ internal sealed partial class ValueChecker
     private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId)
     {
         if (node.LooseBVars == 0) return EvalAppClosed(expr, in node, subId);
-        if (subId == ValueStore.EmptySub || (node.Flags & ExprTraits.HasLevelParam) == 0)
-        {
-            ref readonly ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
-            if (slot.Expr != expr.Value || slot.Env != envId || slot.Epoch != _store.Epoch)
-                return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
-            int closure = slot.Closure;
-            uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
-            return forced != 0 ? forced - 1 : EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, closure);
-        }
+        if (subId != ValueStore.EmptySub && (node.Flags & ExprTraits.HasLevelParam) != 0)
+            return EvalAppUnderLevels(expr, in node, envId, subId);
+        ValueStore store = _store;
+        ref readonly ValueStore.ExactClosure slot = ref store.ExactClosureSlot(expr, envId);
+        if (slot.Expr != expr.Value || slot.Env != envId || slot.Epoch != store.Epoch)
+            return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
+        int closure = slot.Closure;
+        uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(store.Graph), (nint)(uint)closure).ValuePlusOne;
+        return forced != 0 ? forced - 1 : EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, closure);
+    }
+
+    // Apart, because this lookup needs more registers than are free without a frame.
+    // Not marked against inlining: the last call of a method so marked is never a jump.
+    private uint EvalAppUnderLevels(ExprId expr, in Node node, uint envId, uint subId)
+    {
         if (_scratchDepth != 0) return EvalAppOpen(expr, in node, envId, subId, 0);
         int place = SubstitutedAppPlace(expr.Value, envId, subId);
         ref readonly SubstitutedApp known = ref SubstitutedAppAt(place);
@@ -2191,7 +2277,8 @@ internal sealed partial class ValueChecker
     private uint EvalAppClosed(ExprId expr, in Node node, uint subId)
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+        uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+        if (valuePlusOne != 0) return valuePlusOne - 1;
         EnsureStack();
         ExprId cHead = new ExprId(node.C);
         ref readonly Node cHn = ref _a[cHead];
@@ -2212,14 +2299,17 @@ internal sealed partial class ValueChecker
     {
         if (closure == 0)
         {
+            // Half of the nodes have a value. Only the others are kept over the calls below.
+            int made;
             if (effSub == ValueStore.EmptySub)
             {
-                closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
-                _store.RememberExactClosure(expr, envId, closure);
+                made = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
+                _store.RememberExactClosure(expr, envId, made);
             }
-            else closure = DemandEnvironment(expr, in node, envId, effSub, create: true);
-            uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
+            else made = DemandEnvironment(expr, in node, envId, effSub, create: true);
+            uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nint)(uint)made).ValuePlusOne;
             if (forced != 0) return forced - 1;
+            closure = made;
         }
 
         EnsureStack();
@@ -2229,7 +2319,8 @@ internal sealed partial class ValueChecker
         {
             if (plan.State > 0)
             {
-                if (TryRunEnvPlan(plan.State, envId, effSub, out result))
+                result = TryRunEnvPlan(plan.State, envId, effSub);
+                if (result != ValueStore.DummyVal)
                 {
                     if (closure < 0) KeepSubstitutedApp(~closure, expr, in node, envId, effSub, result);
                     else _store.ForceClosure(closure, result);
@@ -2238,10 +2329,7 @@ internal sealed partial class ValueChecker
             }
             else if (plan.State != EnvPlanRefused && ++plan.State == 0)
             {
-                // Compilation can throw at the stack limit. A count left at zero
-                // would reach one on the next visit and name an unrelated plan.
-                plan.State = EnvPlanRefused;
-                plan.State = CompileEnvPlan(expr, in node);
+                FillEnvPlan(expr, in node);
             }
         }
         else if (plan.State <= 0) plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
@@ -2282,7 +2370,7 @@ internal sealed partial class ValueChecker
         internal int Order;
     }
 
-    private const int SubstitutedAppCount = 1 << 13;
+    private const int SubstitutedAppCount = 1 << 15;
     private readonly SubstitutedApp[] _substitutedApps = LargePages.NewArray<SubstitutedApp>(SubstitutedAppCount);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2341,7 +2429,8 @@ internal sealed partial class ValueChecker
         int closure = 0;
         if (closed)
         {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+            uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+            if (valuePlusOne != 0) return valuePlusOne - 1;
         }
         else
         {
@@ -2394,7 +2483,8 @@ internal sealed partial class ValueChecker
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         if (closed)
         {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+            uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+            if (valuePlusOne != 0) return valuePlusOne - 1;
         }
 #if DIESIS_GRAPH
         else if (closure == 0)
@@ -2623,35 +2713,34 @@ internal sealed partial class ValueChecker
     private uint EvalNeutralFrom<T, TSyntax>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
         where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
-        uint raw0 = 0, raw1 = 0, raw2 = 0;
-        int arity = 1;
-        if (node.A != node.C)
-        {
-            ref readonly Node prev = ref ChildNode<TSyntax>(this, node.A, ref loadedBase);
-            raw2 = prev.B;
-            arity = 2;
-            if (prev.A != node.C)
-            {
-                ref readonly Node before = ref ChildNode<TSyntax>(this, prev.A, ref loadedBase);
-                raw1 = before.B;
-                arity = 3;
-                if (before.A != node.C)
-                {
-                    ref readonly Node fourth = ref ChildNode<TSyntax>(this, before.A, ref loadedBase);
-                    if (fourth.A != node.C)
-                        return EvalNeutralSpine8<T, TSyntax>(expr, in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase);
-                    raw0 = fourth.B;
-                    arity = 4;
-                }
-            }
-        }
-        source.VisitHeadAndArgs(this, arity);
+        // The head comes first. Its value is the only thing that lives over that
+        // call, while the nodes of the spine are read after it and stay in registers.
         uint fn = EvalConst(head, in headNode, sub);
-        if (arity == 3) return EvalNeutral3<T, TSyntax>(fn, raw1, raw2, node.B, source, sub);
-        if (arity == 2) return EvalNeutral2<T, TSyntax>(fn, raw2, node.B, source, sub);
-        if (arity == 4) return EvalNeutral4<T, TSyntax>(fn, raw0, raw1, raw2, node.B, source, sub);
-        return EvalNeutral1<T, TSyntax>(fn, node.B, source, sub);
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        if (node.A == node.C)
+        {
+            source.VisitHeadAndArgs(this, 1);
+            return EvalNeutral1<T, TSyntax>(fn, node.B, source, sub);
+        }
+        ref readonly Node prev = ref ChildNode<TSyntax>(this, node.A, ref loadedBase);
+        if (prev.A == node.C)
+        {
+            source.VisitHeadAndArgs(this, 2);
+            return EvalNeutral2<T, TSyntax>(fn, prev.B, node.B, source, sub);
+        }
+        ref readonly Node before = ref ChildNode<TSyntax>(this, prev.A, ref loadedBase);
+        if (before.A == node.C)
+        {
+            source.VisitHeadAndArgs(this, 3);
+            return EvalNeutral3<T, TSyntax>(fn, before.B, prev.B, node.B, source, sub);
+        }
+        ref readonly Node fourth = ref ChildNode<TSyntax>(this, before.A, ref loadedBase);
+        if (fourth.A == node.C)
+        {
+            source.VisitHeadAndArgs(this, 4);
+            return EvalNeutral4<T, TSyntax>(fn, fourth.B, before.B, prev.B, node.B, source, sub);
+        }
+        return EvalNeutralSpine8<T, TSyntax>(expr, in node, in prev, in before, in fourth, fn, source, sub, ref loadedBase);
     }
 
     // Up to four arguments stay in registers with no stack buffer or cookie.
@@ -2699,7 +2788,7 @@ internal sealed partial class ValueChecker
 
     // Five to eight arguments cover the bulk of wider typeclass spines in a
     // 32-byte frame rather than zeroing a 128-byte buffer.
-    private uint EvalNeutralSpine8<T, TSyntax>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase)
+    private uint EvalNeutralSpine8<T, TSyntax>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, uint fn, T source, uint sub, ref Node loadedBase)
         where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
         ref readonly Node fifth = ref ChildNode<TSyntax>(this, fourth.A, ref loadedBase);
@@ -2707,34 +2796,31 @@ internal sealed partial class ValueChecker
         {
             uint raw0 = fifth.B, raw1 = fourth.B, raw2 = before.B, raw3 = prev.B, raw4 = node.B;
             source.VisitHeadAndArgs(this, 5);
-            uint fn5 = EvalConst(head, in headNode, sub);
             uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
             uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
             uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
             uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
             uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
-            return _store.InternApp5(fn5, a0, a1, a2, a3, a4, headClosed: true);
+            return _store.InternApp5(fn, a0, a1, a2, a3, a4, headClosed: true);
         }
         ref readonly Node sixth = ref ChildNode<TSyntax>(this, fifth.A, ref loadedBase);
         if (sixth.A == node.C)
         {
             uint raw0 = sixth.B, raw1 = fifth.B, raw2 = fourth.B, raw3 = before.B, raw4 = prev.B, raw5 = node.B;
             source.VisitHeadAndArgs(this, 6);
-            uint fn6 = EvalConst(head, in headNode, sub);
             uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
             uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
             uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
             uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
             uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
             uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
-            return _store.InternApp6(fn6, a0, a1, a2, a3, a4, a5, headClosed: true);
+            return _store.InternApp6(fn, a0, a1, a2, a3, a4, a5, headClosed: true);
         }
         ref readonly Node seventh = ref ChildNode<TSyntax>(this, sixth.A, ref loadedBase);
         if (seventh.A == node.C)
         {
             uint raw0 = seventh.B, raw1 = sixth.B, raw2 = fifth.B, raw3 = fourth.B, raw4 = before.B, raw5 = prev.B, raw6 = node.B;
             source.VisitHeadAndArgs(this, 7);
-            uint fn7 = EvalConst(head, in headNode, sub);
             uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
             uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
             uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
@@ -2742,14 +2828,13 @@ internal sealed partial class ValueChecker
             uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
             uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
             uint a6 = source.Read<TSyntax>(this, raw6, sub, ref loadedBase);
-            return _store.InternApp7(fn7, a0, a1, a2, a3, a4, a5, a6, headClosed: true);
+            return _store.InternApp7(fn, a0, a1, a2, a3, a4, a5, a6, headClosed: true);
         }
         ref readonly Node eighth = ref ChildNode<TSyntax>(this, seventh.A, ref loadedBase);
         if (eighth.A == node.C)
         {
             uint raw0 = eighth.B, raw1 = seventh.B, raw2 = sixth.B, raw3 = fifth.B, raw4 = fourth.B, raw5 = before.B, raw6 = prev.B, raw7 = node.B;
             source.VisitHeadAndArgs(this, 8);
-            uint fn8 = EvalConst(head, in headNode, sub);
             uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
             uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
             uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
@@ -2758,9 +2843,9 @@ internal sealed partial class ValueChecker
             uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
             uint a6 = source.Read<TSyntax>(this, raw6, sub, ref loadedBase);
             uint a7 = source.Read<TSyntax>(this, raw7, sub, ref loadedBase);
-            return _store.InternApp8(fn8, a0, a1, a2, a3, a4, a5, a6, a7, headClosed: true);
+            return _store.InternApp8(fn, a0, a1, a2, a3, a4, a5, a6, a7, headClosed: true);
         }
-        return EvalNeutralSpine<T, TSyntax>(expr, in node, in prev, in before, in fourth, in fifth, in sixth, in seventh, in eighth, head, in headNode, source, sub, ref loadedBase);
+        return EvalNeutralSpine<T, TSyntax>(expr, in node, in prev, in before, in fourth, in fifth, in sixth, in seventh, in eighth, fn, source, sub, ref loadedBase);
     }
 
     // Nine to thirty-two arguments. Its own frame keeps the 128-byte stack
@@ -2769,10 +2854,9 @@ internal sealed partial class ValueChecker
     private uint EvalNeutralSpine<T, TSyntax>(
         ExprId expr, in Node node, in Node prev, in Node before, in Node fourth,
         in Node fifth, in Node sixth, in Node seventh, in Node eighth,
-        ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase)
+        uint fn, T source, uint sub, ref Node loadedBase)
         where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        uint fn;
         Unsafe.SkipInit(out Spine32Val argBuf);
         Span<uint> args = argBuf;
         ref uint argBase = ref MemoryMarshal.GetReference(args);
@@ -2795,7 +2879,6 @@ internal sealed partial class ValueChecker
         }
         int arity = args.Length - first;
         source.VisitHeadAndArgs(this, arity);
-        fn = EvalConst(head, in headNode, sub);
         var key = new ValueStore.SpineHash(fn, arity);
         for (int i = first; i < args.Length; i++)
         {
@@ -3030,6 +3113,9 @@ internal sealed partial class ValueChecker
             CountTraverse();
             return bn.A == 0 ? argVal : _store.EnvLookup(env, bn.A - 1);
         }
+        // Every other way recurses. The argument has a place in memory, which the
+        // plans below read it from, so it marks the depth as well.
+        EnsureStack(ref argVal);
         if (bn.LooseBVars == 0)
             return Eval(bodyExpr, ValueStore.EmptyEnv, sub);
         if (env == ValueStore.EmptyEnv)
@@ -3050,7 +3136,10 @@ internal sealed partial class ValueChecker
                 if ((long)appCode.Operands > 0)
                     return RunApplication(appCode, ValueStore.EmptyEnv, sub, new ReadOnlySpan<uint>(in argVal), reverse: true);
                 if (appCode.Operands > RevPlanTag && appCode.Operands < RevPlanSeen1)
-                    return ExecTelePlan(_telePlans[(uint)appCode.Operands], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
+                    return ExecTelePlan(in _telePlans[(uint)appCode.Operands], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
+                if (bn.LooseBVars <= 1 && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
+                    && TryCompileRevAppPlan(bodyExpr, appCode.Operands) is uint planId && planId != 0)
+                    return ExecTelePlan(in _telePlans[planId], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
             }
         }
         uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
@@ -3135,8 +3224,15 @@ internal sealed partial class ValueChecker
                         }
                         if (appCode.Operands > RevPlanTag && appCode.Operands < RevPlanSeen1)
                         {
-                            fnVal = ExecTelePlan(_telePlans[(uint)appCode.Operands], code.Body,
+                            fnVal = ExecTelePlan(in _telePlans[(uint)appCode.Operands], code.Body,
                                 args.Slice(pos, code.Count), lamSub, 0);
+                            pos += code.Count;
+                            continue;
+                        }
+                        if (bn.LooseBVars <= (uint)code.Count && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
+                            && TryCompileRevAppPlan(code.Body, appCode.Operands) is uint planId && planId != 0)
+                        {
+                            fnVal = ExecTelePlan(in _telePlans[planId], code.Body, args.Slice(pos, code.Count), lamSub, 0);
                             pos += code.Count;
                             continue;
                         }

@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -56,14 +59,18 @@ public sealed class GateOptions
     /// <summary>Whether any option asks for more than a plain check.</summary>
     public bool HasPolicy => Targets.Count > 0 || AllTheorems || AllowedAxioms is not null;
 
-    internal bool RequiresGate => HasPolicy || JsonPath is not null || ManifestPath is not null || WriteManifestPath is not null;
+    internal bool RequiresGate => HasPolicy || JsonPath is not null || NamesManifest;
+
+    /// <summary>Whether a manifest is read or written, which takes the fingerprint of every declaration in file order.</summary>
+    internal bool NamesManifest => ManifestPath is not null || WriteManifestPath is not null;
 
     public const string Usage =
         "       diesis --check-export <export.ndjson> [--target NAME]... [--all-theorems]\n" +
         "              [--expect-kind NAME=KIND]... [--expect-statement NAME=SHA256]...\n" +
         "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]\n" +
         "              [--statement-scheme v1|v2] [--memory-limit BYTES]\n" +
-        "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]";
+        "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]\n" +
+        "       With --memory-limit, --write-manifest or --manifest the check runs on one thread.";
 
     /// <summary>Parses the options; on a usage error writes it and returns null.</summary>
     public static GateOptions? Parse(ReadOnlySpan<string> args, TextWriter error)

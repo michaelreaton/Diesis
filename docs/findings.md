@@ -10,7 +10,7 @@ it, including the diagnoses that were wrong first.
 Lean 4.33.0-rc1: `Init.Core` (3,268 declarations), all of `Init` (57,977 declaration records)
 and all of `Lean` (163,396), checked on .NET 10. The counts, timings and limits quoted are those
 of the day they were recorded. Where a limit has changed since, the entry says so; the current
-values, and current results on Lean 4.36, are in the [README](../README.md).
+values, and results on Lean 4.36, are in the [README](../README.md) and in [results](results.md).
 
 **What the labels mean.** *BUG (this kernel)*: the kernel was wrong. *UNDER-SPECIFIED*: neither
 the theory nor the export format determines the answer, so two correct checkers may differ.

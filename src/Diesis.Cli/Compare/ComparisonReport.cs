@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -5,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Diesis.Load;
+using static Diesis.Cli.Compare.ReportText;
 
 namespace Diesis.Cli.Compare;
 
@@ -241,6 +245,7 @@ internal sealed class ComparisonReport
     {
         if (options.Shared.AllowedAxioms is not { } list) return null;
         var allowed = new HashSet<int>();
+        var statements = new StatementFingerprints(side);
         foreach ((string text, Fingerprint? pin) in list)
         {
             string shown = SafeText.Cut(SafeText.Of(text), options.Width);
@@ -251,31 +256,11 @@ internal sealed class ComparisonReport
             }
             int name = side.NameNumber(id), at = side.Find(name);
             if (at < 0 || side.Constants[at].Kind != ConstantKind.Axiom) continue;
-            Fingerprint pinned = pin ?? StandardAxioms.Statement(text), actual = StatementFingerprint(side, at);
+            Fingerprint pinned = pin ?? StandardAxioms.Statement(text), actual = statements.Of(at);
             if (actual == pinned) allowed.Add(name);
             else failures.Add($"the axiom {shown} is allowed by name, but its statement {actual.ToHex()} is not the pinned {pinned.ToHex()}");
         }
         return allowed;
-    }
-
-    /// <summary>The statement fingerprint the gate would give a constant, from the declarations it covers alone.</summary>
-    private static Fingerprint StatementFingerprint(ExportSide side, int constant)
-    {
-        var needed = new SortedSet<int>();
-        var stack = new Stack<int>();
-        stack.Push(side.Constants[constant].Declaration);
-        while (stack.TryPop(out int d))
-            if (needed.Add(d))
-                foreach (int name in side.EverythingNamedBy(d))
-                    if (side.Find(name) is >= 0 and int at) stack.Push(side.Constants[at].Declaration);
-
-        var fingerprints = new Fingerprinter(side.File, sparse: true);
-        foreach (int d in needed)
-        {
-            ExportedDeclaration declaration = side.File.Declarations[d];
-            fingerprints.Record(declaration, fingerprints.OfDeclaration(declaration));
-        }
-        return fingerprints.OfStatement(side.Constants[constant].LevelParams, side.Constants[constant].Type);
     }
 
     private static Difference Describe(ExportSide old, ExportSide @new, ExportComparison comparison, TermDifference writer,
@@ -287,7 +272,7 @@ internal sealed class ComparisonReport
             return new Difference("constant", name, "is new: the old export uses it without declaring it", null, texts, details, theorems, theoremNames);
 
         ExportedDeclaration before = old.File.Declarations[node];
-        string kind = KindText(before);
+        string kind = KindOf(before);
         if (comparison.ChangeOf(node) == DeclarationChange.Removed)
             return new Difference(kind, name, Difference.Gone, null, texts, details, theorems, theoremNames);
 
@@ -303,7 +288,7 @@ internal sealed class ComparisonReport
         }
 
         if (before.GetType() != after.GetType())
-            return new Difference(kind, name, $"is now {Article(KindText(after))}", null, texts, details, theorems, theoremNames);
+            return new Difference(kind, name, $"is now {Article(KindOf(after))}", null, texts, details, theorems, theoremNames);
         if (before.LevelParams.Length != after.LevelParams.Length)
             Detail($"universe parameters: {before.LevelParams.Length} before, {after.LevelParams.Length} after");
 
@@ -365,7 +350,7 @@ internal sealed class ComparisonReport
         return new Difference(kind, name, change, note, texts, details, theorems, theoremNames);
     }
 
-    private static string KindText(ExportedDeclaration d) => d switch
+    private static string KindOf(ExportedDeclaration d) => d switch
     {
         ExportedAxiom => "axiom",
         ExportedDefinition => "definition",
@@ -375,28 +360,7 @@ internal sealed class ComparisonReport
         _ => "inductive type",
     };
 
-    private static string KindText(ConstantKind kind) => kind switch
-    {
-        ConstantKind.Axiom => "axiom",
-        ConstantKind.Definition => "definition",
-        ConstantKind.Theorem => "theorem",
-        ConstantKind.Opaque => "opaque constant",
-        ConstantKind.Quot => "quotient constant",
-        ConstantKind.Inductive => "inductive type",
-        ConstantKind.Constructor => "constructor",
-        _ => "recursor",
-    };
-
-    private static string Article(string noun) => ("aeiou".Contains(noun[0], StringComparison.Ordinal) ? "an " : "a ") + noun;
-
-    private static string JoinNames(IReadOnlyList<string> shown, int count)
-        => string.Join(", ", shown) + (count > shown.Count ? $" and {N(count - shown.Count)} more" : "");
-
     // ---- printing -------------------------------------------------------------------------------
-
-    private static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
-
-    private static string Count(int number, string noun) => $"{N(number)} {noun}{(number == 1 ? "" : "s")}";
 
     /// <summary>What is compared, for a sentence: theorems, or whatever was named.</summary>
     private string Things(int number) => Count(number, Named ? "target" : "theorem");

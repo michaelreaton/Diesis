@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,12 +23,21 @@ namespace Diesis.Cli;
 /// <see cref="CheckExport.ExitRefused"/> (3) with the verdict line <c>VERDICT   refused</c>,
 /// never <c>accepted</c>.
 /// </para>
+/// <para>
+/// With a manifest each declaration is hashed before it is checked, because the hash decides
+/// whether it is. Without one nothing reads a fingerprint before the end. So when the file is
+/// checked on several threads, the gate does nothing until all of it is accepted, and then finds
+/// what the policy asks for on as many. A check on several threads that does not accept the file
+/// ends without a word of the gate, and the check on one thread has a gate of its own.
+/// </para>
 /// </remarks>
-internal sealed class Gate
+internal sealed class Gate : DeclarationGate
 {
     private readonly GateOptions _options;
     private readonly ManifestFile? _manifest;
     private readonly string _exportPath;
+    private readonly int _jobs;
+    private int _entered;
     private ExportFile? _file;
     private Env? _env;
     private TypeChecker? _tc;
@@ -34,21 +46,22 @@ internal sealed class Gate
     private bool _haveCurrent;
     private readonly Stopwatch _fingerprintTime = new();
 
-    private Gate(GateOptions options, ManifestFile? manifest, string exportPath)
+    private Gate(GateOptions options, ManifestFile? manifest, string exportPath, int jobs)
     {
+        if (jobs > 1 && options.NamesManifest)
+            throw new ArgumentException("A manifest is read and written in file order, on one thread.", nameof(jobs));
+        _jobs = jobs;
         _options = options;
         _manifest = manifest;
         _exportPath = exportPath;
     }
 
-    /// <summary>Declarations admitted from the manifest without being checked.</summary>
-    public int AdmittedFromManifest { get; private set; }
-
     /// <summary>
     /// Loads and verifies the manifest, if any. Returns null and an exit status when the run
     /// cannot go ahead.
     /// </summary>
-    public static Gate? Prepare(GateOptions options, string exportPath, out int exit)
+    /// <param name="jobs">The threads that check the file. More than one only without a manifest.</param>
+    public static Gate? Prepare(GateOptions options, string exportPath, int jobs, out int exit)
     {
         exit = CheckExport.ExitAccepted;
         ManifestFile? manifest = null;
@@ -79,15 +92,16 @@ internal sealed class Gate
             _ = KernelIdentity.Value;
         }
 
-        return new Gate(options, manifest, exportPath);
+        return new Gate(options, manifest, exportPath, jobs);
     }
 
     /// <summary>Called once the export is read and before anything is checked.</summary>
-    public void Attach(ExportFile file, Env env, TypeChecker tc)
+    public override void Attach(ExportFile file, Env env, TypeChecker tc)
     {
         _file = file;
         _env = env;
         _tc = tc;
+        if (_jobs > 1) return;
         _fingerprintTime.Start();
         _fingerprints = new Fingerprinter(file);
         _fingerprintTime.Stop();
@@ -101,8 +115,9 @@ internal sealed class Gate
     /// definition, theorem, opaque constant or axiom, admits it without checking. True when it
     /// was admitted; false when the caller must check it.
     /// </summary>
-    public bool TryAdmit(ExportedDeclaration declaration)
+    public override bool TryAdmit(ExportedDeclaration declaration)
     {
+        if (_jobs > 1) return false;
         _fingerprintTime.Start();
         _current = _fingerprints!.OfDeclaration(declaration);
         _fingerprintTime.Stop();
@@ -128,13 +143,7 @@ internal sealed class Gate
                 break;
             case ExportedDefinition def:
                 _tc!.AdmitPreverified(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
-                    def.Hints.Kind switch
-                    {
-                        ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
-                        ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
-                        _ => ReducibilityKind.Regular,
-                    },
-                    def.Hints.Kind == ReducibilityHintKind.Regular ? def.Hints.Height : null);
+                    CheckExport.ReducibilityOf(def.Hints), CheckExport.HeightOf(def.Hints));
                 break;
             case ExportedOpaque op:
                 _tc!.AdmitPreverified(ConstantKind.Opaque, op.Name, op.LevelParams, op.Type, op.Value, ReducibilityKind.Opaque, null);
@@ -145,13 +154,14 @@ internal sealed class Gate
                 return false;
         }
 
-        AdmittedFromManifest++;
+        Admitted++;
         return true;
     }
 
     /// <summary>Called after a declaration has been admitted, checked or not.</summary>
-    public void Admitted(ExportedDeclaration declaration)
+    public override void Entered(ExportedDeclaration declaration)
     {
+        _entered++;
         if (!_haveCurrent) return;
         _fingerprints!.Record(declaration, _current);
         _haveCurrent = false;
@@ -176,7 +186,7 @@ internal sealed class Gate
     /// Judges the policy, prints the gate report and the verdict line, writes the JSON report
     /// and the manifest when asked, and returns the exit status.
     /// </summary>
-    public int Conclude(int kernelExit, string kernelLine, int checkedCount, int assumed, int failed, int declined, int notReached)
+    public override int Conclude(int kernelExit, string kernelLine, int checkedCount, int assumed, int failed, int declined, int notReached)
     {
         ExportFile file = _file!;
         var failures = new List<string>();
@@ -184,14 +194,45 @@ internal sealed class Gate
         var allowed = new List<AllowedResult>();
         bool judged = kernelExit == CheckExport.ExitAccepted;
 
+        var names = new List<(string Text, NameId? Id)>();
+        bool noTheorems = false;
+        if (judged)
+        {
+            var seen = new HashSet<int>();
+            foreach (string text in _options.Targets)
+            {
+                if (LeanName.TryParse(file.Names, text, out NameId id)) { names.Add((text, id)); seen.Add(id.Value); }
+                else names.Add((text, null));
+            }
+            if (_options.AllTheorems)
+            {
+                noTheorems = true;
+                foreach (ExportedDeclaration d in file.Declarations)
+                {
+                    if (d is not ExportedTheorem thm) continue;
+                    noTheorems = false;
+                    if (seen.Add(thm.Name.Value))
+                        names.Add((LeanName.Format(file.Names, thm.Name), thm.Name));
+                }
+            }
+        }
+
+        var deps = new AxiomDependencies(_env!, file.Exprs, AxiomDependencies.ConstructorsOf(file));
+        FoundAhead? ahead = null;
+        if (_jobs > 1)
+        {
+            RequireAllChecked(kernelExit, checkedCount + assumed);
+            ahead = FindAhead(names, deps);
+        }
+
         Console.WriteLine();
         Console.WriteLine("Gate");
-        Console.WriteLine($"  fingerprints {Fingerprinter.Scheme}: {_fingerprints!.RecordedCount:N0} names, " +
+        Console.WriteLine($"  fingerprints {Fingerprinter.Scheme}: {ahead?.NameCount ?? _fingerprints!.RecordedCount:N0} names, " +
                           $"{_fingerprintTime.Elapsed.TotalSeconds:F1}s");
         if (_options.StatementScheme == "v2")
             Console.WriteLine("  statement scheme v2 (universe parameters by position)");
         if (_manifest is not null)
-            Console.WriteLine($"  manifest: {AdmittedFromManifest:N0} declarations admitted without checking, " +
+            Console.WriteLine($"  manifest: {Admitted:N0} declarations admitted without checking, " +
                               $"{checkedCount + assumed:N0} checked");
 
         if (judged)
@@ -216,7 +257,7 @@ internal sealed class Gate
                         allowed.Add(new AllowedResult(name, by, pinned, false, null, true));
                         continue;
                     }
-                    Fingerprint actual = _fingerprints.OfStatement(info.LevelParams, info.Type);
+                    Fingerprint actual = ahead?.Axioms[id.Value] ?? _fingerprints!.OfStatement(info.LevelParams, info.Type);
                     bool ok = actual == pinned;
                     if (!ok)
                     {
@@ -227,31 +268,7 @@ internal sealed class Gate
                 }
             }
 
-            var constructors = new Dictionary<int, NameId[]>();
-            foreach (ExportedDeclaration d in file.Declarations)
-                if (d is ExportedInductive family)
-                    foreach (InductiveType t in family.Types) constructors[t.Name.Value] = t.Ctors;
-            var deps = new AxiomDependencies(_env!, file.Exprs, constructors);
-
-            var names = new List<(string Text, NameId? Id)>();
-            var seen = new HashSet<int>();
-            foreach (string text in _options.Targets)
-            {
-                if (LeanName.TryParse(file.Names, text, out NameId id)) { names.Add((text, id)); seen.Add(id.Value); }
-                else names.Add((text, null));
-            }
-            if (_options.AllTheorems)
-            {
-                bool foundTheorem = false;
-                foreach (ExportedDeclaration d in file.Declarations)
-                {
-                    if (d is not ExportedTheorem thm) continue;
-                    foundTheorem = true;
-                    if (seen.Add(thm.Name.Value))
-                        names.Add((LeanName.Format(file.Names, thm.Name), thm.Name));
-                }
-                if (!foundTheorem) failures.Add("--all-theorems found no theorems in the export");
-            }
+            if (noTheorems) failures.Add("--all-theorems found no theorems in the export");
 
             foreach ((string text, NameId? maybeId) in names)
             {
@@ -272,9 +289,10 @@ internal sealed class Gate
                 if (expected != ExpectedKind.Any && !Matches(expected, info.Kind))
                     why.Add($"is {Article(kind)} {kind}, not {Article(KindText(expected))} {KindText(expected)}");
 
-                Fingerprint statement = _options.StatementScheme == "v2"
-                    ? _fingerprints.OfPositionalStatement(info.LevelParams, info.Type)
-                    : _fingerprints.OfStatement(info.LevelParams, info.Type);
+                Fingerprint statement = ahead?.Targets[id.Value]
+                    ?? (_options.StatementScheme == "v2"
+                        ? _fingerprints!.OfPositionalStatement(info.LevelParams, info.Type)
+                        : _fingerprints!.OfStatement(info.LevelParams, info.Type));
                 if (expectedStatement is { } want && want != statement)
                     why.Add($"states {statement.ToHex()}, not the expected {want.ToHex()}");
 
@@ -299,18 +317,24 @@ internal sealed class Gate
                 targets.Add(new TargetResult(text, true, kind, expected, statement, expectedStatement, axiomNames, disallowed, why));
             }
 
+            // A library has a hundred thousand targets, and the console writes out every line by itself.
+            using var lines = new StringWriter { NewLine = Console.Out.NewLine };
             foreach (TargetResult t in targets)
             {
-                Console.WriteLine($"  target {t.Name}");
+                lines.WriteLine($"  target {t.Name}");
                 if (t.Found)
                 {
-                    Console.WriteLine($"    kind       {t.Kind}");
-                    Console.WriteLine($"    statement  {t.Statement!.Value.ToHex()}");
-                    Console.WriteLine($"    axioms     {(t.Axioms.Count == 0 ? "(none)" : string.Join(", ", t.Axioms))}");
+                    lines.WriteLine($"    kind       {t.Kind}");
+                    lines.WriteLine($"    statement  {t.Statement!.Value.ToHex()}");
+                    lines.WriteLine($"    axioms     {(t.Axioms.Count == 0 ? "(none)" : string.Join(", ", t.Axioms))}");
                 }
-                if (t.Failures.Count == 0) Console.WriteLine("    ok");
-                foreach (string f in t.Failures) Console.WriteLine($"    REFUSED: {t.Name} {f}");
+                if (t.Failures.Count == 0) lines.WriteLine("    ok");
+                foreach (string f in t.Failures) lines.WriteLine($"    REFUSED: {t.Name} {f}");
+                if (lines.GetStringBuilder().Length < 1 << 16) continue;
+                Console.Write(lines.GetStringBuilder());
+                lines.GetStringBuilder().Clear();
             }
+            Console.Write(lines.GetStringBuilder());
             foreach (AllowedResult a in allowed)
                 Console.WriteLine($"  allowed axiom {a.Name}: " +
                                   (!a.Present ? "not in the export" : a.Ok ? $"statement is the {a.PinnedBy} pin" : $"statement {a.Actual!.Value.ToHex()} is not the {a.PinnedBy} pin {a.Pinned.ToHex()}"));
@@ -326,12 +350,12 @@ internal sealed class Gate
         Fingerprint? written = null;
         string exportSha = "";
         if (_options.WriteManifestPath is not null || _options.JsonPath is not null)
-            exportSha = FileDigest.Of(_exportPath).ToHex();
+            exportSha = (ahead?.Export ?? FileDigest.Of(_exportPath)).ToHex();
         if (_options.WriteManifestPath is { } manifestOut)
         {
             if (kernelExit == CheckExport.ExitAccepted)
             {
-                written = ManifestFile.Write(manifestOut, _fingerprints.RecordedDeclarations(),
+                written = ManifestFile.Write(manifestOut, _fingerprints!.RecordedDeclarations(),
                     Path.GetFileName(_exportPath), exportSha, file.Metadata.LeanVersion);
                 Console.WriteLine($"  manifest written to {manifestOut}: {_fingerprints.RecordedDeclarations().Count:N0} fingerprints, SHA-256 {written.Value.ToHex()}");
             }
@@ -347,7 +371,7 @@ internal sealed class Gate
         {
             string counted = _manifest is null
                 ? "every declaration was checked"
-                : $"{checkedCount + assumed:N0} declarations checked and {AdmittedFromManifest:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
+                : $"{checkedCount + assumed:N0} declarations checked and {Admitted:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
             if (failures.Count > 0)
             {
                 exit = CheckExport.ExitRefused;
@@ -369,6 +393,68 @@ internal sealed class Gate
 
         Console.WriteLine(line);
         return exit;
+    }
+
+    /// <summary>What the report needs and one thread finds as it goes, found on several beforehand.</summary>
+    private sealed record FoundAhead(
+        int NameCount,
+        IReadOnlyDictionary<int, Fingerprint> Axioms,
+        IReadOnlyDictionary<int, Fingerprint> Targets,
+        Fingerprint? Export);
+
+    /// <summary>
+    /// Nothing is judged that was not checked. The driver ends a check on several threads that did
+    /// not pass before it comes here, so this never throws unless the driver is broken.
+    /// </summary>
+    private void RequireAllChecked(int kernelExit, int counted)
+    {
+        List<ExportedDeclaration> declarations = _file!.Declarations;
+        if (kernelExit != CheckExport.ExitAccepted)
+            throw new InvalidOperationException("The gate was given a file that several threads did not accept.");
+        if (_tc!.UncheckedCount != 0 || _entered != declarations.Count || counted > declarations.Count)
+            throw new InvalidOperationException(
+                $"The gate was asked before every check had ended: {_entered:N0} of {declarations.Count:N0} declarations " +
+                $"entered, {_tc.UncheckedCount:N0} unchecked.");
+        foreach (ExportedDeclaration d in declarations)
+            foreach (int name in Fingerprinter.NamesOf(d))
+                if (_env!.Find(new NameId(name)) is null)
+                    throw new InvalidOperationException($"The gate was asked before {_file.Names.Format(d.Name)} was admitted.");
+    }
+
+    /// <summary>Called on several threads before the report is worked out. Tests raise a fault in it.</summary>
+    internal static Action? BeforeFindingAheadForTesting { get; set; }
+
+    private FoundAhead FindAhead(List<(string Text, NameId? Id)> names, AxiomDependencies deps)
+    {
+        ExportFile file = _file!;
+        BeforeFindingAheadForTesting?.Invoke();
+        System.Threading.Tasks.Task<Fingerprint>? export = _options.JsonPath is null
+            ? null : System.Threading.Tasks.Task.Run(() => FileDigest.Of(_exportPath));
+
+        var wanted = new List<(NameId Name, NameId[] LevelParams, ExprId Type, bool Positional)>();
+        foreach ((string name, Fingerprint? _) in _options.AllowedAxioms ?? [])
+            if (LeanName.TryParse(file.Names, name, out NameId id) && _env!.Find(id) is { Kind: ConstantKind.Axiom } axiom)
+                wanted.Add((id, axiom.LevelParams, axiom.Type, false));
+        int axioms = wanted.Count;
+        var roots = new List<NameId>();
+        foreach ((string _, NameId? id) in names)
+        {
+            if (id is not { } target || _env!.Find(target) is not { } info) continue;
+            roots.Add(target);
+            wanted.Add((target, info.LevelParams, info.Type, _options.StatementScheme == "v2"));
+        }
+
+        _fingerprintTime.Start();
+        var fingerprints = new AcceptedFingerprints(file, _jobs);
+        Fingerprint[] found = fingerprints.Of([.. wanted.Select(w => (w.LevelParams, w.Type, w.Positional))]);
+        _fingerprintTime.Stop();
+        deps.FindAhead(roots, _jobs);
+
+        var ofAxioms = new Dictionary<int, Fingerprint>();
+        var ofTargets = new Dictionary<int, Fingerprint>();
+        for (int i = 0; i < found.Length; i++)
+            (i < axioms ? ofAxioms : ofTargets)[wanted[i].Name.Value] = found[i];
+        return new FoundAhead(fingerprints.NameCount, ofAxioms, ofTargets, export?.GetAwaiter().GetResult());
     }
 
     private static bool Matches(ExpectedKind expected, ConstantKind actual) => expected switch
@@ -454,7 +540,7 @@ internal sealed class Gate
         w.WriteNumber("total", file.Declarations.Count);
         w.WriteNumber("checked", checkedCount);
         w.WriteNumber("assumedAxiomsChecked", assumed);
-        w.WriteNumber("admittedFromManifest", AdmittedFromManifest);
+        w.WriteNumber("admittedFromManifest", Admitted);
         w.WriteNumber("failed", failed);
         w.WriteNumber("declined", declined);
         w.WriteNumber("notReached", notReached);

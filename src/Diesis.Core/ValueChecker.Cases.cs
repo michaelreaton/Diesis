@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Buffers;
@@ -38,6 +41,16 @@ internal sealed partial class ValueChecker
         // Starting index in the field-slot buffer for this constructor's fields,
         // or -1 if this branch needs no field slots.
         internal readonly int FieldSlotStart = fieldSlotStart;
+
+        // The constructor this branch was taken for, for as long as CheckedAt is _lookupsFrom:
+        // its name, the length of a full application, where its fields begin, how many there
+        // are, and the latest place read to find it.
+        internal long CheckedAt;
+        internal uint CtorName;
+        internal int CtorLength;
+        internal int CtorParams;
+        internal int CtorFields;
+        internal int LatestRead;
         // Non-null for an internal decision node; null for a leaf.
         internal readonly CasesNode? Next = next;
         // For a flat leaf (LeafSlots is null and TailArgExprs is null):
@@ -102,6 +115,19 @@ internal sealed partial class ValueChecker
         internal readonly byte NatBoolOp = natBoolOp;
         internal readonly int NatSlotA = natSlotA;
         internal readonly int NatSlotB = natSlotB;
+
+        // What CheckNode found, for as long as CheckedAt is _lookupsFrom.
+        internal long CheckedAt;
+        internal RecursorMeta? Meta;
+        // The latest place among the constants read for it.
+        internal int LatestRead;
+        // The recursor is that of Nat, or that of Bool under one of the comparisons of Nat.
+        internal bool OnNat;
+        internal bool OnNatComparison;
+        internal bool ConstantMinor;
+        // The minor for a numeral binds another number of hypotheses than the rule gives.
+        internal bool StuckOnZero;
+        internal bool StuckOnSuccessor;
     }
 
     private sealed class CasesCode(
@@ -188,7 +214,11 @@ internal sealed partial class ValueChecker
     private static bool IsPlainSlot(int slot) => (uint)slot < (uint)ExprArgTag;
     // Names can be sparse and very large. A collision evicts only a
     // decoded shape. The declaration identity is always verified.
+#if DIESIS_V5
+    private readonly CasesEntry[] _cases;
+#else
     private readonly CasesEntry[] _cases = new CasesEntry[4096];
+#endif
     private int _casesDecodeDepth;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -402,7 +432,7 @@ internal sealed partial class ValueChecker
 
         RecursorMeta? rec = _owner.FindRecursor(headName);
         if (rec is null || (LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0)
-            || rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
+            || rec.IsK || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
             || rec.ConstantMinorArity != 0 || rec.NumMinors != (uint)rec.CtorNames.Length)
             return;
 
@@ -566,7 +596,7 @@ internal sealed partial class ValueChecker
                 RecursorMeta? rec = _owner.FindRecursor(headName);
                 if (rec is null) return null;
             if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || rec.IsK
-                || rec.MutualCases is not null || rec.NumMotives != 1
+                || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
                 || count < rec.Arity || rec.NumMinors != (uint)rec.CtorNames.Length)
                 return null;
             if (directOnly && count != rec.Arity) return null;
@@ -1400,7 +1430,7 @@ internal sealed partial class ValueChecker
 
     // Arguments still in a definition body, evaluated lazily directly against the
     // caller's spine slice via EvalRev (zero BindCall / EnvFrame / Graph allocations).
-    private ref struct SpineBodyCaseArgs(ExprId[] exprs, int spineStart, int arity, uint sub, Span<uint> values) : ICaseArgs
+    private ref struct SpineBodyCaseArgs(ExprId[] exprs, int[] places, int spineStart, int arity, uint sub, Span<uint> values) : ICaseArgs
     {
         private readonly Span<uint> _values = values;
         public readonly int Count => exprs.Length;
@@ -1408,9 +1438,17 @@ internal sealed partial class ValueChecker
         {
             uint known = _values[index];
             if (known != 0) return known - 1;
+            uint value;
+            int place = places[index];
+            if (place >= 0)
+            {
+                checker.CountTraverse();
+                value = checker._store.SpinePool[spineStart + place];
+                _values[index] = value + 1;
+                return value;
+            }
             ExprId e = exprs[index];
             ref readonly Node n = ref checker._a[e];
-            uint value;
             if (n.Tag == ExprKind.BVar)
             {
                 checker.CountTraverse();
@@ -1457,7 +1495,7 @@ internal sealed partial class ValueChecker
         Span<uint> ihArgs = rented is null ? stackalloc uint[arity] : rented.AsSpan(0, arity);
         try
         {
-            workArgs[..arity].CopyTo(ihArgs);
+            workArgs[..arity].CopyWords(ihArgs);
             ihArgs[code.RecMajorPos] = fieldVal;
             return _store.MkApp(ownerHead, ihArgs);
         }
@@ -1481,10 +1519,10 @@ internal sealed partial class ValueChecker
         Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
         try
         {
-            workArgs[..code.MinArity].CopyTo(callArgs);
+            workArgs[..code.MinArity].CopyWords(callArgs);
             for (int i = 0; i < extra; i++)
                 callArgs[code.MinArity + i] = args.Get(this, code.MinArity + i);
-            tail.CopyTo(callArgs[(code.MinArity + extra)..]);
+            tail.CopyWords(callArgs[(code.MinArity + extra)..]);
             return _store.MkApp(ownerHead, callArgs);
         }
         finally
@@ -1591,29 +1629,28 @@ internal sealed partial class ValueChecker
         int minArity = code.MinArity;
         bool isRec = code.IsRecursive;
         int maxFields = code.MaxFieldSlots;
-        uint[]? rentedFields = maxFields <= 32 ? null : ArrayPool<uint>.Shared.Rent(maxFields);
-        Unsafe.SkipInit(out Inline32<uint> fieldSlotsFrame);
-        Span<uint> fieldSlots = rentedFields is null ? fieldSlotsFrame[..maxFields] : rentedFields.AsSpan(0, maxFields);
-        uint[]? rentedWork = !isRec || minArity <= 16 ? null : ArrayPool<uint>.Shared.Rent(minArity);
-        Unsafe.SkipInit(out Inline16<uint> workArgsFrame);
-        Span<uint> workArgs = !isRec ? [] : (rentedWork is null ? workArgsFrame[..minArity] : rentedWork.AsSpan(0, minArity));
-        Unsafe.SkipInit(out Inline16<uint> newExtrasFrame);
-        Span<uint> newExtras = isRec && code.ExtraArity > 0
-            ? (code.ExtraArity <= 16 ? newExtrasFrame[..code.ExtraArity] : new uint[code.ExtraArity])
-            : [];
-        if (isRec)
-        {
-            for (int i = 0; i < minArity; i++)
-                workArgs[i] = args.Get(this, i);
-        }
-
-        int switchSteps = isRec && isClosedCall && _scratchDepth == 0 ? ScratchSwitchSteps() : 0;
-        long startFuel = switchSteps != 0 ? _fuelBurned : 0;
-        int startGen = switchSteps != 0 ? _scratchGen : 0;
-        int iters = 0;
-
+        int workLen = isRec ? minArity : 0;
+        int extraLen = isRec && code.ExtraArity > 0 ? code.ExtraArity : 0;
+        int totalTemp = maxFields + workLen + extraLen;
+        int tempBase = _planTempTop;
+        if (tempBase + totalTemp > _planTempBuf.Length) GrowPlanTempBuf(tempBase + totalTemp);
+        _planTempTop = tempBase + totalTemp;
         try
         {
+            uint[] tempBuf = _planTempBuf;
+            Span<uint> fieldSlots = tempBuf.AsSpan(tempBase, maxFields);
+            Span<uint> workArgs = workLen > 0 ? tempBuf.AsSpan(tempBase + maxFields, workLen) : [];
+            Span<uint> newExtras = extraLen > 0 ? tempBuf.AsSpan(tempBase + maxFields + workLen, extraLen) : [];
+            if (isRec)
+            {
+                for (int i = 0; i < minArity; i++)
+                    workArgs[i] = args.Get(this, i);
+            }
+
+            int switchSteps = isRec && isClosedCall && _scratchDepth == 0 ? ScratchSwitchSteps() : 0;
+            long startFuel = switchSteps != 0 ? _fuelBurned : 0;
+            int startGen = switchSteps != 0 ? _scratchGen : 0;
+            int iters = 0;
             CasesBranch leaf = null!;
             while (true)
             {
@@ -1622,43 +1659,27 @@ internal sealed partial class ValueChecker
                 bool stuck = false;
                 while (true)
                 {
-                    if (node.Wrappers is { } wrappers)
+                    if (node.CheckedAt != _lookupsFrom)
                     {
-                        for (int w = 0; w < wrappers.Length; w++)
-                        {
-                            if (!ReferenceEquals(FindConstant(wrappers[w].Name), wrappers[w]))
-                            {
-                                if (!TreeCurrent(code)) _cases[name.Value & (_cases.Length - 1)] = default;
-                                stuck = true;
-                                break;
-                            }
-                            Burn();
-                        }
-                        if (stuck) break;
+                        if (!CheckNode(code, node, name)) { stuck = true; break; }
                     }
-
-                    RecursorMeta? rec = FindVisibleRecursor(node.Rec.Name);
-                    if (rec is null || rec.Arity != node.RecArity || rec.NumMinors != (uint)node.Branches.Length)
+                    else
                     {
-                        stuck = true;
-                        break;
-                    }
-                    if (!ReferenceEquals(FindConstant(rec.Name), node.Rec))
-                    {
-                        if (!TreeCurrent(code)) _cases[name.Value & (_cases.Length - 1)] = default;
-                        stuck = true;
-                        break;
+                        // The same reads and steps as in CheckNode.
+                        if (node.LatestRead > _subtreeMaxOrder) _subtreeMaxOrder = node.LatestRead;
+                        if (node.Wrappers is { } wrappers)
+                            for (int w = 0; w < wrappers.Length; w++) BurnOnly();
                     }
 
                     // Constant-minor guard: check pass-through minor before forcing major.
-                    if (rec.ConstantMinorArity != 0)
+                    if (node.ConstantMinor)
                     {
                         if (node.ConstMinorSlot == ConstMinorBail) { stuck = true; break; }
                         if (node.ConstMinorSlot >= 0)
                         {
                             uint minorVal = ReadCaseSlot(node.ConstMinorSlot, minArity, isRec, ref args, workArgs, fieldSlots);
                             ref readonly ValNode mv = ref _store.Nodes[minorVal];
-                            if (mv.Kind == ValKind.Lam && rec.TryConstantMinor(_a, new ExprId(mv.A), out _))
+                            if (mv.Kind == ValKind.Lam && node.Meta!.TryConstantMinor(_a, new ExprId(mv.A), out _))
                             {
                                 stuck = true;
                                 break;
@@ -1667,8 +1688,7 @@ internal sealed partial class ValueChecker
                     }
 
                     // Fast path for Bool.rec on Nat.ble / Nat.beq without interning NatOp or Bool.
-                    if (node.NatBoolOp != 0 && _nat is not null
-                        && rec.NumMinors == 2 && rec.CtorNames[0] == _nat.BoolFalse && rec.CtorNames[1] == _nat.BoolTrue)
+                    if (node.OnNatComparison)
                     {
                         uint aW = Whnf(ReadCaseSlot(node.NatSlotA, minArity, isRec, ref args, workArgs, fieldSlots));
                         uint bW = Whnf(ReadCaseSlot(node.NatSlotB, minArity, isRec, ref args, workArgs, fieldSlots));
@@ -1690,9 +1710,7 @@ internal sealed partial class ValueChecker
                     uint major = Whnf(majorInput);
 
                     // Fast NatLit dispatch for Nat.rec without allocating Nat.succ/Nat.zero.
-                    if (_nat is not null && rec.InductiveName == _natName
-                        && rec.CtorNames.Length == 2 && rec.CtorNames[0] == _nat.Zero && rec.CtorNames[1] == _nat.Succ
-                        && rec.CtorFieldCounts[0] == 0 && rec.CtorFieldCounts[1] == 1)
+                    if (node.OnNat)
                     {
                         ref readonly ValNode natNode = ref _store.Nodes[major];
                         if (natNode.Kind == ValKind.LitNatSmall)
@@ -1700,9 +1718,7 @@ internal sealed partial class ValueChecker
                             ulong small = ((ulong)natNode.B << 32) | natNode.A;
                             int nc = small == 0 ? 0 : 1;
                             CasesBranch nBranch = node.Branches[nc];
-                            int expB = nBranch.ExpectedRecBinders;
-                            int nhyps = rec.RecursiveFields[nc].Length;
-                            if (expB < 0 ? nhyps != 0 : expB != nc + nhyps) { stuck = true; break; }
+                            if (nc == 0 ? node.StuckOnZero : node.StuckOnSuccessor) { stuck = true; break; }
                             if (nc == 1 && nBranch.FieldSlotStart >= 0)
                                 fieldSlots[nBranch.FieldSlotStart] = _store.MkNatSmall(small - 1);
                             if (nBranch.Next is null) { leaf = nBranch; goto GotLeaf; }
@@ -1711,11 +1727,22 @@ internal sealed partial class ValueChecker
                         }
                     }
 
+                    if (KnownBranch(node, major, out int fieldsAt) is { } known)
+                    {
+                        if (known.CtorFields > 0 && known.FieldSlotStart >= 0)
+                            _store.SpinePool.AsSpan(fieldsAt, known.CtorFields)
+                                .CopyTo(fieldSlots.Slice(known.FieldSlotStart, known.CtorFields));
+                        if (known.Next is null) { leaf = known; goto GotLeaf; }
+                        node = known.Next;
+                        continue;
+                    }
+
+                    RecursorMeta rec = node.Meta!;
                     ConstructorMeta? seen = null;
                     if (TryExpandNatLit(major, out uint expNat)) major = expNat;
                     else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
                     else if ((seen = ConstructorHead(major)) is null
-                        && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+                        && TryEtaExpandStructure(rec, major, out uint reassembled))
                         major = reassembled;
 
                     ref readonly ValNode mn = ref _store.Nodes[major];
@@ -1755,6 +1782,7 @@ internal sealed partial class ValueChecker
                         break;
                     }
 
+                    KeepBranch(node, branch, ctor, ctorLen);
                     if (ctor.NumFields > 0 && branch.FieldSlotStart >= 0)
                         _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, (int)ctor.NumFields)
                             .CopyTo(fieldSlots.Slice(branch.FieldSlotStart, (int)ctor.NumFields));
@@ -1833,9 +1861,108 @@ internal sealed partial class ValueChecker
         }
         finally
         {
-            if (rentedFields is not null) ArrayPool<uint>.Shared.Return(rentedFields);
-            if (rentedWork is not null) ArrayPool<uint>.Shared.Return(rentedWork);
+            _planTempTop = tempBase;
         }
+    }
+
+    // Finds the wrappers and the recursor of a node as this check sees them. What it finds
+    // stands until _lookupsFrom advances; a node that is refused is looked at again each time.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool CheckNode(CasesCode code, CasesNode node, NameId name)
+    {
+        int latest = -1;
+        if (node.Wrappers is { } wrappers)
+        {
+            for (int w = 0; w < wrappers.Length; w++)
+            {
+                if (!ReferenceEquals(FindConstant(wrappers[w].Name), wrappers[w]))
+                {
+                    if (!TreeCurrent(code)) _cases[name.Value & (_cases.Length - 1)] = default;
+                    return false;
+                }
+                Burn();
+                latest = Math.Max(latest, wrappers[w].Order);
+            }
+        }
+
+        RecursorMeta? rec = FindVisibleRecursor(node.Rec.Name);
+        if (rec is null || rec.Arity != node.RecArity || rec.NumMinors != (uint)node.Branches.Length)
+            return false;
+        if (!ReferenceEquals(FindConstant(rec.Name), node.Rec) || FindConstant(rec.InductiveName) is not { } inductive)
+        {
+            if (!TreeCurrent(code)) _cases[name.Value & (_cases.Length - 1)] = default;
+            return false;
+        }
+
+        node.Meta = rec;
+        node.LatestRead = Math.Max(latest, Math.Max(node.Rec.Order, inductive.Order));
+        node.OnNat = _nat is not null && rec.InductiveName == _natName
+            && rec.CtorNames.Length == 2 && rec.CtorNames[0] == _nat.Zero && rec.CtorNames[1] == _nat.Succ
+            && rec.CtorFieldCounts[0] == 0 && rec.CtorFieldCounts[1] == 1;
+        if (node.OnNat)
+        {
+            node.StuckOnZero = OtherBinders(node, rec, 0);
+            node.StuckOnSuccessor = OtherBinders(node, rec, 1);
+        }
+        node.ConstantMinor = rec.ConstantMinorArity != 0;
+        node.OnNatComparison = node.NatBoolOp != 0 && _nat is not null
+            && rec.NumMinors == 2 && rec.CtorNames[0] == _nat.BoolFalse && rec.CtorNames[1] == _nat.BoolTrue;
+        node.CheckedAt = _lookupsFrom;
+        return true;
+    }
+
+    private static bool OtherBinders(CasesNode node, RecursorMeta rec, int c)
+    {
+        int written = node.Branches[c].ExpectedRecBinders;
+        int hypotheses = rec.RecursiveFields[c].Length;
+        return written < 0 ? hypotheses != 0 : written != (int)rec.CtorFieldCounts[c] + hypotheses;
+    }
+
+    // A longer row of branches is cheaper to look up by name than to walk through.
+    private const int MostKnownBranches = 8;
+
+    // The branch that this check has already taken for a constructor applied in full.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private CasesBranch? KnownBranch(CasesNode node, uint major, out int fieldsAt)
+    {
+        fieldsAt = 0;
+        ref readonly ValNode n = ref _store.Nodes[major];
+        uint head = major;
+        int length = 0, start = 0;
+        if (n.Kind == ValKind.NeuApp)
+        {
+            head = n.A;
+            start = (int)n.B;
+            length = (int)n.C;
+        }
+        ref readonly ValNode hn = ref _store.Nodes[head];
+        if (hn.Kind != ValKind.NeuConst) return null;
+        CasesBranch[] branches = node.Branches;
+        if (branches.Length > MostKnownBranches) return null;
+        foreach (CasesBranch branch in branches)
+        {
+            if (branch.CtorName != hn.A || branch.CheckedAt != _lookupsFrom) continue;
+            if (branch.CtorLength != length) return null;
+            if (branch.LatestRead > _subtreeMaxOrder) _subtreeMaxOrder = branch.LatestRead;
+            fieldsAt = start + branch.CtorParams;
+            return branch;
+        }
+        return null;
+    }
+
+    // Called when every test of the constructor against the node has passed.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeepBranch(CasesNode node, CasesBranch branch, ConstructorMeta ctor, int length)
+    {
+        if (node.CheckedAt != _lookupsFrom || node.Branches.Length > MostKnownBranches
+            || FindConstant(ctor.Name) is not { } found || FindConstant(ctor.InductiveName) is not { } inductive)
+            return;
+        branch.CtorName = (uint)ctor.Name.Value;
+        branch.CtorLength = length;
+        branch.CtorParams = (int)ctor.NumParams;
+        branch.CtorFields = (int)ctor.NumFields;
+        branch.LatestRead = Math.Max(found.Order, inductive.Order);
+        branch.CheckedAt = _lookupsFrom;
     }
 
     // Leaves run in methods of their own. The runtime clears every buffer of a
@@ -1861,11 +1988,12 @@ internal sealed partial class ValueChecker
         }
         else
         {
-            uint[]? rentedEnv = slots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(slots.Length);
-            Inline32<uint> revEnvFrame = default;
-            Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..slots.Length] : rentedEnv.AsSpan(0, slots.Length);
+            int envBase = _planTempTop;
+            if (envBase + slots.Length > _planTempBuf.Length) GrowPlanTempBuf(envBase + slots.Length);
+            _planTempTop = envBase + slots.Length;
             try
             {
+                Span<uint> revEnv = _planTempBuf.AsSpan(envBase, slots.Length);
                 for (int i = 0; i < slots.Length; i++)
                 {
                     int s = slots[i];
@@ -1879,7 +2007,7 @@ internal sealed partial class ValueChecker
             }
             finally
             {
-                if (rentedEnv is not null) ArrayPool<uint>.Shared.Return(rentedEnv);
+                _planTempTop = envBase;
             }
         }
 
@@ -1890,11 +2018,12 @@ internal sealed partial class ValueChecker
             return result;
         }
 
-        uint[]? rentedTrail = trailing <= 32 ? null : ArrayPool<uint>.Shared.Rent(trailing);
-        Inline32<uint> trailArgsFrame = default;
-        Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..trailing] : rentedTrail.AsSpan(0, trailing);
+        int trailBase = _planTempTop;
+        if (trailBase + trailing > _planTempBuf.Length) GrowPlanTempBuf(trailBase + trailing);
+        _planTempTop = trailBase + trailing;
         try
         {
+            Span<uint> trailArgs = _planTempBuf.AsSpan(trailBase, trailing);
             for (int i = 0; i < extra; i++)
                 trailArgs[i] = args.Get(this, minArity + i);
             tail.CopyTo(trailArgs[extra..]);
@@ -1903,7 +2032,7 @@ internal sealed partial class ValueChecker
         }
         finally
         {
-            if (rentedTrail is not null) ArrayPool<uint>.Shared.Return(rentedTrail);
+            _planTempTop = trailBase;
         }
     }
 
@@ -1928,31 +2057,32 @@ internal sealed partial class ValueChecker
             return result;
         }
 
-        uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Inline32<uint> callArgsFrame = default;
-        Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
+        int openLen = leaf.ExprArgs is not null ? leaf.ExprArgSlots!.Length : 0;
+        int tempNeed = total + openLen;
+        int flatBase = _planTempTop;
+        if (flatBase + tempNeed > _planTempBuf.Length) GrowPlanTempBuf(flatBase + tempNeed);
+        _planTempTop = flatBase + tempNeed;
         try
         {
+            uint[] flatBuf = _planTempBuf;
+            Span<uint> callArgs = flatBuf.AsSpan(flatBase, total);
             for (int i = 0; i < extra; i++)
                 callArgs[program.Length + i] = args.Get(this, minArity + i);
             tail.CopyTo(callArgs[(program.Length + extra)..]);
 
             uint openSub = 0;
             uint openEpoch = 0;
-            uint[]? rentedOpenEnv = null;
-            Inline32<uint> openRevEnvFrame = default;
-            scoped Span<uint> openRevEnv = [];
+            Span<uint> openRevEnv = [];
             if (leaf.ExprArgs is not null)
             {
                 openSub = leaf.ExprArgsHaveLevelParam && levelListId != ValueStore.EmptyLevelList
                     ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
                     : ValueStore.EmptySub;
-                int[] oSlots = leaf.ExprArgSlots!;
-                if (oSlots.Length > 0)
+                if (openLen > 0)
                 {
-                    rentedOpenEnv = oSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(oSlots.Length);
-                    openRevEnv = rentedOpenEnv is null ? openRevEnvFrame[..oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
-                    for (int i = 0; i < oSlots.Length; i++)
+                    int[] oSlots = leaf.ExprArgSlots!;
+                    openRevEnv = flatBuf.AsSpan(flatBase + total, openLen);
+                    for (int i = 0; i < openLen; i++)
                     {
                         int s = oSlots[i];
                         openRevEnv[i] = s == UnusedSlot ? ValueStore.DummyVal
@@ -1962,42 +2092,35 @@ internal sealed partial class ValueChecker
                 }
             }
 
-            try
+            for (int i = 0; i < program.Length; i++)
             {
-                for (int i = 0; i < program.Length; i++)
+                int source = program[i];
+                if (IsExprArgSlot(source))
                 {
-                    int source = program[i];
-                    if (IsExprArgSlot(source))
-                    {
-                        ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
-                        callArgs[i] = openRevEnv.Length == 0
-                            ? Eval(e, ValueStore.EmptyEnv, openSub)
-                            : EvalRev(e, openRevEnv, openSub, openEpoch);
-                    }
-                    else if (IsHypSlot(source))
-                    {
-                        callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
-                    }
-                    else if (source >= 0)
-                    {
-                        callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
-                    }
-                    else
-                    {
-                        callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
-                    }
+                    ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
+                    callArgs[i] = openRevEnv.Length == 0
+                        ? Eval(e, ValueStore.EmptyEnv, openSub)
+                        : EvalRev(e, openRevEnv, openSub, openEpoch);
                 }
-            }
-            finally
-            {
-                if (rentedOpenEnv is not null) ArrayPool<uint>.Shared.Return(rentedOpenEnv);
+                else if (IsHypSlot(source))
+                {
+                    callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
+                }
+                else if (source >= 0)
+                {
+                    callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
+                }
+                else
+                {
+                    callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
+                }
             }
             result = ApplyMany(alt, callArgs);
             return result;
         }
         finally
         {
-            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+            _planTempTop = flatBase;
         }
     }
 
@@ -2067,7 +2190,11 @@ internal sealed partial class ValueChecker
         internal readonly RecProjCode? Rec = rec;
     }
 
+#if DIESIS_V5
+    private readonly DefProjEntry[] _defProjs;
+#else
     private readonly DefProjEntry[] _defProjs = new DefProjEntry[2048];
+#endif
     private bool _defProjsDirty;
 
     private void ClearRecProjs()
@@ -2093,22 +2220,22 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private DefProjEntry DefProjFor(ConstantInfo info)
+    private ref readonly DefProjEntry DefProjFor(ConstantInfo info)
     {
         int slot = info.Name.Value & (_defProjs.Length - 1);
-        DefProjEntry cached = _defProjs[slot];
+        ref readonly DefProjEntry cached = ref _defProjs[slot];
         if (ReferenceEquals(cached.Owner, info))
-            return cached;
-        return DefProjForSlow(info, slot);
+            return ref cached;
+        return ref DefProjForSlow(info, slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private DefProjEntry DefProjForSlow(ConstantInfo info, int slot)
+    private ref readonly DefProjEntry DefProjForSlow(ConstantInfo info, int slot)
     {
         DefProjEntry decoded = DecodeDefProj(info);
         _defProjs[slot] = decoded;
         _defProjsDirty = true;
-        return decoded;
+        return ref _defProjs[slot];
     }
 
     private RecProjCode? RecProjFor(ConstantInfo info) => DefProjFor(info).Rec;
@@ -2191,7 +2318,7 @@ internal sealed partial class ValueChecker
 
         RecursorMeta? rec = _owner.FindRecursor(recName);
         if (rec is null || (LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0)
-            || rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
+            || rec.IsK || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
             || rec.ConstantMinorArity != 0 || rec.NumMinors != (uint)rec.CtorNames.Length)
             return null;
 
@@ -2388,7 +2515,7 @@ internal sealed partial class ValueChecker
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if ((seen = ConstructorHead(major)) is null
-            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -2440,14 +2567,14 @@ internal sealed partial class ValueChecker
             for (int i = 0; i < goArity; i++)
                 revEnv[i] = i == goCode.MajorPos ? major : args.Get(this, plan.GoArgSlots[i]);
             if (fields > 0)
-                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyTo(revEnv[goArity..]);
+                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyWords(revEnv[goArity..]);
 
             uint field = plan.Field;
             if (hyps > 0)
             {
                 uint hmask = branch.FieldHypMask[field];
                 uint goHead = uint.MaxValue;
-                revEnv[..goArity].CopyTo(ihArgs);
+                revEnv[..goArity].CopyWords(ihArgs);
                 for (int j = 0; j < hyps; j++)
                 {
                     if (hyps <= 32 && ((hmask >> j) & 1u) == 0)
@@ -2481,7 +2608,7 @@ internal sealed partial class ValueChecker
             }
 
             uint[]? rentedTrail = totalTrail <= 32 ? null : ArrayPool<uint>.Shared.Rent(totalTrail);
-            Inline32<uint> trailArgsFrame = default;
+            Unsafe.SkipInit(out Inline32<uint> trailArgsFrame);
             Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..totalTrail] : rentedTrail.AsSpan(0, totalTrail);
             try
             {
@@ -2531,7 +2658,7 @@ internal sealed partial class ValueChecker
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if ((seen = ConstructorHead(major)) is null
-            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -2574,13 +2701,13 @@ internal sealed partial class ValueChecker
         Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? ihArgsFrame[..code.Arity] : rentedIh.AsSpan(0, code.Arity));
         try
         {
-            _store.SpinePool.AsSpan(argsStart, code.Arity).CopyTo(revEnv);
+            _store.SpinePool.AsSpan(argsStart, code.Arity).CopyWords(revEnv);
             if (fields > 0)
-                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyTo(revEnv[code.Arity..]);
+                _store.SpinePool.AsSpan(ctorStart + (int)ctor.NumParams, fields).CopyWords(revEnv[code.Arity..]);
             if (hyps > 0)
             {
                 uint hmask = branch.FieldHypMask[field];
-                revEnv[..code.Arity].CopyTo(ihArgs);
+                revEnv[..code.Arity].CopyWords(ihArgs);
                 for (int j = 0; j < hyps; j++)
                 {
                     if (hyps <= 32 && ((hmask >> j) & 1u) == 0)

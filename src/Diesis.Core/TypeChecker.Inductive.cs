@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -749,7 +752,7 @@ public sealed partial class TypeChecker
         if (rec.IsK && TryCanonicalConstructor(rec, major, out ExprId canonical))
             major = canonical;
 
-        major = Whnf(major);
+        major = IsWrittenProof(rec, major) ? HeadBeta(major) : Whnf(major);
 
         // A numeral is rewritten one constructor deep and used as it is: normalising it
         // again would fold it straight back into a numeral.
@@ -757,10 +760,10 @@ public sealed partial class TypeChecker
         else if (TryExpandStrLit(major, out ExprId expandedStr)) major = Whnf(expandedStr);
 
         // Structure eta on the major premise: a value of a structure type is its own
-        // reassembly, so a recursor applied to an opaque `u : Unit` still computes. Never
-        // for a proof.
+        // reassembly, so a recursor applied to an opaque `u : Unit` still computes. For a
+        // proof only where Lean does it (RecursorMeta.TakesProofsApart).
         else if (!IsConstructorApplication(major)
-            && TryEtaExpandStructure(rec.InductiveName, major, out ExprId reassembled))
+            && TryEtaExpandStructure(rec, major, out ExprId reassembled))
             major = reassembled;
 
         using Spine ctorArgs = SpineOf(major);
@@ -824,9 +827,10 @@ public sealed partial class TypeChecker
     /// Rebuilds a value of a single-constructor type as that constructor applied to the
     /// projections of the value.
     /// </summary>
-    private bool TryEtaExpandStructure(NameId inductiveName, ExprId value, out ExprId rebuilt)
+    private bool TryEtaExpandStructure(RecursorMeta rec, ExprId value, out ExprId rebuilt)
     {
         rebuilt = default;
+        NameId inductiveName = rec.InductiveName;
         if (!TryEtaStructureConstructor(inductiveName, out NameId ctorName)) return false;
 
         ConstructorMeta? meta = FindConstructor(ctorName);
@@ -842,11 +846,11 @@ public sealed partial class TypeChecker
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != inductiveName) return false;
         if (spine.Count < meta.NumParams) return false;
 
-        // A proof is never taken apart. `Exists` has one constructor and no indices, so it is
-        // shaped like a structure, but reassembling `h : ∃ x, p x` as `⟨h.1, h.2⟩` would put a
-        // witness on the table that no rule allows anyone to extract. Any two proofs of one
-        // proposition are equal already, so nothing is lost by leaving a proof whole.
-        if (FindInductive(inductiveName)?.Features is not { Eta: true } && IsProp(type)) return false;
+        // `Exists` has one constructor and no indices, so it is shaped like a structure, but
+        // reassembling `h : ∃ x, p x` as `⟨h.1, h.2⟩` would put a witness on the table that no
+        // rule allows anyone to extract. A recursor into every sort says that all fields are
+        // proofs. Lean takes a proof apart there from 4.37 on, and never before.
+        if (!rec.TakesProofsApart && IsProp(type)) return false;
 
         ExprId result = _a.Const(ctorName, _a.ConstLevels(head));
         for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, spine[i]);
@@ -855,6 +859,48 @@ public sealed partial class TypeChecker
 
         rebuilt = result;
         return true;
+    }
+
+    private ProofMajor ProofMajorAt(LevelId level)
+        => !LeanProfile.ProofMajorsAsWritten || IsNeverZero(level) ? ProofMajor.Never
+            : _lv.IsZero(_lv.Normalize(level, _levelStep)) ? ProofMajor.Always
+            : ProofMajor.AtSomeUniverses;
+
+    /// <summary>Whether a major premise is a proof that is not reduced to find its constructor.</summary>
+    private bool IsWrittenProof(RecursorMeta rec, ExprId major)
+    {
+        if (rec.WrittenProof != ProofMajor.AtSomeUniverses) return rec.WrittenProof == ProofMajor.Always;
+        try { return IsProp(InferOnly(major)); }
+        catch (TypeCheckException) { return false; }
+    }
+
+    // The value checker evaluates every argument, so it never sees a beta redex or a let at the
+    // head of a proof. Contracting them here gives both checkers one answer.
+    private ExprId HeadBeta(ExprId e)
+    {
+        while (true)
+        {
+            if (_a.Kind(e) == ExprKind.LetE)
+            {
+                Burn();
+                e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
+                continue;
+            }
+            if (_a.Kind(e) != ExprKind.App || _a.Kind(_a.AppHead(e)) is not (ExprKind.Lam or ExprKind.LetE)) return e;
+
+            using Spine args = SpineOf(e);
+            ExprId fn = args.Head;
+            int used = 0;
+            while (true)
+            {
+                if (_a.Kind(fn) == ExprKind.LetE) fn = Subst.Instantiate1(_a, _a.LetBody(fn), _a.LetValue(fn));
+                else if (used < args.Count && _a.Kind(fn) == ExprKind.Lam)
+                    fn = Subst.Instantiate1(_a, _a.BindingBody(fn), args[used++]);
+                else break;
+                Burn();
+            }
+            e = Apply(fn, in args, used, args.Count - used);
+        }
     }
 
     private bool IsConstructorApplication(ExprId e)
@@ -1559,6 +1605,7 @@ public sealed partial class TypeChecker
                 majorTypeParameterCount: member.TypeParameterCount)
             {
                 MutualCases = cases[i],
+                WrittenProof = ProofMajorAt(familyLevel),
                 RuleRightHandSides = flags is { LargeElim: false } ? [] : [.. ownRules[i]],
             };
             Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
@@ -3634,8 +3681,13 @@ public sealed partial class TypeChecker
         {
             // For a possible proposition without indices, large elimination guarantees
             // that every field is a proof. In particular this excludes Exists.
-            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1
+            // Lean 4.36 leaves a proof whole, so there the type must never be a proposition.
+            ConstantMinorArity = largeElim && (LeanProfile.ProofMajorsAsWritten || IsNeverZero(indLevel))
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1
                 ? rawCtorFields[0].Count : 0,
+            WrittenProof = ProofMajorAt(indLevel),
+            TakesProofsApart = LeanProfile.ProofMajorsAsWritten && largeElim
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1,
             RuleRightHandSides = rules,
         };
 
@@ -3898,8 +3950,13 @@ public sealed partial class TypeChecker
         {
             // For a possible proposition without indices, large elimination guarantees
             // that every field is a proof. In particular this excludes Exists.
-            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1
+            // Lean 4.36 leaves a proof whole, so there the type must never be a proposition.
+            ConstantMinorArity = largeElim && (LeanProfile.ProofMajorsAsWritten || IsNeverZero(indLevel))
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1
                 ? ctorFieldBinders[0].Count : 0,
+            WrittenProof = ProofMajorAt(indLevel),
+            TakesProofsApart = LeanProfile.ProofMajorsAsWritten && largeElim
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1,
             RuleRightHandSides = decl.Features is { LargeElim: false } ? [] : rules,
         };
 

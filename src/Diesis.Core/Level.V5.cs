@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Collections.Generic;
@@ -291,6 +294,16 @@ public sealed partial class LevelArena
         nameValue = 0;
         isSucc = false;
         return false;
+    }
+
+    // Yes only for a level of the first block. No says nothing.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsEarlySuccOf(LevelId l, LevelId inner)
+    {
+        if ((uint)l.Value >= (uint)_lowCount) return false;
+        ref readonly LNode n = ref System.Runtime.CompilerServices.Unsafe.Add(
+            ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_low), (nint)(uint)l.Value);
+        return n.Kind == LevelKind.Succ && n.A == inner.Value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

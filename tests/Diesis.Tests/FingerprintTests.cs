@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -64,7 +67,47 @@ public abstract class FingerprintTestsBase : IDisposable
                     break;
             }
         }
+        AssertAcceptedFingerprints(file, fp);
         return (declaration, statement);
+    }
+
+    /// <summary>
+    /// On any number of threads, of any of the constants, the gate finds the statements that
+    /// hashing the whole file in order gives.
+    /// </summary>
+    private static void AssertAcceptedFingerprints(ExportFile file, Fingerprinter inOrder)
+    {
+        var constants = new List<(NameId[] LevelParams, ExprId Type, bool Positional)>();
+        foreach (bool positional in new[] { false, true })
+            foreach (ExportedDeclaration d in file.Declarations)
+                constants.AddRange(d switch
+                {
+                    ExportedAxiom x => [(x.LevelParams, x.Type, positional)],
+                    ExportedDefinition x => [(x.LevelParams, x.Type, positional)],
+                    ExportedTheorem x => [(x.LevelParams, x.Type, positional)],
+                    ExportedOpaque x => [(x.LevelParams, x.Type, positional)],
+                    ExportedQuot x => [(x.LevelParams, x.Type, positional)],
+                    ExportedInductive x =>
+                    [
+                        .. x.Types.Select(t => (t.LevelParams, t.Type, positional)),
+                        .. x.Ctors.Select(c => (c.LevelParams, c.Type, positional)),
+                        .. x.Recs.Select(r => (r.LevelParams, r.Type, positional)),
+                    ],
+                    _ => throw new InvalidOperationException("another kind of declaration"),
+                });
+        Fingerprint[] expected = [.. constants.Select(c => c.Positional
+            ? inOrder.OfPositionalStatement(c.LevelParams, c.Type) : inOrder.OfStatement(c.LevelParams, c.Type))];
+
+        foreach (int workers in new[] { 1, 2, 8 })
+        {
+            var all = new AcceptedFingerprints(file, workers);
+            Assert.Equal(inOrder.RecordedCount, all.NameCount);
+            Assert.Equal(expected, all.Of(constants));
+        }
+
+        // One alone: then only what it covers is hashed.
+        for (int i = 0; i < constants.Count; i++)
+            Assert.Equal([expected[i]], new AcceptedFingerprints(file, 2).Of([constants[i]]));
     }
 
     private (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) Fingerprints(ExportText export)
@@ -255,6 +298,76 @@ public abstract class FingerprintTestsBase : IDisposable
         Assert.NotEqual(withOne, without);
         // Declared only after s, String.ofList was not there when s was checked.
         Assert.Equal(without, before);
+    }
+
+    /// <summary>
+    /// A file with <c>s : String := "a"</c> after <c>U1</c> and <c>U2</c>, and <c>q : s</c> last.
+    /// <c>String.ofList</c> is put at a place among them. What is <paramref name="deep"/> names U2,
+    /// which names U1, and so is hashed later than what only names String.
+    /// </summary>
+    private string LiteralFile(int place, bool deep, string value)
+    {
+        var lines = new List<string>
+        {
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":4,"type":1}}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":5,"type":4}}""",
+            $$$"""{"def":{"all":[3],"hints":"abbrev","levelParams":[],"name":3,"safety":"safe","type":{{{(deep ? 1 : 5)}}},"value":7}}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":6,"type":6}}""",
+        };
+        lines.Insert(place, $$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":{{{(deep ? 5 : 0)}}}}}""");
+        string[] tables =
+        [
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"String"}}""",
+            """{"in":2,"str":{"pre":1,"str":"ofList"}}""",
+            """{"in":3,"str":{"pre":0,"str":"s"}}""",
+            """{"in":4,"str":{"pre":0,"str":"U1"}}""",
+            """{"in":5,"str":{"pre":0,"str":"U2"}}""",
+            """{"in":6,"str":{"pre":0,"str":"q"}}""",
+            """{"il":1,"succ":0}""",
+            """{"ie":0,"sort":1}""",
+            """{"ie":1,"const":{"name":1,"us":[]}}""",
+            """{"ie":2,"strVal":"a"}""",
+            """{"ie":4,"const":{"name":4,"us":[]}}""",
+            """{"ie":5,"const":{"name":5,"us":[]}}""",
+            """{"ie":6,"const":{"name":3,"us":[]}}""",
+            value,
+        ];
+        string path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".ndjson");
+        File.WriteAllText(path, string.Join('\n', [.. tables, .. lines]) + "\n");
+        return path;
+    }
+
+    /// <summary>
+    /// The gate hashes only what a statement covers, and not in file order. A string constant that
+    /// the file declares after the literal is absent for it all the same, and one declared before
+    /// it is there, whichever is hashed first.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public void A_statement_covers_a_literal_with_the_string_constants_declared_before_it(bool deep, int early)
+    {
+        const string Literal = """{"ie":7,"strVal":"b"}""";
+        Fingerprint before = Fingerprints(LiteralFile(early, deep, Literal)).Statement["q"];
+        Fingerprint justBefore = Fingerprints(LiteralFile(3, deep, Literal)).Statement["q"];
+        Fingerprint justAfter = Fingerprints(LiteralFile(4, deep, Literal)).Statement["q"];
+        Fingerprint after = Fingerprints(LiteralFile(5, deep, Literal)).Statement["q"];
+
+        Assert.Equal(before, justBefore);
+        Assert.NotEqual(before, after);
+        Assert.Equal(justAfter, after);
+    }
+
+    /// <summary>A projection names its structure, which no constant of the declaration need name.</summary>
+    [Fact]
+    public void A_statement_covers_the_structure_of_a_projection()
+    {
+        string Projection(int structure) => $$$"""{"ie":7,"proj":{"idx":0,"struct":2,"typeName":{{{structure}}}}}""";
+        Fingerprint first = Fingerprints(LiteralFile(1, deep: true, Projection(4))).Statement["q"];
+        Fingerprint second = Fingerprints(LiteralFile(1, deep: true, Projection(5))).Statement["q"];
+        Assert.NotEqual(first, second);
     }
 
     [Fact]

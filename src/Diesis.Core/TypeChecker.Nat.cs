@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -157,11 +160,11 @@ public sealed partial class TypeChecker
         // Addition, subtraction and multiplication can build up large numerals inside a
         // recursor loop, so their results are held to the size rule. The other operations
         // never return more than their operands hold.
-        if (op == _nat!.Add) return _a.NatLit(SizedNat(x + y));
+        if (op == _nat!.Add) return _a.NatLit(SizedNat(LargeNat.Add(x, y)));
         if (op == _nat.Mul) return _a.NatLit(SizedNat(MultiplyNat(x, y)));
 
         // Nat subtraction is truncated, not signed.
-        if (op == _nat.Sub) return _a.NatLit(x > y ? x - y : BigInteger.Zero);
+        if (op == _nat.Sub) return _a.NatLit(x > y ? LargeNat.Subtract(x, y) : BigInteger.Zero);
 
         // Division and modulus by zero are total in Lean and yield zero.
         if (op == _nat.Div) return _a.NatLit(y.IsZero ? BigInteger.Zero : x / y);
@@ -176,9 +179,9 @@ public sealed partial class TypeChecker
 
         // Both operands are non-negative, so the two's-complement operators of BigInteger
         // agree with the bitwise operations on natural numbers.
-        if (op == _nat.Land) return _a.NatLit(x & y);
-        if (op == _nat.Lor) return _a.NatLit(x | y);
-        if (op == _nat.Xor) return _a.NatLit(x ^ y);
+        if (op == _nat.Land) return _a.NatLit(LargeNat.And(x, y));
+        if (op == _nat.Lor) return _a.NatLit(LargeNat.Or(x, y));
+        if (op == _nat.Xor) return _a.NatLit(LargeNat.Xor(x, y));
 
         if (op == _nat.ShiftLeft) return _a.NatLit(ShiftLeftNat(x, y));
         if (op == _nat.ShiftRight) return _a.NatLit(ShiftRightNat(x, y));
@@ -225,7 +228,7 @@ public sealed partial class TypeChecker
         // Most large products have a power of two as one factor.
         if (y.IsPowerOfTwo) return x << checked((int)(y.GetBitLength() - 1));
         if (x.IsPowerOfTwo) return y << checked((int)(x.GetBitLength() - 1));
-        return x * y;
+        return LargeNat.Multiply(x, y);
     }
 
     /// <summary>

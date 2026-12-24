@@ -1,5 +1,9 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
+using Diesis.Load;
 
 namespace Diesis.Cli;
 
@@ -33,6 +37,9 @@ public sealed class AxiomDependencies
     private readonly IReadOnlyDictionary<int, NameId[]> _constructors;
     private readonly Dictionary<int, HashSet<int>> _done = [];
 
+    // What the walk follows from a constant, where several threads have found it beforehand.
+    private readonly Dictionary<int, List<int>> _found = [];
+
     /// <param name="constructors">The constructors of each inductive type, by its name.</param>
     public AxiomDependencies(Env env, ExprArena arena, IReadOnlyDictionary<int, NameId[]> constructors)
     {
@@ -53,36 +60,71 @@ public sealed class AxiomDependencies
         return result;
     }
 
+    /// <summary>
+    /// Finds on several threads what the walk from the given constants will follow, which is
+    /// nearly all of its work. The environment and the terms must not change meanwhile.
+    /// </summary>
+    internal void FindAhead(IEnumerable<NameId> roots, int workers)
+    {
+        var frontier = new List<int>();
+        var reached = new HashSet<int>();
+        foreach (NameId root in roots)
+            if (reached.Add(root.Value)) frontier.Add(root.Value);
+        while (frontier.Count != 0)
+        {
+            List<int> wave = frontier;
+            frontier = [];
+            var next = new List<int>[wave.Count];
+            SharedWork.Run(wave.Count, workers, (_, i) => next[i] = Successors(wave[i]));
+            for (int i = 0; i < next.Length; i++)
+            {
+                _found[wave[i]] = next[i];
+                foreach (int name in next[i])
+                    if (reached.Add(name)) frontier.Add(name);
+            }
+        }
+    }
+
+    /// <summary>What the walk follows from a constant: the constants named in up to two terms, and constructors.</summary>
+    internal readonly record struct Step(ExprId? Type, ExprId? Value, NameId[] Constructors);
+
+    /// <summary>
+    /// The rule of the remarks above, in the one place that states it. <c>--why</c> follows the
+    /// same steps, so that it and the axiom report cannot disagree.
+    /// </summary>
+    internal static Step Follow(ConstantInfo c, IReadOnlyDictionary<int, NameId[]> constructors) => c.Kind switch
+    {
+        ConstantKind.Quot => new Step(null, null, []),
+        ConstantKind.Axiom or ConstantKind.Constructor or ConstantKind.Recursor => new Step(c.Type, null, []),
+        ConstantKind.Inductive => new Step(c.Type, null, constructors.GetValueOrDefault(c.Name.Value, [])),
+        _ => new Step(c.Type, c.Value, []),
+    };
+
+    /// <summary>The constructors of each inductive type of a file, by the type's name.</summary>
+    internal static Dictionary<int, NameId[]> ConstructorsOf(ExportFile file)
+    {
+        var constructors = new Dictionary<int, NameId[]>();
+        foreach (ExportedDeclaration d in file.Declarations)
+            if (d is ExportedInductive family)
+                foreach (InductiveType t in family.Types) constructors[t.Name.Value] = t.Ctors;
+        return constructors;
+    }
+
     private List<int> Successors(int name)
     {
         var next = new List<int>();
-        ConstantInfo? c = _env.Find(new NameId(name));
-        if (c is null) return next;
+        if (_env.Find(new NameId(name)) is not { } c) return next;
 
-        void AddTerm(ExprId e)
+        void AddTerm(ExprId? e)
         {
-            foreach (NameId n in Env.ReferencedConstants(_a, e)) next.Add(n.Value);
+            if (e is not { } term) return;
+            foreach (NameId n in Env.ReferencedConstants(_a, term)) next.Add(n.Value);
         }
 
-        switch (c.Kind)
-        {
-            case ConstantKind.Quot:
-                break;
-            case ConstantKind.Axiom:
-            case ConstantKind.Constructor:
-            case ConstantKind.Recursor:
-                AddTerm(c.Type);
-                break;
-            case ConstantKind.Inductive:
-                AddTerm(c.Type);
-                if (_constructors.TryGetValue(name, out NameId[]? ctors))
-                    foreach (NameId ctor in ctors) next.Add(ctor.Value);
-                break;
-            default:
-                AddTerm(c.Type);
-                if (c.Value is { } v) AddTerm(v);
-                break;
-        }
+        Step step = Follow(c, _constructors);
+        AddTerm(step.Type);
+        AddTerm(step.Value);
+        foreach (NameId ctor in step.Constructors) next.Add(ctor.Value);
         return next;
     }
 
@@ -104,7 +146,7 @@ public sealed class AxiomDependencies
             index[v] = low[v] = counter++;
             sccStack.Push(v);
             onStack.Add(v);
-            List<int> next = Successors(v);
+            List<int> next = _found.TryGetValue(v, out List<int>? found) ? found : Successors(v);
             successors[v] = next;
             frames.Push((v, next, 0));
         }

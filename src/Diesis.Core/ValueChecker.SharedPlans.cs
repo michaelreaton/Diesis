@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Numerics;
@@ -171,7 +174,7 @@ internal sealed partial class ValueChecker
         return shared;
     }
 
-    // ---- plans: a header, the operations and, if some are wide, a cell that says which and their argument bytes ----
+    // ---- plans: a header, the operations and, if some are wide, cells that say which and their argument bytes ----
 
     private static int ArgumentCells(int bytes) => (bytes + Unsafe.SizeOf<TeleOp>() - 1) / Unsafe.SizeOf<TeleOp>();
 
@@ -182,8 +185,8 @@ internal sealed partial class ValueChecker
         TelePlan plan = _telePlans[planId];
         ReadOnlySpan<TeleOp> ops = _teleOps.AsSpan(plan.OpStart, plan.OpCount);
         ReadOnlySpan<byte> arguments = _teleArgOps.AsSpan(argumentStart, _teleArgOpCount - argumentStart);
-        int wide = arguments.Length != 0 ? 1 : 0;
-        int length = 1 + ops.Length + wide + ArgumentCells(arguments.Length);
+        int marks = arguments.Length != 0 ? MarkCells(ops.Length) : 0;
+        int length = 1 + ops.Length + marks + ArgumentCells(arguments.Length);
         lock (store.Gate)
         {
             Span<TeleOp> room = store.Reserve(length);
@@ -194,17 +197,28 @@ internal sealed partial class ValueChecker
             ops.CopyTo(kept);
             if (arguments.Length != 0)
             {
-                ulong which = WideOperations(kept);
-                MoveArguments(kept, which, -argumentStart);
-                room[1 + ops.Length] = new TeleOp(default, 0, 0, 0, (uint)which, (uint)(which >> 32));
-                arguments.CopyTo(MemoryMarshal.AsBytes(room[(2 + ops.Length)..]));
+                for (int m = 0; m < marks; m++)
+                {
+                    Span<TeleOp> marked = MarkedBy(kept, m);
+                    ulong which = WideOperations(marked);
+                    MoveArguments(marked, which, -argumentStart);
+                    room[1 + ops.Length + m] = new TeleOp(default, 0, 0, 0, (uint)which, (uint)(which >> 32));
+                }
+                arguments.CopyTo(MemoryMarshal.AsBytes(room[(1 + ops.Length + marks)..]));
             }
             store.PublishReserved(expr, length);
         }
     }
 
-    // One bit for each operation that names its arguments by position. A plan has no more
-    // operations than temporaries, and those fit one word.
+    // Each cell of marks speaks for this many operations.
+    private const int MarkBits = 64;
+
+    private static int MarkCells(int ops) => (ops + MarkBits - 1) / MarkBits;
+
+    private static Span<TeleOp> MarkedBy(Span<TeleOp> ops, int cell)
+        => ops.Slice(cell * MarkBits, Math.Min(MarkBits, ops.Length - cell * MarkBits));
+
+    // One bit for each operation that names its arguments by position, for at most MarkBits of them.
     private static ulong WideOperations(ReadOnlySpan<TeleOp> ops)
     {
         ulong which = 0;
@@ -229,14 +243,19 @@ internal sealed partial class ValueChecker
         if (plan.IsEmpty) return -1;
         ref readonly TeleOp header = ref plan[0];
         int count = (int)(header.A & 0xFFFF), bytes = (int)(header.A >> 16);
-        if (_teleOps.Length - _teleOpCount < MaxTelePlanTemps)
+        if (_teleOps.Length - _teleOpCount < MaxPlanOps)
             RetireThen(ref _teleOps, _teleOps.Length * 2);
         Span<TeleOp> ops = _teleOps.AsSpan(_teleOpCount, count);
         plan.Slice(1, count).CopyTo(ops);
         if (bytes != 0)
         {
-            ref readonly TeleOp wide = ref plan[1 + count];
-            MoveArguments(ops, wide.A | ((ulong)wide.B << 32), AppendTeleArgOps(MemoryMarshal.AsBytes(plan[(2 + count)..])[..bytes]));
+            int marks = MarkCells(count);
+            int start = AppendTeleArgOps(MemoryMarshal.AsBytes(plan[(1 + count + marks)..])[..bytes]);
+            for (int m = 0; m < marks; m++)
+            {
+                ref readonly TeleOp wide = ref plan[1 + count + m];
+                MoveArguments(MarkedBy(ops, m), wide.A | ((ulong)wide.B << 32), start);
+            }
         }
         return AddPlan(count, (byte)header.B, (byte)(header.B >> 8));
     }
@@ -247,7 +266,9 @@ internal sealed partial class ValueChecker
         if (_telePlanCount + 1 == _telePlans.Length)
             RetireThen(ref _telePlans, _telePlans.Length * 2);
         int planId = ++_telePlanCount;
-        _telePlans[planId] = new TelePlan(_teleOpCount, (ushort)count, registers, resultSlot);
+        ref TeleOp last = ref _teleOps[_teleOpCount + count - 1];
+        last = last.AsLast();
+        _telePlans[planId] = new TelePlan(_teleOpCount, (byte)count, registers, resultSlot);
         _teleOpCount += count;
         return planId;
     }

@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -7,14 +10,17 @@ using System.Text.Json.Nodes;
 
 namespace Diesis.Tests;
 
-/// <summary>The two exports under <c>tests/fixtures/compare</c>, as the build under test reads them.</summary>
+/// <summary>The exports under <c>tests/fixtures/compare</c> and <c>tests/fixtures/why</c>, as the build under test reads them.</summary>
 internal static class CompareFixtures
 {
-    private static readonly Lazy<string> Prepared = new(() =>
+    private static readonly Lazy<string> Prepared = new(() => Prepare("compare", "before", "after"));
+    private static readonly Lazy<string> PreparedWhy = new(() => Prepare("why", "compiler"));
+
+    private static string Prepare(string directory, params ReadOnlySpan<string> names)
     {
-        string source = Path.Combine(AppContext.BaseDirectory, "fixtures", "compare");
+        string source = Path.Combine(AppContext.BaseDirectory, "fixtures", directory);
         string target = Directory.CreateDirectory(Path.Combine(source, LeanProfile.Version)).FullName;
-        foreach (string name in (string[])["before", "after"])
+        foreach (string name in names)
         {
             using var reader = new StreamReader(
                 new GZipStream(File.OpenRead(Path.Combine(source, name + ".ndjson.gz")), CompressionMode.Decompress));
@@ -22,10 +28,11 @@ internal static class CompareFixtures
             File.WriteAllText(Path.Combine(target, name + ".ndjson"), LeanProfile.Renovated ? WithRules(text) : text);
         }
         return target;
-    });
+    }
 
     public static string Before => Path.Combine(Prepared.Value, "before.ndjson");
     public static string After => Path.Combine(Prepared.Value, "after.ndjson");
+    public static string Compiler => Path.Combine(PreparedWhy.Value, "compiler.ndjson");
 
     /// <summary>
     /// States the rules of every inductive type, which format 3.2 has in the record, as Lean

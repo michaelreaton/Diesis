@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_GRAPH
 using System;
 #if DIESIS_V5
@@ -31,6 +34,7 @@ internal sealed partial class ValueStore
     private int[] _graphIndex;
     private readonly int[] _recentClosure;
     private int _graphCount;
+    internal int GraphCount => _graphCount;
 
 #if DIESIS_V5
     // The node that an exact expression and environment resolved to under
@@ -48,8 +52,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint ExactClosureHash(uint expr, uint env)
     {
-        uint key = unchecked(expr + env * 0x85EBCA77u);
-        return key ^ (key >> 15);
+        return unchecked(expr + env * 0x9E3779B1u);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -80,9 +83,8 @@ internal sealed partial class ValueStore
     {
         // Related syntax often has consecutive ids. Offset a run by its
         // environment and substitution to keep those probes close together.
-        // Fold high bits down for widely separated expression ids.
-        uint key = unchecked(expr + env * 0x85EBCA77u + sub * 0xC2B2AE3Du);
-        return key ^ (key >> 15);
+        // The product keeps a value that stands in both words from cancelling.
+        return unchecked(expr + BitOperations.Crc32C(env * 0x85EBCA77u, sub));
     }
 #endif
 
@@ -117,6 +119,11 @@ internal sealed partial class ValueStore
     // Room behind the count: the hash, all values, and the rest of a block
     // that a comparison reads past the last one.
     private const int CaptureRoom = MaxCaptures + 1 + 8;
+
+    // The values in the key of a node whose Sub is the bare tag, in variable order.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref uint CapturedValues(uint env)
+        => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)(env & ~CaptureTag) + 1);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowCaptures(int used)
@@ -205,10 +212,16 @@ internal sealed partial class ValueStore
     // ends at any of its values lies in the buffer.
     internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
     {
-        if (env != _flat.EnvId && !Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) SyncFlatEnv(env);
+        if (env != _flat.EnvId)
+        {
+            if (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) goto Other;
+            SyncFlatEnv(env);
+            if (env != _flat.EnvId) goto Other;
+        }
+        if (!PicksBlocks) goto Other;
+        // Nothing is held over the calls above, so the two places stay in registers.
         ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
         ref uint end = ref staged;
-        if (!PicksBlocks || env != _flat.EnvId) goto Other;
         {
             int pushed = _flat.PushLen;
             int above = 63 - BitOperations.LeadingZeroCount(support) - pushed;
@@ -258,7 +271,40 @@ internal sealed partial class ValueStore
             }
         }
 
-    Search:
+        return FindOrAddStaged(expr, ref staged, ref end, create);
+
+    Other:
+        return FindOrAddCapturedOneByOne(expr, env, support, create);
+    }
+
+    // The same for an environment that does not lie in blocks.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int FindOrAddCapturedOneByOne(uint expr, uint env, ulong support, bool create)
+    {
+        ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
+        if (!TryReadCaptures(env, support, ref staged)) return -1;
+        return FindOrAddStaged(expr, ref staged, ref Unsafe.Add(ref staged, BitOperations.PopCount(support)), create);
+    }
+
+    // The same for a support of several words. It has at most as many places as
+    // one word has bits.
+    internal int FindOrAddCapturedFar(uint expr, uint env, ReadOnlySpan<ulong> support, bool create)
+    {
+        Span<uint> staged = _captures.AsSpan(_captureCount + 1, MaxCaptures + 1);
+        int count = 0;
+        for (int i = 0; i < support.Length; i++)
+        {
+            for (ulong left = support[i]; left != 0; left &= left - 1)
+            {
+                if (!TryEnvLookup(env, (uint)(i * 64 + BitOperations.TrailingZeroCount(left)), out staged[count++])) return -1;
+            }
+        }
+        return FindOrAddStaged(expr, ref staged[0], ref staged[count], create);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int FindOrAddStaged(uint expr, ref uint staged, ref uint end, bool create)
+    {
         uint hash = WordsHash(unchecked(expr * 0x9E3779B1u), ref staged, ref end);
         int[] index = _graphIndex;
         ref int head = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(index), (nint)(hash & (uint)(index.Length - 1)));
@@ -272,11 +318,6 @@ internal sealed partial class ValueStore
             id = n.Previous;
         }
         return create ? AddCaptured(expr, hash, (int)(Unsafe.ByteOffset(ref staged, ref end) >>> 2), ref head) : 0;
-
-    Other:
-        if (!TryReadCaptures(env, support, ref staged)) return -1;
-        end = ref Unsafe.Add(ref staged, BitOperations.PopCount(support));
-        goto Search;
     }
 
     // Two keys of one length. What a block holds past the last word does not
@@ -581,16 +622,26 @@ internal sealed partial class ValueStore
 #endif
     }
 
+#if DIESIS_V5
+    // The place of a term among the closures found last. Under the empty substitution, as nearly
+    // always, it is the id itself. The closure found there is compared with the full key.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint RecentPlace(uint expr, uint sub) => unchecked(expr + sub * 8);
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint RecentPlace(uint expr, uint sub) => OpenGroup(expr, sub);
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #if DIESIS_V5
     internal ref int RecentClosure(ExprId expr, uint sub)
     {
         int[] recent = _recentClosure;
-        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recent), (nint)(OpenGroup(expr.Value, sub) & (uint)(recent.Length - 1)));
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recent), (nint)(RecentPlace(expr.Value, sub) & (uint)(recent.Length - 1)));
     }
 #else
     internal int RecentClosure(ExprId expr, uint sub)
-        => _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
+        => _recentClosure[RecentPlace(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
 #endif
 
 #if DIESIS_V5
@@ -713,7 +764,7 @@ internal sealed partial class ValueStore
         Graph[id] = new Closure { Expr = expr.Value, Env = env, Sub = sub };
 #endif
         _graphIndex[bucket] = id;
-        _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
+        _recentClosure[RecentPlace(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
 #endif
         return id;
     }
@@ -779,7 +830,13 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void CheckClosure(int id, uint type, int order, uint parameters)
     {
-        ref Closure n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), id);
+        CheckClosure(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), id), type, order, parameters);
+    }
+
+    // The same for a caller that holds the node, as it stands in the graph now.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CheckClosure(ref Closure n, uint type, int order, uint parameters)
+    {
         MarkCheckedOpen(new ExprId(n.Expr));
         if (n.CheckedType == 0) _inferCheckOpenExactCount++;
         n.CheckedType = type;
@@ -1078,7 +1135,7 @@ internal sealed partial class ValueStore
             for (int i = 1; i <= count; i++)
             {
                 ref readonly Closure n = ref graph[i];
-                recent[OpenGroup(n.Expr, n.Sub) & rmask] = 0;
+                recent[RecentPlace(n.Expr, n.Sub) & rmask] = 0;
             }
         }
         else
@@ -1156,7 +1213,11 @@ internal sealed partial class ValueChecker
             }
             if (captured)
             {
-                ExprId key = ShapeOf(expr, in syntax);
+                // Nearly every term was numbered. The others get a call of their own, so
+                // that the captured values stay in registers here.
+                ulong name = ShapeNumber(expr.Value);
+                if ((long)name < 0 || !Shaped(syntax.Tag)) return DemandUnnumbered(expr, in syntax, capEnv, capSub, create);
+                ExprId key = new((uint)name & ShapeNumbers.Name);
                 return create
                     ? _store.FindOrAddClosureNoRecent(key, capEnv, capSub)
                     : _store.FindClosure(key, capEnv, capSub, out _);
@@ -1182,6 +1243,16 @@ internal sealed partial class ValueChecker
         return DemandEnvironment(expr, in syntax, env, sub, create);
     }
 
+    // The node of a term with one or two captured values, whose shape has to be found first.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandUnnumbered(ExprId expr, in Node syntax, uint capEnv, uint capSub, bool create)
+    {
+        ExprId key = ShapeOf(expr, in syntax);
+        return create
+            ? _store.FindOrAddClosureNoRecent(key, capEnv, capSub)
+            : _store.FindClosure(key, capEnv, capSub, out _);
+    }
+
     // Key a loaded term of more captures by its shape and all their values. A
     // copy of the term at another binder depth, or the same term in another
     // environment, then finds the first node with its value and judgment.
@@ -1191,14 +1262,27 @@ internal sealed partial class ValueChecker
         if (Shaped(syntax.Tag))
         {
             // A term that was not numbered keeps its own form of key.
-            uint rep = DescribeFirst(expr.Value, in syntax, out ulong support);
-            if (support != 0)
+            int id = -1;
+            if (syntax.LooseBVars > 64) id = DemandFar(expr, in syntax, env, create);
+            else
             {
-                int id = _store.FindOrAddCaptured(rep, env, support, create);
-                if (id >= 0) return id;
+                uint rep = DescribeFirst(expr.Value, in syntax, out ulong support);
+                if (support != 0) id = _store.FindOrAddCaptured(rep, env, support, create);
             }
+            if (id >= 0) return id;
         }
         return DemandEnvironment(expr, in syntax, env, ValueStore.EmptySub, create);
+    }
+
+    // The same for a term that reads a variable behind the 64th. No single word
+    // holds its support, so the memo leaves that open.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandFar(ExprId expr, in Node syntax, uint env, bool create)
+    {
+        if (_compact || expr.Value >= (uint)_shapeLoaded.Length) return -1;
+        ReadOnlySpan<ulong> support = GetWideSupport(expr);
+        if (CountPlaces(support) > (int)ShapeCaptures) return -1;
+        return _store.FindOrAddCapturedFar(ShapeOf(expr, in syntax).Value, env, support, create);
     }
 
     // Like the captured request, this needs a frame only where the last node of
@@ -1279,7 +1363,7 @@ internal sealed partial class ValueChecker
 
     private const int ShapeBits = 19;
     private const uint ShapeVar = uint.MaxValue;
-    private const int ShapeDepth = 48;
+    private const int ShapeDepth = 96;
     // A relation has to fit in one word together with a bound variable.
     private const uint ShapeCaptures = 31;
     // Shared subterms of a DAG can be revisited when their memo slots are
@@ -1338,7 +1422,12 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool MayHaveCheckedOpen(ExprId expr)
     {
-        if (_store.MayHaveCheckedOpen(expr)) return true;
+        return _store.MayHaveCheckedOpen(expr) || IsRepeated(expr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsRepeated(ExprId expr)
+    {
         ulong number = ShapeNumber(expr.Value);
         return (long)number >= 0 && (uint)number != expr.Value;
     }
@@ -1423,6 +1512,11 @@ internal sealed partial class ValueChecker
         }
         _shapesUsed = true;
         _shapeBudget = ShapeVisits;
+        if (syntax.LooseBVars > 64)
+        {
+            support = 0;
+            return DescribeFar(expr, in syntax, 0);
+        }
         ref ulong row = ref MemoryMarshal.GetArrayDataReference(_shapeStage);
         uint rep = syntax.Tag == ExprKind.App
             ? DescribeApp(expr, in syntax, ref row)
@@ -1517,11 +1611,20 @@ internal sealed partial class ValueChecker
                 at = ref Unsafe.Subtract(ref at, 1);
                 hash = ShapeHash(hash, named);
             } while (!Unsafe.AreSame(ref at, ref row));
-            rep = InternShape(ref row, ref word, (uint)ExprKind.App, (uint)hash, expr);
+            rep = InternShape(ref row, ref word, (uint)ExprKind.App, (uint)hash, NameOf(expr));
         }
         // Recursion over children may have replaced the memo slot.
         NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
         return rep;
+    }
+
+    // The first of its copies that the loaded array names, or the term itself. A wide copy
+    // that meets it later gets the name under which the others already share their work.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint NameOf(uint expr)
+    {
+        ulong number = ShapeNumber(expr);
+        return (long)number >= 0 ? (uint)number & ShapeNumbers.Name : expr;
     }
 
     // A term that is not numbered represents itself, and its support is left open.
@@ -1536,6 +1639,10 @@ internal sealed partial class ValueChecker
     // The key of a part of the term in this row, and its support. A closed
     // part has no support. A bare variable has a key that names no term. Both
     // descriptions add the relation in the high half later.
+    //
+    // The word of ShapeNumbers is not asked here. It names only what reads no
+    // variable past the thirtieth, so a part and its copy further out would
+    // get names from two sources, and the terms above them would never meet.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong PlacePart(uint part, in Node c, ref ulong row, out ulong own)
     {
@@ -1544,22 +1651,16 @@ internal sealed partial class ValueChecker
             own = 1UL << (int)c.A;
             return ShapeVar;
         }
-        ulong number = ShapeNumber(part);
-        if ((long)number >= 0)
+        if (c.LooseBVars == 0)
         {
-            own = number >> 32;
-            return (uint)number & ShapeNumbers.Name;
+            own = 0;
+            return part;
         }
         ref readonly ShapeMemo m = ref NumberedSlot(part);
         if (m.Expr == part)
         {
             own = m.Support;
             return m.Rep;
-        }
-        if (c.LooseBVars == 0)
-        {
-            own = 0;
-            return part;
         }
         uint rep = c.Tag == ExprKind.App && Unsafe.Add(ref row, ShapeLast) == 0 && --_shapeBudget >= 0
             ? DescribeApp(part, in c, ref Unsafe.Add(ref row, ShapeLevel))
@@ -1579,12 +1680,6 @@ internal sealed partial class ValueChecker
         {
             own = 1UL << (int)c.A;
             return ShapeVar;
-        }
-        ulong number = ShapeNumber(part);
-        if ((long)number >= 0)
-        {
-            own = number >> 32;
-            return (uint)number & ShapeNumbers.Name;
         }
         ref readonly ShapeMemo m = ref NumberedSlot(part);
         if (m.Expr == part)
@@ -1647,12 +1742,102 @@ internal sealed partial class ValueChecker
                 word = ref Unsafe.Add(ref word, 1);
                 word = named;
                 hash = ShapeHash(hash, named);
-                rep = InternShape(ref row, ref word, (uint)syntax.Tag, (uint)hash, expr);
+                rep = InternShape(ref row, ref word, (uint)syntax.Tag, (uint)hash, NameOf(expr));
             }
         }
         Unsafe.Add(ref row, ShapeOwn) = support;
         NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
         return rep;
+    }
+
+    private static int CountPlaces(ReadOnlySpan<ulong> support)
+    {
+        int count = 0;
+        foreach (ulong word in support) count += BitOperations.PopCount(word);
+        return count;
+    }
+
+    // Terms that read a variable behind the 64th get the rows of the others, so
+    // they share their names. Only the supports differ: they have several words.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint DescribeFar(uint expr, in Node syntax, int level)
+    {
+        // These words stay readable when others are added.
+        ReadOnlySpan<ulong> support = GetWideSupport(new ExprId(expr));
+        uint rep = expr;
+        if (CountPlaces(support) <= (int)ShapeCaptures)
+        {
+            int row = level * ShapeLevel, last = 0;
+            uint kind = (uint)syntax.Tag;
+            ulong hash = kind;
+            if (syntax.Tag == ExprKind.App)
+            {
+                uint fn = expr;
+                do
+                {
+                    ref readonly Node p = ref _shapeLoaded[fn];
+                    fn = p.A;
+                    _shapeStage[row + ++last] = PlaceFar(p.B, support, 0, level);
+                } while (last < ShapeSpan && _shapeLoaded[fn].Tag == ExprKind.App && _shapeLoaded[fn].LooseBVars != 0);
+                _shapeStage[row + ++last] = PlaceFar(fn, support, 0, level);
+                for (int i = last; i > 0; i--) hash = ShapeHash(hash, _shapeStage[row + i]);
+            }
+            else
+            {
+                bool projection = syntax.Tag == ExprKind.Proj;
+                _shapeStage[row + ++last] = PlaceFar(projection ? syntax.C : syntax.A, support, 0, level);
+                if (!projection) _shapeStage[row + ++last] = PlaceFar(syntax.B, support, 1, level);
+                _shapeStage[row + ++last] = projection ? syntax.A | ((ulong)syntax.B << 32) : syntax.C | ((ulong)syntax.Binder << 32);
+                for (int i = 1; i <= last; i++) hash = ShapeHash(hash, _shapeStage[row + i]);
+            }
+            rep = InternShape(ref _shapeStage[row], ref _shapeStage[row + last], kind, (uint)hash, NameOf(expr));
+        }
+        NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = 0 };
+        return rep;
+    }
+
+    // The key of a part and the ranks of its variables among those of the whole
+    // term. The body of a binder reads them one further out, and the lowest bit
+    // of its relation stands for the bound variable.
+    private ulong PlaceFar(uint part, ReadOnlySpan<ulong> support, int bound, int level)
+    {
+        ref readonly Node c = ref _shapeLoaded[part];
+        if (c.LooseBVars == 0) return part;
+        uint relation = 0;
+        int rank = bound;
+        if (c.Tag == ExprKind.BVar && c.LooseBVars > 64)
+        {
+            int at = (int)c.A - bound;
+            for (int i = 0; i < at >> 6; i++) rank += BitOperations.PopCount(support[i]);
+            rank += BitOperations.PopCount(ValueStore.LowBits(support[at >> 6], at & 63));
+            return ShapeVar | ((ulong)(1u << rank) << 32);
+        }
+        ulong key;
+        ReadOnlySpan<ulong> own;
+        if (c.LooseBVars <= 64)
+        {
+            key = PlaceAny(part, in c, ref _shapeStage[level * ShapeLevel]);
+            // The description of the part left its support in the next row.
+            own = _shapeStage.AsSpan((level + 1) * ShapeLevel + ShapeOwn, 1);
+        }
+        else
+        {
+            ref readonly ShapeMemo m = ref NumberedSlot(part);
+            key = m.Expr == part ? m.Rep
+                : !Shaped(c.Tag) || level == ShapeDepth || --_shapeBudget < 0 ? part
+                : DescribeFar(part, in c, level + 1);
+            own = GetWideSupport(new ExprId(part));
+        }
+        if (bound != 0) relation = (uint)own[0] & 1;
+        for (int i = 0; i < support.Length && i < own.Length; i++)
+        {
+            ulong word = own[i];
+            if (bound != 0) word = (word >> 1) | (i + 1 < own.Length ? own[i + 1] << 63 : 0);
+            // With all places counted there is nothing left to move.
+            relation |= (uint)Ranks(word, support[i]) << rank;
+            rank += BitOperations.PopCount(support[i]);
+        }
+        return key | ((ulong)relation << 32);
     }
 
     // Whether the representative of a term is unknown or another term.
@@ -1675,50 +1860,51 @@ internal sealed partial class ValueChecker
     // of its variables the value that the term reads in the same place. The
     // frame has the layout of every trimmed one, so a function made from the
     // representative itself is the same value. Any other term keeps its own.
-    internal ExprId Representative(ValueStore store, ExprId expr, ref uint env)
+    // Returns ((ulong)rep << 32) | madeEnv, or 0 when expr stands for itself.
+    internal ulong Representative(ValueStore store, ExprId expr, uint env)
     {
         if (!TryNumbered(expr.Value, out uint rep, out ulong support))
         {
-            if (expr.Value >= (uint)_shapeLoaded.Length || _compact) return expr;
+            if (expr.Value >= (uint)_shapeLoaded.Length || _compact) return 0;
             ShapeOfFirst(expr, in _shapeLoaded[expr.Value]);
-            if (!TryNumbered(expr.Value, out rep, out support)) return expr;
+            if (!TryNumbered(expr.Value, out rep, out support)) return 0;
         }
-        if (rep == expr.Value || support == 0) return expr;
+        if (rep == expr.Value || support == 0) return 0;
         ref readonly Node node = ref _shapeLoaded[rep];
-        if (node.LooseBVars > 31) return expr;
-        uint mask = (uint)ExactSupport(new ExprId(rep), in node);
-        if (mask == 0) return expr;
-        uint made = store.TryFrame(env, support, mask, wide: false);
-        if (made == ValueStore.EmptyEnv && !TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars, out made)) return expr;
-        env = made;
-        return new ExprId(rep);
+        if (node.LooseBVars > 64) return 0;
+        ulong mask = ExactSupport(new ExprId(rep), in node);
+        if (mask == 0) return 0;
+        // As in TrimEnv, a term past the short masks has a frame of the wide layout.
+        bool wide = node.LooseBVars > 31;
+        uint made = store.TryFrame(env, support, mask, wide);
+        if (made == ValueStore.EmptyEnv)
+        {
+            made = TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars);
+            if (made == ValueStore.EmptyEnv) return 0;
+        }
+        return ((ulong)rep << 32) | made;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryRepresentativeFrame(ValueStore store, uint env, ulong support, uint mask, int length, out uint frameId)
+    // Over 100 bytes of IL and ends in a store call: omitting NoInlining permits tail calls.
+    private uint TryRepresentativeFrame(ValueStore store, uint env, ulong support, ulong mask, int length)
     {
-        frameId = ValueStore.EmptyEnv;
-        Unsafe.SkipInit(out Spine32Val valueBuf);
-        Span<uint> values = valueBuf;
-        if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return false;
-        Unsafe.SkipInit(out Spine32Val frameBuf);
-        Span<uint> frame = frameBuf;
+        // One value for each variable, of which there are at most 64.
+        Span<uint> values = _leafScratch.AsSpan(0, 128);
+        if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return ValueStore.EmptyEnv;
+        Span<uint> frame = _leafScratch.AsSpan(128, 128);
         int next = 0;
-        if (DenseSupport((uint)length, mask))
+        // The rule of the general walk for both layouts. A wide one has more than eight places.
+        if (length <= 8 || 2 * BitOperations.PopCount(mask) >= length)
         {
             for (int i = 0; i < length; i++) frame[i] = (mask >> i & 1) != 0 ? values[next++] : ValueStore.DummyVal;
-            frameId = store.EnvFrame(frame[..length]);
+            return store.EnvFrame(frame[..length]);
         }
-        else
+        for (; mask != 0; mask &= mask - 1, next++)
         {
-            for (; mask != 0; mask &= mask - 1, next++)
-            {
-                frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
-                frame[2 * next + 1] = values[next];
-            }
-            frameId = store.EnvFrameSparse(frame[..(2 * next)]);
+            frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
+            frame[2 * next + 1] = values[next];
         }
-        return true;
+        return store.EnvFrameSparse(frame[..(2 * next)]);
     }
 
     // The pool holds the rows without the rest of their last block. Whole

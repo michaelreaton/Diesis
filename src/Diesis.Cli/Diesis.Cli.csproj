@@ -13,7 +13,7 @@
     <AssemblyName>diesis</AssemblyName>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <PackageId>Diesis.Lean.$(LeanVersion)</PackageId>
     <ToolCommandName>diesis-$(LeanVersion)</ToolCommandName>
     <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis</PackageId>
@@ -43,15 +43,16 @@
 
   <!--
     The most a heap of the server collector may allocate in its young generation before a
-    collection: 32 MB, where the runtime's own figure is 200 MB. This is a budget and no
-    bound on what can be checked: reaching it starts a collection. Without the adaptation the
-    young generation of eight heaps was up to 1.6 GB that a run of small objects never needs;
-    at 32, 64 and 128 MB all of Mathlib on eight threads took the same time within the
-    spread of the pairs, and peak memory fell as the figure did (docs/performance.md, 13
-    December 2026). Smaller figures were not measured.
+    collection, and what it begins with: 64 MB, where the runtime's own figure is 200 MB. All of
+    Mathlib on eight threads makes about 300 MB of small objects in eight heaps, so none of them
+    starts a collection. With 32 MB and a smaller start two did, for 1.5% of the instructions, and
+    on a busy machine the threads that waited for each other took far more. 256 MB saved no more
+    than 64 MB. This is a budget and no bound on what can be checked: reaching it starts a
+    collection. The native build takes the size to begin with from its options, in hexadecimal.
   -->
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="33554432" />
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="67108864" />
+    <IlcArg Include="--runtimeopt:GCgen0size=4000000" />
   </ItemGroup>
 
   <!-- Begin counting calls immediately, but promote only frequently called methods.
@@ -63,6 +64,7 @@
 
   <ItemGroup>
     <None Include="../../docs/nuget.md" Pack="true" PackagePath="README.md" />
+    <None Include="../../NOTICE" Pack="true" PackagePath="/" />
     <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
     <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />

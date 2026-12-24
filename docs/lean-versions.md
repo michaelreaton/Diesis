@@ -46,9 +46,25 @@ pins 4.36.0 for generated tests. Of its 278 exports, 251 report that version.
 The default build also recognizes the historical header combinations in
 [ExportReader](../src/Diesis.Load/ExportReader.cs) for 4.29.1 (16), 4.34.0-rc2
 (1), 4.34.1 (5) and 4.35.0 (5), including handcrafted inputs. These run with
-4.36 rules. This exception does not certify earlier Lean releases. Older workflows
+4.36 rules. This exception does not certify earlier Lean releases, except 4.35.0
+(see below). Older workflows
 using other metadata must regenerate with a pinned toolchain or retain their
 previous checker. Editing an input header cannot establish compatibility.
+
+## Lean 4.35.0
+
+The default build also checks exports of
+[Lean 4.35.0](https://github.com/leanprover/lean4/tree/eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
+Its kernel has the rules of 4.36.0: from one release to the other the files of
+`src/kernel` that decide anything only [lost functions](https://github.com/leanprover/lean4/compare/v4.35.0...v4.36.0)
+that nothing called. All of `Init` (57,311 declarations) and `Std` (95,887) are accepted,
+as by Lean 4.35.0 itself, and both Lean kernels gave the same answers on more than 70 cases
+made for this comparison. The report names both versions, `lean 4.35.0, kernel 4.36.0`.
+
+Earlier releases have other rules. In 4.33.1 to 4.34.1 the kernel can also run compiled
+code (`Lean.reduceBool` and `Lean.reduceNat`), which Diesis does not. Up to
+4.33.0 the checks on inductive types and large numerals differ, and 4.32.0 refuses a
+type that the present rules accept. Diesis has no build for these.
 
 ## What differs and how to verify it
 
@@ -62,7 +78,15 @@ is a source build only.
 The [4.36 to 4.37 comparison](https://github.com/leanprover/lean4/compare/v4.36.0...v4.37.0)
 changes structure eta and the order of proof irrelevance in `src/kernel/type_checker.cpp`.
 See [definitional equality](design.md#3-the-checker) for the two changes in both
-checking implementations. Lean also checks for loose bound variables before nested
+checking implementations. A recursor treats
+a proof differently too. Lean 4.36 reduces the proof to find its constructor and leaves
+a proof of a structure whole. Lean 4.37 does not reduce it, and takes a proof of a
+structure apart when the recursor eliminates into every sort. So 4.37 no longer
+computes through a theorem of `Acc`, and computes through any proof of `And`. Diesis
+follows each version from 1.7.0 on. Before, every build reduced the proof, and took it apart only
+where the branch does not use its fields. See [design](design.md#3-the-checker) and
+`StructureMajorTests`, which holds the answers of the Lean kernels.
+Lean also checks for loose bound variables before nested
 inductive processing. Both profiles enforce that validation. Upstream widened several
 indices and changed equality and traversal internals. Diesis keeps its own representation
 and checked bounds. Neither the built-in whitelist nor admission of unsafe or partial
@@ -160,13 +184,24 @@ configuration used by the [Arena launcher](arena-438/README.md) for all four ver
 bash scripts/pack-nuget.sh local-feed
 ```
 
+The [library packages](library.md) follow the same scheme under `Diesis.Kernel`, in the same version as the tools.
+`scripts/pack-library.sh` packs them, builds a program against each one and runs it. It writes to
+a directory of its own. The publishing workflow runs both scripts and uploads the tools first,
+then the library.
+
+```bash
+bash scripts/pack-library.sh local-library-feed
+```
+
 Linux CI exercises the local feed. Publication requires a separate manual run of
-**Publish NuGet tools** from a verified commit on `main`. Supply its full SHA,
+**Publish NuGet packages** from a verified commit on `main`. Supply its full SHA,
 the profile or `all`, and the NuGet username that owns the trusted policy. The policy
 must match this repository, workflow filename `publish-nuget.yml`, environment
-`nuget` and the selected package IDs. Only the upload job requests a short-lived
+`nuget` and the selected package IDs, and it must allow new packages when an ID is
+published for the first time. Only the upload job requests a short-lived
 credential. It downloads and checks the digests of the packages tested in the build job.
 
 NuGet versions are immutable. If one upload fails, verify the versions already
-listed and dispatch only the missing profiles. To roll back a consumer, reinstall
+listed and run the failed upload job again. It uploads the same tested packages and passes
+over those that NuGet already has. To roll back a consumer, reinstall
 the previous tool version and restore its matching manifest and digest.

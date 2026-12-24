@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 #if DIESIS_V5
@@ -16,18 +19,20 @@ public sealed class CheckCancellation
 {
     private int _requested;
     private readonly long _until = long.MaxValue;
+    private readonly CheckCancellation? _outer;
 
     /// <summary>A request that only a thread makes.</summary>
-    public CheckCancellation()
-    {
-    }
+    /// <param name="outer">Another request that asks for the same stop.</param>
+    public CheckCancellation(CheckCancellation? outer = null) => _outer = outer;
 
     /// <summary>A request that also comes by itself after this many milliseconds.</summary>
-    internal CheckCancellation(long milliseconds) => _until = Environment.TickCount64 + milliseconds;
+    internal CheckCancellation(long milliseconds, CheckCancellation? outer = null) : this(outer)
+        => _until = Environment.TickCount64 + milliseconds;
 
     /// <summary>Whether a stop was requested.</summary>
     public bool Requested
-        => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until);
+        => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until)
+            || _outer is { Requested: true };
 
     /// <summary>Requests a stop. Returns true for the first caller only.</summary>
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
@@ -78,6 +83,23 @@ internal sealed class CheckPostponedException() : Exception("The check was put o
 public sealed partial class TypeChecker
 {
     private CheckCancellation? _cancellation;
+
+    /// <summary>The request every check of this checker obeys, if the caller gave one.</summary>
+    private CheckCancellation? _stop;
+
+    /// <summary>
+    /// Lets another thread end what this checker is doing. Once the request is made, the running
+    /// check and every later one throw <see cref="OperationCanceledException"/>, which is no
+    /// verdict on any declaration.
+    /// </summary>
+    /// <remarks>For the checker that admits, before its first declaration.</remarks>
+    public void StopWhen(CheckCancellation request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_isFork || _cancellation is not null)
+            throw new InvalidOperationException("Only the checker that admits is given a request to stop, once and before it begins.");
+        _stop = _cancellation = request;
+    }
 
     /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
     private readonly bool _isFork;
@@ -164,12 +186,12 @@ public sealed partial class TypeChecker
     /// </remarks>
     public void BeginAdmissionAhead(ReadOnlySpan<ExprId> terms, long milliseconds)
     {
-        if (_isFork || _openAdmissions != 0 || _cancellation is not null)
+        if (_isFork || _openAdmissions != 0 || !ReferenceEquals(_cancellation, _stop))
             throw new InvalidOperationException("Only the checker that admits does so ahead of the checks, one admission at a time.");
         ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
         if (_runIdle) EndRun();
         _aheadOfChecks.AddRange(terms);
-        _cancellation = new CheckCancellation(milliseconds);
+        _cancellation = new CheckCancellation(milliseconds, _stop);
         _readableState = StatePending;
     }
 
@@ -178,7 +200,7 @@ public sealed partial class TypeChecker
     {
         if (_isFork) throw new InvalidOperationException("A fork admits nothing.");
         _readableState = StateChecked;
-        _cancellation = null;
+        _cancellation = _stop;
     }
 
     /// <summary>Whether something is being admitted ahead of the checks of what it can read.</summary>
@@ -550,7 +572,8 @@ public sealed partial class TypeChecker
             throw new InvalidOperationException("A fork schedules nothing.");
         if (_runIdle) EndRun();
 
-        var found = new List<ConstantInfo>();
+        // Nearly all that were registered are still waiting where that is a large file.
+        var found = new List<ConstantInfo>(Math.Min(UncheckedCount, _registered.Count - _registeredScheduledUpTo));
         for (int i = _registeredScheduledUpTo; i < _registered.Count; i++)
         {
             ConstantInfo c = _registered[i];
@@ -581,7 +604,13 @@ public sealed partial class TypeChecker
     /// As the round is without repeats, its forks do not look for any. This checker reads
     /// confirmed declarations only and would refuse one set aside, so it can check none of them.
     /// </remarks>
-    public List<ConstantInfo> ScheduleRestWithoutRepeats(bool releaseCheckers = true)
+    /// <param name="releaseCheckers">As for <see cref="ScheduleRest(bool)"/>.</param>
+    /// <param name="onThreads">Runs the work on several threads and returns when all have ended it. Each sees
+    /// what was written before, and this one then sees what they wrote. The round does not depend on it.</param>
+    /// <param name="scheduled">Called once from this thread, when all that is written of the environment, the terms and the
+    /// registered declarations until the forks are made is written.</param>
+    public List<ConstantInfo> ScheduleRestWithoutRepeats(
+        bool releaseCheckers = true, Action<Action<int>>? onThreads = null, Action? scheduled = null)
     {
         _repeatsAside.Clear();
 #if DIESIS_V5
@@ -589,42 +618,80 @@ public sealed partial class TypeChecker
         {
             _setRepeatsAside = true;
             List<ConstantInfo> all = ScheduleAllThatIsLeft(releaseCheckers);
-            // By type and value, the last registered declaration with them, one more than its
-            // place in the list. A search ends after a few places; what it misses is checked.
-            const int probes = 16;
-            int slots = (int)Math.Min(1L << 30, System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)Math.Max(1024, 2L * _registered.Count)));
-            int[] seen = LargePages.NewArray<int>(slots);
-            int next = 0, kept = 0;
-            for (int i = 0; i < _registered.Count && next < all.Count; i++)
+            scheduled?.Invoke();
+            // A file writes the terms of a declaration right before it. So most values are later
+            // terms than all before them, and repeat none: those ascend, and are found again by
+            // halving. The others, by their place among all registered, may be repeats.
+            int registered = _registered.Count, highest = 0, next = 0;
+            uint[] ascending = LargePages.NewArray<uint>(registered);
+            int[] ascendingAt = LargePages.NewArray<int>(registered);
+            var maybe = new List<(int Place, int Here)>();
+            for (int i = 0; i < registered && next < all.Count; i++)
             {
                 ConstantInfo c = _registered[i];
-                bool here = ReferenceEquals(c, all[next]);
-                ConstantInfo? original = null;
-                if (c.Value is { } value)
-                    for (int at = CheckedTermsHome(c.Type, value, slots), n = 0; n < probes; n++, at = (at + 1) & (slots - 1))
-                    {
-                        int entry = seen[at];
-                        if (entry != 0)
-                        {
-                            ConstantInfo known = _registered[entry - 1];
-                            if (known.Type != c.Type || known.Value != value) continue;
-                            if (IsRepeat(c, known))
-                            {
-                                original = known;
-                                break;
-                            }
-                        }
-                        seen[at] = i + 1;
-                        break;
-                    }
-
-                if (!here) continue;
-                next++;
-                if (original is null) all[kept++] = c;
-                else _repeatsAside.Add((c, original));
+                int here = ReferenceEquals(c, all[next]) ? next++ : -1;
+                if (c.Value is not { } value) continue;
+                if (highest != 0 && value.Value <= ascending[highest - 1])
+                {
+                    maybe.Add((i, here));
+                    continue;
+                }
+                ascending[highest] = value.Value;
+                ascendingAt[highest++] = i;
             }
 
-            all.RemoveRange(kept, all.Count - kept);
+            // Of those that ascend at most one has the value. It was registered earlier, as all
+            // later ones have higher values. Nothing is written here but originals, each place once.
+            var originals = new ConstantInfo?[maybe.Count];
+            const int together = 1 << 10;
+            int taken = 0;
+            void AmongAscending(int worker)
+            {
+                for (int from; (from = System.Threading.Interlocked.Add(ref taken, together) - together) < originals.Length;)
+                    for (int k = from; k < Math.Min(from + together, originals.Length); k++)
+                    {
+                        ConstantInfo c = _registered[maybe[k].Place];
+                        uint value = c.Value.GetValueOrDefault().Value;
+                        // The first that is not below it. The highest of all is not.
+                        int at = 0;
+                        for (int end = highest - 1; at < end;)
+                        {
+                            int middle = (int)((uint)(at + end) >> 1);
+                            if (ascending[middle] < value) at = middle + 1;
+                            else end = middle;
+                        }
+                        if (ascending[at] == value && _registered[ascendingAt[at]] is var known && IsRepeat(c, known)) originals[k] = known;
+                    }
+            }
+            if (onThreads is null || originals.Length <= together) AmongAscending(0);
+            else onThreads(AmongAscending);
+
+            // The rest by type and value, of those with both the last.
+            var others = new Dictionary<(uint Type, uint Value), ConstantInfo>();
+            int kept = 0, upTo = 0;
+            Span<ConstantInfo> round = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(all);
+            for (int k = 0; k < originals.Length; k++)
+            {
+                ConstantInfo c = _registered[maybe[k].Place];
+                if (originals[k] is not { } original)
+                {
+                    (uint, uint) terms = (c.Type.Value, c.Value.GetValueOrDefault().Value);
+                    if (!others.TryGetValue(terms, out original!) || !IsRepeat(c, original))
+                    {
+                        others[terms] = c;
+                        continue;
+                    }
+                }
+                if (maybe[k].Here is >= 0 and int here)
+                {
+                    _repeatsAside.Add((c, original));
+                    round[upTo..here].CopyTo(round[kept..]);
+                    kept += here - upTo;
+                    upTo = here + 1;
+                }
+            }
+            round[upTo..].CopyTo(round[kept..]);
+            all.RemoveRange(kept + round.Length - upTo, upTo - kept);
             return all;
         }
 #endif
@@ -726,7 +793,9 @@ public sealed partial class TypeChecker
     /// The environment already holds the declarations after this one, and this one itself.
     /// <see cref="RequireDeclaredBefore"/> is what keeps them out of its check: a declaration
     /// that names itself or a later one is refused here, as it is in file order, where the
-    /// name is not yet known. The constants reached through earlier ones need no test of their
+    /// name is not yet known. The value kernel does not walk the terms first: it refuses such a
+    /// name when it reads the constant (<c>ValueChecker.FindConstant</c>), and its sessions keep
+    /// a judgment only for declarations that may see all it read. The constants reached through earlier ones need no test of their
     /// own: an earlier declaration passes the same test for what it names, or the run is not
     /// accepted.
     /// </para>
@@ -841,6 +910,8 @@ public sealed partial class TypeChecker
     public bool NamesOnlyEarlierConstants()
     {
         if (_isFork) throw new InvalidOperationException("A fork registers nothing.");
+        uint covered = _a.NamingTerms(out ReadOnlySpan<uint> firstConstants, out ReadOnlySpan<uint> projections);
+        if (covered != 0) return NamesOnlyEarlierConstants(firstConstants, projections, covered);
         ReadOnlySpan<Node> terms = _a.LoadedNodes;
         int latest = -1, seen = 0;
         foreach (ConstantInfo c in _registered)
@@ -860,6 +931,48 @@ public sealed partial class TypeChecker
         }
 
         return true;
+    }
+
+    // The same from what the arena noted while it was loaded. Of all constants with one name the
+    // first is looked at the earliest, so the others say nothing more.
+    private bool NamesOnlyEarlierConstants(ReadOnlySpan<uint> firstConstants, ReadOnlySpan<uint> projections, uint covered)
+    {
+        // How many terms were looked at by the time a declaration was, by the declaration's place, and
+        // then by any declaration up to that place. A constant may be named only past those.
+        var reach = new uint[_registered.Count == 0 ? 0 : _env.NextOrder];
+        uint looked = 0;
+        foreach (ConstantInfo c in _registered)
+        {
+            uint last = Math.Max(c.Type.Value, c.Value.GetValueOrDefault().Value);
+            if (last >= (uint)_a.Count || (uint)c.Order >= (uint)reach.Length) return false;
+            looked = Math.Max(looked, last + 1);
+            reach[c.Order] = looked;
+        }
+        for (int i = 1; i < reach.Length; i++) reach[i] = Math.Max(reach[i], reach[i - 1]);
+
+        for (int name = 0; name < firstConstants.Length; name++)
+        {
+            // Most names are no constant's.
+            int zeros = firstConstants[name..].IndexOfAnyExcept(0u);
+            if (zeros < 0) break;
+            name += zeros;
+            if (!NamedLateEnough(firstConstants[name] - 1, (uint)name, reach, looked)) return false;
+        }
+        foreach (uint id in projections)
+            if (!NamedLateEnough(id, _a[new ExprId(id)].A, reach, looked)) return false;
+        // The few that were made after the file was read.
+        for (uint id = covered; id < looked; id++)
+            if (_a[new ExprId(id)] is { Tag: ExprKind.Const or ExprKind.Proj } named && !NamedLateEnough(id, named.A, reach, looked)) return false;
+        return true;
+    }
+
+    // Whether no declaration up to the constant with this name was looked at together with this
+    // term, which names it. False if there is no such constant and any declaration was.
+    private bool NamedLateEnough(uint id, uint name, uint[] reach, uint looked)
+    {
+        if (id >= looked) return true;
+        if (_env.Find(new NameId((int)name)) is not { } c) return false;
+        return (uint)c.Order >= (uint)reach.Length ? c.Order < 0 : reach[c.Order] <= id;
     }
 
     // Raises the place to that of the latest constant these terms name themselves. False if one
@@ -1298,6 +1411,15 @@ public sealed partial class TypeChecker
         if (spent._valueChecker is { } spentVc)
         {
             spent._valueChecker = null;
+#if DIESIS_V5
+            if (spent.ShortRounds != ShortRounds)
+            {
+                // Its tables have the size for the other kind of round. A new checker is made
+                // when the first declaration asks for one.
+                spentVc.Abandon();
+            }
+            else
+#endif
             if (_lv.ReusedForkLevelsFrom(spent._lv))
             {
                 spentVc.RebindForNextRound(this, _a, _lv);
@@ -1380,6 +1502,11 @@ public sealed partial class TypeChecker
         PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
+#if DIESIS_V5
+        ValueRoom = parent.ValueRoom;
+        ShortRounds = parent.ShortRounds;
+        MakingRoomForTesting = parent.MakingRoomForTesting;
+#endif
         UseValueChecker = parent.UseValueChecker;
         UseClosedBoolMachine = parent.UseClosedBoolMachine;
         ValueSessionBudget = parent.ForkRunTerms > 0

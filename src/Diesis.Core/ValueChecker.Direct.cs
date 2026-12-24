@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Buffers;
 using System.Collections.Generic;
@@ -41,6 +44,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
+        _lastRevAppMark = _revAppMark + RevAppsOfDeclaration;
         _store.ReleaseRetired();
         _retired.Release();
 #endif
@@ -58,6 +62,9 @@ internal sealed partial class ValueChecker
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
             && _lastWasDirect
+            // A question has no second attempt. So it starts from nothing when a comparison has
+            // failed for one before, since what followed from that may be stored.
+            && !_comparisonFailed
             && _a.Epoch == _lastArenaEpoch
             && envCount == _lastEnvCount
             && localCount == _lastLocalCount
@@ -86,6 +93,7 @@ internal sealed partial class ValueChecker
         }
 
         _visibleBelow = visibleBelow;
+        _lookupsFrom++;
         _checkState = checkState;
         _readableState = readableState;
         _cancellation = cancellation;
@@ -105,7 +113,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
         _currentLevelParams = [];
         _currentUParamSetId = 0;

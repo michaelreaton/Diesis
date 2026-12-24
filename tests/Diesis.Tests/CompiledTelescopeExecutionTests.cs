@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using Xunit;
 
@@ -6,7 +9,7 @@ namespace Diesis.Tests;
 /// <summary>
 /// Exercises compiled telescope return plans (TelePlan/TeleOp DAGs, RetTagAppBVar1/2),
 /// compiled domain pattern trees (TelePatNode, TeleWrapper, ConvertMatchedPatInductive),
-/// direct open-lambda checking and _lamPiSlots, direct dependent Forall domain conversion,
+/// direct open-lambda checking, direct dependent Forall domain conversion,
 /// closed-app strict-prefix reuse, partial last-binder evaluation, multi-Forall peeling
 /// in InferRemaining, and _codeTop rollback invalidation.
 /// </summary>
@@ -526,7 +529,7 @@ public abstract class CompiledTelescopeExecutionTestsBase(ValueKernelClassGuard 
         // Multi-binder dependent ForallE domain: takeDep (P : D -> Type) (fn : (x : D) -> P x -> D) : D
         ExprId takeDep = f.Ax("takeDep", f.Pi(f.Pi(f.D, f.Type), f.Pi(f.Pi(f.D, f.Pi(f.App(f.V(1), f.V(0)), f.D)), f.D)));
 
-        // Repeated calls exercise _lamPiSlots hits, ArrowBVar fast path, and TelePatKind.Arrow fast path (with convertible body).
+        // Repeated calls exercise repeated checks of one lambda, ArrowBVar fast path, and TelePatKind.Arrow fast path (with convertible body).
         ExprId openFn = f.Lam(f.D, f.V(1)); // captures outer D variable
         f.Accepts(f.Pi(f.D, f.D), f.Lam(f.D, f.App(takeAB, f.D, f.D, openFn)));
         f.Accepts(f.Pi(f.D, f.D), f.Lam(f.D, f.App(takeAB, f.D, f.D, openFn)));
@@ -550,7 +553,7 @@ public abstract class CompiledTelescopeExecutionTestsBase(ValueKernelClassGuard 
         f.Accepts(f.Pi(f.D, f.D), f.Lam(f.D, f.App(takeAB, f.D, f.D, f.Lam(f.D, f.Let(f.D, f.V(0), f.V(0))))));
         f.Rejects(f.Pi(f.D, f.D), f.Lam(f.D, f.App(takeAB, f.D, f.D, f.Lam(f.D, f.Let(f.D, f.E1, f.V(0))))));
 
-        // _lamPiSlots must respect declared universe parameters across declarations in the same session.
+        // Repeated checks must respect declared universe parameters across declarations in the same session.
         NameId u = f.N("lam_u");
         ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
         ExprId polyId = f.Ax("polyIdU", f.Pi(f.Type, f.Pi(f.V(0), f.V(1))), u);
@@ -579,7 +582,7 @@ public abstract class CompiledTelescopeExecutionTestsBase(ValueKernelClassGuard 
         ExprId badDepDom = f.Ax("badDepDom", f.Pi(f.E, f.App(pred, f.E, f.V(0))));
         ExprId badDepCod = f.Ax("badDepCod", f.Pi(f.D, f.D));
 
-        // Repeated calls exercise GeneralDomain -> GeneralSeenOnce -> GeneralFallbackDomain -> TryConvertDepForallDomain.
+        // Repeated calls exercise GeneralDomain -> GeneralSeenOnce -> GeneralFallbackDomain.
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));

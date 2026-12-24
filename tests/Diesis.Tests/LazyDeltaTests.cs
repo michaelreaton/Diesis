@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using Xunit;
 
@@ -345,6 +348,9 @@ public sealed class LazyDeltaTests(ValueKernelClassGuard guard) : LazyDeltaTests
             f.DefineSpin(height: 1);
             f.DefineNatFn("alias", _ => f.C(f.Sub("Nat", "zero")), height: 1);
             f.DefineNatFn("const0", _ => f.C(f.Sub("Nat", "zero")), height: 2);
+            // Without an allowance the arguments are compared to the end first. With one, the
+            // unfoldings get a turn, and the comparison below is cheap with nothing cached.
+            f.Tc.EarlyArgumentSteps = 0;
             return f;
         }
 

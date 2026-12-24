@@ -14,19 +14,21 @@ profiles use 3.1.0. The commands can be installed side by side.
 
 | Lean | Install | Check a file |
 |---|---|---|
-| 4.36.0 | `dotnet tool install --global Diesis` | `diesis --check-export proof.ndjson` |
+| 4.35.0, 4.36.0 | `dotnet tool install --global Diesis` | `diesis --check-export proof.ndjson` |
 | 4.37.0 | `dotnet tool install --global Diesis.Lean.4.37.0` | `diesis-4.37.0 --check-export proof.ndjson` |
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.6.0 is made for the Lean Kernel Arena, which counts the
-instructions of a native build. These tools run on the .NET runtime, and there
-it takes more time than 1.5.1: on our shared machine 8% more for full Mathlib
-and about 20% more for `Init`. Files of that size also need about 12% more
-memory. Stay on 1.5.1 if time matters most to you.
-Verdicts and options are those of 1.4.0, which added
-[`--compare`](#compare-two-versions-of-a-library). Each tool still requires its
-matching Lean profile.
+Version 1.7.0 checks faster and answers new questions:
+[`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
+[`--changed`](#check-again-after-an-edit) checks only what an edit can have broken, and
+[`--seal`](#see-which-proofs-need-a-definition-to-unfold) finds the proofs that need a definition to unfold.
+Against 1.6.0, these tools take 6% less time on Mathlib and 10% less on `Init` with eight threads. Mathlib now
+needs 9.5 GB of memory in place of 6.8.
+Each tool still requires its matching Lean profile.
+
+.NET programs can call the checker directly with the package
+[`Diesis.Kernel`](https://github.com/michaelreaton/Diesis/blob/main/docs/library.md).
 
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
@@ -90,10 +92,56 @@ the kernel proves the old and new one equal and the theorems are kept. Exit 0
 means the new export was accepted and nothing was lost, and exit 3 means
 something was. The old export is read and not checked.
 
+## Check again after an edit
+
+Most of an export is the same after an edit. This command checks what changed
+and everything that rests on it:
+
+```sh
+diesis-4.37.1 --changed project.ndjson
+```
+
+The first run checks everything and writes a record next to the export. Later
+runs use it, whatever numbers and order the lines have, and list what is new,
+different, affected or gone. The verdict and the exit code are those of a full
+check. Keep the record where only you can write to it: Diesis trusts it. In CI,
+or for a record from someone else, use a manifest with its SHA-256 instead. The
+gain is large when little rests on the change. When a large part of a library
+does, a run takes longer than a full check.
+
+## Find out which proof to finish first
+
+In an unfinished project many theorems rest on `sorryAx`. Ask which unfinished
+proof holds up the most of them.
+
+```sh
+diesis-4.37.1 --why sorryAx project.ndjson --target Project.main
+```
+
+Diesis checks the export and lists the declarations that use `sorry`, each with
+the number of theorems that become free of it once that one alone is finished.
+For each target it shows a shortest path to the axiom and everything that must
+be finished first. It works for any axiom: `--why Classical.choice` shows which
+lemmas make a library classical. Exit 0 means that the export was accepted and
+the report was made. It does not mean that nothing rests on the axiom.
+
+## See which proofs need a definition to unfold
+
+Before you seal a definition or change its body, ask which proofs look inside it.
+
+```sh
+diesis-4.37.1 --seal Project.helper project.ndjson
+```
+
+Diesis checks the export, then checks what rests on the definition again with its body
+hidden, and lists the proofs that fail. Exit 0 means that none did, and exit 3 that
+some did or that the trial could not finish. This tests compiled proofs. A changed
+source can make a tactic choose another proof.
+
 ## How fast is it?
 
-**Diesis 1.5.0 placed 2nd of 24** in the
-[23 December 2026 Lean Kernel Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281).
+**Diesis 1.6.0 placed 3rd of 28** in the
+[24 December 2026 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/51558983272).
 It accepted every valid proof and rejected every invalid one. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
@@ -101,17 +149,17 @@ time to start.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 126,887,067 | 21 ms | 64 ms | 59.2 MiB |
-| Init | 8,998,418,978 | 1.50 s | 1.77 s | 1.23 GiB |
-| Mathlib | 148,388,738,504 | 24.73 s | 22.04 s | 5.96 GiB |
+| Init.Prelude | 122,465,107 | 20 ms | 115 ms | 60.5 MiB |
+| Init | 7,813,614,319 | 1.30 s | 1.67 s | 1.43 GiB |
+| Mathlib | 125,957,523,277 | 20.99 s | 19.33 s | 6.18 GiB |
 
 The [Arena](https://arena.lean-lang.org/) ranks checkers by correctness
 first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-The table reports 1.5.0, the last version the Arena has scored. See the
-[1.5.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-150)
+The table reports 1.6.0, the last version the Arena has scored. See the
+[1.6.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-160)
 for local comparisons and the measurement method.
 
 See the [checker documentation](https://github.com/michaelreaton/Diesis#readme)

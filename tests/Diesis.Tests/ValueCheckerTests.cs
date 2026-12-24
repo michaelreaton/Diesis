@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 using System.Collections.Generic;
 using Xunit;
@@ -1699,13 +1702,14 @@ public sealed class ValueCheckerTests
 
 #if DIESIS_V5
     [Theory]
-    [InlineData(0, 1244567u, 188608u)]
-    [InlineData(1, 1185u, 54986u)]
+    [InlineData(0, 1048577u, 131073u)]
+    [InlineData(1, 32769u, 4097u)]
     public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision(
         int shift, uint otherId, uint differentSub)
     {
         var store = new ValueStore(cacheShift: shift);
-        // The first triple shares 20 low bits (89731), the second shares 15 (24195).
+        // A place is the term plus eight times the substitution. Both triples share place 9, the
+        // first in its 20 low bits and the second in its 15.
         var other = new ExprId(otherId);
 #else
     [Fact]
@@ -2538,9 +2542,10 @@ public sealed class ValueCheckerTests
             f.N("EqA.rec"));
 
         // Construct: MyAnd.rec.{1} P Q (fun _ => A) g h  vs  MyAnd.rec.{1} P Q (fun _ => A) g (MyAnd.intro P Q h.1 h.2)
-        // Official Lean rejects this equality because structure eta is not performed on Prop majors.
+        // Lean 4.36 rejects this equality because it performs no structure eta on Prop majors.
         // If SameDefinitionApplied fires on Prop-major recursors, ProofArgumentMask skips comparing
-        // `h` against `MyAnd.intro P Q h.1 h.2` and wrongly accepts!
+        // `h` against `MyAnd.intro P Q h.1 h.2` and wrongly accepts! Lean 4.37 takes `h` apart, so
+        // there both sides are `g h.1 h.2`.
         ExprId andPQ = f.Arena.App(f.Arena.App(f.C("MyAnd"), f.C("P")), f.C("Q"));
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], andPQ, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("g"), [], f.Arrow(f.C("P"), f.Arrow(f.C("Q"), f.C("A"))), null);
@@ -2566,9 +2571,11 @@ public sealed class ValueCheckerTests
         ExprId rhs = f.Arena.App(recBase, hEta);
 
         ExprId etaStmt = f.Arena.App(f.Arena.App(f.C("EqA"), lhs), rhs);
-        Assert.Throws<TypeCheckException>(() =>
-            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("and_major_eta_rejected"), [], etaStmt,
+        Exception? thrown = Record.Exception(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("and_major_eta"), [], etaStmt,
                 f.Arena.App(f.C("EqA.refl"), lhs)));
+        if (LeanProfile.Version == "4.36.0") Assert.IsType<TypeCheckException>(thrown);
+        else Assert.Null(thrown);
     }
 
     // ---- withdrawal invalidates flat metadata & value caches ------------

@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 using Xunit;
 
 // The kernel's instrumentation counters — `Subst.TraverseSteps` and the checker's call counts —

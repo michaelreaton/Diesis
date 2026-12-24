@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 #if DIESIS_V5
 using System;
 using System.Numerics;
@@ -32,8 +35,14 @@ namespace Diesis;
 /// extraction mask keeps the representative as it is and leaves out the bit above it. Terms get
 /// one representative only where all of this, and every other field, is equal. By induction such
 /// terms are equal up to a renaming that keeps the order, so with the same captured values, taken
-/// in order, they are the same term. A slot of the table holds a hash and a term, and what the
-/// hash suggests is compared with the terms themselves.
+/// in order, they are the same term.
+/// </para>
+/// <para>
+/// Where a term is looked for depends on the representatives of its parts alone, so a place that
+/// is still free says without another look that no earlier term has this one's parts. That is so
+/// for most new terms. A place that is taken holds a term and nothing else, and the two are
+/// compared. With fewer places than terms, which only the largest files have, the table holds
+/// hashes over all that is compared as well.
 /// </para>
 /// <para>
 /// No entry gives way to another. If one did, the next copy of its term would get a name of its
@@ -78,6 +87,34 @@ internal static class ShapeNumbers
     /// <summary>The most that <see cref="Number"/> holds at once, for so many terms.</summary>
     internal static long BytesFor(int terms) => ((long)terms + SlotsFor(terms) + MostSteps) * sizeof(ulong);
 
+    // Where the terms named so far are found again: two places for each slot asked for, or slots
+    // with hashes where there are fewer than terms. Both take the same memory.
+    private sealed class Known
+    {
+        internal readonly Slot[] Slots = [];
+        internal readonly uint[] Places = [];
+        internal readonly int Count;
+
+        internal Known(int terms, int slots)
+        {
+            if (slots >= terms && slots <= MostSlots)
+            {
+                Count = Math.Max(slots * 2, 2);
+                Places = LargePages.Allocate<uint>(Count);
+                return;
+            }
+            Count = slots;
+            // A search goes on past the slot its hash chooses without turning back at the end.
+            Slots = LargePages.Allocate<Slot>(slots + MostSteps);
+        }
+
+        internal void Discard()
+        {
+            if (Places.Length != 0) LargePages.Discard(Places);
+            else LargePages.Discard(Slots);
+        }
+    }
+
     /// <summary>One word for each term. Needs <see cref="IsSupported"/>.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static ulong[] Number(ReadOnlySpan<Node> terms, int slotCount = 0)
@@ -90,10 +127,10 @@ internal static class ShapeNumbers
     internal static ulong[] Number(ReadOnlySpan<Node> terms, ulong[] words, int supported, int slotCount)
     {
         ulong[] numbers = words.Length == terms.Length ? words : Moved(terms.Length, words, supported);
-        Slot[] entries = Table(slotCount);
+        var known = new Known(terms.Length, slotCount);
         Supports(terms, Math.Min(supported, terms.Length), numbers);
-        Fill(terms, 0, numbers, entries, slotCount);
-        LargePages.Discard(entries);
+        Fill(terms, 0, numbers, known);
+        known.Discard();
         return numbers;
     }
 
@@ -149,11 +186,8 @@ internal static class ShapeNumbers
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref uint HighHalf(ref ulong word) => ref Unsafe.Add(ref Unsafe.As<ulong, uint>(ref word), 1);
 
-    // A search goes on past the slot its hash chooses without turning back at the end.
-    private static Slot[] Table(int size) => LargePages.Allocate<Slot>(size + MostSteps);
-
     // The names of all terms from the one given on. Those before it have theirs.
-    private static void Fill(ReadOnlySpan<Node> terms, int from, ulong[] numbers, Slot[] entries, int size)
+    private static void Fill(ReadOnlySpan<Node> terms, int from, ulong[] numbers, Known known)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(terms.Length, numbers.Length);
         if (from >= terms.Length) return;
@@ -162,10 +196,13 @@ internal static class ShapeNumbers
         {
             Count = terms.Length,
             Nodes = ref Unsafe.As<Node, uint>(ref nodes),
-            Chosen = ((ulong)size - 1) * 8,
+            Chosen = ((ulong)known.Count - 1) * 8,
+            LastPlace = (uint)known.Count - 1,
+            LastOfLater = (uint)known.Count - 1,
         };
-        Fill(ref extent.Nodes, from, ref MemoryMarshal.GetArrayDataReference(numbers),
-            ref MemoryMarshal.GetArrayDataReference(entries), ref extent);
+        ref ulong words = ref MemoryMarshal.GetArrayDataReference(numbers);
+        if (known.Places.Length != 0) FillPlaces(ref extent.Nodes, from, ref words, ref MemoryMarshal.GetArrayDataReference(known.Places), ref extent);
+        else Fill(ref extent.Nodes, from, ref words, ref MemoryMarshal.GetArrayDataReference(known.Slots), ref extent);
     }
 
     // What the loop over the terms needs once a term or less. Behind one reference they take
@@ -177,6 +214,11 @@ internal static class ShapeNumbers
         internal nint Count;
         // The bits of a hash that choose a slot.
         internal ulong Chosen;
+        // One less than the number of places, a power of two of at most 2^29.
+        internal uint LastPlace;
+        // The same again for the second and later places of a term. Most terms ask for one, and
+        // then the compiler need not keep the mask in a register that it has to load first.
+        internal uint LastOfLater;
     }
 
     /// <summary>
@@ -195,7 +237,7 @@ internal static class ShapeNumbers
 
         private readonly Node[] _terms;
         private readonly ulong[] _numbers;
-        private readonly Slot[] _entries;
+        private readonly Known _known;
         private readonly object _news = new();
         private readonly Thread _thread;
         private int _complete;
@@ -212,7 +254,7 @@ internal static class ShapeNumbers
             Slots = SlotsFor(terms.Length);
             _terms = terms;
             _numbers = words;
-            _entries = Table(Slots);
+            _known = new Known(terms.Length, Slots);
             _thread = new Thread(Follow) { IsBackground = true, Name = "Diesis term numbers" };
             _thread.Start();
         }
@@ -243,7 +285,7 @@ internal static class ShapeNumbers
                 while (_numbered < complete && !_stop)
                 {
                     int to = Math.Min(complete, _numbered + Step);
-                    Fill(_terms.AsSpan(0, to), _numbered, _numbers, _entries, Slots);
+                    Fill(_terms.AsSpan(0, to), _numbered, _numbers, _known);
                     _numbered = to;
                 }
             }
@@ -277,8 +319,8 @@ internal static class ShapeNumbers
                 numbers = Moved(terms.Length, _numbers, supported);
             }
             Supports(terms, Math.Min(supported, terms.Length), numbers);
-            Fill(terms, _numbered, numbers, _entries, Slots);
-            LargePages.Discard(_entries);
+            Fill(terms, _numbered, numbers, _known);
+            _known.Discard();
             return numbers;
         }
     }
@@ -468,6 +510,129 @@ internal static class ShapeNumbers
             next:
             if (++id == extent.Count) return;
         }
+    }
+
+    // From one place to the next that is tried. An odd number leads to all of them.
+    private const uint Stride = 0x2545F49;
+
+    // The first place to look at, by the names of two parts: the top bit of a word's low half, which
+    // may be set at any time, does not reach the places. A variable adds what no term does.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint PlaceOf(ulong one, ulong other, ref Extent extent) => (nint)(((uint)one + (uint)other * 8) & extent.LastPlace);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint PlaceAfter(nint place, ref Extent extent) => (nint)(((uint)place + Stride) & extent.LastOfLater);
+
+    // The term at a place that was found taken. Read again, so that the test for a free place, which
+    // is all that most terms need, compares in place and keeps nothing.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint TermAt(ref uint places, nint at) => (nint)Volatile.Read(ref Unsafe.Add(ref places, at));
+
+    // The first term has no parts and is never entered, so it marks a free place, as above.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FillPlaces(ref uint nodes, nint id, ref ulong words, ref uint places, ref Extent extent)
+    {
+        while (true)
+        {
+            nint node = id * 5;
+            if ((byte)Field(ref nodes, node, 0) == (byte)ExprKind.App)
+            {
+                ulong function = WordOf(ref words, Field(ref nodes, node, 2));
+                ulong argument = WordOf(ref words, Field(ref nodes, node, 3));
+                nint at = PlaceOf(function, argument, ref extent);
+                // A term about which nothing is claimed may stand here too. It has a part that no
+                // other term is named by, so it is like none that is compared with it.
+                if (Unsafe.Add(ref places, at) == 0) goto New;
+                ulong mask = OwnMask(ref Unsafe.Add(ref words, id));
+                if ((long)mask < 0) goto Named;
+                function = Bmi2.X64.ParallelBitExtract(function, mask);
+                argument = Bmi2.X64.ParallelBitExtract(argument, mask);
+                nint term = TermAt(ref places, at);
+                int left = MostSteps;
+                while (!IsApp(term, function, argument, ref nodes, ref words))
+                {
+                    at = PlaceAfter(at, ref extent);
+                    if (--left == 0) goto Named;
+                    term = (nint)Unsafe.Add(ref places, at);
+                    if (term == 0) goto New;
+                }
+                Repeat(term, ref words);
+                Put(ref words, id, term);
+                goto next;
+
+                New:
+                Unsafe.Add(ref places, at) = (uint)id;
+                Named:
+                Put(ref words, id, id);
+                if (++id != extent.Count) continue;
+                return;
+            }
+            if ((byte)Field(ref nodes, node, 0) is (byte)ExprKind.Lam or (byte)ExprKind.ForallE)
+            {
+                ulong first = WordOf(ref words, Field(ref nodes, node, 2));
+                ulong second = WordOf(ref words, Field(ref nodes, node, 3));
+                nint at = PlaceOf(second, first, ref extent);
+                if (Unsafe.Add(ref places, at) == 0) goto New;
+                ulong own = OwnMask(ref Unsafe.Add(ref words, id));
+                // Nothing is claimed, or the term is closed.
+                if ((long)own < (long)Support) goto Named;
+                first = Bmi2.X64.ParallelBitExtract(first, own);
+                second = Bmi2.X64.ParallelBitExtract(second, BodyMask(own));
+                // Kind and binder annotation, and the name.
+                ulong rest = ((ulong)(ushort)Field(ref nodes, node, 0) << 32) | Field(ref nodes, node, 4);
+                nint term = TermAt(ref places, at);
+                int left = MostSteps;
+                while (!IsBinder(term, first, second, rest, ref nodes, ref words))
+                {
+                    at = PlaceAfter(at, ref extent);
+                    if (--left == 0) goto Named;
+                    term = (nint)Unsafe.Add(ref places, at);
+                    if (term == 0) goto New;
+                }
+                Repeat(term, ref words);
+                Put(ref words, id, term);
+                goto next;
+
+                New:
+                Unsafe.Add(ref places, at) = (uint)id;
+                Named:
+                Put(ref words, id, id);
+                if (++id != extent.Count) continue;
+                return;
+            }
+            Put(ref words, id, (nint)OtherPlace(ref Unsafe.As<uint, Node>(ref Unsafe.Add(ref nodes, node)), (uint)id, ref words, ref places, ref extent));
+
+            next:
+            if (++id == extent.Count) return;
+        }
+    }
+
+    // As Other, for a table of places.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint OtherPlace(ref Node node, uint id, ref ulong words, ref uint places, ref Extent extent)
+    {
+        if (node.Tag == ExprKind.BVar) return node.A < 31 ? Name : id;
+        if (node.Tag != ExprKind.Proj) return id;
+        ulong part = WordOf(ref words, node.C);
+        if ((long)part < (long)Support) return id;
+        ulong first = Bmi2.X64.ParallelBitExtract(part, OwnMask(ref WordOf(ref words, node.C)));
+        ref uint nodes = ref extent.Nodes;
+        nint at = PlaceOf(part, node.A + node.B, ref extent);
+        for (int step = 0; step < MostSteps; step++, at = PlaceAfter(at, ref extent))
+        {
+            uint term = Unsafe.Add(ref places, at);
+            if (term == 0)
+            {
+                Unsafe.Add(ref places, at) = id;
+                break;
+            }
+            ref Node known = ref Unsafe.As<uint, Node>(ref Unsafe.Add(ref nodes, (nint)term * 5));
+            if (known.Tag != ExprKind.Proj || known.Binder != node.Binder || known.A != node.A || known.B != node.B) continue;
+            if (Bmi2.X64.ParallelBitExtract(WordOf(ref words, known.C), OwnMask(ref WordOf(ref words, term))) != first) continue;
+            Repeat((nint)term, ref words);
+            return term;
+        }
+        return id;
     }
 
     // The name of any term but an application, a function or a function type. The parents of a

@@ -1,3 +1,6 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
 namespace Diesis;
 
 /// <summary>The upstream kernel this assembly implements. Export metadata never selects a rule.</summary>
@@ -28,11 +31,25 @@ public static class LeanProfile
     public static bool Renovated => Version == "4.38.0-rc1";
     public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
 
+    /// <summary>
+    /// Whether an earlier release has exactly these rules, so that this build checks its exports
+    /// too. From Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called.
+    /// </summary>
+    internal static bool HasTheRulesOf(string? version, string? gitHash)
+        => Version == "4.36.0" && version == "4.35.0" && gitHash == "eb6cafb7290e8bd5f2937522d8d804f58f02bafc";
+
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;
+    /// <summary>
+    /// Whether a recursor leaves a proof as it is written. It then never reduces the proof to find
+    /// a constructor, and it takes a proof of a structure apart as it does any other value. Lean
+    /// 4.36 does the opposite of both.
+    /// </summary>
+    public static bool ProofMajorsAsWritten => true;
 #else
     public static bool PartialStructureEta => false;
     internal static bool EarlyProofIrrelevance => false;
+    public static bool ProofMajorsAsWritten => false;
 #endif
 }
