@@ -576,6 +576,8 @@ major premise (see the Arena results above).
 Another difference came on 13 December 2026: where the arguments of two applications of one
 constant are compared, an argument that the constant's own type says is a proof is not compared,
 because the arguments before it already make the two proofs equal by proof irrelevance.
+In a constructed case this accepts an equation that holds in the type theory and that Lean's kernel
+does not find ([design.md](docs/design.md) gives it).
 `DIESIS_PROOF_ARGUMENTS=0` compares them as before.
 
 **Built-in constants are checked, where Lean's kernel trusts them by name.** Until 11 December

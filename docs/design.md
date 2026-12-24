@@ -859,8 +859,8 @@ three. The memo also keeps negative answers, where Lean caches only positive one
 failures of rule 5.3. Arguments that are proofs by the constant's type are found equal without
 rule 4: Lean compares the two inferred types, and since its comparison is not complete it could
 fail to find two such types equal that are both equal to the one domain; the proofs are equal
-all the same, and a file could then be accepted here that Lean's kernel, for want of finding
-that, rejects. We know of no such case. And the early comparison of arguments described above: an answer can differ
+all the same, and a file can then be accepted here that Lean's kernel, for want of finding
+that, rejects. One such case is known, given below. And the early comparison of arguments described above: an answer can differ
 from Lean's only where Lean's order would not have found an equality that holds, and the time a
 comparison takes can differ either way. Because the allowance is counted in steps, and the steps
 a comparison takes depend on the types and equalities a checker has kept from earlier
@@ -869,6 +869,22 @@ checked different declarations before, as two threads of a run on several thread
 ([section 11](#11-checking-on-several-threads)). The answer could differ with it only in that
 same case, an equality that holds and that Lean's order does not find. We know of none, and none
 was met in the eight libraries or the Arena's tests.
+
+The known case for proofs needs three types in a row, `left`, `middle` and `right`, of which Lean
+finds neighbours equal but not the two ends, as its comparison is not transitive. With
+
+```text
+Good : Type → Prop        p1 : Good left        p2 : Good right
+g : (t : Type) → Good t → E
+```
+
+both `g middle p1` and `g middle p2` are well typed, and this kernel accepts that they are equal.
+Lean 4.32 to 4.37.1 compare `Good left` with `Good right` and refuse it. The equation holds in the
+type theory, since both proofs are proofs of `Good middle`. We know of no false statement that can be
+derived from it, and have no proof that there is none. A constructed test showed it in 1.7.0; the
+rule dates from 13 December 2026, so versions since then should answer alike. Mathlib does not
+depend on it: it is accepted in full with `DIESIS_PROOF_ARGUMENTS=0`, which compares these
+arguments as Lean does and refuses the equation.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters. It checks the sort of that type at the actual universe arguments. For a
