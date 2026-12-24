@@ -50,6 +50,7 @@ public abstract class DualKernelTestBase : IClassFixture<ValueKernelClassGuard>,
 {
     private readonly ValueKernelClassGuard _guard;
     private readonly long _startOps;
+    private readonly int _startThread = Environment.CurrentManagedThreadId;
 
     protected DualKernelTestBase(ValueKernelClassGuard guard)
     {
@@ -75,6 +76,10 @@ public abstract class DualKernelTestBase : IClassFixture<ValueKernelClassGuard>,
             long delta = CurrentThreadOps() - _startOps;
             _guard.Record(GetType().Name, UseValueChecker, delta);
             GC.SuppressFinalize(this);
+            // The operations are counted for each thread, so the difference means nothing between two of them.
+            Assert.True(
+                Environment.CurrentManagedThreadId == _startThread,
+                $"A test of {GetType().Name} ended on another thread than it began on. Tests under this guard must not be asynchronous.");
         }
     }
 }

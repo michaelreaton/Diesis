@@ -827,7 +827,7 @@ public abstract class ChangedTestsBase(ValueKernelClassGuard guard) : DualKernel
     }
 
     [Fact]
-    public async Task An_export_from_a_pipe_is_checked_and_gets_no_record()
+    public void An_export_from_a_pipe_is_checked_and_gets_no_record()
     {
         if (!OperatingSystem.IsLinux()) return;
         ExportModel broken = Gate();
@@ -835,26 +835,26 @@ public abstract class ChangedTestsBase(ValueKernelClassGuard guard) : DualKernel
         foreach (ExportModel model in (ExportModel[])[Gate(), broken])
         {
             Assert.Equal(model == broken ? 1 : 0,
-                await ThroughAPipe(model, path => RunCli("--changed", path, "--record", Record, "--json", Json).Exit));
+                ThroughAPipe(model, path => RunCli("--changed", path, "--record", Record, "--json", Json).Exit));
             Assert.Contains("read twice", Reason(Cli.Json(Json)), StringComparison.Ordinal);
             Assert.False(File.Exists(Record));
         }
     }
 
     [Fact]
-    public async Task A_broken_export_from_a_pipe_is_rejected_on_any_number_of_threads()
+    public void A_broken_export_from_a_pipe_is_rejected_on_any_number_of_threads()
     {
         if (!OperatingSystem.IsLinux()) return;
         ExportModel broken = Gate();
         broken.Break("t_quot");
         foreach (string jobs in (string[])["1", "3"])
         {
-            Assert.Equal(CheckExport.ExitAccepted, await ThroughAPipe(Gate(), path => RunCli("--check-export", path, "--jobs", jobs).Exit));
-            Assert.Equal(CheckExport.ExitRejected, await ThroughAPipe(broken, path => RunCli("--check-export", path, "--jobs", jobs).Exit));
+            Assert.Equal(CheckExport.ExitAccepted, ThroughAPipe(Gate(), path => RunCli("--check-export", path, "--jobs", jobs).Exit));
+            Assert.Equal(CheckExport.ExitRejected, ThroughAPipe(broken, path => RunCli("--check-export", path, "--jobs", jobs).Exit));
         }
     }
 
-    private static async Task<int> ThroughAPipe(ExportModel model, Func<string, int> run)
+    private static int ThroughAPipe(ExportModel model, Func<string, int> run)
     {
         byte[] text = Encoding.UTF8.GetBytes(model.Write());
         // This end stays open until the run is over, however soon the other one is closed.
@@ -865,7 +865,7 @@ public abstract class ChangedTestsBase(ValueKernelClassGuard guard) : DualKernel
             writer.Write(text);
         });
         int exit = run($"/proc/self/fd/{reader.SafePipeHandle.DangerousGetHandle()}");
-        await written.WaitAsync(TimeSpan.FromMinutes(1));
+        Assert.True(written.Wait(TimeSpan.FromMinutes(1)), "The export was not read to its end.");
         return exit;
     }
 
