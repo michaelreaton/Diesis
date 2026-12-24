@@ -1702,13 +1702,14 @@ public sealed class ValueCheckerTests
 
 #if DIESIS_V5
     [Theory]
-    [InlineData(0, 1244567u, 188608u)]
-    [InlineData(1, 1185u, 54986u)]
+    [InlineData(0, 1048577u, 131073u)]
+    [InlineData(1, 32769u, 4097u)]
     public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision(
         int shift, uint otherId, uint differentSub)
     {
         var store = new ValueStore(cacheShift: shift);
-        // The first triple shares 20 low bits (89731), the second shares 15 (24195).
+        // A place is the term plus eight times the substitution. Both triples share place 9, the
+        // first in its 20 low bits and the second in its 15.
         var other = new ExprId(otherId);
 #else
     [Fact]

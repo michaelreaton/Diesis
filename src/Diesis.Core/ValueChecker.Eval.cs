@@ -1540,7 +1540,7 @@ internal sealed partial class ValueChecker
                                     second |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                             }
                         }
-                        uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
+                        uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
                         ref RevApp known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revApps), (nint)(hash & RevAppMask));
                         if (known.First == first && known.Term == term && known.Second == second && known.Sub == sub && (int)known.Value >= 0)
                             return known.Value;
@@ -1742,8 +1742,10 @@ internal sealed partial class ValueChecker
         }
         uint rep = (uint)number & ShapeNumbers.Name;
         ulong function = ((ulong)rep << 32) | _generation;
-        uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
-        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revLambdas), (nint)(hash & (uint)(_revLambdas.Length - 1)));
+        uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
+        RevLambda[] lambdas = _revLambdas;
+        nint place = (nint)(hash & (uint)(lambdas.Length - 1));
+        ref RevLambda slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(lambdas), place);
         if (slot.First == first && slot.Function == function && slot.Second == second && slot.Sub == sub)
             return slot.Lambda;
         uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
@@ -3118,6 +3120,9 @@ internal sealed partial class ValueChecker
                     return RunApplication(appCode, ValueStore.EmptyEnv, sub, new ReadOnlySpan<uint>(in argVal), reverse: true);
                 if (appCode.Operands > RevPlanTag && appCode.Operands < RevPlanSeen1)
                     return ExecTelePlan(_telePlans[(uint)appCode.Operands], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
+                if (bn.LooseBVars <= 1 && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
+                    && TryCompileRevAppPlan(bodyExpr, appCode.Operands) is uint planId && planId != 0)
+                    return ExecTelePlan(_telePlans[planId], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
             }
         }
         uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
@@ -3204,6 +3209,13 @@ internal sealed partial class ValueChecker
                         {
                             fnVal = ExecTelePlan(_telePlans[(uint)appCode.Operands], code.Body,
                                 args.Slice(pos, code.Count), lamSub, 0);
+                            pos += code.Count;
+                            continue;
+                        }
+                        if (bn.LooseBVars <= (uint)code.Count && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
+                            && TryCompileRevAppPlan(code.Body, appCode.Operands) is uint planId && planId != 0)
+                        {
+                            fnVal = ExecTelePlan(_telePlans[planId], code.Body, args.Slice(pos, code.Count), lamSub, 0);
                             pos += code.Count;
                             continue;
                         }

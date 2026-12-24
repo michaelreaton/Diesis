@@ -756,10 +756,10 @@ internal sealed partial class ValueChecker
 
         _visibleBelow = visibleBelow;
         _lookupsFrom++;
-        _checkState = checkState;
+        if (!ReferenceEquals(_checkState, checkState)) _checkState = checkState;
         _readableState = readableState;
-        _cancellation = cancellation;
-        _resourceBudget = resourceBudget;
+        if (!ReferenceEquals(_cancellation, cancellation)) _cancellation = cancellation;
+        if (!ReferenceEquals(_resourceBudget, resourceBudget)) _resourceBudget = resourceBudget;
         // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
         _traverseSteps = 0;
@@ -780,7 +780,7 @@ internal sealed partial class ValueChecker
         _subtreeMaxOrder = -1;
 
         CheckNoDuplicateLevelParams(levelParams);
-        _currentLevelParams = levelParams;
+        if (!ReferenceEquals(_currentLevelParams, levelParams)) _currentLevelParams = levelParams;
         _currentUParamSetId = InternUParamSet(levelParams);
         _checkDeclaredLevels = true;
 
@@ -1168,8 +1168,9 @@ internal sealed partial class ValueChecker
             DeclarationsContinuingARun++;
         }
 
-        _nat = nat;
-        _str = str;
+        // Nearly always the same as before, and storing a reference costs a call.
+        if (!ReferenceEquals(_nat, nat)) _nat = nat;
+        if (!ReferenceEquals(_str, str)) _str = str;
         _natName = natName;
         _stringName = stringName;
     }

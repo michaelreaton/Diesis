@@ -27,6 +27,12 @@ internal sealed partial class ValueChecker
     }
     private readonly GroupFact[] _facts = LargePages.NewArray<GroupFact>(16384);
 
+    // Only chooses the group. A step of a group is used after its full key was compared.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint PrefixHash(uint env, uint first, uint second, uint sub)
+        => System.Numerics.BitOperations.Crc32C(System.Numerics.BitOperations.Crc32C(
+            System.Numerics.BitOperations.Crc32C(env, first), second), sub);
+
     // Read each expression before writing its result to the same word.
     // A suffix miss leaves all later expressions available for ordinary checking.
     [MethodImpl(NativeCode.Inline)]
@@ -1356,7 +1362,7 @@ internal sealed partial class ValueChecker
             {
                 // Five arguments or more: the first ones are often those of an
                 // earlier application in the same environment.
-                int group = (int)((envId ^ (regs * 31u + Unsafe.Add(ref regs, 1) * 71u) ^ (kept.Sub * 101u)) & 16383);
+                int group = (int)(PrefixHash(envId, regs, Unsafe.Add(ref regs, 1), kept.Sub) & 16383);
                 // The frame holds 32 argument words and then Width more for this copy.
                 // At least five of the 32 lie after regs, so reading Width words ends
                 // within the frame. Source and destination can overlap. The copy

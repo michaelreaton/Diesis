@@ -212,10 +212,15 @@ internal sealed partial class ValueStore
     // ends at any of its values lies in the buffer.
     internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
     {
-        if (env != _flat.EnvId && !Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) SyncFlatEnv(env);
         ref uint staged = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
         ref uint end = ref staged;
-        if (!PicksBlocks || env != _flat.EnvId) goto Other;
+        if (env != _flat.EnvId)
+        {
+            if (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) goto Other;
+            SyncFlatEnv(env);
+            if (env != _flat.EnvId) goto Other;
+        }
+        if (!PicksBlocks) goto Other;
         {
             int pushed = _flat.PushLen;
             int above = 63 - BitOperations.LeadingZeroCount(support) - pushed;
@@ -610,16 +615,26 @@ internal sealed partial class ValueStore
 #endif
     }
 
+#if DIESIS_V5
+    // The place of a term among the closures found last. Under the empty substitution, as nearly
+    // always, it is the id itself. The closure found there is compared with the full key.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint RecentPlace(uint expr, uint sub) => unchecked(expr + sub * 8);
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint RecentPlace(uint expr, uint sub) => OpenGroup(expr, sub);
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
 #if DIESIS_V5
     internal ref int RecentClosure(ExprId expr, uint sub)
     {
         int[] recent = _recentClosure;
-        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recent), (nint)(OpenGroup(expr.Value, sub) & (uint)(recent.Length - 1)));
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recent), (nint)(RecentPlace(expr.Value, sub) & (uint)(recent.Length - 1)));
     }
 #else
     internal int RecentClosure(ExprId expr, uint sub)
-        => _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
+        => _recentClosure[RecentPlace(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
 #endif
 
 #if DIESIS_V5
@@ -742,7 +757,7 @@ internal sealed partial class ValueStore
         Graph[id] = new Closure { Expr = expr.Value, Env = env, Sub = sub };
 #endif
         _graphIndex[bucket] = id;
-        _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
+        _recentClosure[RecentPlace(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
 #endif
         return id;
     }
@@ -1107,7 +1122,7 @@ internal sealed partial class ValueStore
             for (int i = 1; i <= count; i++)
             {
                 ref readonly Closure n = ref graph[i];
-                recent[OpenGroup(n.Expr, n.Sub) & rmask] = 0;
+                recent[RecentPlace(n.Expr, n.Sub) & rmask] = 0;
             }
         }
         else

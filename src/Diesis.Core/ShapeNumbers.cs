@@ -198,6 +198,7 @@ internal static class ShapeNumbers
             Nodes = ref Unsafe.As<Node, uint>(ref nodes),
             Chosen = ((ulong)known.Count - 1) * 8,
             LastPlace = (uint)known.Count - 1,
+            LastOfLater = (uint)known.Count - 1,
         };
         ref ulong words = ref MemoryMarshal.GetArrayDataReference(numbers);
         if (known.Places.Length != 0) FillPlaces(ref extent.Nodes, from, ref words, ref MemoryMarshal.GetArrayDataReference(known.Places), ref extent);
@@ -215,6 +216,9 @@ internal static class ShapeNumbers
         internal ulong Chosen;
         // One less than the number of places, a power of two of at most 2^29.
         internal uint LastPlace;
+        // The same again for the second and later places of a term. Most terms ask for one, and
+        // then the compiler need not keep the mask in a register that it has to load first.
+        internal uint LastOfLater;
     }
 
     /// <summary>
@@ -517,7 +521,12 @@ internal static class ShapeNumbers
     private static nint PlaceOf(ulong one, ulong other, ref Extent extent) => (nint)(((uint)one + (uint)other * 8) & extent.LastPlace);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static nint PlaceAfter(nint place, ref Extent extent) => (nint)(((uint)place + Stride) & extent.LastPlace);
+    private static nint PlaceAfter(nint place, ref Extent extent) => (nint)(((uint)place + Stride) & extent.LastOfLater);
+
+    // The term at a place that was found taken. Read again, so that the test for a free place, which
+    // is all that most terms need, compares in place and keeps nothing.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint TermAt(ref uint places, nint at) => (nint)Volatile.Read(ref Unsafe.Add(ref places, at));
 
     // The first term has no parts and is never entered, so it marks a free place, as above.
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -538,7 +547,7 @@ internal static class ShapeNumbers
                 if ((long)mask < 0) goto Named;
                 function = Bmi2.X64.ParallelBitExtract(function, mask);
                 argument = Bmi2.X64.ParallelBitExtract(argument, mask);
-                nint term = (nint)Unsafe.Add(ref places, at);
+                nint term = TermAt(ref places, at);
                 int left = MostSteps;
                 while (!IsApp(term, function, argument, ref nodes, ref words))
                 {
@@ -571,7 +580,7 @@ internal static class ShapeNumbers
                 second = Bmi2.X64.ParallelBitExtract(second, BodyMask(own));
                 // Kind and binder annotation, and the name.
                 ulong rest = ((ulong)(ushort)Field(ref nodes, node, 0) << 32) | Field(ref nodes, node, 4);
-                nint term = (nint)Unsafe.Add(ref places, at);
+                nint term = TermAt(ref places, at);
                 int left = MostSteps;
                 while (!IsBinder(term, first, second, rest, ref nodes, ref words))
                 {
