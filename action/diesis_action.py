@@ -527,8 +527,26 @@ def axioms_in(path):
     return names
 
 
-def checker_command(program, path, report, theorems, allowed, axioms):
-    command = [str(program), "--check-export", str(path), "--json", str(report)]
+def workers(export_size, processors, memory):
+    """How many threads check: one for each processor, at most 8, and no more than the memory allows."""
+    # One thread needs about three times the size of the export, and each further one up to 0.2 GB
+    # on a file of 0.4 GB and more on a larger one. An unknown amount of memory is no reason to try.
+    room = (memory - 4 * export_size) // 10**9
+    return max(1, min(8, processors, room))
+
+
+def machine():
+    """The processors this process may use and the bytes of memory, 0 when they cannot be told."""
+    try:
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        memory = 0
+    allowed = getattr(os, "sched_getaffinity", None)
+    return len(allowed(0)) if allowed else os.cpu_count() or 1, max(0, memory)
+
+
+def checker_command(program, path, report, theorems, allowed, axioms, jobs):
+    command = [str(program), "--check-export", str(path), "--json", str(report), "--jobs", str(jobs)]
     for name, pin in theorems:
         command += ["--target", name] if pin is None else ["--expect-statement", f"{name}={pin}"]
     if not theorems:
@@ -588,11 +606,18 @@ def check():
     package, command = CHECKERS[lean]
     report_path, log_path = work / "report.json", work / "check.log"
     started = time.monotonic()
-    with open(log_path, "wb") as log:
-        status = subprocess.run(
-            checker_command(work / "tool" / command, path, report_path, theorems, allowed, axioms),
-            cwd=work, env=tool_environment(work), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
-        ).returncode
+    jobs = workers(path.stat().st_size, *machine())
+    while True:
+        report_path.unlink(missing_ok=True)
+        with open(log_path, "wb") as log:
+            status = subprocess.run(
+                checker_command(work / "tool" / command, path, report_path, theorems, allowed, axioms, jobs),
+                cwd=work, env=tool_environment(work), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
+            ).returncode
+        if jobs == 1 or not memory_kill(status):
+            break
+        # Several threads hold more than one does, so running out with them says little.
+        jobs = 1
     seconds = time.monotonic() - started
     log = log_path.read_text(encoding="utf-8", errors="replace")
     report = read_report(report_path)

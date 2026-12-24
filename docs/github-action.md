@@ -149,14 +149,17 @@ up .NET is not included.
 | | Lean and exporter | Build | Export | Check |
 |---|---:|---:|---:|---:|
 | Four small theorems, 1,217 declarations with what they rest on | 6 s | 3 s | 1 s | 1.3 s |
-| All of Lean's `Init`, 66,678 declarations, a file of 384 MB | | | 37 s | 34 s |
+| All of Lean's `Init`, 66,678 declarations, a file of 384 MB | | | 37 s | 8 s |
 
-Fetching and unpacking Lean 4.36.0 took about 35 seconds more. `Init` needed 1.1 GB of memory. A project
+Fetching and unpacking Lean 4.36.0 took about 35 seconds more. `Init` needed 1.5 GB of memory. A project
 on Mathlib has not been measured.
 
 Only what your project declares and what that rests on is exported, not whole libraries. To make a
-large project faster, name its main `theorems`. The check runs on one thread, because the report on
-theorems and axioms is made there, so there is no input for threads.
+large project faster, name its main `theorems`. The check uses all processors of the machine, at most 8,
+and fewer when the export is large for the memory: four times the size of the export and 1 GB for each
+thread have to fit. So there is no input for threads. An export that is not accepted is checked again on
+one thread, which writes the report. On `Init` that adds about 25 seconds. If memory runs out with several
+threads, the check starts again with one.
 
 Built dependencies are kept in GitHub's cache. The key is the Lean version, the machine and the
 contents of `lake-manifest.json` and the lakefile, and nothing older is used in its place. The

@@ -113,6 +113,28 @@ class ActionTests(unittest.TestCase):
             self.assertEqual(self.check(status, ACCEPTED)[0], "undecided")
         self.assertIn("out of memory", self.check(75, None)[1])
 
+    def test_the_check_uses_the_processors_and_leaves_memory(self):
+        gb = 10**9
+        for size, processors, memory, expected in (
+                (gb // 100, 4, 16 * gb, 4), (gb // 100, 64, 256 * gb, 8), (gb // 100, 1, 16 * gb, 1),
+                (gb // 2, 2, 7 * gb, 2), (gb // 2, 4, 5 * gb, 3), (2 * gb, 4, 7 * gb, 1), (2 * gb, 4, 16 * gb, 4),
+                (gb // 100, 4, 0, 1)):
+            self.assertEqual(tool["workers"](size, processors, memory), expected)
+        processors, memory = tool["machine"]()
+        self.assertGreaterEqual(processors, 1)
+        self.assertGreaterEqual(memory, 0)
+
+    def test_a_check_that_runs_out_of_memory_is_made_again_on_one_thread(self):
+        with patch.dict(tool["check"].__globals__, machine=lambda: (4, 16 * 10**9)):
+            self.check(0, ACCEPTED)
+            self.assertIn("--jobs\n4\n", (self.work / "arguments").read_text())
+            for status, last in ((75, 1), (137, 1), (0, 4), (1, 4), (70, 4)):
+                self.check(status, ACCEPTED)
+                self.assertIn(f"--jobs\n{last}\n", (self.work / "arguments").read_text())
+            # The second run decides, and a report that the first one left is gone.
+            self.assertEqual(self.check('$(( $(tail -n +6 arguments | head -n 1) == 1 ? 0 : 75 ))', ACCEPTED)[0], "accepted")
+            self.assertEqual(self.check('$(rm -f "$4"; echo 0)', ACCEPTED)[0], "undecided")
+
     def test_an_export_cut_short_does_not_stop_the_check(self):
         for export in ("", "x", EXPORT[:-20], EXPORT.replace('"in":1,', '"in":9,')):
             with self.subTest(export[-30:]):

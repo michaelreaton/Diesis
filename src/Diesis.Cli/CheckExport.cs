@@ -802,14 +802,15 @@ public static class CheckExport
     };
 
     /// <summary>
-    /// Checks on one thread, or first on several when the caller asked for that and the run
-    /// is a plain check.
+    /// Checks on one thread, or first on several when the caller asked for that and nothing it
+    /// asked for needs one (<see cref="WhyOnOneThread"/>).
     /// </summary>
     /// <remarks>
     /// The check on several threads can end in one way only, with the file accepted. On
     /// anything else it is abandoned and the file is checked again on one thread, from the
     /// start: a rejection, a declined declaration and every report about them are the
-    /// single-threaded check's and no other's (docs/design.md, section 11).
+    /// single-threaded check's and no other's (docs/design.md, section 11). The gate judges a file
+    /// after it was accepted, so it can refuse one that several threads checked.
     /// </remarks>
     private static int RunWithJobs(
         string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host, bool arena = false)
@@ -827,7 +828,7 @@ public static class CheckExport
             }
             else
             {
-                if (RunCore(path, reportTop, null, null, jobs, host, arena) is { } accepted)
+                if (RunCore(path, reportTop, null, gateOptions, jobs, host, arena) is { } accepted)
                     return accepted;
 
                 host.ThrowIfStopped();
@@ -861,12 +862,13 @@ public static class CheckExport
     /// <summary>
     /// Why a run for which several threads were asked is checked on one, or null when it is
     /// checked on several. Everything that stops, limits, traces or measures single
-    /// declarations, and every gate option, is defined by the single-threaded check alone.
+    /// declarations is defined by the single-threaded check alone. So is a manifest: whether a
+    /// declaration is checked depends on its fingerprint, and that on what was admitted before it.
     /// </summary>
     internal static string? WhyOnOneThread(
         LimitSettings limits, IResourceBudget? resourceBudget, GateOptions? gateOptions, CheckHost host)
     {
-        if (gateOptions is not null) return "gate options are judged by the single-threaded check";
+        if (gateOptions is { NamesManifest: true }) return "a manifest is read and written in file order";
         if (resourceBudget is not null) return "a memory limit is accounted on one thread";
         if (limits.Fuel is not null || limits.Work is not null || limits.TargetFuel is not null
             || limits.TargetWork is not null)
@@ -1394,7 +1396,7 @@ public static class CheckExport
         DeclarationGate? gate = part?.NewGate(report);
         if (gateOptions is not null)
         {
-            gate = Gate.Prepare(gateOptions, path, out int refusal);
+            gate = Gate.Prepare(gateOptions, path, jobs, out int refusal);
             if (gate is null) return refusal;
         }
 
@@ -2713,11 +2715,25 @@ public static class CheckExport
                 }.Where(static part => part is not null)),
         };
         if (gate is not null)
-            return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
+        {
+            try
+            {
+                return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
+            }
+            catch (Exception ex) when (onThreads && RanOutOfMemory(ex))
+            {
+                // The check on one thread holds less, and has the last word.
+                return null;
+            }
+        }
         report.WriteLine(verdictLine);
         if (exitCode == ExitAccepted) host.Accepted(file, tc, resourceBudget);
         return exitCode;
     }
+
+    // Work shared among threads throws what they threw as one exception.
+    private static bool RanOutOfMemory(Exception ex) => ex is OutOfMemoryException
+        || (ex is AggregateException several && several.Flatten().InnerExceptions.Any(static e => e is OutOfMemoryException));
 
     [ThreadStatic]
     private static long _threadCliValueCheckerOps;

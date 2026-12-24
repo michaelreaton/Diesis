@@ -228,6 +228,10 @@ Use `--statement-scheme v2` both when obtaining the pin and when checking it to 
 consistent renaming of the target's universe parameters. Pins for allowed axioms and
 manifest entries keep their original scheme. Regenerate manifests when the build changes.
 
+With `--jobs N` the kernel check and the report use several threads, and the verdict and the report are
+the same. `Init` (66,678 declarations) with every theorem as a target took 8 s with four threads and 25 s
+with one. `--manifest`, `--write-manifest` and `--memory-limit` keep the check on one thread.
+
 Every JSON report identifies the build in `kernel`. The `reason` field distinguishes a
 `malformed-export` from a `kernel-rejected` declaration (exit 1) and a `manifest-refused`
 run from a `policy-refused` target (exit 3). To admit a certificate, require exit 0,
@@ -660,10 +664,11 @@ has not had an independent review.
 - The [published Mathlib results](#published-mathlib-results) use the Arena runner.
   Local timings and Cachegrind measurements use a different machine.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
-  With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
-  on one (docs/design.md, section 11). With hardware-accelerated 256-bit vectors the default
-  bulk reader scans and enters records on one thread. Other parallel checks can use spare
-  threads for decoding. One thread enters all records in file order.
+  With `--jobs` only the accepted verdict comes from the threads; anything else is checked again on
+  one (docs/design.md, section 11). A run with a manifest or a memory limit uses one thread from the
+  start. With hardware-accelerated 256-bit vectors the default bulk reader scans and enters records
+  on one thread. Other parallel checks can use spare threads for decoding. One thread enters all
+  records in file order.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. In the library package only the types of the

@@ -37,6 +37,9 @@ public sealed class AxiomDependencies
     private readonly IReadOnlyDictionary<int, NameId[]> _constructors;
     private readonly Dictionary<int, HashSet<int>> _done = [];
 
+    // What the walk follows from a constant, where several threads have found it beforehand.
+    private readonly Dictionary<int, List<int>> _found = [];
+
     /// <param name="constructors">The constructors of each inductive type, by its name.</param>
     public AxiomDependencies(Env env, ExprArena arena, IReadOnlyDictionary<int, NameId[]> constructors)
     {
@@ -55,6 +58,31 @@ public sealed class AxiomDependencies
         var result = new List<NameId>();
         foreach (int v in _done[root.Value]) result.Add(new NameId(v));
         return result;
+    }
+
+    /// <summary>
+    /// Finds on several threads what the walk from the given constants will follow, which is
+    /// nearly all of its work. The environment and the terms must not change meanwhile.
+    /// </summary>
+    internal void FindAhead(IEnumerable<NameId> roots, int workers)
+    {
+        var frontier = new List<int>();
+        var reached = new HashSet<int>();
+        foreach (NameId root in roots)
+            if (reached.Add(root.Value)) frontier.Add(root.Value);
+        while (frontier.Count != 0)
+        {
+            List<int> wave = frontier;
+            frontier = [];
+            var next = new List<int>[wave.Count];
+            SharedWork.Run(wave.Count, workers, (_, i) => next[i] = Successors(wave[i]));
+            for (int i = 0; i < next.Length; i++)
+            {
+                _found[wave[i]] = next[i];
+                foreach (int name in next[i])
+                    if (reached.Add(name)) frontier.Add(name);
+            }
+        }
     }
 
     /// <summary>What the walk follows from a constant: the constants named in up to two terms, and constructors.</summary>
@@ -118,7 +146,7 @@ public sealed class AxiomDependencies
             index[v] = low[v] = counter++;
             sccStack.Push(v);
             onStack.Add(v);
-            List<int> next = Successors(v);
+            List<int> next = _found.TryGetValue(v, out List<int>? found) ? found : Successors(v);
             successors[v] = next;
             frames.Push((v, next, 0));
         }

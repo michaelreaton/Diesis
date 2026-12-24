@@ -12,6 +12,11 @@ On Mathlib, a changed proof near the end took 3.8 s instead of 41 s. A change th
 large part of the library rests on gains nothing. See
 [Check again after an edit](../README.md#check-again-after-an-edit).
 
+`--jobs N` now also speeds up a check with `--target`, `--all-theorems`, `--allow-axioms`,
+`--expect-kind`, `--expect-statement` or `--json`. All theorems of `Init` took 8 s with four threads in
+place of 25 s, and the report is the same. Before, such a check ran on one thread. With a manifest or a
+memory limit it still does.
+
 ## Changes in 1.7.0
 
 `diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
