@@ -62,11 +62,9 @@ internal sealed partial class ValueChecker
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
             && _lastWasDirect
-#if DIESIS_V5
             // A question has no second attempt. So it starts from nothing when a comparison has
             // failed for one before, since what followed from that may be stored.
             && !_comparisonFailed
-#endif
             && _a.Epoch == _lastArenaEpoch
             && envCount == _lastEnvCount
             && localCount == _lastLocalCount

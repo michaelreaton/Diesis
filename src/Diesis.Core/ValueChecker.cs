@@ -592,8 +592,8 @@ internal sealed partial class ValueChecker
 
     private void ResetSessionStore()
     {
-#if DIESIS_V5
         _comparisonFailed = false;
+#if DIESIS_V5
         if (++_prefixEpoch == 0)
         {
             Array.Clear(_prefix);
@@ -718,11 +718,13 @@ internal sealed partial class ValueChecker
         NameId natName,
         NameId stringName)
     {
+        _failedBefore = false;
 #if DIESIS_V5
         // Explicit limits keep the one traversal they are stated for.
-        _openedLetProof = _failedBefore = false;
+        _openedLetProof = false;
         _openLetProofs = resourceBudget is null && _owner.FuelPerDeclaration == TypeChecker.NoLimit
             && _owner.MaxTraverseStepsPerDeclaration == TypeChecker.NoLimit;
+#endif
         try
         {
             CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
@@ -732,16 +734,17 @@ internal sealed partial class ValueChecker
         // comparison is not complete. So a refusal does not stand when one has failed for an
         // earlier declaration of the session: that failure, or what was stored because of it,
         // may have answered in this one.
+#if DIESIS_V5
         catch (TypeCheckException) when (_openedLetProof || _failedBefore) { }
         finally { _openLetProofs = false; }
+#else
+        catch (TypeCheckException) when (_failedBefore) { }
 #endif
         CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
     }
 
-#if DIESIS_V5
     // Whether a comparison had failed in this session before the declaration began.
     private bool _failedBefore;
-#endif
 
     private void CheckDeclarationOnce(
         ConstantKind kind,
@@ -1181,9 +1184,7 @@ internal sealed partial class ValueChecker
 #endif
             DeclarationsContinuingARun++;
         }
-#if DIESIS_V5
         _failedBefore = _comparisonFailed;
-#endif
 
         // Nearly always the same as before, and storing a reference costs a call.
         if (!ReferenceEquals(_nat, nat)) _nat = nat;

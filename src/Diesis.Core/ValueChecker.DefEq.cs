@@ -21,6 +21,11 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Verdict Decided(bool equal) => equal ? Verdict.Equal : Verdict.Different;
 
+    // A comparison has failed since the session began, for whichever declaration. What follows
+    // from that can be stored without it, such as a recursor that stays stuck. So this is set by
+    // every failure and stays until the store is empty.
+    private bool _comparisonFailed;
+
 #if DIESIS_V5
     // Identical values and remembered equalities return without the
     // frame of the full comparison. The miss path reuses the key and slot.
@@ -32,11 +37,6 @@ internal sealed partial class ValueChecker
         ValueStore.Conversion prior = _store.LookupConversion(pair, out int slot);
         return prior == ValueStore.Conversion.Equal || IsDefEqMiss(t, s, pair, slot, prior);
     }
-
-    // A comparison has failed since the session began, for whichever declaration. What follows
-    // from that can be stored without it, such as a recursor that stays stuck. So this is set by
-    // every failure and stays until the store is empty.
-    private bool _comparisonFailed;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool IsDefEqMiss(uint t, uint s, ulong pair, int slot, ValueStore.Conversion prior)
@@ -60,22 +60,30 @@ internal sealed partial class ValueChecker
         if (prior == ValueStore.Conversion.Equal) return true;
         bool speculative = _earlyDeadline != long.MaxValue;
         if (!_eagerReduce && (prior == ValueStore.Conversion.Failed
-            || (speculative && prior == ValueStore.Conversion.Speculative))) return false;
+            || (speculative && prior == ValueStore.Conversion.Speculative)))
+        {
+            _comparisonFailed = true;
+            return false;
+        }
 #else
         if (_store.HasDefEqPos(t, s)) return true;
         // A failed speculative comparison can save another attempt during an
         // early argument check. Ordinary conversion must still try the pair.
         bool speculative = _earlyDeadline != long.MaxValue;
-        if (!_eagerReduce && _store.HasDefEqNeg(t, s, speculative)) return false;
+        if (!_eagerReduce && _store.HasDefEqNeg(t, s, speculative))
+        {
+            _comparisonFailed = true;
+            return false;
+        }
 #endif
         bool outerAbsent = _absentRead;
         _absentRead = false;
         bool equal = IsDefEqBody(t, s);
         bool hadAbsent = _absentRead;
         _absentRead = outerAbsent | hadAbsent;
+        if (!equal) _comparisonFailed = true;
 
 #if DIESIS_V5
-        if (!equal) _comparisonFailed = true;
         // A recursive call can have replaced the entry. Only keep the
         // key and fixed-table slot across recursion and publish once closed.
         if (!hadAbsent)
