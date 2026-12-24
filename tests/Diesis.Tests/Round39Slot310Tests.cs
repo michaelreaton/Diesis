@@ -127,7 +127,7 @@ public abstract class Round39Slot310TestsBase(ValueKernelClassGuard guard) : Dua
     [InlineData(1_000, 1_030)]
     [InlineData(1_030, 2)]
     [InlineData(4_090, 4_100)]
-    public void The_answer_does_not_depend_on_the_length_of_a_route_or_on_the_allowance(int n, int m)
+    public void The_answer_does_not_depend_on_the_length_of_a_route_or_on_the_allowance(int n, int m) => DriverStack.Run(() =>
     {
         foreach (long allowance in (long[])[0, 1, 60, 1_100, 5_000, 40_000, TypeChecker.DefaultEarlyArgumentSteps, long.MaxValue])
         {
@@ -139,7 +139,7 @@ public abstract class Round39Slot310TestsBase(ValueKernelClassGuard guard) : Dua
                 Assert.True(w.Equal(right, left, TypeChecker.NoLimit) == equal, $"{what}, turned round, allowance {allowance}");
             }
         }
-    }
+    });
 }
 
 public sealed class Round39Slot310Tests_TermKernel(ValueKernelClassGuard guard) : Round39Slot310TestsBase(guard)

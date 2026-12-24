@@ -183,9 +183,9 @@ public sealed class Round35ArgumentStepTests
     [Theory]
     [InlineData(100)]
     [InlineData(5_000)]
-    public void A_reduction_that_never_ends_meets_its_ceiling(long ceiling)
+    public void A_reduction_that_never_ends_meets_its_ceiling(long ceiling) => DriverStack.Run(() =>
     {
-        foreach (int copies in new[] { 1, 2 })
+        foreach (int copies in (int[])[1, 2])
         {
             var w = new World();
             ExprId again = w.App(w.V(0), w.V(0));
@@ -197,7 +197,7 @@ public sealed class Round35ArgumentStepTests
             Assert.Contains("traversal ceiling", ex.Message, StringComparison.Ordinal);
             Assert.InRange(Total(w.Tc), ceiling + 1, ceiling + 64);
         }
-    }
+    });
 
     private static long Total(TypeChecker tc)
     {
