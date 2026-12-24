@@ -380,6 +380,9 @@ public sealed class ProcessMemorySamplerTests
     [Fact]
     public void Sampler_observes_memory_committed_after_its_first_sample()
     {
+        // Garbage of earlier tests could be collected and given back to the system between the
+        // two readings, and hide the growth.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         Func<long> sampler = ResourceGuard.CreateProcessMemorySampler();
         long before = sampler();
 
