@@ -4325,17 +4325,17 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint TryCompileRevAppPlan(ExprId expr, ulong currentOps)
+    private uint TryCompileRevAppPlan(ExprId expr, ulong currentOps, bool immediate = false)
     {
         if (expr.Value >= (uint)_a.ScratchStart) return 0;
         ref ApplicationCode slot = ref _programs[expr.Value & (uint)(_programs.Length - 1)];
         if (slot.Key != ProgramKey(expr)) return 0;
-        if (currentOps == 0)
+        if (!immediate && currentOps == 0)
         {
             slot = new ApplicationCode(slot.Key, slot.Head, RevPlanSeen1);
             return 0;
         }
-        if (currentOps == RevPlanSeen1)
+        if (!immediate && currentOps == RevPlanSeen1)
         {
             slot = new ApplicationCode(slot.Key, slot.Head, RevPlanSeen2);
             return 0;

@@ -1952,6 +1952,34 @@ internal sealed partial class ValueChecker
         uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0
             ? _store.InternSubForConst(info.Name, info.LevelParams, _store.Nodes[isApp ? owner.A : call].B)
             : ValueStore.EmptySub;
+        // This call reads just one field. A flat application and a compiled
+        // plan already have all their arguments in this spine. Neither needs
+        // the call-local memo for sharing recursive reads of the syntax.
+        if (node.Tag == ExprKind.App && node.LooseBVars != 0 && node.LooseBVars <= arity
+            && _scratchDepth == 0 && _maxTraverseSteps == TypeChecker.NoLimit
+            && _fuelGranted == TypeChecker.NoLimit && _resourceBudget is null)
+        {
+            ReadOnlySpan<uint> args = _store.SpinePool.AsSpan((int)owner.B, (int)arity);
+            ApplicationCode code = Program(selected, in node);
+            ulong ops = code.Operands;
+            if ((long)ops > 0)
+            {
+                CountStep();
+                view.Value = GatherRegisterApp(code.Head, ops, args, sub);
+                return;
+            }
+            if (ops == 0 || (ops >= RevPlanSeen1 && ops < RevPlanUncompilable))
+            {
+                uint plan = TryCompileRevAppPlan(selected, ops, immediate: true);
+                if (plan != 0) ops = RevPlanTag | plan;
+            }
+            if (ops > RevPlanTag && ops < RevPlanSeen1)
+            {
+                CountStep();
+                view.Value = ExecTelePlan(_telePlans[(uint)ops], selected, args, sub, revEpoch: 0);
+                return;
+            }
+        }
         view.Value = arity == 0
             ? Eval(selected, ValueStore.EmptyEnv, sub)
             : EvalRev(selected, _store.SpinePool.AsSpan((int)owner.B, (int)arity), sub, NextRevEpoch());
