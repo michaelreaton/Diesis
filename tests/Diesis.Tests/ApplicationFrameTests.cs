@@ -18,7 +18,7 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class ApplicationFrameTests
 {
-    private sealed class World
+    internal sealed class World
     {
         private readonly bool _loaded;
         private int _next;
@@ -67,7 +67,7 @@ public sealed class ApplicationFrameTests
         public object? Get(string field) => typeof(ValueChecker).GetField(field, Hidden)!.GetValue(Checker);
         public int Place(string name) => Env.Find(N(name))!.Order;
 
-        private object? Call(string method, Type[] types, params object?[] arguments)
+        public object? Call(string method, Type[] types, params object?[] arguments)
         {
             try { return typeof(ValueChecker).GetMethod(method, Hidden, types)!.Invoke(Checker, arguments); }
             catch (TargetInvocationException e) when (e.InnerException is not null) { throw e.InnerException; }

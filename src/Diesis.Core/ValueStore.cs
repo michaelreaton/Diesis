@@ -1691,10 +1691,11 @@ internal sealed partial class ValueStore
             ref TripleKeySlot copy = ref CopiedLambda(hash);
             if (copy.Epoch == _epoch && copy.ExprId == lamExpr.Value && copy.EnvId == trimmedEnvId && copy.SubId == subId)
                 return copy.Val;
-            uint env = trimmedEnvId;
-            ExprId rep = shapes.Representative(this, lamExpr, ref env);
-            if (rep != lamExpr)
+            ulong packed = shapes.Representative(this, lamExpr, trimmedEnvId);
+            if (packed != 0)
             {
+                ExprId rep = new((uint)(packed >> 32));
+                uint env = (uint)packed;
                 uint value = MkLamSlow(rep, env, subId, namesVariable, KindHash(ValKind.Lam, Hash4((uint)ValKind.Lam, rep.Value, env, subId)), canonical: true);
                 CopiedLambda(hash) = new TripleKeySlot
                 {
@@ -6336,6 +6337,39 @@ internal sealed partial class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint EvalClosedPlus1(ExprId expr, uint subId)
+    {
+#if DIESIS_V5
+        Key2ValSlot[] slots = _evalClosedSlots;
+        uint slot = Hash2(expr.Value, subId) & ((uint)slots.Length - 1);
+        ref readonly Key2ValSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        if (first.Epoch != _epoch) return 0;
+        if (first.KeyA == expr.Value && first.KeyB == subId) return first.Val + 1;
+        return EvalClosedCollisionPlus1(expr.Value, subId, slot);
+#else
+        return TryGetEvalClosed(expr, subId, out uint val) ? val + 1 : 0;
+#endif
+    }
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalClosedCollisionPlus1(uint exprVal, uint subId, uint slot)
+    {
+        Key2ValSlot[] slots = _evalClosedSlots;
+        ref Key2ValSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
+        uint mask = (uint)slots.Length - 1;
+        uint epoch = _epoch;
+        while (true)
+        {
+            slot = (slot + 1) & mask;
+            ref readonly Key2ValSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
+            if (s.Epoch != epoch) return 0;
+            if (s.KeyA == exprVal && s.KeyB == subId) return s.Val + 1;
+        }
+    }
+#endif
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetEvalClosed(ExprId expr, uint subId, out uint val)
     {
 #if DIESIS_V5
@@ -6352,11 +6386,13 @@ internal sealed partial class ValueStore
             val = first.Val;
             return true;
         }
-        return TryGetEvalClosedCollision(expr.Value, subId, slot, out val);
+        // No value has the number zero.
+        val = FindEvalClosedFurther(expr.Value, subId, slot);
+        return val != 0;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryGetEvalClosedCollision(uint exprVal, uint subId, uint slot, out uint val)
+    private uint FindEvalClosedFurther(uint exprVal, uint subId, uint slot)
     {
         Key2ValSlot[] slots = _evalClosedSlots;
         ref Key2ValSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
@@ -6366,16 +6402,8 @@ internal sealed partial class ValueStore
         {
             slot = (slot + 1) & mask;
             ref readonly Key2ValSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            if (s.Epoch != epoch)
-            {
-                val = 0;
-                return false;
-            }
-            if (s.KeyA == exprVal && s.KeyB == subId)
-            {
-                val = s.Val;
-                return true;
-            }
+            if (s.Epoch != epoch) return 0;
+            if (s.KeyA == exprVal && s.KeyB == subId) return s.Val;
         }
 #else
         uint mask = (uint)_evalClosedSlots.Length - 1;
@@ -6839,6 +6867,12 @@ internal sealed partial class ValueStore
         s.LevelListId = levelListId;
         s.Val = val;
     }
+
+    internal uint CheckedExprEpoch => _epoch;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref readonly CheckedExprSlot CheckedExprSlotAt(ExprId expr)
+        => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_checkedExprSlots), (nint)(IdBucket(expr.Value) & CheckedExprMask));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetCheckedExpr(ExprId expr, out CheckedExprSlot found)

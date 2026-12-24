@@ -1860,54 +1860,51 @@ internal sealed partial class ValueChecker
     // of its variables the value that the term reads in the same place. The
     // frame has the layout of every trimmed one, so a function made from the
     // representative itself is the same value. Any other term keeps its own.
-    internal ExprId Representative(ValueStore store, ExprId expr, ref uint env)
+    // Returns ((ulong)rep << 32) | madeEnv, or 0 when expr stands for itself.
+    internal ulong Representative(ValueStore store, ExprId expr, uint env)
     {
         if (!TryNumbered(expr.Value, out uint rep, out ulong support))
         {
-            if (expr.Value >= (uint)_shapeLoaded.Length || _compact) return expr;
+            if (expr.Value >= (uint)_shapeLoaded.Length || _compact) return 0;
             ShapeOfFirst(expr, in _shapeLoaded[expr.Value]);
-            if (!TryNumbered(expr.Value, out rep, out support)) return expr;
+            if (!TryNumbered(expr.Value, out rep, out support)) return 0;
         }
-        if (rep == expr.Value || support == 0) return expr;
+        if (rep == expr.Value || support == 0) return 0;
         ref readonly Node node = ref _shapeLoaded[rep];
-        if (node.LooseBVars > 64) return expr;
+        if (node.LooseBVars > 64) return 0;
         ulong mask = ExactSupport(new ExprId(rep), in node);
-        if (mask == 0) return expr;
+        if (mask == 0) return 0;
         // As in TrimEnv, a term past the short masks has a frame of the wide layout.
         bool wide = node.LooseBVars > 31;
         uint made = store.TryFrame(env, support, mask, wide);
-        if (made == ValueStore.EmptyEnv && !TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars, out made)) return expr;
-        env = made;
-        return new ExprId(rep);
+        if (made == ValueStore.EmptyEnv)
+        {
+            made = TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars);
+            if (made == ValueStore.EmptyEnv) return 0;
+        }
+        return ((ulong)rep << 32) | made;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryRepresentativeFrame(ValueStore store, uint env, ulong support, ulong mask, int length, out uint frameId)
+    // Over 100 bytes of IL and ends in a store call: omitting NoInlining permits tail calls.
+    private uint TryRepresentativeFrame(ValueStore store, uint env, ulong support, ulong mask, int length)
     {
-        frameId = ValueStore.EmptyEnv;
         // One value for each variable, of which there are at most 64.
-        Unsafe.SkipInit(out Inline128<uint> valueBuf);
-        Span<uint> values = valueBuf;
-        if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return false;
-        Unsafe.SkipInit(out Inline128<uint> frameBuf);
-        Span<uint> frame = frameBuf;
+        Span<uint> values = _leafScratch.AsSpan(0, 128);
+        if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return ValueStore.EmptyEnv;
+        Span<uint> frame = _leafScratch.AsSpan(128, 128);
         int next = 0;
         // The rule of the general walk for both layouts. A wide one has more than eight places.
         if (length <= 8 || 2 * BitOperations.PopCount(mask) >= length)
         {
             for (int i = 0; i < length; i++) frame[i] = (mask >> i & 1) != 0 ? values[next++] : ValueStore.DummyVal;
-            frameId = store.EnvFrame(frame[..length]);
+            return store.EnvFrame(frame[..length]);
         }
-        else
+        for (; mask != 0; mask &= mask - 1, next++)
         {
-            for (; mask != 0; mask &= mask - 1, next++)
-            {
-                frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
-                frame[2 * next + 1] = values[next];
-            }
-            frameId = store.EnvFrameSparse(frame[..(2 * next)]);
+            frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
+            frame[2 * next + 1] = values[next];
         }
-        return true;
+        return store.EnvFrameSparse(frame[..(2 * next)]);
     }
 
     // The pool holds the rows without the rest of their last block. Whole

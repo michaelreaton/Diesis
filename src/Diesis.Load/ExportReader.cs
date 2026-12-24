@@ -1150,6 +1150,8 @@ public sealed class ExportReader
     /// </summary>
     private ref struct RunBulkState
     {
+        // The run asks for its reader only between its loops, which have the registers.
+        internal ExportReader Reader;
         internal Node[][] Blocks;
         internal Node[]? Contiguous;
         internal Node[] CurNodes;
@@ -1175,6 +1177,8 @@ public sealed class ExportReader
         // What the arena notes of constants. It moves when a constant is entered in another way.
         internal uint[] FirstConstants;
         internal LevelText[] LevelTexts;
+        // The names by their index in the file. Set where a run starts: a name line can move them.
+        internal ReadOnlySpan<NameId> DenseNames;
         internal Vector256<byte> TailExpected;
         internal Vector256<byte> TailMask;
         internal Vector256<byte> TailWide;
@@ -1225,6 +1229,7 @@ public sealed class ExportReader
         RunBulkState st = new()
         {
             Blocks = cursor.Blocks!,
+            Reader = this,
             Contiguous = cursor.Contiguous,
             CurNodes = cursor.CurNodes,
             SupportBlocks = cursor.SupportBlocks!,
@@ -1265,16 +1270,16 @@ public sealed class ExportReader
                         {
                             exprs.BulkMaskWords(st.IdCount);
                             carry = st.IndexLength <= 8
-                                ? ConsumeTermRunFast<InWords>(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref nodesBase, ref st)
-                                : ConsumeTermRunFast<NineInWords>(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref nodesBase, ref st);
+                                ? ConsumeTermRunFast<InWords>(ref bufBase, limit, ref nodesBase, ref nodesBase, ref st)
+                                : ConsumeTermRunFast<NineInWords>(ref bufBase, limit, ref nodesBase, ref nodesBase, ref st);
                             // Before anything else asks for the mask of one of these terms.
                             exprs.Masked(st.IdCount);
                         }
                         else
                         {
                             carry = st.IndexLength <= 8
-                                ? ConsumeTermRunFast<InFirstBlock>(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref nodesBase, ref st)
-                                : ConsumeTermRunFast<NineInFirstBlock>(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref nodesBase, ref st);
+                                ? ConsumeTermRunFast<InFirstBlock>(ref bufBase, limit, ref nodesBase, ref nodesBase, ref st)
+                                : ConsumeTermRunFast<NineInFirstBlock>(ref bufBase, limit, ref nodesBase, ref nodesBase, ref st);
                         }
                         if (carry) goto carry;
                         if (st.Pos > limit) break;
@@ -1300,8 +1305,8 @@ public sealed class ExportReader
                     if (c2 is (byte)'a' or (byte)'f' or (byte)'c' || (c2 == (byte)'i' && Unsafe.Add(ref bufBase, st.Pos + 3) == (byte)'e'))
                     {
                         if (st.IndexLength <= 8
-                            ? ConsumeTermRunFast<AfterContiguous>(_nameTable.DenseSpan, ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st)
-                            : ConsumeTermRunFast<NineAfterContiguous>(_nameTable.DenseSpan, ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st))
+                            ? ConsumeTermRunFast<AfterContiguous>(ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st)
+                            : ConsumeTermRunFast<NineAfterContiguous>(ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st))
                             goto carry;
                         if (st.Pos > limit) break;
                         c2 = Unsafe.Add(ref bufBase, st.Pos + 2);
@@ -2053,8 +2058,7 @@ public sealed class ExportReader
     // that of a function type with the longest binder text, two numbers of nine digits and one
     // of seven: 26 + 23 + 41 bytes, then a 32-byte tail.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool ConsumeTermRunFast<TPlace>(
-        ReadOnlySpan<NameId> denseNames,
+    private static bool ConsumeTermRunFast<TPlace>(
         ref byte bufBase,
         int limit,
         ref Node belowBase,
@@ -2062,6 +2066,7 @@ public sealed class ExportReader
         ref RunBulkState st)
         where TPlace : struct, IRunPlace
     {
+        st.DenseNames = st.Reader._nameTable.DenseSpan;
         // Everything the loops use is taken from the state here, so that nothing of theirs is
         // kept across the call that enters a constant.
         while (true)
@@ -2071,15 +2076,15 @@ public sealed class ExportReader
             ref uint below = ref Unsafe.As<Node, uint>(ref belowBase);
             // The word offset of the block's first node: zero in the first block.
             nint origin = TPlace.Tail ? (nint)st.BlockBase * 5 : 0;
-            ref byte tables = ref MemoryMarshal.GetArrayDataReference(TPlace.Words ? LayoutsFor(st.IndexLength) : TPlace.Nine ? NineLayouts.All : BinderLayouts.All);
+            ref byte tables = ref MemoryMarshal.GetArrayDataReference(TPlace.Words ? st.Reader.LayoutsFor(st.IndexLength) : TPlace.Nine ? NineLayouts.All : BinderLayouts.All);
             nint next = (nint)st.IdCount * 5;
             // The upper halves of the words, by twice a term's index, and that of the next term.
             ref uint masks = ref Unsafe.Add(ref Unsafe.As<ulong, uint>(ref MemoryMarshal.GetArrayDataReference(st.MaskWords)), 1);
             ref uint mark = ref Unsafe.NullRef<uint>();
             if (TPlace.Words) mark = ref Unsafe.Add(ref masks, (nint)st.IdCount * 2);
             st.Tail = st.TailLen;
-            st.FirstConstants = _exprs.BulkFirstConstants;
-            st.LevelTexts = _levelTexts;
+            st.FirstConstants = st.Reader._exprs.BulkFirstConstants;
+            st.LevelTexts = st.Reader._levelTexts;
             Vector256<byte> tailExp = st.TailExpected;
             Vector256<byte> tailWide = st.TailWide;
             Vector256<byte> tailStep = st.TailStep;
@@ -2094,14 +2099,15 @@ public sealed class ExportReader
                 // No line entered here is as long as 128 bytes, and one may start at the limit.
                 // So this many lines, at least one, all start at or before it.
                 nint room = limit - Unsafe.ByteOffset(ref bufBase, ref line);
-                int count = (int)((nuint)next / 5);
-                if (room < 0 || count >= st.BlockEnd) goto done;
-                nint bound = (nint)Math.Min(st.BlockEnd, count + (int)(room >> 7) + 1) * 5;
-                st.Stop = (nint)(count - (int)((uint)count % 10) + 10) * 5;
+                nint bound = (nint)st.BlockEnd * 5;
+                if (room < 0 || next >= bound) goto done;
+                bound = Math.Min(bound, next + (room >> 7) * 5 + 5);
+                // These offsets have room in 32 bits: see MostRunTerms.
+                st.Stop = (nint)((uint)next / 50 * 50 + 50);
                 st.Simple = 0;
                 if (st.Stop > bound) st.Stop = bound;
                 else if (st.IndexLength >= 2)
-                    st.Simple = Math.Min((nint)(count - (int)((uint)count % 100) + 100) * 5, bound - 49);
+                    st.Simple = Math.Min((nint)((uint)next / 500 * 500 + 500), bound - 49);
 
                 // Below the stop, neither the decade, the block nor the buffer can end.
                 while (true)
@@ -2136,132 +2142,129 @@ public sealed class ExportReader
                             appPairs += Ssse3.MultiplyAddAdjacent(
                                 Ssse3.Shuffle(appFields.GetLower(), appLayout.Lead) & Vector128.Create((byte)3), LeadWeights);
                         Vector128<int> appQuads = Sse2.MultiplyAddAdjacent(appPairs, Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
-                        // The two numbers, and then five times each.
-                        Vector128<uint> ids;
-                        nint fnAt, argAt, fn = 0, arg = 0;
+                        nint fnAt, argAt;
+                        uint head;
                         if (TPlace.Words)
                         {
-                            Vector128<int> scaled = Sse41.MultiplyLow(appQuads, Vector128.Create(10_000, 1, 10_000, 1));
-                            ids = Ssse3.HorizontalAdd(scaled, scaled).AsUInt32();
-                            fn = (nint)ids.ToScalar();
-                            arg = (nint)ids.GetElement(1);
+                            // The first word of an application with nothing in its upper half, a zero,
+                            // and the two numbers.
+                            Vector128<uint> ids = Ssse3.HorizontalAdd(Vector128.Create((int)ExprKind.App, 0, 0, 0),
+                                Sse41.MultiplyLow(appQuads, Vector128.Create(10_000, 1, 10_000, 1))).AsUInt32();
+                            nint fn = (nint)ids.GetElement(2);
+                            nint arg = (nint)ids.GetElement(3);
                             fnAt = fn * 5;
                             argAt = arg * 5;
+                            // Neither product wraps around, and a child is earlier than its parent.
+                            if (fnAt >= next || argAt >= next) goto done;
+
+                            // The first four words of a 20-byte node are header, loose count, A and B.
+                            // Of the flags only the upper half of the first word is used below, and
+                            // only the second word of the maximum.
+                            Vector128<uint> function = Vector128.LoadUnsafe(ref Unsafe.Add(ref words, fnAt));
+                            Vector128<uint> flags = function | Vector128.LoadUnsafe(ref Unsafe.Add(ref words, argAt));
+                            // The place is free until the line is entered, so this may be early.
+                            uint union = Unsafe.Add(ref masks, fn * 2) | Unsafe.Add(ref masks, arg * 2);
+                            mark = union;
+                            if (!Avx.TestZ(flags.AsSingle(), Vector128.CreateScalar(0x80000000u).AsSingle()))
+                            {
+                                // A mask of one or two bits, none of them the last, has a code of
+                                // its own. All others share one, and the public traits and the flag
+                                // for index zero are the children's.
+                                Vector128<uint> children = flags & Vector128.CreateScalar(0x001FFFFFu);
+                                flags = children | Vector128.CreateScalar(0x83E00000u);
+                                uint others = Bmi1.ResetLowestSetBit(union);
+                                if (Bmi1.ResetLowestSetBit(others) == 0 && (int)union >= 0)
+                                    flags = children | Vector128.CreateScalar(SmallCode(union, others));
+                            }
+
+                            // The argument is read again: as an operand it costs no step of its own.
+                            Vector128<ushort> node = Sse41.Blend(
+                                Sse41.Max(function, Vector128.LoadUnsafe(ref Unsafe.Add(ref words, argAt))).AsUInt16(), flags.AsUInt16(), 0x02);
+                            Sse41.Blend(ids.AsUInt16(), node, 0x0E).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, next));
+                            // An application's fifth word is the head of its spine.
+                            head = Unsafe.Add(ref words, fnAt + 4);
+                            if ((byte)Unsafe.Add(ref words, fnAt) != (byte)ExprKind.App) head = (uint)fn;
                         }
                         else
                         {
-                            ids = Ssse3.HorizontalAdd(
+                            // The two numbers, and then five times each.
+                            Vector128<uint> ids = Ssse3.HorizontalAdd(
                                 Sse41.MultiplyLow(appQuads, Vector128.Create(10_000, 1, 10_000, 1)),
                                 Sse41.MultiplyLow(appQuads, Vector128.Create(50_000, 5, 50_000, 5))).AsUInt32();
                             ulong offsets = ids.AsUInt64().GetElement(1);
                             fnAt = (nint)(uint)offsets;
                             argAt = (nint)(offsets >> 32);
-                        }
 
-                        // Neither product wraps around, and a child is earlier than its parent.
-                        if (fnAt >= next || argAt >= next) goto done;
+                            // Neither product wraps around, and a child is earlier than its parent.
+                            if (fnAt >= next || argAt >= next) goto done;
 
-                        // AVX2 implies little-endian x86. The first four words of
-                        // a 20-byte node are header, loose count, A and B. The two ids
-                        // from HorizontalAdd already occupy adjacent 32-bit lanes.
-                        Vector128<uint> f = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, fnAt, origin));
-                        Vector128<uint> a = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, argAt, origin));
-                        Vector128<uint> appEither = f | a;
-                        Vector128<uint> max = Sse41.Max(f, a);
-                        Vector128<ushort> header = Sse41.Blend(max.AsUInt16(), appEither.AsUInt16(), 0x02);
-                        header = Sse41.Blend(header, Vector128.Create((ushort)ExprKind.App), 0x01);
-                        uint union = 0;
-                        if (TPlace.Words)
-                        {
-                            // The place is free until the line is entered, so this may be early.
-                            union = Unsafe.Add(ref masks, fn * 2) | Unsafe.Add(ref masks, arg * 2);
-                            mark = union;
-                        }
-                        if (!Avx.TestZ(appEither.AsSingle(), Vector128.CreateScalar(0x80000000u).AsSingle()))
-                        {
-                            if (TPlace.Words)
+                            // AVX2 implies little-endian x86. The first four words of
+                            // a 20-byte node are header, loose count, A and B. The two ids
+                            // from HorizontalAdd already occupy adjacent 32-bit lanes.
+                            Vector128<uint> f = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, fnAt, origin));
+                            Vector128<uint> a = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, argAt, origin));
+                            Vector128<uint> appEither = f | a;
+                            Vector128<uint> max = Sse41.Max(f, a);
+                            Vector128<ushort> header = Sse41.Blend(max.AsUInt16(), appEither.AsUInt16(), 0x02);
+                            header = Sse41.Blend(header, Vector128.Create((ushort)ExprKind.App), 0x01);
+                            if (!Avx.TestZ(appEither.AsSingle(), Vector128.CreateScalar(0x80000000u).AsSingle()))
                             {
-                                // A mask of one or two bits, none of them the last, has a code of
-                                // its own. All others share one, and the public traits and the flag
-                                // for index zero are the children's.
-                                uint more = Bmi1.ResetLowestSetBit(Bmi1.ResetLowestSetBit(union));
-                                if (more != 0 || (int)union < 0)
+                                // A wide child has its full mask in the support slabs, and then the
+                                // parent is wide too: its mask holds the child's. A child whose flags
+                                // from bit four are zero is closed, and the union of the headers is
+                                // already the parent's.
+                                Vector128<uint> wideFlags = Vector128.CreateScalar(0x83E00000u);
+                                uint support;
+                                uint[]? slab;
+                                if (Sse41.TestC(f, wideFlags))
                                 {
-                                    header = ((header.AsUInt32() & Vector128.Create(0x001FFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue))
-                                        | Vector128.CreateScalar(0x83E00000u)).AsUInt16();
-                                    goto enter;
+                                    slab = st.CurSupport;
+                                    if (slab is null) goto done;
+                                    support = st.Reader.WideSupport(ids.ToScalar(), slab, ref st)
+                                        | (Sse41.TestC(a, wideFlags) ? st.Reader.WideSupport(ids.GetElement(1), slab, ref st) : SmallSupport(ref tables, a));
                                 }
-                                header = ((header.AsUInt32() & Vector128.Create(0x001FFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue))
-                                    | Vector128.CreateScalar(SmallCode(union))).AsUInt16();
-                                goto enter;
-                            }
-
-                            // A wide child has its full mask in the support slabs, and then the
-                            // parent is wide too: its mask holds the child's. A child whose flags
-                            // from bit four are zero is closed, and the union of the headers is
-                            // already the parent's.
-                            Vector128<uint> wideFlags = Vector128.CreateScalar(0x83E00000u);
-                            uint support;
-                            uint[]? slab;
-                            if (Sse41.TestC(f, wideFlags))
-                            {
-                                slab = st.CurSupport;
-                                if (slab is null) goto done;
-                                support = WideSupport(ids.ToScalar(), slab, ref st)
-                                    | (Sse41.TestC(a, wideFlags) ? WideSupport(ids.GetElement(1), slab, ref st) : SmallSupport(ref tables, a));
-                            }
-                            else if (Sse41.TestC(a, wideFlags))
-                            {
-                                slab = st.CurSupport;
-                                if (slab is null) goto done;
-                                support = WideSupport(ids.GetElement(1), slab, ref st) | SmallSupport(ref tables, f);
-                            }
-                            else
-                            {
-                                if (f.ToScalar() < 0x00100000u || a.ToScalar() < 0x00100000u) goto enter;
-
-                                support = SmallSupport(ref tables, f) | SmallSupport(ref tables, a);
-                                // Both children already include conservative support for
-                                // index zero. Their union preserves that flag and the public
-                                // traits. Only the overflow capture code needs rebuilding.
-                                int captures = BitOperations.PopCount(support);
-                                if (captures <= 2 && (int)support >= 0)
+                                else if (Sse41.TestC(a, wideFlags))
                                 {
-                                    uint code = captures == 1 ? ExprArena.OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(support);
-                                    header = ((header.AsUInt32() & Vector128.Create(0x001FFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue))
-                                        | Vector128.CreateScalar(0x80000000u | (code << 21))).AsUInt16();
-                                    goto enter;
+                                    slab = st.CurSupport;
+                                    if (slab is null) goto done;
+                                    support = st.Reader.WideSupport(ids.GetElement(1), slab, ref st) | SmallSupport(ref tables, f);
                                 }
-                                slab = st.CurSupport;
-                                if (slab is null) goto done;
+                                else
+                                {
+                                    if (f.ToScalar() < 0x00100000u || a.ToScalar() < 0x00100000u) goto enter;
+
+                                    support = SmallSupport(ref tables, f) | SmallSupport(ref tables, a);
+                                    // Both children already include conservative support for
+                                    // index zero. Their union preserves that flag and the public
+                                    // traits. Only the overflow capture code needs rebuilding.
+                                    int captures = BitOperations.PopCount(support);
+                                    if (captures <= 2 && (int)support >= 0)
+                                    {
+                                        uint code = captures == 1 ? ExprArena.OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(support);
+                                        header = ((header.AsUInt32() & Vector128.Create(0x001FFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue))
+                                            | Vector128.CreateScalar(0x80000000u | (code << 21))).AsUInt16();
+                                        goto enter;
+                                    }
+                                    slab = st.CurSupport;
+                                    if (slab is null) goto done;
+                                }
+
+                                // The node's index in the arena is next / 5, and next is a multiple of five
+                                // below 2^32, so multiplying by the inverse of five modulo 2^32 divides it.
+                                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slab), (nint)((uint)next * 0xCCCCCCCDu - st.SupBlockBase)) = support;
+                                // The flags are the children's, with the code for many in bits five to nine
+                                // and nothing in the bits above it that an inline child may have set.
+                                header = ((header.AsUInt32() & Vector128.Create(0x83FFFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue)) | wideFlags).AsUInt16();
                             }
 
-                            // The node's index in the arena is next / 5, and next is a multiple of five
-                            // below 2^32, so multiplying by the inverse of five modulo 2^32 divides it.
-                            Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slab), (nint)((uint)next * 0xCCCCCCCDu - st.SupBlockBase)) = support;
-                            // The flags are the children's, with the code for many in bits five to nine
-                            // and nothing in the bits above it that an inline child may have set.
-                            header = ((header.AsUInt32() & Vector128.Create(0x83FFFFFFu, uint.MaxValue, uint.MaxValue, uint.MaxValue)) | wideFlags).AsUInt16();
-                        }
-
-                        enter:
-                        nint written = next - origin;
-                        Sse2.UnpackLow(header.AsUInt64(), ids.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, written));
-                        // An application's fifth word is the head of its spine.
-                        uint head, tag;
-                        if (TPlace.Tail)
-                        {
+                            enter:
+                            Sse2.UnpackLow(header.AsUInt64(), ids.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, next - origin));
+                            // An application's fifth word is the head of its spine.
                             ref uint function = ref NodeWords<TPlace>(ref below, ref words, fnAt, origin);
                             head = Unsafe.Add(ref function, 4);
-                            tag = function;
+                            if ((byte)function != (byte)ExprKind.App) head = ids.ToScalar();
                         }
-                        else
-                        {
-                            head = Unsafe.Add(ref words, fnAt + 4);
-                            tag = Unsafe.Add(ref words, fnAt);
-                        }
-                        if ((byte)tag != (byte)ExprKind.App) head = TPlace.Words ? (uint)fn : ids.ToScalar();
-                        Unsafe.Add(ref words, written + 4) = head;
+                        Unsafe.Add(ref words, next - origin + 4) = head;
 
                         if (Avx.TestZ(appErrors | tailErrors, tailWide))
                         {
@@ -2291,8 +2294,39 @@ public sealed class ExportReader
                         continue;
                     }
 
-                    if (start == 0x6F63227Bu) // {"co
+                    ref byte kind = ref tables;
+                    ref byte text = ref line;
+                    // The most frequent first: a lambda, a function type, a constant.
+                    if (start == 0x6569227Bu) // {"ie
                     {
+                        Vector128<byte> index = Sse2.ShiftRightLogical128BitLane(tailExp.GetLower(), 1) ^ Vector128.LoadUnsafe(ref line);
+                        if (!Sse41.TestZ(index, indexMask.AsByte())) goto done;
+                        text = ref Unsafe.Add(ref line, (nint)st.IndexLength + 6);
+                        Vector256<byte> prefix = Vector256.LoadUnsafe(ref text) ^ Vector256.Create(
+                            (byte)',', (byte)'"', (byte)'l', (byte)'a', (byte)'m', (byte)'"', (byte)':', (byte)'{',
+                            (byte)'"', (byte)'b', (byte)'i', (byte)'n', (byte)'d', (byte)'e', (byte)'r', (byte)'I',
+                            (byte)'n', (byte)'f', (byte)'o', (byte)'"', (byte)':', (byte)'"', 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0);
+                        if (!Avx.TestZ(prefix, Vector256.Create(ulong.MaxValue, ulong.MaxValue, 0x0000FFFFFFFFFFFFUL, 0UL).AsByte()))
+                            goto done;
+                        text = ref Unsafe.Add(ref text, 22);
+                        kind = ref Unsafe.Add(ref tables, BinderLayouts.OfLam);
+                    }
+                    else if (start == 0x6F66227Bu) // {"fo
+                    {
+                        Vector256<byte> prefix = Vector256.LoadUnsafe(ref line) ^ Vector256.Create(
+                            (byte)'{', (byte)'"', (byte)'f', (byte)'o', (byte)'r', (byte)'a', (byte)'l', (byte)'l',
+                            (byte)'E', (byte)'"', (byte)':', (byte)'{', (byte)'"', (byte)'b', (byte)'i', (byte)'n',
+                            (byte)'d', (byte)'e', (byte)'r', (byte)'I', (byte)'n', (byte)'f', (byte)'o', (byte)'"',
+                            (byte)':', (byte)'"', 0, 0, 0, 0, 0, 0);
+                        if (!Avx.TestZ(prefix, Vector256.Create(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, 0xFFFFUL).AsByte()))
+                            goto done;
+                        kind = ref Unsafe.Add(ref tables, BinderLayouts.OfForall);
+                        text = ref Unsafe.Add(ref line, 26);
+                    }
+                    else
+                    {
+                        if (start != 0x6F63227Bu) goto done; // {"co
                         Vector128<byte> named = Vector128.LoadUnsafe(ref line, 1) ^ Vector128.Create(
                             (byte)'"', (byte)'c', (byte)'o', (byte)'n', (byte)'s', (byte)'t', (byte)'"', (byte)':',
                             (byte)'{', (byte)'"', (byte)'n', (byte)'a', (byte)'m', (byte)'e', (byte)'"', (byte)':');
@@ -2327,8 +2361,8 @@ public sealed class ExportReader
                             Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
                         uint constant = Sse2.MultiplyAddAdjacent(
                             Sse2.PackSignedSaturate(nameQuads, nameQuads), Vector128.Create((short)10_000, 1, 10_000, 1, 10_000, 1, 10_000, 1)).AsUInt32().ToScalar();
-                        if (constant >= (uint)denseNames.Length) goto done;
-                        constant = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(denseNames), (nint)constant).Value;
+                        if (constant >= (uint)st.DenseNames.Length) goto done;
+                        constant = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(st.DenseNames), (nint)constant).Value;
                         if (constant >= (uint)st.FirstConstants.Length) goto done;
                         ref uint first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.FirstConstants), (nint)constant);
                         // The index, as below, and one more.
@@ -2350,40 +2384,6 @@ public sealed class ExportReader
                         st.Stop += 50;
                         tailExp += st.TailTens;
                         continue;
-                    }
-
-                    ref byte kind = ref tables;
-                    ref byte text = ref line;
-                    if (start == 0x6F66227Bu) // {"fo
-                    {
-                        Vector256<byte> prefix = Vector256.LoadUnsafe(ref line) ^ Vector256.Create(
-                            (byte)'{', (byte)'"', (byte)'f', (byte)'o', (byte)'r', (byte)'a', (byte)'l', (byte)'l',
-                            (byte)'E', (byte)'"', (byte)':', (byte)'{', (byte)'"', (byte)'b', (byte)'i', (byte)'n',
-                            (byte)'d', (byte)'e', (byte)'r', (byte)'I', (byte)'n', (byte)'f', (byte)'o', (byte)'"',
-                            (byte)':', (byte)'"', 0, 0, 0, 0, 0, 0);
-                        if (!Avx.TestZ(prefix, Vector256.Create(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, 0xFFFFUL).AsByte()))
-                            goto done;
-                        kind = ref Unsafe.Add(ref tables, BinderLayouts.OfForall);
-                        text = ref Unsafe.Add(ref line, 26);
-                    }
-                    else if (start == 0x6569227Bu) // {"ie
-                    {
-                        Vector128<byte> index = Sse2.ShiftRightLogical128BitLane(tailExp.GetLower(), 1) ^ Vector128.LoadUnsafe(ref line);
-                        if (!Sse41.TestZ(index, indexMask.AsByte())) goto done;
-                        text = ref Unsafe.Add(ref line, (nint)st.IndexLength + 6);
-                        Vector256<byte> prefix = Vector256.LoadUnsafe(ref text) ^ Vector256.Create(
-                            (byte)',', (byte)'"', (byte)'l', (byte)'a', (byte)'m', (byte)'"', (byte)':', (byte)'{',
-                            (byte)'"', (byte)'b', (byte)'i', (byte)'n', (byte)'d', (byte)'e', (byte)'r', (byte)'I',
-                            (byte)'n', (byte)'f', (byte)'o', (byte)'"', (byte)':', (byte)'"', 0, 0,
-                            0, 0, 0, 0, 0, 0, 0, 0);
-                        if (!Avx.TestZ(prefix, Vector256.Create(ulong.MaxValue, ulong.MaxValue, 0x0000FFFFFFFFFFFFUL, 0UL).AsByte()))
-                            goto done;
-                        text = ref Unsafe.Add(ref text, 22);
-                        kind = ref Unsafe.Add(ref tables, BinderLayouts.OfLam);
-                    }
-                    else
-                    {
-                        goto done;
                     }
 
                     // Five bits index a table of 32 whole entries.
@@ -2477,10 +2477,10 @@ public sealed class ExportReader
                     }
                     uint name = summed.GetUpper().AsUInt32().ToScalar();
                     Vector128<uint> typeAndBody = summed.GetLower().AsUInt32();
-                    if (typeAt >= next || bodyAt >= next || name >= (uint)denseNames.Length) goto done;
+                    if (typeAt >= next || bodyAt >= next || name >= (uint)st.DenseNames.Length) goto done;
                     // The place is free until the line is entered, so this may be written early.
                     nint place = next - origin;
-                    Unsafe.Add(ref words, place + 4) = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(denseNames), (nint)name).Value;
+                    Unsafe.Add(ref words, place + 4) = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(st.DenseNames), (nint)name).Value;
 
                     // The header and the loose count of each child. A binder is one below its type and
                     // its body less one: the larger of type + 1 and body, less one, without a case for
@@ -2531,7 +2531,7 @@ public sealed class ExportReader
                         if (Sse41.TestC(dom, wideFlags))
                         {
                             if (slab is null) goto done;
-                            support = WideSupport(typeAndBody.ToScalar(), slab, ref st);
+                            support = st.Reader.WideSupport(typeAndBody.ToScalar(), slab, ref st);
                         }
                         else
                         {
@@ -2545,7 +2545,7 @@ public sealed class ExportReader
                             if (Sse41.TestC(under, wideFlags))
                             {
                                 if (slab is null) goto done;
-                                inner = WideSupport(typeAndBody.GetElement(1), slab, ref st);
+                                inner = st.Reader.WideSupport(typeAndBody.GetElement(1), slab, ref st);
                             }
                             else
                             {
@@ -2615,17 +2615,17 @@ public sealed class ExportReader
             int used;
             if (kindOf == 0x6F63227Bu) // {"co
             {
-                used = ConsumeConstLine(
+                used = st.Reader.ConsumeConstLine(
                     ref Unsafe.Add(ref bufBase, st.Pos), st.IdCount, in st.TailExpected, in st.TailMask, st.IndexLength, ref st);
                 if (used <= 0) return false;
-                LearnLevels(ref Unsafe.Add(ref bufBase, st.Pos), in Unsafe.Add(ref nodesBase, (nint)st.IdCount - (TPlace.Tail ? (nint)st.BlockBase : 0)));
+                st.Reader.LearnLevels(ref Unsafe.Add(ref bufBase, st.Pos), in Unsafe.Add(ref nodesBase, (nint)st.IdCount - (TPlace.Tail ? (nint)st.BlockBase : 0)));
                 // A constant is closed.
                 if (TPlace.Words) mark = 0;
             }
             else
             {
                 if (!TPlace.Words || kindOf != 0x6569227Bu) return false; // {"ie
-                used = ConsumeLetInWords(ref Unsafe.Add(ref bufBase, st.Pos), denseNames, ref nodesBase, ref st);
+                used = st.Reader.ConsumeLetInWords(ref Unsafe.Add(ref bufBase, st.Pos), st.DenseNames, ref nodesBase, ref st);
                 if (used == 0) return false;
             }
             st.IdCount++;
@@ -2727,9 +2727,9 @@ public sealed class ExportReader
     // The flags, in the upper half of a header, of a node with one or two loose variables of
     // which one is past the inline ones. See ExprArena.PackInlineSupportOverflow.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint SmallCode(uint support)
+    private static uint SmallCode(uint support, uint others)
     {
-        uint code = BitOperations.PopCount(support) == 1 ? ExprArena.OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(support);
+        uint code = others == 0 ? ExprArena.OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(support);
         return 0x80000000u | (code << 21);
     }
 

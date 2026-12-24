@@ -1976,7 +1976,7 @@ internal sealed partial class ValueChecker
             if (ops > RevPlanTag && ops < RevPlanSeen1)
             {
                 CountStep();
-                view.Value = ExecTelePlan(_telePlans[(uint)ops], selected, args, sub, revEpoch: 0);
+                view.Value = ExecTelePlan(in _telePlans[(uint)ops], selected, args, sub, revEpoch: 0);
                 return;
             }
         }
@@ -2003,8 +2003,7 @@ internal sealed partial class ValueChecker
     private bool TryLetsRead(ExprId body, ExprId record, ExprId field, out uint read)
     {
         read = 0;
-        Unsafe.SkipInit(out Inline16<uint> frame);
-        Span<uint> values = frame;
+        Span<uint> values = _leafScratch.AsSpan(0, 16);
         int count = 0;
         for (; body != record; body = new ExprId(_a[body].C))
         {

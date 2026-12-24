@@ -175,6 +175,7 @@ internal sealed partial class ValueChecker
     private bool _eagerReduce;
     private bool _proofArgumentsMasked;
     private uint _depth;
+    private readonly uint[] _leafScratch = new uint[256];
 
     // Bound the cost of a linear scan, never the number of binders.
     private const uint OrdinalDepth = 64;
@@ -572,7 +573,8 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint OpenPrefixSlow(uint env, ExprId domain, bool share, uint at, out LevelId level)
     {
-        uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true, out level);
+        uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true);
+        level = _outLevel;
         uint child = _store.EnvPush(env, OpenLocal(value));
         if (share && !_absentRead)
             _prefix[at] = new PrefixSlot

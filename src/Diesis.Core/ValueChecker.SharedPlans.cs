@@ -266,7 +266,9 @@ internal sealed partial class ValueChecker
         if (_telePlanCount + 1 == _telePlans.Length)
             RetireThen(ref _telePlans, _telePlans.Length * 2);
         int planId = ++_telePlanCount;
-        _telePlans[planId] = new TelePlan(_teleOpCount, (ushort)count, registers, resultSlot);
+        ref TeleOp last = ref _teleOps[_teleOpCount + count - 1];
+        last = last.AsLast();
+        _telePlans[planId] = new TelePlan(_teleOpCount, (byte)count, registers, resultSlot);
         _teleOpCount += count;
         return planId;
     }

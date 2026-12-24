@@ -240,17 +240,24 @@ internal sealed partial class ValueChecker
     private readonly struct TeleOp(TeleOpKind kind, byte dst, byte arityOrFlags, byte arg0, uint a, uint b)
     {
         internal readonly TeleOpKind Kind = kind;
-        internal readonly byte Dst = dst;
+        // The last operation of a plan has the sign bit too.
+        internal readonly sbyte Target = (sbyte)dst;
+        internal byte Dst => (byte)(Target & 0x7F);
         internal readonly byte ArityOrFlags = arityOrFlags;
         internal readonly byte Arg0 = arg0;
         internal readonly uint A = a;
         internal readonly uint B = b;
+
+        internal TeleOp AsLast() => new(Kind, (byte)(Dst | 0x80), ArityOrFlags, Arg0, A, B);
     }
 
-    private readonly struct TelePlan(int opStart, ushort opCount, byte minRegs, byte resultSlot)
+    private readonly struct TelePlan(int opStart, byte opCount, byte minRegs, byte resultSlot)
     {
         internal readonly int OpStart = opStart;
-        internal readonly ushort OpCount = opCount;
+        internal readonly byte OpCount = opCount;
+        // Few enough registers, and the last operation gives the result. Any other
+        // result slot belongs to a let binding whose body is a variable or a shared term.
+        internal readonly bool Short = minRegs + opCount <= 32 && resultSlot == opCount - 1;
         internal readonly byte MinRegs = minRegs;
         internal readonly byte ResultSlot = resultSlot;
     }
@@ -326,6 +333,31 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalTelescopeReturnGatherSlow(ExprId head, ulong retOps, ReadOnlySpan<uint> revEnv, uint piSub)
+        => Gather<RegisterOperand>(new ApplicationCode(0, head, retOps), ValueStore.EmptyEnv, piSub, revEnv);
+
+    // Over 100 bytes of IL and ends in a call: omitting NoInlining permits tail calls.
+    private uint EvalTelescopeReturnBVar1(uint packed, ReadOnlySpan<uint> revEnv)
+    {
+        uint headReg = packed & 0xFFFFu;
+        uint arg0Reg = packed >> 16;
+        if (headReg >= (uint)revEnv.Length) return LooseArgument(headReg);
+        if (arg0Reg >= (uint)revEnv.Length) return LooseArgument(arg0Reg);
+        CountStep();
+        CountStep();
+        uint headVal = revEnv[revEnv.Length - 1 - (int)headReg];
+        uint a0 = revEnv[revEnv.Length - 1 - (int)arg0Reg];
+        if (_store.Nodes[headVal].Kind == ValKind.Lam)
+        {
+            Burn();
+            ref readonly ValNode lam = ref _store.Nodes[headVal];
+            ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+            return EvalSingleBind(bodyExpr, lam.B, lam.C, a0);
+        }
+        return _store.MkApp1(headVal, a0);
+    }
+
+    // Over 100 bytes of IL and every path ends in a call: omitting NoInlining permits tail jumps.
     private uint EvalTelescopeReturnCompound(int teleIndex, ReadOnlySpan<uint> revEnv, uint piSub, uint revEpoch)
     {
         ref TelescopeHeader tele = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telescopes), teleIndex);
@@ -335,39 +367,18 @@ internal sealed partial class ValueChecker
             uint headInfo = tele.RetPayload;
             if (headInfo != 0 && tele.RetAppMaxOffset <= (uint)revEnv.Length)
                 return GatherRetApp(tele.RetAppHead, headInfo, retOps, revEnv, piSub);
-            return Gather<RegisterOperand>(
-                new ApplicationCode(0, tele.RetAppHead, retOps),
-                ValueStore.EmptyEnv, piSub, revEnv);
+            return EvalTelescopeReturnGatherSlow(tele.RetAppHead, retOps, revEnv, piSub);
         }
         byte retTag = tele.RetTag;
         if (retTag < RetTagAppBVar1 && retTag != (byte)ExprKind.Const)
         {
             uint planIdx = tele.RetPayload;
             if (planIdx - 1u < RetPlanSeen1 - 1u)
-                return ExecTelePlan(_telePlans[planIdx], tele.RetExpr, revEnv, piSub, revEpoch);
+                return ExecTelePlan(in _telePlans[planIdx], tele.RetExpr, revEnv, piSub, revEpoch);
             return EvalTelescopeReturnSlow(teleIndex, revEnv, piSub, revEpoch);
         }
         if (retTag == RetTagAppBVar1)
-        {
-            uint packed = tele.RetPayload;
-            uint headReg = packed & 0xFFFFu;
-            uint arg0Reg = packed >> 16;
-            if (headReg >= (uint)revEnv.Length) return LooseArgument(headReg);
-            if (arg0Reg >= (uint)revEnv.Length) return LooseArgument(arg0Reg);
-            CountStep();
-            CountStep();
-            uint headVal = revEnv[revEnv.Length - 1 - (int)headReg];
-            uint a0 = revEnv[revEnv.Length - 1 - (int)arg0Reg];
-            if (_store.Nodes[headVal].Kind == ValKind.Lam)
-            {
-                Burn();
-                ref readonly ValNode lam = ref _store.Nodes[headVal];
-                ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
-                uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
-                return EvalSingleBind(bodyExpr, lam.B, lam.C, bound);
-            }
-            return _store.MkApp1(headVal, a0);
-        }
+            return EvalTelescopeReturnBVar1(tele.RetPayload, revEnv);
         if (retTag == (byte)ExprKind.Const)
         {
             CountStep();
@@ -407,7 +418,7 @@ internal sealed partial class ValueChecker
             uint stored = compiled > 0 ? (uint)compiled : RetPlanUncompilable;
             _telescopes[teleIndex].RetPayload = stored;
             if (compiled > 0)
-                return ExecTelePlan(_telePlans[compiled], retExpr, revEnv, piSub, revEpoch);
+                return ExecTelePlan(in _telePlans[compiled], retExpr, revEnv, piSub, revEpoch);
         }
         if (revEpoch == 0) revEpoch = NextRevEpoch();
         return EvalRev(retExpr, revEnv, piSub, revEpoch);
@@ -543,7 +554,7 @@ internal sealed partial class ValueChecker
         if (!_store.TryReadBindings(envId, ref first, count, EnvPlanWidth)) return ValueStore.DummyVal;
         _traverseSteps += plan.OpCount;
         if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
-        return ExecTelePlanUnified(plan, sub, ref Unsafe.Add(ref first, count));
+        return ExecTelePlanUnified(in plan, sub, ref Unsafe.Add(ref first, count));
     }
 
     private int CompileExprPlan(ExprId rootExpr)
@@ -1004,7 +1015,7 @@ internal sealed partial class ValueChecker
         return EvalPlanConstSlow(new ExprId(payload), ValueStore.EmptySub);
     }
 
-    private uint ExecTelePlan(TelePlan plan, ExprId rootExpr, ReadOnlySpan<uint> revEnv, uint sub, uint revEpoch)
+    private uint ExecTelePlan(in TelePlan plan, ExprId rootExpr, ReadOnlySpan<uint> revEnv, uint sub, uint revEpoch)
     {
         int minRegs = plan.MinRegs;
         if (revEnv.Length < minRegs)
@@ -1018,9 +1029,7 @@ internal sealed partial class ValueChecker
         if (_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
 
-        // Any other result slot belongs to a let binding whose body is a
-        // variable or a shared term.
-        if (minRegs + opCount <= 32 && plan.ResultSlot == opCount - 1)
+        if (plan.Short)
         {
             Unsafe.SkipInit(out PlanRegisters regs);
             ref uint origin = ref Unsafe.Add(ref Unsafe.As<PlanRegisters, uint>(ref regs), minRegs);
@@ -1029,7 +1038,8 @@ internal sealed partial class ValueChecker
             {
                 // Whole blocks from the last binding back. The one that ends
                 // the copy may overlap the block before it.
-                for (int k = Vector128<uint>.Count; k < minRegs; k += Vector128<uint>.Count)
+                Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -Vector128<uint>.Count)).StoreUnsafe(ref Unsafe.Add(ref origin, -Vector128<uint>.Count));
+                for (int k = 2 * Vector128<uint>.Count; k < minRegs; k += Vector128<uint>.Count)
                     Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -(nint)k)).StoreUnsafe(ref Unsafe.Add(ref origin, -(nint)k));
                 Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -(nint)minRegs)).StoreUnsafe(ref Unsafe.Add(ref origin, -(nint)minRegs));
             }
@@ -1041,10 +1051,21 @@ internal sealed partial class ValueChecker
                         ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref origin, -(nint)minRegs)),
                         Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref end, -(nint)minRegs))));
             }
-            return ExecTelePlanUnified(plan, sub, ref origin);
+            return ExecTelePlanUnified(in plan, sub, ref origin);
         }
         return ExecTelePlanHeap(plan, revEnv, sub, minRegs, opCount);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CountPlan(in TelePlan plan)
+    {
+        _traverseSteps += plan.OpCount;
+        if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
+    }
+
+    // For registers that lie in place already.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint RunPlan(in TelePlan plan, uint sub, ref uint origin) => ExecTelePlanUnified(in plan, sub, ref origin);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecTelePlanHeap(TelePlan plan, ReadOnlySpan<uint> revEnv, uint sub, int minRegs, int opCount)
@@ -1062,8 +1083,8 @@ internal sealed partial class ValueChecker
                 revEnv.Slice(revEnv.Length - minRegs, minRegs).CopyTo(buf.AsSpan(tempBase, minRegs));
             }
             ref uint origin = ref Unsafe.Add(ref regsBase, minRegs);
-            ExecTelePlanUnified(plan, sub, ref origin);
-            return ReadSlot(plan.ResultSlot, ref origin);
+            uint last = RunPlan(in plan, sub, ref origin);
+            return plan.ResultSlot == plan.OpCount - 1 ? last : ReadSlot(plan.ResultSlot, ref origin);
         }
         finally
         {
@@ -1074,18 +1095,17 @@ internal sealed partial class ValueChecker
     // Inlined so that a plan sets up one frame for its registers and its loop.
     // The bindings lie below the first temporary, variable i at -1 - i, and
     // closures read them there. The loop needs this checker, the operation,
-    // its end, the registers and the substitution, which all stay in machine
-    // registers. Returns the value of the last operation.
+    // the registers and the substitution, which all stay in machine registers.
+    // Returns the value of the last operation, which is not stored.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint ExecTelePlanUnified(TelePlan plan, uint sub, ref uint origin)
+    private uint ExecTelePlanUnified(in TelePlan plan, uint sub, ref uint origin)
     {
         // Compiled operations never change, and a table that grows leaves the
         // old one as it was. So this reference survives nested compilation.
         ref TeleOp op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), plan.OpStart);
-        ref TeleOp end = ref Unsafe.Add(ref op, (int)plan.OpCount);
-        uint val;
-        do
+        while (true)
         {
+            uint val;
             if (op.Kind <= TeleOpKind.AppConstN)
             {
                 uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
@@ -1160,9 +1180,8 @@ internal sealed partial class ValueChecker
                         uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
                         // The lookup takes the address of its answer, which
                         // must not pin the result of every operation to memory.
-                        val = _store.TryGetEvalClosed(new ExprId(op.A), effSub, out uint closed)
-                            ? closed
-                            : Eval(new ExprId(op.A), ValueStore.EmptyEnv, effSub);
+                        uint c1 = _store.EvalClosedPlus1(new ExprId(op.A), effSub);
+                        val = c1 != 0 ? c1 - 1 : Eval(new ExprId(op.A), ValueStore.EmptyEnv, effSub);
                         break;
                     }
                     case TeleOpKind.Lit:
@@ -1206,10 +1225,11 @@ internal sealed partial class ValueChecker
                     }
                 }
             }
-            Unsafe.Add(ref origin, (nint)op.Dst) = val;
+            nint target = op.Target;
+            if (target < 0) return val;
+            Unsafe.Add(ref origin, target) = val;
             op = ref Unsafe.Add(ref op, 1);
-        } while (Unsafe.IsAddressLessThan(ref op, ref end));
-        return val;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1222,20 +1242,26 @@ internal sealed partial class ValueChecker
         return _store.PutEvalConst(ce, effSub, _store.MkConst(new NameId((int)cn.A), levels));
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    // Not marked NoInlining: the runtime never leaves such a method by a jump, and
+    // here every way out is one. So it needs no frame.
     private uint ExecPlanAppVal1(uint headVal, uint a0)
+        => _store.Nodes[headVal].Kind == ValKind.Lam ? ApplyPlanVal1(headVal, a0) : _store.MkApp1(headVal, a0);
+
+    private uint ApplyPlanVal1(uint headVal, uint a0)
+        => ++_fuelBurned > _burnLimit ? ApplyPlanVal1AtLimit(headVal, a0) : EnterLambda(headVal, a0);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ApplyPlanVal1AtLimit(uint headVal, uint a0)
     {
-        if (_store.Nodes[headVal].Kind == ValKind.Lam)
-        {
-            Burn();
-            ref readonly ValNode lam = ref _store.Nodes[headVal];
-            ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
-            uint lamEnv = lam.B;
-            uint lamSub = lam.C;
-            uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
-            return EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
-        }
-        return _store.MkApp1(headVal, a0);
+        BurnAtLimit();
+        return EnterLambda(headVal, a0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EnterLambda(uint headVal, uint a0)
+    {
+        ref readonly ValNode lam = ref _store.Nodes[headVal];
+        return EvalSingleBind(_a.BindingBody(new ExprId(lam.A)), lam.B, lam.C, a0);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1318,8 +1344,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecPlanAppConstWide(uint fn, ref byte argBase, int arity, ref uint origin)
     {
-        Unsafe.SkipInit(out Spine32Val valBuf);
-        Span<uint> vals = valBuf;
+        Span<uint> vals = _leafScratch.AsSpan(0, arity);
         var key = new ValueStore.SpineHash(fn, arity);
         ref uint dstBase = ref MemoryMarshal.GetReference(vals);
         for (int k = 0; k < arity; k++)
@@ -1348,8 +1373,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecPlanAppConstN(uint fn, int argStart, int arity, ref uint revLast, ref uint tmpBase)
     {
-        Unsafe.SkipInit(out Spine32Val valBuf);
-        Span<uint> vals = valBuf;
+        Span<uint> vals = _leafScratch.AsSpan(0, arity);
         var key = new ValueStore.SpineHash(fn, arity);
         ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
         ref uint dstBase = ref MemoryMarshal.GetReference(vals);
@@ -1528,8 +1552,7 @@ internal sealed partial class ValueChecker
                         ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
                         uint lamEnv = lam.B;
                         uint lamSub = lam.C;
-                        uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
-                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
+                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, a0);
                         if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
                         revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatPool), _store.FlatTop);
                         opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
@@ -1735,8 +1758,7 @@ internal sealed partial class ValueChecker
                         ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
                         uint lamEnv = lam.B;
                         uint lamSub = lam.C;
-                        uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
-                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
+                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, a0);
                         opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
                     }
                     else
@@ -1836,8 +1858,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecPlanAppConstNDense(uint fn, int argStart, int arity, ref uint envBase, ReadOnlySpan<uint> temps)
     {
-        Unsafe.SkipInit(out Spine32Val valBuf);
-        Span<uint> vals = valBuf;
+        Span<uint> vals = _leafScratch.AsSpan(0, arity);
         var key = new ValueStore.SpineHash(fn, arity);
         ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
         ref uint tmpBase = ref MemoryMarshal.GetReference(temps);
@@ -2577,8 +2598,8 @@ internal sealed partial class ValueChecker
             case TelePatKind.Closed:
             {
                 uint effSub = p.Aux != 0 ? sub : ValueStore.EmptySub;
-                if (!_store.TryGetEvalClosed(new ExprId(p.A), effSub, out uint expected))
-                    expected = Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
+                uint c1 = _store.EvalClosedPlus1(new ExprId(p.A), effSub);
+                uint expected = c1 != 0 ? c1 - 1 : Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
                 return actualVal == expected;
             }
             case TelePatKind.Arrow:
@@ -2746,6 +2767,10 @@ internal sealed partial class ValueChecker
             || ConvertMatchedPatInductive(p.C, levels, arity, k, value.B + (uint)k, (int)p.B, argExpr, revEnv, sub);
     }
 
+    // The parts of a pattern that MatchPatExactly has not looked at yet. Between two calls
+    // nothing in here means anything.
+    private readonly ulong[] _waitingPatterns = new ulong[MaxTelePatNodes];
+
     [InlineArray(MaxTelePatNodes)]
     private struct WaitingPatterns
     {
@@ -2759,12 +2784,88 @@ internal sealed partial class ValueChecker
     // Nodes, spines and patterns are only appended to, and a table that grows
     // leaves the old one as it was, so a reference taken before a level list
     // is substituted still reads the same words afterwards.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    // This method calls nothing except as its last step, so it keeps all it needs in
+    // registers. What it has no answer for goes to MatchPatRest, which begins again with
+    // the node reached here: a match only reads, so a node can be looked at twice.
+    // Not marked against inlining: the last call of a method so marked is never a jump.
     private bool MatchPatExactly(int patIdx, uint actualVal, ref uint regEnd, uint count, uint sub)
     {
+        ValueStore store = _store;
+        nint waiting = 0;
+        while (true)
+        {
+            ref TelePatNode pats = ref MemoryMarshal.GetArrayDataReference(_telePats);
+            ref readonly TelePatNode p = ref Unsafe.Add(ref pats, (nint)patIdx);
+            if (p.Kind != TelePatKind.AppConst) return MatchPatRest(patIdx, actualVal, ref regEnd, count, sub, (int)waiting);
+            ref ValNode nodes = ref MemoryMarshal.GetArrayDataReference(store.Nodes);
+            ref readonly ValNode value = ref Unsafe.Add(ref nodes, (nint)actualVal);
+            nint arity = p.Aux & TeleArityMask;
+            if (value.Kind != ValKind.NeuApp || value.C != (uint)arity) return false;
+            ref readonly ValNode head = ref Unsafe.Add(ref nodes, (nint)value.A);
+            if (head.Kind != ValKind.NeuConst || head.A != p.C) return false;
+            if ((p.Aux & TeleFlagMono) != 0)
+            {
+                if (head.B != ValueStore.EmptyLevelList) return false;
+            }
+            else
+            {
+                uint levelSub = (p.Aux & TeleFlagHasLevelParam) != 0 ? sub : ValueStore.EmptySub;
+                uint known;
+                if (p.Extra == 0)
+                {
+                    if (!store.TryGetEvalConst(new ExprId(p.A), levelSub, out known))
+                        return MatchPatRest(patIdx, actualVal, ref regEnd, count, sub, (int)waiting);
+                    if (known != value.A) return false;
+                }
+                else
+                {
+                    if (levelSub == ValueStore.EmptySub ? !store.TryGetIdentLevelList(p.Extra, out known) : !store.TryGetLevelListSubst(levelSub, p.Extra, out known))
+                        return MatchPatRest(patIdx, actualVal, ref regEnd, count, sub, (int)waiting);
+                    if (known != head.B) return false;
+                }
+            }
+            ref uint spine = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(store.SpinePool), (nint)value.B);
+            nint childStart = (nint)p.B;
+            ref TelePatNode child = ref Unsafe.Add(ref pats, childStart);
+            nint k = 0;
+            do
+            {
+                uint left = Unsafe.Add(ref spine, k);
+                if (child.Kind == TelePatKind.BVar)
+                {
+                    if (child.A >= count) return false;
+                    uint expected = Unsafe.Add(ref regEnd, ~(nint)child.A);
+                    if (left != expected && !store.HasDefEqPos(left, expected)) return false;
+                }
+                else if (child.Kind == TelePatKind.MonoConst)
+                {
+                    ref readonly ValNode constant = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(store.Nodes), (nint)left);
+                    if (constant.Kind != ValKind.NeuConst || constant.A != child.A || constant.B != ValueStore.EmptyLevelList) return false;
+                }
+                else
+                {
+                    Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_waitingPatterns), waiting) = ((ulong)left << 32) | (uint)(childStart + k);
+                    waiting++;
+                }
+                child = ref Unsafe.Add(ref child, 1);
+            } while (++k < arity);
+            if (waiting == 0) return true;
+            waiting--;
+            ulong next = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_waitingPatterns), waiting);
+            patIdx = (int)(uint)next;
+            actualVal = (uint)(next >> 32);
+        }
+    }
+
+    // The same with every case, from a node on, with the first so many of the parts that wait.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool MatchPatRest(int patIdx, uint actualVal, ref uint regEnd, uint count, uint sub, int parts)
+    {
         Unsafe.SkipInit(out WaitingPatterns waiting);
+        // Taken over before anything is called: a match further down has parts of its own.
+        _waitingPatterns.AsSpan(0, parts).CopyTo(waiting);
         ref ulong bottom = ref Unsafe.As<WaitingPatterns, ulong>(ref waiting);
-        ref ulong top = ref bottom;
+        ref ulong top = ref Unsafe.Add(ref bottom, parts);
         ValueStore store = _store;
         while (true)
         {
@@ -2962,9 +3063,8 @@ internal sealed partial class ValueChecker
             case TelePatKind.Closed:
             {
                 uint effSub = p.Aux != 0 ? sub : ValueStore.EmptySub;
-                return _store.TryGetEvalClosed(new ExprId(p.A), effSub, out uint cached)
-                    ? cached
-                    : Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
+                uint c1 = _store.EvalClosedPlus1(new ExprId(p.A), effSub);
+                return c1 != 0 ? c1 - 1 : Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
             }
             case TelePatKind.Arrow:
                 return _store.MkForallConst(EvalPatPart((int)p.A, revEnv, sub), EvalPatPart((int)p.B, revEnv, sub));
@@ -2994,7 +3094,7 @@ internal sealed partial class ValueChecker
                         Burn();
                         ref readonly ValNode lam = ref _store.Nodes[headVal];
                         ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
-                        return EvalSingleBind(bodyExpr, lam.B, lam.C, _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal);
+                        return EvalSingleBind(bodyExpr, lam.B, lam.C, a0);
                     }
                     return _store.MkApp1(headVal, a0);
                 }
@@ -3147,7 +3247,7 @@ internal sealed partial class ValueChecker
             return true;
         }
 
-        uint domVal = EvaluateDomain(new ExprId(tn.A), envId, subId, check: true, out _);
+        uint domVal = EvaluateDomain(new ExprId(tn.A), envId, subId, check: true);
         if (domVal != expDom && !IsDefEq(domVal, expDom))
             ThrowArgumentType(argIndex);
 
@@ -3199,7 +3299,7 @@ internal sealed partial class ValueChecker
         }
 
         ExprId domExpr = new(tn.A);
-        uint domVal = EvaluateDomain(domExpr, envId, subId, check: true, out _);
+        uint domVal = EvaluateDomain(domExpr, envId, subId, check: true);
         if (!MatchPat(domPat, domVal, revEnv, piSub, allowIndConv: true, default))
         {
             uint expDom = EvalPat(domPat, revEnv, piSub);
@@ -3276,7 +3376,7 @@ internal sealed partial class ValueChecker
                 }
 
                 ExprId domExpr = new(tn.A);
-                uint domVal = EvaluateDomain(domExpr, envId, subId, check: true, out _);
+                uint domVal = EvaluateDomain(domExpr, envId, subId, check: true);
                 ExprId expDomExpr = new(pn.A);
                 if (!MatchesSyntaxRev(domVal, expDomExpr, ext[..n], piSub))
                 {
@@ -3489,7 +3589,6 @@ internal sealed partial class ValueChecker
         return true;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool MatchBinderAppMismatch(
         uint headName,
         uint headLevels,
@@ -4317,7 +4416,7 @@ internal sealed partial class ValueChecker
     {
         uint planIdx = code.Plan;
         if (planIdx - 1u < RetPlanSeen1 - 1u)
-            return ExecTelePlan(_telePlans[planIdx], code.Body, revEnv, sub, revEpoch: 0);
+            return ExecTelePlan(in _telePlans[planIdx], code.Body, revEnv, sub, revEpoch: 0);
         if (planIdx != RetPlanUncompilable && source.Value < (uint)_a.ScratchStart)
         {
             ref CallCode slot = ref _calls[source.Value & (uint)(_calls.Length - 1)];
@@ -4330,7 +4429,7 @@ internal sealed partial class ValueChecker
                     if (compiled > 0)
                     {
                         RecordCodeId(code.Body);
-                        return ExecTelePlan(_telePlans[compiled], code.Body, revEnv, sub, revEpoch: 0);
+                        return ExecTelePlan(in _telePlans[compiled], code.Body, revEnv, sub, revEpoch: 0);
                     }
                 }
             }
@@ -4558,7 +4657,13 @@ internal sealed partial class ValueChecker
         if (_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
         uint fn = EvalConst(head, in _a[head], sub);
-        ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length);
+        return GatherOperands(fn, ops, ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length));
+    }
+
+    // The operands count the registers from the last one back.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint GatherOperands(uint fn, ulong ops, ref uint regEnd)
+    {
         uint a = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
         uint b = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
@@ -4567,7 +4672,7 @@ internal sealed partial class ValueChecker
         if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
         uint d = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
         if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
-        return GatherRetAppRest(fn, a, b, c, d, ops, arity, ref regEnd);
+        return GatherRetAppRest(fn, a, b, c, d, ops, ref regEnd);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -4609,21 +4714,13 @@ internal sealed partial class ValueChecker
                 fn = EvalConstSlow(head, new NameId((int)(headNameAndFlags & 0x3FFF_FFFFu)), effSub, _a[head].B);
         }
 
-        ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length);
-        uint a = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
-        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
-        uint b = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
-        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
-        uint c = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
-        if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
-        uint d = Unsafe.Add(ref regEnd, -(nint)(byte)ops);
-        if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
-        return GatherRetAppRest(fn, a, b, c, d, ops, arity, ref regEnd);
+        return GatherOperands(fn, ops, ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint GatherRetAppRest(uint fn, uint a, uint b, uint c, uint d, ulong ops, int arity, ref uint regEnd)
+    private uint GatherRetAppRest(uint fn, uint a, uint b, uint c, uint d, ulong ops, ref uint regEnd)
     {
+        int arity = 4 + sizeof(ulong) - (BitOperations.LeadingZeroCount(ops) >> 3);
         Unsafe.SkipInit(out Spine8Val buf);
         Span<uint> args = buf;
         ref uint dst = ref MemoryMarshal.GetReference(args);

@@ -56,7 +56,7 @@ public sealed class Round37Slot286PlanTests
         object plan = ((Array)Get(checker, "_telePlans")).GetValue(id)!;
         var ops = (Array)Get(checker, "_teleOps");
         var arguments = (byte[])Get(checker, "_teleArgOps");
-        int start = (int)Get(plan, "OpStart"), count = (ushort)Get(plan, "OpCount");
+        int start = (int)Get(plan, "OpStart"), count = (byte)Get(plan, "OpCount");
         var text = new List<string> { $"{Get(plan, "MinRegs")} {Get(plan, "ResultSlot")}" };
         for (int i = 0; i < count; i++)
         {
@@ -65,7 +65,7 @@ public sealed class Round37Slot286PlanTests
             byte arity = (byte)Get(op, "ArityOrFlags");
             uint b = (uint)Get(op, "B");
             string last = kind is "AppConstN" or "AppValN" ? string.Join(",", arguments.AsSpan((int)b, arity & 0x3F).ToArray()) : $"at {b}";
-            text.Add($"{kind} {Get(op, "Dst")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
+            text.Add($"{kind} {Get(op, "Target")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
         }
         return text;
     }

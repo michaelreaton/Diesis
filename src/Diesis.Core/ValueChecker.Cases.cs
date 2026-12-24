@@ -1629,29 +1629,28 @@ internal sealed partial class ValueChecker
         int minArity = code.MinArity;
         bool isRec = code.IsRecursive;
         int maxFields = code.MaxFieldSlots;
-        uint[]? rentedFields = maxFields <= 32 ? null : ArrayPool<uint>.Shared.Rent(maxFields);
-        Unsafe.SkipInit(out Inline32<uint> fieldSlotsFrame);
-        Span<uint> fieldSlots = rentedFields is null ? fieldSlotsFrame[..maxFields] : rentedFields.AsSpan(0, maxFields);
-        uint[]? rentedWork = !isRec || minArity <= 16 ? null : ArrayPool<uint>.Shared.Rent(minArity);
-        Unsafe.SkipInit(out Inline16<uint> workArgsFrame);
-        Span<uint> workArgs = !isRec ? [] : (rentedWork is null ? workArgsFrame[..minArity] : rentedWork.AsSpan(0, minArity));
-        Unsafe.SkipInit(out Inline16<uint> newExtrasFrame);
-        Span<uint> newExtras = isRec && code.ExtraArity > 0
-            ? (code.ExtraArity <= 16 ? newExtrasFrame[..code.ExtraArity] : new uint[code.ExtraArity])
-            : [];
-        if (isRec)
-        {
-            for (int i = 0; i < minArity; i++)
-                workArgs[i] = args.Get(this, i);
-        }
-
-        int switchSteps = isRec && isClosedCall && _scratchDepth == 0 ? ScratchSwitchSteps() : 0;
-        long startFuel = switchSteps != 0 ? _fuelBurned : 0;
-        int startGen = switchSteps != 0 ? _scratchGen : 0;
-        int iters = 0;
-
+        int workLen = isRec ? minArity : 0;
+        int extraLen = isRec && code.ExtraArity > 0 ? code.ExtraArity : 0;
+        int totalTemp = maxFields + workLen + extraLen;
+        int tempBase = _planTempTop;
+        if (tempBase + totalTemp > _planTempBuf.Length) GrowPlanTempBuf(tempBase + totalTemp);
+        _planTempTop = tempBase + totalTemp;
         try
         {
+            uint[] tempBuf = _planTempBuf;
+            Span<uint> fieldSlots = tempBuf.AsSpan(tempBase, maxFields);
+            Span<uint> workArgs = workLen > 0 ? tempBuf.AsSpan(tempBase + maxFields, workLen) : [];
+            Span<uint> newExtras = extraLen > 0 ? tempBuf.AsSpan(tempBase + maxFields + workLen, extraLen) : [];
+            if (isRec)
+            {
+                for (int i = 0; i < minArity; i++)
+                    workArgs[i] = args.Get(this, i);
+            }
+
+            int switchSteps = isRec && isClosedCall && _scratchDepth == 0 ? ScratchSwitchSteps() : 0;
+            long startFuel = switchSteps != 0 ? _fuelBurned : 0;
+            int startGen = switchSteps != 0 ? _scratchGen : 0;
+            int iters = 0;
             CasesBranch leaf = null!;
             while (true)
             {
@@ -1862,8 +1861,7 @@ internal sealed partial class ValueChecker
         }
         finally
         {
-            if (rentedFields is not null) ArrayPool<uint>.Shared.Return(rentedFields);
-            if (rentedWork is not null) ArrayPool<uint>.Shared.Return(rentedWork);
+            _planTempTop = tempBase;
         }
     }
 
@@ -1990,11 +1988,12 @@ internal sealed partial class ValueChecker
         }
         else
         {
-            uint[]? rentedEnv = slots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(slots.Length);
-            Unsafe.SkipInit(out Inline32<uint> revEnvFrame);
-            Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..slots.Length] : rentedEnv.AsSpan(0, slots.Length);
+            int envBase = _planTempTop;
+            if (envBase + slots.Length > _planTempBuf.Length) GrowPlanTempBuf(envBase + slots.Length);
+            _planTempTop = envBase + slots.Length;
             try
             {
+                Span<uint> revEnv = _planTempBuf.AsSpan(envBase, slots.Length);
                 for (int i = 0; i < slots.Length; i++)
                 {
                     int s = slots[i];
@@ -2008,7 +2007,7 @@ internal sealed partial class ValueChecker
             }
             finally
             {
-                if (rentedEnv is not null) ArrayPool<uint>.Shared.Return(rentedEnv);
+                _planTempTop = envBase;
             }
         }
 
@@ -2019,11 +2018,12 @@ internal sealed partial class ValueChecker
             return result;
         }
 
-        uint[]? rentedTrail = trailing <= 32 ? null : ArrayPool<uint>.Shared.Rent(trailing);
-        Unsafe.SkipInit(out Inline32<uint> trailArgsFrame);
-        Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..trailing] : rentedTrail.AsSpan(0, trailing);
+        int trailBase = _planTempTop;
+        if (trailBase + trailing > _planTempBuf.Length) GrowPlanTempBuf(trailBase + trailing);
+        _planTempTop = trailBase + trailing;
         try
         {
+            Span<uint> trailArgs = _planTempBuf.AsSpan(trailBase, trailing);
             for (int i = 0; i < extra; i++)
                 trailArgs[i] = args.Get(this, minArity + i);
             tail.CopyTo(trailArgs[extra..]);
@@ -2032,7 +2032,7 @@ internal sealed partial class ValueChecker
         }
         finally
         {
-            if (rentedTrail is not null) ArrayPool<uint>.Shared.Return(rentedTrail);
+            _planTempTop = trailBase;
         }
     }
 
@@ -2057,31 +2057,32 @@ internal sealed partial class ValueChecker
             return result;
         }
 
-        uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Unsafe.SkipInit(out Inline32<uint> callArgsFrame);
-        Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
+        int openLen = leaf.ExprArgs is not null ? leaf.ExprArgSlots!.Length : 0;
+        int tempNeed = total + openLen;
+        int flatBase = _planTempTop;
+        if (flatBase + tempNeed > _planTempBuf.Length) GrowPlanTempBuf(flatBase + tempNeed);
+        _planTempTop = flatBase + tempNeed;
         try
         {
+            uint[] flatBuf = _planTempBuf;
+            Span<uint> callArgs = flatBuf.AsSpan(flatBase, total);
             for (int i = 0; i < extra; i++)
                 callArgs[program.Length + i] = args.Get(this, minArity + i);
             tail.CopyTo(callArgs[(program.Length + extra)..]);
 
             uint openSub = 0;
             uint openEpoch = 0;
-            uint[]? rentedOpenEnv = null;
-            Unsafe.SkipInit(out Inline32<uint> openRevEnvFrame);
-            scoped Span<uint> openRevEnv = [];
+            Span<uint> openRevEnv = [];
             if (leaf.ExprArgs is not null)
             {
                 openSub = leaf.ExprArgsHaveLevelParam && levelListId != ValueStore.EmptyLevelList
                     ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
                     : ValueStore.EmptySub;
-                int[] oSlots = leaf.ExprArgSlots!;
-                if (oSlots.Length > 0)
+                if (openLen > 0)
                 {
-                    rentedOpenEnv = oSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(oSlots.Length);
-                    openRevEnv = rentedOpenEnv is null ? openRevEnvFrame[..oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
-                    for (int i = 0; i < oSlots.Length; i++)
+                    int[] oSlots = leaf.ExprArgSlots!;
+                    openRevEnv = flatBuf.AsSpan(flatBase + total, openLen);
+                    for (int i = 0; i < openLen; i++)
                     {
                         int s = oSlots[i];
                         openRevEnv[i] = s == UnusedSlot ? ValueStore.DummyVal
@@ -2091,42 +2092,35 @@ internal sealed partial class ValueChecker
                 }
             }
 
-            try
+            for (int i = 0; i < program.Length; i++)
             {
-                for (int i = 0; i < program.Length; i++)
+                int source = program[i];
+                if (IsExprArgSlot(source))
                 {
-                    int source = program[i];
-                    if (IsExprArgSlot(source))
-                    {
-                        ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
-                        callArgs[i] = openRevEnv.Length == 0
-                            ? Eval(e, ValueStore.EmptyEnv, openSub)
-                            : EvalRev(e, openRevEnv, openSub, openEpoch);
-                    }
-                    else if (IsHypSlot(source))
-                    {
-                        callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
-                    }
-                    else if (source >= 0)
-                    {
-                        callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
-                    }
-                    else
-                    {
-                        callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
-                    }
+                    ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
+                    callArgs[i] = openRevEnv.Length == 0
+                        ? Eval(e, ValueStore.EmptyEnv, openSub)
+                        : EvalRev(e, openRevEnv, openSub, openEpoch);
                 }
-            }
-            finally
-            {
-                if (rentedOpenEnv is not null) ArrayPool<uint>.Shared.Return(rentedOpenEnv);
+                else if (IsHypSlot(source))
+                {
+                    callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
+                }
+                else if (source >= 0)
+                {
+                    callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
+                }
+                else
+                {
+                    callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
+                }
             }
             result = ApplyMany(alt, callArgs);
             return result;
         }
         finally
         {
-            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+            _planTempTop = flatBase;
         }
     }
 

@@ -443,8 +443,7 @@ internal sealed partial class ValueChecker
     {
 #endif
 #if DIESIS_V5
-        Unsafe.SkipInit(out Spine32Val slotBuf);
-        Span<uint> slots = slotBuf;
+        Span<uint> slots = _leafScratch.AsSpan(0, 32);
         ref uint slotsBase = ref MemoryMarshal.GetReference(slots);
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(_store.Envs);
         int lastUsed = -1;
@@ -517,8 +516,7 @@ internal sealed partial class ValueChecker
         if (lastUsed < 0) return ValueStore.EmptyEnv;
         if (lastUsed >= 8 && usedCount * 2 < lastUsed + 1)
         {
-            Unsafe.SkipInit(out Spine32Val pairBuf);
-            Span<uint> pairs = pairBuf;
+            Span<uint> pairs = _leafScratch.AsSpan(32, 32);
             ref uint pairBase = ref MemoryMarshal.GetReference(pairs);
             int p = 0;
             uint m = mask;
@@ -665,8 +663,7 @@ internal sealed partial class ValueChecker
         bool useSparse = usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Unsafe.SkipInit(out Inline128<uint> bufFrame);
-        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
+        Span<uint> buf = rented is null ? _leafScratch.AsSpan(0, bufLen) : rented.AsSpan(0, bufLen);
         try
         {
 #if DIESIS_V5
@@ -886,8 +883,7 @@ internal sealed partial class ValueChecker
         bool useSparse = lastUsed >= 8 && usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Unsafe.SkipInit(out Inline128<uint> bufFrame);
-        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
+        Span<uint> buf = rented is null ? _leafScratch.AsSpan(0, bufLen) : rented.AsSpan(0, bufLen);
         try
         {
             int p = 0;
@@ -1583,10 +1579,10 @@ internal sealed partial class ValueChecker
                 // method. Read such a term by its parts, which ends in the
                 // error for the missing variable instead of a loop.
                 else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
-                    res = ExecTelePlan(_telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
+                    res = ExecTelePlan(in _telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
                 else if (node.LooseBVars <= rLen && (code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(expr, code.Operands) is uint revPlanId && revPlanId != 0)
-                    res = ExecTelePlan(_telePlans[revPlanId], expr, revEnv, subId, revEpoch);
+                    res = ExecTelePlan(in _telePlans[revPlanId], expr, revEnv, subId, revEpoch);
                 else if (_a.Kind(code.Head) == ExprKind.Const)
                     res = EvalNeutral(expr, in node, code.Head, in _a[code.Head],
                         new RegisterArgs(revEnv, revEpoch), subId);
@@ -1880,8 +1876,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.Inline)]
     private uint FrameOfCopy(uint mask, int length, ulong support, ReadOnlySpan<uint> revEnv)
     {
-        Unsafe.SkipInit(out Spine32Val frameBuf);
-        Span<uint> frame = frameBuf;
+        Span<uint> frame = _leafScratch.AsSpan(0, 64);
         int last = revEnv.Length - 1;
         if (DenseSupport((uint)length, mask))
         {
@@ -2149,8 +2144,8 @@ internal sealed partial class ValueChecker
     {
         ValueChecker? shapes = _store.Shapes;
         if (shapes is null || node.LooseBVars == 0 || envId == ValueStore.EmptyEnv || !shapes.MayBeCopy(expr)) return 0;
-        ExprId source = shapes.Representative(_store, expr, ref envId);
-        return source == expr ? 0 : _store.MkLam(source, envId, sub, (node.Flags & NamesVariable) != 0);
+        ulong packed = shapes.Representative(_store, expr, envId);
+        return packed == 0 ? 0 : _store.MkLam(new ExprId((uint)(packed >> 32)), (uint)packed, sub, (node.Flags & NamesVariable) != 0);
     }
 
 #endif
@@ -2242,15 +2237,21 @@ internal sealed partial class ValueChecker
     private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId)
     {
         if (node.LooseBVars == 0) return EvalAppClosed(expr, in node, subId);
-        if (subId == ValueStore.EmptySub || (node.Flags & ExprTraits.HasLevelParam) == 0)
-        {
-            ref readonly ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
-            if (slot.Expr != expr.Value || slot.Env != envId || slot.Epoch != _store.Epoch)
-                return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
-            int closure = slot.Closure;
-            uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
-            return forced != 0 ? forced - 1 : EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, closure);
-        }
+        if (subId != ValueStore.EmptySub && (node.Flags & ExprTraits.HasLevelParam) != 0)
+            return EvalAppUnderLevels(expr, in node, envId, subId);
+        ValueStore store = _store;
+        ref readonly ValueStore.ExactClosure slot = ref store.ExactClosureSlot(expr, envId);
+        if (slot.Expr != expr.Value || slot.Env != envId || slot.Epoch != store.Epoch)
+            return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
+        int closure = slot.Closure;
+        uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(store.Graph), (nint)(uint)closure).ValuePlusOne;
+        return forced != 0 ? forced - 1 : EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, closure);
+    }
+
+    // Apart, because this lookup needs more registers than are free without a frame.
+    // Not marked against inlining: the last call of a method so marked is never a jump.
+    private uint EvalAppUnderLevels(ExprId expr, in Node node, uint envId, uint subId)
+    {
         if (_scratchDepth != 0) return EvalAppOpen(expr, in node, envId, subId, 0);
         int place = SubstitutedAppPlace(expr.Value, envId, subId);
         ref readonly SubstitutedApp known = ref SubstitutedAppAt(place);
@@ -2276,7 +2277,8 @@ internal sealed partial class ValueChecker
     private uint EvalAppClosed(ExprId expr, in Node node, uint subId)
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+        uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+        if (valuePlusOne != 0) return valuePlusOne - 1;
         EnsureStack();
         ExprId cHead = new ExprId(node.C);
         ref readonly Node cHn = ref _a[cHead];
@@ -2427,7 +2429,8 @@ internal sealed partial class ValueChecker
         int closure = 0;
         if (closed)
         {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+            uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+            if (valuePlusOne != 0) return valuePlusOne - 1;
         }
         else
         {
@@ -2480,7 +2483,8 @@ internal sealed partial class ValueChecker
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         if (closed)
         {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+            uint valuePlusOne = _store.EvalClosedPlus1(expr, effSub);
+            if (valuePlusOne != 0) return valuePlusOne - 1;
         }
 #if DIESIS_GRAPH
         else if (closure == 0)
@@ -3109,6 +3113,9 @@ internal sealed partial class ValueChecker
             CountTraverse();
             return bn.A == 0 ? argVal : _store.EnvLookup(env, bn.A - 1);
         }
+        // Every other way recurses. The argument has a place in memory, which the
+        // plans below read it from, so it marks the depth as well.
+        EnsureStack(ref argVal);
         if (bn.LooseBVars == 0)
             return Eval(bodyExpr, ValueStore.EmptyEnv, sub);
         if (env == ValueStore.EmptyEnv)
@@ -3129,10 +3136,10 @@ internal sealed partial class ValueChecker
                 if ((long)appCode.Operands > 0)
                     return RunApplication(appCode, ValueStore.EmptyEnv, sub, new ReadOnlySpan<uint>(in argVal), reverse: true);
                 if (appCode.Operands > RevPlanTag && appCode.Operands < RevPlanSeen1)
-                    return ExecTelePlan(_telePlans[(uint)appCode.Operands], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
+                    return ExecTelePlan(in _telePlans[(uint)appCode.Operands], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
                 if (bn.LooseBVars <= 1 && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(bodyExpr, appCode.Operands) is uint planId && planId != 0)
-                    return ExecTelePlan(_telePlans[planId], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
+                    return ExecTelePlan(in _telePlans[planId], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
             }
         }
         uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
@@ -3217,7 +3224,7 @@ internal sealed partial class ValueChecker
                         }
                         if (appCode.Operands > RevPlanTag && appCode.Operands < RevPlanSeen1)
                         {
-                            fnVal = ExecTelePlan(_telePlans[(uint)appCode.Operands], code.Body,
+                            fnVal = ExecTelePlan(in _telePlans[(uint)appCode.Operands], code.Body,
                                 args.Slice(pos, code.Count), lamSub, 0);
                             pos += code.Count;
                             continue;
@@ -3225,7 +3232,7 @@ internal sealed partial class ValueChecker
                         if (bn.LooseBVars <= (uint)code.Count && (appCode.Operands == 0 || (appCode.Operands >= RevPlanSeen1 && appCode.Operands < RevPlanUncompilable))
                             && TryCompileRevAppPlan(code.Body, appCode.Operands) is uint planId && planId != 0)
                         {
-                            fnVal = ExecTelePlan(_telePlans[planId], code.Body, args.Slice(pos, code.Count), lamSub, 0);
+                            fnVal = ExecTelePlan(in _telePlans[planId], code.Body, args.Slice(pos, code.Count), lamSub, 0);
                             pos += code.Count;
                             continue;
                         }
