@@ -2,6 +2,22 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 1.7.2
+
+This version repairs two faults. Neither makes a verdict wrong.
+
+- A small invalid file could keep the checker busy for minutes and take gigabytes. A file states the
+  type and the rules of a recursor, and they are compared with those that the checker derives. If one
+  of them named a variable without a binder, the comparison did work for every number up to that of the
+  variable. Such a recursor is now refused at once.
+- `Whnf`, `Infer` and `IsDefEq` of a fork look at the environment as of the declaration that the fork
+  checked last. If a program switched the value checker off, checked an earlier declaration and
+  switched it on again, a question could be answered from a constant that comes after that
+  declaration. This concerns only programs that use the kernel's own classes and do this. The command line and
+  the library package do not.
+
+The speed is unchanged.
+
 ## Changes in 1.7.1
 
 **This version repairs wrong verdicts. Please update.** Every earlier version accepts some invalid

@@ -2360,7 +2360,7 @@ public static class CheckExport
                                     kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
                             }
 
-                            string? difference = DescribeRecursorDifference(exported, mine, generated);
+                            string? difference = DescribeRecursorDifference(file.Exprs, exported, mine, generated);
 
                             // The rules' right-hand sides must be the family's own as well, though
                             // reduction never uses the stated ones.
@@ -3020,6 +3020,7 @@ public static class CheckExport
     /// from its type.
     /// </summary>
     private static string? DescribeRecursorDifference(
+        ExprArena terms,
         RecursorInfo stated,
         RecursorMeta derived,
         ConstantInfo generated)
@@ -3034,6 +3035,8 @@ public static class CheckExport
         if (stated.NumMinors != derived.NumMinors) return "its minor premise count differs";
         if (stated.K != derived.IsK) return "its K flag differs";
         if (stated.Rules.Length != derived.RuleRightHandSides.Length) return "its rule count differs";
+        // Comparing such a type would make a local for every number up to that of the variable.
+        if (terms.LooseBVars(stated.Type) != 0) return "its type names a variable that has no binder";
         for (int i = 0; i < stated.Rules.Length; i++)
         {
             if (stated.Rules[i].Ctor != derived.CtorNames[i]) return "its rules name other constructors";

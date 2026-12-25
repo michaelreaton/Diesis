@@ -1086,7 +1086,7 @@ derived inductive/structure/recursor metadata with `ValueChecker`. On direct ter
 `ValueChecker.Direct.cs` assigns separate keys to external free variables, loose bound
 variables and entered binders. It disables proof-argument masking
 outside declarations (`_proofArgumentsMasked = false`), rejects level metavariables while allowing
-free level parameters, invalidates direct sessions on environment/local/epoch/built-in changes, and
+free level parameters, invalidates direct sessions on environment/local/epoch/built-in changes and when less is visible than before, and
 reads values back into `ExprArena` using a scoped readback binder map. Every dual-kernel test class
 is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
 class variant records non-zero `ValueChecker` operations and every classic variant records zero.

@@ -19,9 +19,10 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-**Version 1.7.1 repairs wrong verdicts. Please update.** Every earlier version accepts some invalid files
+**Please update if you use a version before 1.7.1.** Those versions accept some invalid files
 that were made by hand, among them proofs of `False`. See
 [what was wrong](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-171).
+Version 1.7.2 refuses at once a small invalid file that could keep 1.7.1 busy for minutes.
 
 Version 1.7 checks faster and answers new questions:
 [`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
@@ -162,7 +163,7 @@ first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-1.7.1 is as fast as 1.7.0. See the
+1.7.1 and 1.7.2 are as fast as 1.7.0. See the
 [1.7.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-170)
 for local comparisons and the measurement method.
 
