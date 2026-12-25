@@ -389,6 +389,7 @@ internal sealed class Book
         (string format, string hash) = lean switch
         {
             "4.36.0" => ("3.1.0", "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"),
+            "4.37.0" => ("3.1.0", "8ace68f13a4e75a6379035dc8cb6366221ca8c1d"),
             "4.37.1" => ("3.1.0", "6be762c4573d467cf3159beda61a8e74cc269a36"),
             "4.38.0-rc1" => ("3.2.0", "4b0b4e960f459d46bcc702df65fcda065cba602f"),
             _ => throw new ArgumentException("no such version", nameof(lean)),

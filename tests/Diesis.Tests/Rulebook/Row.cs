@@ -31,7 +31,7 @@ internal sealed record Row(string Id, string What, Place[] Lean, Place? Ours, Ac
     public string Trace { get; init; } = "";
 
     /// <summary>The Lean versions the row is about.</summary>
-    public string[] Versions { get; init; } = ["4.36.0", "4.37.1", "4.38.0-rc1"];
+    public string[] Versions { get; init; } = ["4.36.0", "4.37.0", "4.37.1", "4.38.0-rc1"];
 
     /// <summary>Why there is no file: the condition cannot be broken by one, or what else must be known.</summary>
     public string Note { get; init; } = "";

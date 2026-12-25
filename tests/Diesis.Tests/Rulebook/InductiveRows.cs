@@ -12,7 +12,7 @@ internal static class InductiveRows
 {
     private const string Lean = "kernel/inductive.cpp", LeanEnv = "kernel/environment.cpp";
     private const string Ours = "Diesis.Core/TypeChecker.Inductive.cs", Driver = "Diesis.Cli/CheckExport.cs";
-    private static readonly string[] Flags = ["4.38.0-rc1"], NoFlags = ["4.36.0", "4.37.1"];
+    private static readonly string[] Flags = ["4.38.0-rc1"], NoFlags = ["4.36.0", "4.37.0", "4.37.1"];
 
     private static readonly Place[] LooseVariable = [new("kernel/type_checker.cpp|kernel/environment.cpp", "type checker does not support loose bound variables")];
     private static Place[] In(string text, int nth = 1) => [new(Lean, text, nth)];
@@ -395,7 +395,7 @@ internal static class InductiveRows
             b => { Family f = Two(); f.Types[0].Lies["ctors"] = $"[{b.Name("Two.a")}]"; b.Inductive(f); }, b => b.Inductive(Two())) { Says = "no type in it lists" };
         foreach ((string member, string value) in new[] { ("isRec", "false"), ("isReflexive", "true"), ("numNested", "1") })
             yield return new("say-type-" + member, $"a type states its true `{member}`", member == "isReflexive" ? [] : [new(Replay, "Invalid inductive type {val.name}") { From438 = true }], member == "isReflexive" ? null : AtDriver(member == "isRec" ? "and the kernel derives the opposite" : "nested occurrence(s) and the family has"), Lie(member, value), GoodNumbers)
-            { Lenient = Accepts.Until437, Note = Unread, Differs = member == "numNested" ? "Ours compares it." : "", Versions = member == "isReflexive" ? NoFlags : ["4.36.0", "4.37.1", "4.38.0-rc1"] };
+            { Lenient = Accepts.Until437, Note = Unread, Differs = member == "numNested" ? "Ours compares it." : "", Versions = member == "isReflexive" ? NoFlags : ["4.36.0", "4.37.0", "4.37.1", "4.38.0-rc1"] };
         yield return new("say-type-all-stranger", "a type's list of its family has the type itself", [new(Replay, "is not listed in its own `all` field") { From438 = true }], AtDriver("a type's member list is not the family it is declared in"),
             b => { b.Inductive(Two()); Family f = Numbers(); f.Types[0].Lies["all"] = $"[{b.Name("Two")}]"; b.Inductive(f); }, b => b.Inductive(Two()).Inductive(Numbers()));
         yield return new("say-type-all-ghost", "every name in a type's list of its family is a type of the file", [new(Replay, "is not a stored inductive type") { From438 = true }], AtDriver("a type's member list is not the family it is declared in"),

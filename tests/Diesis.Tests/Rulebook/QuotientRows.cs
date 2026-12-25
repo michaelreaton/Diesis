@@ -15,7 +15,7 @@ internal static class QuotientRows
 {
     private const string Lean = "kernel/quot.cpp", Replay = "Lean/Replay.lean", LeanEnv = "kernel/environment.cpp";
     private const string Ours = "Diesis.Core/TypeChecker.Proj.cs";
-    private static readonly string[] Late = ["4.37.1", "4.38.0-rc1"];
+    private static readonly string[] Late = ["4.37.0", "4.37.1", "4.38.0-rc1"];
 
     private static readonly Lv U = Lv.P("u"), V = Lv.P("v");
 

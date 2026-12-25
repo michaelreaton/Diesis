@@ -11,7 +11,7 @@ namespace Diesis.Tests.Rulebook;
 internal static class KernelRows
 {
     private const string Env = "kernel/environment.cpp", Checker = "kernel/type_checker.cpp";
-    private static readonly string[] Flags = ["4.38.0-rc1"], NoFlags = ["4.36.0", "4.37.1"];
+    private static readonly string[] Flags = ["4.38.0-rc1"], NoFlags = ["4.36.0", "4.37.0", "4.37.1"];
     private static readonly Lv U = Lv.P("u"), V = Lv.P("v");
     private static readonly Place[] Mismatch = [new(Checker, "throw app_type_mismatch_exception"), new(Checker, "throw app_type_mismatch_exception", 2)];
     private static readonly Place[] Loose = [new("kernel/type_checker.cpp|kernel/environment.cpp", "type checker does not support loose bound variables")];

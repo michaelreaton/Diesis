@@ -2122,6 +2122,12 @@ have no proof that there is none. A literal has a type only in a file that has `
 `String.ofList`; Lean's exporter writes them with every literal. A byte array literal is read as the
 term Lean gives for it, so a recursor that writes out that term in place of the literal is accepted.
 
+**Constructor names in a container.** For a field such as `Option T` in the declaration of `T`, Lean copies
+`Option` under a helper name and exchanges the name in front of each constructor. A constructor that does
+not begin with its type's name keeps its own, and Lean refuses `T` because that name is taken. Diesis
+accepts it. Nothing about the types themselves is wrong, and Lean's own language always puts the type's
+name in front.
+
 **A universe recorded twice.** When Lean fills in the parameters of `max u v`, it asks whether two
 universes are the same object in memory. A file that records one universe under two numbers can so keep
 a `max u u` where Diesis has `u`, and the stated recursor is then refused by one and accepted by the

@@ -18,7 +18,7 @@ namespace Diesis.Tests;
 /// <remarks>
 /// <para>
 /// The rows of <c>Rulebook/</c> name the place in Lean's source and the place here. What Lean says
-/// about each file was asked of <c>leanchecker --from-export</c> of Lean 4.36.0, 4.37.1 and
+/// about each file was asked of <c>leanchecker --from-export</c> of Lean 4.36.0, 4.37.0, 4.37.1 and
 /// 4.38.0-rc1 on 25 December 2026, and is written in the row where it is not a refusal.
 /// </para>
 /// <para>
