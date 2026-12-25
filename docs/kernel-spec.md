@@ -348,7 +348,7 @@ Three consequences worth acting on:
    **regenerate it and compare α-equivalence** — which is a free, deterministic, exact-match test
    covering every inductive including the nested ones. Do the latter. It is the cheapest
    high-signal test available and it exercises the hardest code in the kernel.
-2. **`mdata` must be stripped** and `letE.nondep` handled; both are easy to overlook and both are
+2. **`mdata` must be stripped** outside inductive types and quotient constants, where Lean sees it, and `letE.nondep` handled; both are easy to overlook and both are
    real records in the current format.
 3. **`isUnsafe` / `safety` must be honoured** — unsafe declarations are not to be admitted to a
    checking run as though they were verified.

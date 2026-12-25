@@ -1689,9 +1689,78 @@ internal sealed partial class ValueChecker
                 level = new LevelId(a);
             else
             {
+                int budget = 16;
+                HashSet<int>? seen = null;
+                CheckLevelDeclaredCompound(level, ref budget, ref seen);
+                return;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckLevelDeclaredCompound(LevelId level, ref int budget, ref HashSet<int>? seen)
+    {
+        while (true)
+        {
+            LevelKind kind = _lv.Inspect(level, out LevelTraits flags, out int a, out int b);
+            if ((flags & LevelTraits.HasMVar) != 0)
+                throw new TypeCheckException("A universe metavariable reached the kernel.");
+            if (!_checkDeclaredLevels || (flags & LevelTraits.HasParam) == 0) return;
+            if (kind == LevelKind.Param)
+            {
+                NameId[] declared = _currentLevelParams;
+                for (int i = 0; i < declared.Length; i++)
+                    if (declared[i].Value == a) return;
+                ThrowUndeclaredUniverse(new NameId(a));
+                return;
+            }
+            if (kind == LevelKind.Succ)
+                level = new LevelId(a);
+            else
+            {
+                if (seen is not null || --budget <= 0)
+                {
+                    CheckLevelDeclaredDeep(level, ref seen);
+                    return;
+                }
                 // Only Max and IMax remain with a parameter and two children.
-                CheckLevelDeclared(new LevelId(a));
+                if (a != b) CheckLevelDeclaredCompound(new LevelId(a), ref budget, ref seen);
                 level = new LevelId(b);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckLevelDeclaredDeep(LevelId root, ref HashSet<int>? seen)
+    {
+        seen ??= new HashSet<int>();
+        if (!seen.Add(root.Value)) return;
+        var stack = new Stack<LevelId>();
+        stack.Push(root);
+        NameId[] declared = _currentLevelParams;
+        while (stack.Count > 0)
+        {
+            LevelId cur = stack.Pop();
+            LevelKind kind = _lv.Inspect(cur, out LevelTraits flags, out int a, out int b);
+            if ((flags & LevelTraits.HasMVar) != 0)
+                throw new TypeCheckException("A universe metavariable reached the kernel.");
+            if (!_checkDeclaredLevels || (flags & LevelTraits.HasParam) == 0) continue;
+            if (kind == LevelKind.Param)
+            {
+                bool ok = false;
+                for (int i = 0; i < declared.Length; i++)
+                    if (declared[i].Value == a) { ok = true; break; }
+                if (!ok) ThrowUndeclaredUniverse(new NameId(a));
+            }
+            else if (kind == LevelKind.Succ)
+            {
+                if (seen.Add(a)) stack.Push(new LevelId(a));
+            }
+            else
+            {
+                CountStep();
+                if (seen.Add(b)) stack.Push(new LevelId(b));
+                if (seen.Add(a)) stack.Push(new LevelId(a));
             }
         }
     }
@@ -1702,10 +1771,12 @@ internal sealed partial class ValueChecker
         if ((flags & LevelTraits.HasMVar) != 0)
             throw new TypeCheckException("A universe metavariable reached the kernel.");
         if (!_checkDeclaredLevels || (flags & LevelTraits.HasParam) == 0) return;
-        CheckLevelDeclaredCore(level);
+        int budget = 16;
+        HashSet<int>? seen = null;
+        CheckLevelDeclaredCore(level, ref budget, ref seen);
     }
 
-    private void CheckLevelDeclaredCore(LevelId level)
+    private void CheckLevelDeclaredCore(LevelId level, ref int budget, ref HashSet<int>? seen)
     {
         while (true)
         {
@@ -1718,9 +1789,17 @@ internal sealed partial class ValueChecker
                     continue;
                 case LevelKind.Max:
                 case LevelKind.IMax:
-                    CheckLevelDeclaredCore(_lv.ChildA(level));
-                    level = _lv.ChildB(level);
+                {
+                    if (seen is not null || --budget <= 0)
+                    {
+                        CheckLevelDeclaredDeep(level, ref seen);
+                        return;
+                    }
+                    LevelId ca = _lv.ChildA(level), cb = _lv.ChildB(level);
+                    if (ca != cb) CheckLevelDeclaredCore(ca, ref budget, ref seen);
+                    level = cb;
                     continue;
+                }
                 case LevelKind.Param:
                 {
                     NameId p = _lv.ParamName(level);
@@ -1733,6 +1812,53 @@ internal sealed partial class ValueChecker
                     throw new TypeCheckException("A universe metavariable reached the kernel.");
                 default:
                     return;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckLevelDeclaredDeep(LevelId root, ref HashSet<int>? seen)
+    {
+        seen ??= new HashSet<int>();
+        if (!seen.Add(root.Value)) return;
+        var stack = new Stack<LevelId>();
+        stack.Push(root);
+        NameId[] declared = _currentLevelParams;
+        while (stack.Count > 0)
+        {
+            LevelId cur = stack.Pop();
+            LevelTraits flags = _lv.Flags(cur);
+            if ((flags & LevelTraits.HasMVar) != 0)
+                throw new TypeCheckException("A universe metavariable reached the kernel.");
+            if (!_checkDeclaredLevels || (flags & LevelTraits.HasParam) == 0) continue;
+            switch (_lv.Kind(cur))
+            {
+                case LevelKind.Succ:
+                {
+                    LevelId ca = _lv.ChildA(cur);
+                    if (seen.Add(ca.Value)) stack.Push(ca);
+                    break;
+                }
+                case LevelKind.Max:
+                case LevelKind.IMax:
+                {
+                    CountStep();
+                    LevelId ca = _lv.ChildA(cur), cb = _lv.ChildB(cur);
+                    if (seen.Add(cb.Value)) stack.Push(cb);
+                    if (seen.Add(ca.Value)) stack.Push(ca);
+                    break;
+                }
+                case LevelKind.Param:
+                {
+                    NameId p = _lv.ParamName(cur);
+                    bool ok = false;
+                    for (int i = 0; i < declared.Length; i++)
+                        if (declared[i] == p) { ok = true; break; }
+                    if (!ok) throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
+                    break;
+                }
+                case LevelKind.MVar:
+                    throw new TypeCheckException("A universe metavariable reached the kernel.");
             }
         }
     }

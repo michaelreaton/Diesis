@@ -240,7 +240,7 @@ public sealed class ReaderPlainRecordTests
             Theorem.Replace("value\":1", "value\":01"),
             Definition.Replace("safe", "unsafe"),
             Definition.Replace("safe", "partial"),
-            Definition.Replace("17", "2147483648"),
+            Definition.Replace("17", "-17"),
             Definition[..^1],
         })
         {

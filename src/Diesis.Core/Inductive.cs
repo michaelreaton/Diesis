@@ -75,7 +75,14 @@ public sealed record InductiveMeta(
     uint NumIndices,
     NameId[] All,
     NameId[] Constructors,
-    uint NumNested, InductiveFeatures? Features = null);
+    uint NumNested, InductiveFeatures? Features = null)
+{
+    /// <summary>
+    /// Whether a constructor of the family has a field whose type, as written, mentions a type
+    /// of the family: Lean's <c>is_rec</c>.
+    /// </summary>
+    public bool IsRecursive { get; init; }
+}
 
 /// <summary>
 /// What the kernel needs to perform iota reduction for a recursor.

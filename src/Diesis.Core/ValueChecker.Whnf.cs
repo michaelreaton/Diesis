@@ -3694,7 +3694,7 @@ internal sealed partial class ValueChecker
 
     private BigInteger SizedNat(BigInteger value)
     {
-        RequireNatSize(value.GetByteCount(isUnsigned: true));
+        RequireNatSize(TypeChecker.NatBytes(value));
         return value;
     }
 
@@ -3733,7 +3733,7 @@ internal sealed partial class ValueChecker
         if (k == 0) return BigInteger.One;
         if (x.IsZero || x.IsOne) return x;
 
-        long size = x.GetByteCount(isUnsigned: true);
+        long size = TypeChecker.NatBytes(x);
         long max = _owner.MaxNatBytes;
         if (size > max / k)
             throw new BudgetExceededException(
@@ -3753,7 +3753,7 @@ internal sealed partial class ValueChecker
     {
         if (x.IsZero) return x;
         long k = CountArgument(shift, "Nat.shiftLeft");
-        RequireNatSize(x.GetByteCount(isUnsigned: true) + k / 8 + 1);
+        RequireNatSize(TypeChecker.NatBytes(x) + k / 8 + 1);
         return x << checked((int)k);
     }
 

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Diesis.Cli;
+using Diesis.Tests.Rulebook;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -243,15 +244,39 @@ public abstract class ManifestTestsBase(ValueKernelClassGuard guard) : DualKerne
     [Fact]
     public void Renamed_universe_parameters_are_checked()
     {
+        string Base(string universe)
+        {
+            var book = new Book(LeanProfile.Version);
+            Rulebook.Lv u = Rulebook.Lv.P(universe);
+            TLocal a = T.Local("a", T.Sort(u));
+            book.Def("Same", T.Arrow(T.Sort(u), T.Sort(u)), T.Lam(a, a), universe);
+            string path = Path.Combine(_dir, universe + ".ndjson");
+            File.WriteAllText(path, book.Text);
+            return path;
+        }
+        string sha = WriteManifest(Base("u"));
+
+        (int intactExit, _, JsonElement intact) = WithManifest(Base("u"), sha);
+        Assert.Equal((0, 1), (intactExit, Admitted(intact)));
+        (int exit, _, JsonElement report) = WithManifest(Base("w"), sha);
+        Assert.Equal((0, 0), (exit, Admitted(report)));
+    }
+
+    /// <summary>
+    /// A copy in which the universe of a motive has another name than the one Lean gives it is
+    /// refused with a manifest too, as Lean's own checker refuses it ("Invalid recursor").
+    /// </summary>
+    [Fact]
+    public void A_renamed_motive_universe_is_refused()
+    {
         string sha = WriteManifest(BaseA);
         ExportText export = ExportText.Load("gate-b.ndjson");
         export.ReplaceEverywhere("\"str\":\"u\"}", "\"str\":\"w\"}");
-        (_, _, JsonElement intact) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha);
 
-        (int exit, _, JsonElement report) = WithManifest(export.Write(_dir, "renamed-u.ndjson"), sha);
+        (int exit, string output, _) = WithManifest(export.Write(_dir, "renamed-u.ndjson"), sha);
 
-        Assert.Equal(0, exit);
-        Assert.True(Admitted(report) < Admitted(intact));
+        Assert.Equal(1, exit);
+        Assert.Contains("True.rec", output, StringComparison.Ordinal);
     }
 
     /// <summary>

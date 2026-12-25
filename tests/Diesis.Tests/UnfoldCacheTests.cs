@@ -116,7 +116,9 @@ public sealed class UnfoldCacheTests
         ExprId second = f.C("G", one);
         Assert.Equal(first, second);
         ExprId inferred = f.Tc.Infer(second);
-        Assert.Equal(GType(one), inferred);
+        // Lean writes max 1 9 as 9 where a parameter is replaced.
+        ExprId nine = a.Sort(lv.Literal(9));
+        Assert.Equal(a.Forall(f.N("x"), nine, nine), inferred);
     }
 
     private static void DiscardTermCaches(TypeChecker tc)

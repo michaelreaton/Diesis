@@ -41,6 +41,9 @@ internal sealed class PartialCheck(Func<Stream> open, IReadOnlyList<bool>? vouch
 {
     public Stream Open() => open();
 
+    /// <summary>Whether the lines are a selection. Whoever selects has seen that the export's numbers are consecutive.</summary>
+    public bool IsExcerpt => vouched is not null;
+
     public DeclarationGate? NewGate(TextWriter report) => vouched is null ? null : new VouchedDeclarations(this, vouched, report);
 
     /// <summary>Whether the lines were read and the kernel was given the first declaration.</summary>

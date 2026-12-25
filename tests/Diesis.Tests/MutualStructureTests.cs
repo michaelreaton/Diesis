@@ -150,13 +150,13 @@ public abstract class MutualStructureTestsBase(ValueKernelClassGuard guard) : Du
         Assert.False(f.Tc.TryStructureConstructor(f.N("M"), out _));
     }
 
-    /// <summary>An indexed member is not a structure either.</summary>
+    /// <summary>An indexed member with one constructor has projections in Lean up to 4.37, and none from 4.38 on.</summary>
     /// <remarks>
-    /// The other half of the per-member condition. An indexed type's inhabitants are not all of
-    /// the same type, so a projection has no single field type to return.
+    /// The other half of the per-member condition. The type of a field is read off the constructor, whose
+    /// arguments are the parameters and the fields. Lean's answers are in the row <c>proj-indexed</c>.
     /// </remarks>
     [Fact]
-    public void An_indexed_member_is_not_registered_as_a_structure()
+    public void An_indexed_member_is_registered_as_Lean_does()
     {
         var f = NewFixture();
         f.Carrier("D");
@@ -167,7 +167,7 @@ public abstract class MutualStructureTestsBase(ValueKernelClassGuard guard) : Du
                 f.Arena.Forall(f.N("d"), f.C("D"), f.Arena.App(f.C("I"), f.Arena.BVar(0))))));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out _));
-        Assert.False(f.Tc.TryStructureConstructor(f.N("I"), out _));
+        Assert.Equal(!LeanProfile.Renovated, f.Tc.TryStructureConstructor(f.N("I"), out _));
     }
 }
 

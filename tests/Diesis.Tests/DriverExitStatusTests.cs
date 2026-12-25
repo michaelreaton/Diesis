@@ -525,7 +525,7 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
         using var archive = File.OpenRead(Path.Combine(ProfileFixtures.DirectoryPath, (LeanProfile.Renovated ? "438-" : "") + fixture + ".ndjson.gz"));
         using var reader = new StreamReader(new GZipStream(archive, CompressionMode.Decompress));
         _ = reader.ReadLine();
-        string path = WriteExport("replay.ndjson", Header, reader.ReadToEnd());
+        string path = WriteExport("replay.ndjson", Header, reader.ReadToEnd().TrimEnd('\n'));
         (int exit, string output, _) = Run("--check-export", path, "--target", declaration,
             "--expect-kind", declaration + (fixture == "etaCtor" ? "=definition" : "=theorem"));
         if (acceptedBy437 && LeanProfile.PartialStructureEta)

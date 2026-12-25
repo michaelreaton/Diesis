@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: michaelreaton/Diesis@v1.7.2
+      - uses: michaelreaton/Diesis@v1.7.3
 ```
 
 Save it as `.github/workflows/proofs.yml`. It needs no secret and no setting. To show the result in
@@ -66,7 +66,7 @@ shows a fingerprint for each named theorem. It covers the statement and every de
 Read the statement, then put the fingerprint into the workflow:
 
 ```yaml
-      - uses: michaelreaton/Diesis@v1.7.2
+      - uses: michaelreaton/Diesis@v1.7.3
         with:
           theorems: |
             Sorting.sort_sorted=<64 hexadecimal digits>
@@ -108,7 +108,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: michaelreaton/Diesis@v1.7.2
+      - uses: michaelreaton/Diesis@v1.7.3
         id: diesis
         with:
           theorems: Sorting.sort_sorted
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: export
-      - uses: michaelreaton/Diesis@v1.7.2
+      - uses: michaelreaton/Diesis@v1.7.3
         with:
           export: export.ndjson
           theorems: Sorting.sort_sorted=<64 hexadecimal digits>
@@ -139,7 +139,7 @@ Only the name of a theorem shows that it is still there.
 - What `lake build` fetches for your project. If the project uses Mathlib, first its published build.
 
 The two actions it uses, `actions/setup-dotnet` and `actions/cache`, are named by full commit. You can
-name this one so too: write the commit of the release in place of `v1.7.2`.
+name this one so too: write the commit of the release in place of `v1.7.3`.
 
 ## Time
 

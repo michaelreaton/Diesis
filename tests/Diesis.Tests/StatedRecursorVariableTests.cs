@@ -17,7 +17,8 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class StatedRecursorVariableTests
 {
-    private const int Large = 100_000_000;
+    // The largest number Lean has for a variable, and one that Lean and the reader of the file refuse.
+    private const int Largest = (1 << 20) - 2, Large = 100_000_000;
 
     /// <summary>The builtins up to the first family with two rules, with one term of its recursor replaced.</summary>
     private static (int Exit, string Out) Check(bool valueKernel, bool rule, string form, int variable)
@@ -58,12 +59,16 @@ public sealed class StatedRecursorVariableTests
 
     [Theory(Timeout = 60_000)]
     [InlineData(true, "alone", 0)]
+    [InlineData(true, "alone", Largest)]
     [InlineData(true, "alone", Large)]
     [InlineData(true, "binder", 0)]
+    [InlineData(true, "binder", Largest)]
     [InlineData(true, "binder", Large)]
     [InlineData(false, "alone", 0)]
+    [InlineData(false, "alone", Largest)]
     [InlineData(false, "alone", Large)]
     [InlineData(false, "binder", 0)]
+    [InlineData(false, "binder", Largest)]
     [InlineData(false, "binder", Large)]
     public async System.Threading.Tasks.Task A_variable_without_a_binder_is_refused_at_once(bool rule, string form, int variable)
     {
@@ -71,7 +76,7 @@ public sealed class StatedRecursorVariableTests
         {
             (int exit, string output) = await System.Threading.Tasks.Task.Run(() => Check(valueKernel, rule, form, variable));
             Assert.Equal(CheckExport.ExitRejected, exit);
-            Assert.Contains("RecursorMismatch", output, StringComparison.Ordinal);
+            Assert.Contains(variable > Largest ? "A bound variable has the number" : "RecursorMismatch", output, StringComparison.Ordinal);
         }
     }
 

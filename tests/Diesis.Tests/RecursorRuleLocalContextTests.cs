@@ -13,13 +13,13 @@ namespace Diesis.Tests;
 /// them is handed from one kernel to the other.
 /// </summary>
 /// <remarks>
-/// A stated recursor rule is compared with the derived one binder by binder: the binder types
-/// by definitional equality, through the public <see cref="TypeChecker.IsDefEq"/>, and the
-/// bodies as terms over the variables opened so far. With the value kernel that comparison of
-/// types can reach a closed Boolean and be handed to the old kernel's machine. The hand-off
-/// once emptied the old kernel's local context on its way out, so the next binder opened got
-/// the id of an earlier one, two different variables were one, and a rule that names the wrong
-/// variable matched.
+/// With the value kernel a comparison of types, through the public
+/// <see cref="TypeChecker.IsDefEq"/>, can reach a closed Boolean and be handed to the old
+/// kernel's machine. The hand-off once emptied the old kernel's local context on its way out, so
+/// the next binder opened got the id of an earlier one, two different variables were one, and a
+/// recursor rule that names the wrong variable matched. A stated rule is now compared with the
+/// derived one as it is written, as Lean compares it, so that such a comparison is made only
+/// between two rules, never inside one.
 /// </remarks>
 public sealed class RecursorRuleLocalContextTests
 {
@@ -95,9 +95,10 @@ public sealed class RecursorRuleLocalContextTests
     }
 
     /// <summary>
-    /// The calls the driver makes for a family with two constructors, in its order: the first
-    /// rule stated honestly with <c>h</c>'s type respelled, then a second rule whose body names
-    /// <c>motive</c> where the derived one names <c>b</c>. The second must not match.
+    /// The calls the driver makes for a family with two constructors, in its order, with a
+    /// comparison handed to the old kernel's machine before each. A second rule whose body names
+    /// <c>motive</c> where the derived one names <c>b</c> must not match, nor may a rule with
+    /// <c>h</c>'s type respelled, and the honest ones must.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -117,16 +118,23 @@ public sealed class RecursorRuleLocalContextTests
         Assert.Equal(a.App(a.App(a.App(a.BVar(3), a.BVar(2)), a.BVar(1)), a.BVar(0)), body1);
 
         long directBefore = tc.ValueCheckerDirectCalls;
-        Assert.True(tc.RuleMatches(f.Rec, 0, Rebuild(a, b0, body0, 3, f.TrueEqTrue)));
+        Assert.True(tc.IsDefEq(a.BindingDomain(b0[3]), f.TrueEqTrue));
+        Assert.True(tc.RuleMatches(f.Rec, 0, Rebuild(a, b0, body0, 3, a.BindingDomain(b0[3]))));
+        Assert.False(tc.RuleMatches(f.Rec, 0, Rebuild(a, b0, body0, 3, f.TrueEqTrue)));
+        Assert.True(tc.IsDefEq(f.TrueEqTrue, a.BindingDomain(b1[4])));
 
         // fun motive minor1 minor2 a h b => minor2 a h motive
         ExprId wrongBody = a.App(a.App(a.App(a.BVar(3), a.BVar(2)), a.BVar(1)), a.BVar(5));
-        Assert.False(
-            tc.RuleMatches(f.Rec, 1, Rebuild(a, b1, wrongBody, 4, f.TrueEqTrue)),
-            "a rule whose body names another variable than the derived rule's must not match");
+        foreach (ExprId type in (ExprId[])[f.TrueEqTrue, a.BindingDomain(b1[4])])
+        {
+            Assert.False(
+                tc.RuleMatches(f.Rec, 1, Rebuild(a, b1, wrongBody, 4, type)),
+                "a rule whose body names another variable than the derived rule's must not match");
+        }
 
-        // The honest second rule, respelled the same way, still matches.
-        Assert.True(tc.RuleMatches(f.Rec, 1, Rebuild(a, b1, body1, 4, f.TrueEqTrue)));
+        // The honest second rule matches as Lean writes it, and only so.
+        Assert.False(tc.RuleMatches(f.Rec, 1, Rebuild(a, b1, body1, 4, f.TrueEqTrue)));
+        Assert.True(tc.RuleMatches(f.Rec, 1, Rebuild(a, b1, body1, 4, a.BindingDomain(b1[4]))));
 
         if (useValueChecker)
             Assert.True(tc.ValueCheckerDirectCalls > directBefore, "the value kernel compared no binder type");

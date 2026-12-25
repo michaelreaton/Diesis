@@ -202,9 +202,12 @@ public sealed partial class TypeChecker
     /// <summary>The default for <see cref="MaxNatBytes"/>, taken from Lean's kernel.</summary>
     public const long DefaultMaxNatBytes = 128L * 1024 * 1024;
 
+    /// <summary>The size of a numeral as Lean counts it: whole words of eight bytes, at least one.</summary>
+    internal static long NatBytes(BigInteger value) => (value.GetByteCount(isUnsigned: true) + 7L) / 8 * 8;
+
     private BigInteger SizedNat(BigInteger value)
     {
-        RequireNatSize(value.GetByteCount(isUnsigned: true));
+        RequireNatSize(NatBytes(value));
         return value;
     }
 
@@ -250,7 +253,7 @@ public sealed partial class TypeChecker
         if (x.IsZero || x.IsOne) return x;
 
         // `x ^ k` has at most `size(x) * k` bytes.
-        long size = x.GetByteCount(isUnsigned: true);
+        long size = NatBytes(x);
         if (size > MaxNatBytes / k)
             throw new BudgetExceededException(
                 $"Nat.pow with a base of {size:N0} bytes and exponent {k:N0} would exceed the " +
@@ -272,7 +275,7 @@ public sealed partial class TypeChecker
 
         // `x <<< k` has about `size(x) + k / 8` bytes.
         long k = CountArgument(shift, "Nat.shiftLeft");
-        RequireNatSize(x.GetByteCount(isUnsigned: true) + k / 8 + 1);
+        RequireNatSize(NatBytes(x) + k / 8 + 1);
         return x << checked((int)k);
     }
 

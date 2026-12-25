@@ -765,6 +765,7 @@ public sealed partial class LevelArena
         {
             if (!best.TryGetValue(bv, out int cur) || ov > cur) best[bv] = ov;
         }
+        AbsorbBoundedIMax(best);
         if (best.TryGetValue(0, out int numeral))
         {
             foreach (KeyValuePair<int, int> kv in best)

@@ -754,3 +754,40 @@ under the same name with another type was answered with the withdrawn family's i
 other work, and repaired the same day: withdrawal empties that table too. A second unit test fails
 before that change and passes after it. The reach is the same as above: no file's verdict rested
 on it.
+
+---
+
+### F-018 — What a file states was compared more loosely than Lean compares it
+
+Found on 25 December 2026 by breaking every condition of Lean's kernel source in a file of its own
+and asking `leanchecker --from-export` of Lean 4.36.0, 4.37.1 and 4.38.0-rc1 about each. Every
+version up to 1.7.2 accepted the following, and Lean refuses them:
+
+- a constructor whose stated `numFields` is not its number of fields; with format 3.2.0 also a type
+  whose stated `isRec` is wrong;
+- a recursor whose type is equal to the derived one after computing and written differently, or whose
+  universe is called something else than Lean calls it;
+- a quotient constant likewise, an `Eq` that is not the equality type in a file without `Quot.lift`,
+  and a file that gives the name of a quotient constant to another declaration;
+- a family that mentions a name below `_nested`. That one was a known difference;
+- a text that Lean's reader refuses: a key twice in one object, of which one value was taken, a
+  member left out, for which the usual value was taken, a blank line, a number literal such as `+5`,
+  and in format 3.2.0 table numbers that are not consecutive;
+- a constructor, recursor, quotient constant or `Eq` with an equal universe written otherwise. The
+  reader simplified `max u u` to `u`, and with it the difference was gone. It keeps levels as written
+  now, and fills in parameters by Lean's own rules, because the recursor of a nested type shows them;
+- an annotation (`mdata`) around a constructor's type or in a recursor. The reader drops annotations,
+  so such a file is now left undecided.
+
+The other way round, every version refused a name with a number of 2^63 or more and a definition with
+a height of 2^31 or more. Lean takes any natural number for both.
+
+Every version also refused a projection from a type with an index. Lean's kernel allows one up to 4.37:
+its `infer_proj` asks for one constructor and as many arguments as there are parameters and indices. The
+fields' types mention the parameters alone, so nothing else changes. Such a type still has no definitional
+eta. Lean 4.38 gives it no projections.
+
+None of the wrong acceptances lets a false statement be proved: the kernel uses its own recursors, its
+own counts and its own quotient rule, and took none of this from the file. All are refused now, except
+that a file with such an annotation is left undecided. The files are the rows of
+`tests/Diesis.Tests/Rulebook/`.

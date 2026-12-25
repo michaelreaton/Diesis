@@ -14,7 +14,7 @@
     <RootNamespace>Diesis.Kernel</RootNamespace>
     <AssemblyName>Diesis.Kernel</AssemblyName>
     <IsPackable>true</IsPackable>
-    <Version>1.7.2</Version>
+    <Version>1.7.3</Version>
     <PackageId>Diesis.Kernel.Lean.$(LeanVersion)</PackageId>
     <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis.Kernel</PackageId>
     <NuspecFile>Diesis.Kernel.nuspec</NuspecFile>

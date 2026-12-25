@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Diesis.Cli;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -79,7 +80,15 @@ public abstract class Round35Slot267DriverTestsBase(ValueKernelClassGuard guard)
     {
         string path = Write(constantsFirst: constantsFirst);
         (int single, string reference, _) = Run("--check-export", path);
-        (int exit, string output, _) = Run("--arena-export", path, "--jobs", "8");
+        // The usual number of steps, said here so that the clock has no part in it: on a busy machine
+        // the first thread's second can be over before its steps are, and the rounds are others.
+        const string Steps = "DIESIS_FIRST_THREAD_STEPS";
+        string? before = Environment.GetEnvironmentVariable(Steps);
+        Environment.SetEnvironmentVariable(Steps, CheckExport.DefaultFirstThreadSteps.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        (int Exit, string Out, string Err) run;
+        try { run = Run("--arena-export", path, "--jobs", "8"); }
+        finally { Environment.SetEnvironmentVariable(Steps, before); }
+        (int exit, string output, _) = run;
         Assert.Equal((0, 0), (single, exit));
         Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
         Assert.Equal(Counts(reference), Counts(output));

@@ -558,11 +558,13 @@ public abstract class InductiveConformanceTestsBase(ValueKernelClassGuard guard)
         Assert.True(f.Tc.RuleMatches(rec, 0, rule(f.V(1))));
         Assert.True(f.Tc.RuleMatches(rec, 1, leanSucc));
 
-        // A binder type written differently but definitionally equal is the same rule.
+        // A binder type written differently is another rule, though definitionally equal: Lean
+        // compares the rules a file states as they are written.
         ExprId identityOnSorts = f.Lam("T", f.Type1, f.V(0));
         ExprId respelled = f.Lam("motive", f.App(identityOnSorts, motiveType),
             f.Lam("zero", zeroType, f.Lam("succ", succType, f.V(1))));
-        Assert.True(f.Tc.RuleMatches(rec, 0, respelled));
+        Assert.True(f.Tc.IsDefEq(respelled, rule(f.V(1))));
+        Assert.False(f.Tc.RuleMatches(rec, 0, respelled));
 
         // The zero case returned for every successor, which nat-rec-rules in the Arena uses.
         Assert.False(f.Tc.RuleMatches(rec, 1, succRule(f.V(2))));

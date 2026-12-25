@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Diesis.Cli;
@@ -28,7 +29,7 @@ public static class LeanName
         name = NameId.Anonymous;
         if (string.IsNullOrEmpty(text)) return false;
 
-        var components = new List<(string? Str, long Num)>();
+        var components = new List<(string? Str, BigInteger Num)>();
         int i = 0;
         while (true)
         {
@@ -48,8 +49,7 @@ public static class LeanName
                     return false;
                 if (IsDigits(part))
                 {
-                    if (!long.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out long n)) return false;
-                    components.Add((null, n));
+                    components.Add((null, BigInteger.Parse(part, NumberStyles.None, CultureInfo.InvariantCulture)));
                 }
                 else
                 {
@@ -64,7 +64,7 @@ public static class LeanName
             if (i == text.Length) return false;
         }
 
-        foreach ((string? str, long num) in components)
+        foreach ((string? str, BigInteger num) in components)
             name = str is null ? names.Num(name, num) : names.Str(name, str);
         return true;
     }
@@ -78,7 +78,7 @@ public static class LeanName
         NameId n = name;
         while (names.TryDecompose(n, out NameId prefix, out string? str, out long num))
         {
-            parts.Push(str is null ? num.ToString(CultureInfo.InvariantCulture) : Escape(str));
+            parts.Push(str is not null ? Escape(str) : names.TryGetLargeNumber(n, out string digits) ? digits : num.ToString(CultureInfo.InvariantCulture));
             n = prefix;
         }
         var sb = new StringBuilder();

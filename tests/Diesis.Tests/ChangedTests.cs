@@ -152,6 +152,26 @@ public abstract class ChangedTestsBase(ValueKernelClassGuard guard) : DualKernel
         Assert.Equal(model.Declarations.Count, Count(report, "unchanged"));
     }
 
+    [Theory]
+    [InlineData("a number left out")]
+    [InlineData("a variable with a number Lean does not have")]
+    public void A_line_that_no_declaration_needs_is_judged_as_in_a_full_check(string what)
+    {
+        Begin();
+        byte[] record = File.ReadAllBytes(Record);
+        string text = File.ReadAllText(Export);
+        int end = text.LastIndexOf('\n', text.Length - 2) + 1;
+        bool gap = what == "a number left out";
+        string line = gap ? $"{{\"in\":{CountOf(text, "in") + 2},\"str\":{{\"pre\":0,\"str\":\"gap\"}}}}\n"
+            : $"{{\"bvar\":1048575,\"ie\":{CountOf(text, "ie")}}}\n";
+        File.WriteAllText(Export, text[..end] + line + text[end..]);
+        // Lean 4.38 wants the numbers one after the other, the versions before it do not.
+        int expected = gap && !LeanProfile.Renovated ? CheckExport.ExitAccepted : CheckExport.ExitRejected;
+        Assert.Equal(expected, FullCheck(Export));
+        for (int i = 0; i < 2; i++) Assert.Equal(expected, Changed().Exit);
+        Assert.Equal(record, File.ReadAllBytes(Record));
+    }
+
     [Fact]
     public void A_changed_definition_affects_what_rests_on_it_and_nothing_else()
     {
