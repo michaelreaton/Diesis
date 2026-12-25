@@ -855,7 +855,7 @@ type gives, and is not made.
 The height that orders unfolding is the one the export states for a regular definition. A caller
 that states none, such as a unit test, gets one more than the greatest height among the constants
 the declaration's type and value mention. The differences from Lean's kernel that we know of are
-four. The memo also keeps negative answers, where Lean caches only positive ones and the argument
+seven. The memo also keeps negative answers, where Lean caches only positive ones and the argument
 failures of rule 5.3. Arguments that are proofs by the constant's type are found equal without
 rule 4: Lean compares the two inferred types, and since its comparison is not complete it could
 fail to find two such types equal that are both equal to the one domain; the proofs are equal
@@ -899,6 +899,48 @@ Lean 4.38 can have one, as far as we can tell: a proposition with constructors h
 data only if it is K-like or has eta, and a quotient is not a proposition. A declaration given in
 code without the flags of 4.38 still gets the recursor of earlier versions, and then the case can
 arise in builds for 4.38 too.
+
+**Three differences around types that do not chain.** All three need types like `left`, `middle` and `right`
+above. In each, the declarations accepted here and refused by Lean hold in the type theory, by an argument on paper
+and not by a proof in Lean. We know of no false statement that can be derived from them, and of no example outside
+constructed tests. Files for Lean 4.38 cannot have such types, as far as we can tell. They were found on 24 and
+25 December 2026. The first two will be repaired.
+
+The fifth difference concerns two proofs that reduce to one term. Lean compares the types of two proofs before it
+unfolds anything, and that answer is final. Here a common reduct can be seen first. With `K : Type → Prop`, a structure
+`S t` with a field `law : K t`, a value `s : S middle` and
+
+```text
+def lawOf (t : Type) (x : S t) : K t := x.law
+```
+
+`lawOf left s = lawOf right s` is accepted here and refused by Lean 4.36.0 to 4.37.1. Version 1.7.1 was run
+in its builds for 4.37.0 and 4.37.1. By reading the code, versions since about 1.3 answer alike.
+
+The sixth concerns the variable of a `let`. In `let x : A := v; b` Lean gives `x` the type `A` that is written.
+Here it has the type of `v`, which is equal to `A` but can be another term. This goes wrong in both directions, for data
+as well as proofs:
+
+```text
+def a : right := let x : left   := (m : middle); x     Lean refuses, accepted here
+def b : left  := let x : middle := (r : right);  x     Lean accepts, refused here
+```
+
+The parameter of a function that is called behaves alike when its type names a variable. Of 149 constructed
+declarations, on which Lean 4.36.0 and 4.37.1 agree, version 1.7.1 accepts 48 that Lean refuses. It refuses 34 that
+Lean accepts in the build for 4.36.0, and 32 in the build for 4.37.1. By reading the code, versions since 1.3.0 answer alike.
+
+The seventh concerns proofs that are written as a call of a function or as a `let`, with the rules of 4.37 only. Lean 4.37.1 compares
+their types as they are written. Here the call or the `let` is contracted first, and the type written for its variable is
+lost. With `k : K middle` and `r : K right`,
+
+```text
+theorem c : (fun x : K left => x) k = r := Eq.refl ((fun x : K left => x) k)
+```
+
+is accepted here and refused by Lean 4.37.1. It goes the other way too: with `K middle` as the written type, `r` as the argument
+and a proof of `K left` on the other side, Lean 4.37.1 accepts and this kernel refuses. Lean 4.36.0 contracts first as well, and
+the build for 4.36.0 gives its answers.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters. It checks the sort of that type at the actual universe arguments. For a
