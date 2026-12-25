@@ -48,11 +48,12 @@ diesis-4.37.1 --check-export init.ndjson --jobs 8
 
 ## Verify a specific theorem
 
-A valid export can omit the theorem you wanted. Name it explicitly. For
-example, if your Lean 4.37.1 export contains `ExampleProof.correctness`,
-the following check requires that theorem and restricts its axioms.
+A valid export can omit the theorem you wanted. Name it explicitly, both when you write the export and when
+you check it. For example, in a Lean 4.37.1 project `ExampleProof`, the following writes `ExampleProof.correctness`
+with all that it rests on. The check requires that theorem and restricts its axioms.
 
 ```sh
+lake env leanexport ExampleProof -- ExampleProof.correctness > proof.ndjson
 diesis-4.37.1 --check-export proof.ndjson \
   --target ExampleProof.correctness \
   --allow-axioms propext,Quot.sound,Classical.choice \
