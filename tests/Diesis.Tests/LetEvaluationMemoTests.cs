@@ -1,6 +1,8 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
+using System.Threading;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -265,7 +267,22 @@ public sealed class LetEvaluationMemoTests
             chain = f.Arena.Let(x, prop, f.Arena.App(f.Arena.App(bConst, f.Arena.BVar(0)), pConst), chain);
         chain = f.Arena.Let(x, prop, pConst, chain);
 
-        f.AddAxiom(hName, chain);
-        f.AddTheorem(tName, expected, f.Arena.Const(hName, []));
+        // The chain gets by with little stack. The statement that spells its value out is an application
+        // as deep as the chain is long, which takes one frame for each level whoever checks it.
+        OnStackOf(256 * 1024, () => f.AddAxiom(hName, chain));
+        OnStackOf(64 * 1024 * 1024, () => f.AddTheorem(tName, expected, f.Arena.Const(hName, [])));
+    }
+
+    private static void OnStackOf(int bytes, Action work)
+    {
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { work(); }
+            catch (Exception e) { error = e; }
+        }, maxStackSize: bytes);
+        thread.Start();
+        thread.Join();
+        Assert.Null(error);
     }
 }
