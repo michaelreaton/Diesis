@@ -20,8 +20,15 @@ The packages have no dependencies.
 
 ## Check a theorem
 
-Write the export in your Lean project with `lake env leanexport MyProject > proof.ndjson`, using the
-`leanexport` that comes with that Lean version.
+Write the export in your Lean project, using the `leanexport` that comes with that Lean version:
+
+```sh
+lake env leanexport MyProject -- MyProject.main_theorem > proof.ndjson
+```
+
+Name the theorems you want after `--`. The file then holds them and all that they rest on. Without names it
+holds everything the project imports, Lean's whole `Init` library included. That is about 370 MB for a small project
+and can take minutes to write.
 
 ```csharp
 using System;
