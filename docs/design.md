@@ -855,7 +855,7 @@ type gives, and is not made.
 The height that orders unfolding is the one the export states for a regular definition. A caller
 that states none, such as a unit test, gets one more than the greatest height among the constants
 the declaration's type and value mention. The differences from Lean's kernel that we know of are
-three. The memo also keeps negative answers, where Lean caches only positive ones and the argument
+four. The memo also keeps negative answers, where Lean caches only positive ones and the argument
 failures of rule 5.3. Arguments that are proofs by the constant's type are found equal without
 rule 4: Lean compares the two inferred types, and since its comparison is not complete it could
 fail to find two such types equal that are both equal to the one domain; the proofs are equal
@@ -867,8 +867,15 @@ a comparison takes depend on the types and equalities a checker has kept from ea
 declarations, whether a given pair is compared early can differ between two checkers that have
 checked different declarations before, as two threads of a run on several threads have
 ([section 11](#11-checking-on-several-threads)). The answer could differ with it only in that
-same case, an equality that holds and that Lean's order does not find. We know of none, and none
-was met in the eight libraries or the Arena's tests.
+same case, an equality that holds and that Lean's order does not find. None was met in the eight
+libraries or the Arena's tests. Random equations made for the purpose, with the rules of Lean 4.37.1
+and constants that take data out of a proof (such as `Acc.rec`), do show some: of 2,400 this kernel
+finds 145 equal that Lean refuses, nearly all by the early comparison, and all 145 hold in the type
+theory. Without such constants 41,640 equations gave no difference of this kind.
+
+The fourth concerns universe levels. Up to 4.37 Lean's comparison of levels is incomplete, so that
+it refuses equations such as `imax v 3 = max v 3`, which are accepted here. Lean 4.38 has a new
+comparison, whose code gave the right answer on 20,000 random pairs.
 
 The known case for proofs needs three types in a row, `left`, `middle` and `right`, of which Lean
 finds neighbours equal but not the two ends, as its comparison is not transitive. With
@@ -885,6 +892,13 @@ derived from it, and have no proof that there is none. A constructed test showed
 rule dates from 13 December 2026, so versions since then should answer alike. Mathlib does not
 depend on it: it is accepted in full with `DIESIS_PROOF_ARGUMENTS=0`, which compares these
 arguments as Lean does and refuses the equation.
+
+The case needs a constant that gives different data for equal proofs: a recursor that finds the
+constructor of a proof that is written out, and finds none in a variable. No file under the rules of
+Lean 4.38 can have one, as far as we can tell: a proposition with constructors has a recursor into
+data only if it is K-like or has eta, and a quotient is not a proposition. A declaration given in
+code without the flags of 4.38 still gets the recursor of earlier versions, and then the case can
+arise in builds for 4.38 too.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters. It checks the sort of that type at the actual universe arguments. For a
