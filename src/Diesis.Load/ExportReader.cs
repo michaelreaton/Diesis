@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -41,8 +42,19 @@ public sealed class ExportReaderOptions
     /// <summary>Rejects a format version this reader was not written against.</summary>
     public bool RequireKnownFormatVersion { get; init; } = true;
 
-    /// <summary>Require the checker build's inputs. Format-only readers can inspect other toolchains.</summary>
+    /// <summary>
+    /// Require the checker build's inputs, and take a text as Lean's own reader of that version
+    /// takes it: no blank line, no member left out, in format 3.2 no gap in the numbers, and before
+    /// it also numbers with an exponent.
+    /// Format-only readers can inspect other toolchains.
+    /// </summary>
     public bool RequireMatchingToolchain { get; init; }
+
+    /// <summary>
+    /// The text is some lines of an export whose numbers are known to be consecutive, so that gaps
+    /// between them are not a fault of the export.
+    /// </summary>
+    internal bool IsExcerpt { get; init; }
 
     // Only the isolated Arena command may opt in. Manifests and gates
     // still require the release header of their own profile.
@@ -155,8 +167,30 @@ public sealed class ExportReader
     private int _exprIdentityCount;
     private bool _exprIdentityLocked;
 
+    // The expression indices whose term, as the file writes it, contains an annotation (mdata), from
+    // the first annotation on. The terms here do not have it. The first annotation also ends the
+    // identity of indices and terms, so every later index passes ResolveExpr and DefineExprSlow.
+    private HashSet<int>? _annotated;
+    // Whether an index resolved since the last record is one of them.
+    private bool _metAnnotation;
+
     private readonly List<ExportedDeclaration> _decls = [];
     private ExportMetadata? _metadata;
+
+    // Format 3.2 comes with another reader in Lean: it wants consecutive numbers and does not look
+    // into the data of an annotation.
+    private bool _format32;
+    private bool _sequential;
+    private readonly bool _asLean;
+
+    // Lean 4.37 reads objects and arrays to this depth. The other versions have no limit.
+    private static JsonReaderState FreshState => new(new JsonReaderOptions
+    {
+        MaxDepth = LeanProfile.Version is "4.37.0" or "4.37.1" ? 10000 : int.MaxValue,
+    });
+
+    // The keys met so far in each object that is open, by depth.
+    private readonly List<HashSet<string>> _openKeys = [];
     private long _line;
 
     public ExportReader(ExportReaderOptions? options = null)
@@ -166,6 +200,8 @@ public sealed class ExportReader
             throw new ArgumentOutOfRangeException(nameof(options), "MaxLineBytes must be between 1 and Int32.MaxValue - 1.");
         if (_options.ProgressIntervalBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ProgressIntervalBytes must be positive.");
+        _sequential = _options.RequireSequentialIndices;
+        _asLean = _options.RequireMatchingToolchain;
         _exprs = _options.TermTableSlots is int slots
             ? new ExprArena(_levels, 18, 0, _options.ResourceBudget, slots)
             : new ExprArena(_levels, blockShift: 18, resourceBudget: _options.ResourceBudget);
@@ -228,7 +264,7 @@ public sealed class ExportReader
                 while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
                 {
                     _line++;
-                    if (line.Length == 0) continue;
+                    if (line.Length == 0) { BlankLine(); continue; }
                     BeforeLine(line.Length, ref progress);
                     ParseLine(line);
                 }
@@ -256,6 +292,7 @@ public sealed class ExportReader
         _exprTable = new();
         _exprIdentityCount = 0;
         _exprIdentityLocked = false;
+        _annotated = null;
 #if DIESIS_V5
         _runCount = -1;
         _nameRunCount = -1;
@@ -444,7 +481,7 @@ public sealed class ExportReader
                 {
                     _line++;
                     int length = batch.Lengths[i];
-                    if (length == 0) continue;
+                    if (length == 0) { BlankLine(); continue; }
                     BeforeLine(length, ref progress);
 
                     if (batch.Records[i].Kind == PlainKind.None)
@@ -747,6 +784,7 @@ public sealed class ExportReader
                             }
                         }
                     }
+                    else BlankLine();
 
                     pos = nextPos;
                     if (pos >= end)
@@ -3866,11 +3904,16 @@ public sealed class ExportReader
         }
     }
 
+    // Lean keeps the range of a term's loose variables in 20 bits and ends with an error when it does
+    // not fit, whether the term is used or not. No other record can make the range larger than the
+    // variables below it do.
+    private const int MaxBoundVariable = (1 << 20) - 2;
+
     private bool TryConsumePlainBVarInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
     {
         if (!span.StartsWith("{\"bvar\":"u8)) return false;
         int p = "{\"bvar\":".Length;
-        if (!TryParsePlainIntAt(span, ref p, out int bvar)) return false;
+        if (!TryParsePlainIntAt(span, ref p, out int bvar) || bvar > MaxBoundVariable) return false;
         if (p + 6 >= span.Length || !span[p..].StartsWith(",\"ie\":"u8)) return false;
         p += 6;
         if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
@@ -4771,7 +4814,7 @@ public sealed class ExportReader
                     {
                         _line++;
                         int length = lengths[i];
-                        if (length == 0) continue;
+                        if (length == 0) { BlankLine(); continue; }
                         if (!skipBeforeLine) BeforeLine(length, ref progress);
 
                         ref readonly PlainRecord rec = ref records[i];
@@ -5068,6 +5111,14 @@ public sealed class ExportReader
 
     // ---- line dispatch ---------------------------------------------------
 
+    /// <summary>A line without a byte, or with a carriage return alone. Lean reads every line as a record.</summary>
+    private void BlankLine()
+    {
+        // Before the header it is the header that is missing, and such a file is left undecided.
+        if (_asLean && _metadata is not null)
+            throw Error(ExportErrorCode.MalformedJson, "A blank line is not a record.");
+    }
+
     private void ParseLine(ReadOnlySpan<byte> line)
     {
         try
@@ -5110,7 +5161,7 @@ public sealed class ExportReader
         }
 #endif
 
-        var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
+        var r = new Utf8JsonReader(line, isFinalBlock: true, state: FreshState);
 
         if (!r.Read() || r.TokenType != JsonTokenType.StartObject)
             throw Error(ExportErrorCode.MalformedJson, "Expected a JSON object.");
@@ -5118,6 +5169,8 @@ public sealed class ExportReader
         // Peek the record's discriminator without committing to property order: scan a copy
         // for the first property that names a record kind.
         RecordKind kind = PeekKind(line, out string discriminator, out bool sawIndex);
+
+        if (kind is not RecordKind.Meta) RequireDistinctKeys(line);
 
         switch (kind)
         {
@@ -5519,7 +5572,7 @@ public sealed class ExportReader
 
     private RecordKind PeekKind(ReadOnlySpan<byte> line, out string discriminator, out bool sawIndex)
     {
-        var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
+        var r = new Utf8JsonReader(line, isFinalBlock: true, state: FreshState);
         r.Read();   // StartObject
 
         RecordKind found = RecordKind.Unknown;
@@ -5558,6 +5611,45 @@ public sealed class ExportReader
         foreach (string p in ExprPayloads) if (p == prop) return RecordKind.Expr;
         foreach (string p in DeclPayloads) if (p == prop) return RecordKind.Declaration;
         return RecordKind.Unknown;
+    }
+
+    /// <summary>
+    /// Refuses a record with an object that has a key twice, at any depth. JSON leaves open which of
+    /// the two values counts, so two readers could take one file for two different ones; Lean refuses it.
+    /// </summary>
+    /// <remarks>
+    /// Only the general reader needs this. Each direct reader matches the keys of its record byte
+    /// for byte, in one order, and leaves every other line to the general one. The header has its
+    /// own check, <see cref="NextHeaderProperty"/>.
+    /// </remarks>
+    private void RequireDistinctKeys(ReadOnlySpan<byte> line)
+    {
+        var r = new Utf8JsonReader(line, isFinalBlock: true, state: FreshState);
+        int open = 0;
+        bool annotation = false;
+        while (r.Read())
+        {
+            if (r.TokenType == JsonTokenType.StartObject)
+            {
+                if (open == _openKeys.Count) _openKeys.Add(new(StringComparer.Ordinal));
+                // Emptying a set takes time for its size, not for what is in it.
+                else if (_openKeys[open].Count > 64) _openKeys[open] = new(StringComparer.Ordinal);
+                else _openKeys[open].Clear();
+                open++;
+            }
+            else if (r.TokenType == JsonTokenType.EndObject)
+            {
+                if (--open == 0) return;
+            }
+            else if (r.TokenType == JsonTokenType.PropertyName)
+            {
+                string key = annotation && open > 2 ? AnnotationKey(ref r) : PropertyName(ref r);
+                if (!_openKeys[open - 1].Add(key))
+                    throw Error(ExportErrorCode.DuplicateProperty, $"The property '{key}' occurs twice in one object.");
+                if (open == 1) annotation = key == "mdata";
+                else if (open == 2 && annotation && _format32 && key == "data") SkipValue(ref r);
+            }
+        }
     }
 
     // ---- meta ------------------------------------------------------------
@@ -5620,6 +5712,8 @@ public sealed class ExportReader
         }
 
         _metadata = new ExportMetadata(exporterName, exporterVersion, formatVersion, leanVersion, githash);
+        _format32 = LeanProfile.Renovated && formatVersion == "3.2.0";
+        if (_format32 && _asLean && !_options.IsExcerpt) _sequential = true;
         if (_options.RequireMatchingToolchain && (formatVersion != LeanProfile.ExportVersion
             || !MatchesToolchain(_metadata, _options.ArenaHeaders)))
             throw Error(ExportErrorCode.BadHeader,
@@ -5700,14 +5794,14 @@ public sealed class ExportReader
         int index = -1;
         int pre = -1;
         string? str = null;
-        long num = -1;
+        BigInteger? num = null;
         bool isNum = false, sawPayload = false;
 
         while (NextProperty(ref r, out string prop))
         {
             switch (prop)
             {
-                case "in": index = ReadInt(ref r); break;
+                case "in": index = ReadIndex(ref r); break;
                 case "str":
                     ExpectStartObject(ref r);
                     while (NextProperty(ref r, out string p))
@@ -5724,9 +5818,9 @@ public sealed class ExportReader
                     {
                         if (p == "pre") pre = ReadInt(ref r);
                         // A numeric name component is a Nat, not a table index, so it is not
-                        // bounded by Int32. Real Lean core contains components above 2^31
-                        // (they are hashes), which a naive integer read rejects.
-                        else if (p == "i") num = ReadLong(ref r);
+                        // bounded. Real Lean core contains components above 2^31 (they are
+                        // hashes), which a naive integer read rejects.
+                        else if (p == "i") num = ReadNatural(ref r);
                         else throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in a name payload.");
                     }
                     isNum = true;
@@ -5745,7 +5839,7 @@ public sealed class ExportReader
         NameId prefix = ResolveName(pre);
 
         NameId id = isNum
-            ? _names.Num(prefix, num)
+            ? _names.Num(prefix, num ?? throw Error(ExportErrorCode.MissingProperty, "A numeric name is missing 'i'."))
             : _names.Str(prefix, str ?? throw Error(ExportErrorCode.MissingProperty, "A string name is missing 'str'."));
 
         _nameTable.Define(index, id);
@@ -5762,19 +5856,19 @@ public sealed class ExportReader
         {
             switch (prop)
             {
-                case "il": index = ReadInt(ref r); break;
+                case "il": index = ReadIndex(ref r); break;
                 case "succ": result = _levels.Succ(ResolveLevel(ReadInt(ref r))); break;
                 case "param": result = _levels.Param(ResolveName(ReadInt(ref r))); break;
                 case "max":
                 {
                     (int a, int b) = ReadIntPair(ref r);
-                    result = _levels.Max(ResolveLevel(a), ResolveLevel(b));
+                    result = _levels.MaxAsWritten(ResolveLevel(a), ResolveLevel(b));
                     break;
                 }
                 case "imax":
                 {
                     (int a, int b) = ReadIntPair(ref r);
-                    result = _levels.IMax(ResolveLevel(a), ResolveLevel(b));
+                    result = _levels.IMaxAsWritten(ResolveLevel(a), ResolveLevel(b));
                     break;
                 }
                 default:
@@ -5800,8 +5894,15 @@ public sealed class ExportReader
         {
             switch (prop)
             {
-                case "ie": index = ReadInt(ref r); break;
-                case "bvar": result = _exprs.BVar((uint)ReadInt(ref r)); break;
+                case "ie": index = ReadIndex(ref r); break;
+                case "bvar":
+                {
+                    int variable = ReadInt(ref r);
+                    if (variable > MaxBoundVariable)
+                        throw Error(ExportErrorCode.IndexOutOfRange, $"A bound variable has the number {variable}. Lean takes at most {MaxBoundVariable}.");
+                    result = _exprs.BVar((uint)variable);
+                    break;
+                }
                 case "sort": result = _exprs.Sort(ResolveLevel(ReadInt(ref r))); break;
                 case "natVal": result = _exprs.NatLit(ReadBigInteger(ref r)); break;
                 case "byteArrayVal" when HasFeatures: result = ReadByteArray(ref r); break;
@@ -5825,6 +5926,7 @@ public sealed class ExportReader
                         else throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in a const payload.");
                     }
                     if (name < 0) throw Error(ExportErrorCode.MissingProperty, "A const is missing 'name'.");
+                    if (us is null) MissingMember("us");
                     result = _exprs.Const(ResolveName(name),
                         us is null ? ReadOnlySpan<LevelId>.Empty : System.Runtime.InteropServices.CollectionsMarshal.AsSpan(us));
                     break;
@@ -5876,6 +5978,7 @@ public sealed class ExportReader
                 {
                     ExpectStartObject(ref r);
                     int name = -1, type = -1, value = -1, body = -1;
+                    bool sawNondep = false;
                     while (NextProperty(ref r, out string p))
                     {
                         switch (p)
@@ -5884,12 +5987,13 @@ public sealed class ExportReader
                             case "type": type = ReadInt(ref r); break;
                             case "value": value = ReadInt(ref r); break;
                             case "body": body = ReadInt(ref r); break;
-                            case "nondep": _ = ReadBool(ref r); break;   // not kernel-relevant
+                            case "nondep": _ = ReadBool(ref r); sawNondep = true; break;   // not kernel-relevant
                             default: throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in a letE payload.");
                         }
                     }
                     if (name < 0 || type < 0 || value < 0 || body < 0)
                         throw Error(ExportErrorCode.MissingProperty, "A letE payload is missing a required field.");
+                    if (!sawNondep) MissingMember("nondep");
                     result = _exprs.Let(ResolveName(name), ResolveExpr(type), ResolveExpr(value), ResolveExpr(body));
                     break;
                 }
@@ -5903,7 +6007,7 @@ public sealed class ExportReader
                         switch (p)
                         {
                             case "typeName": typeName = ReadInt(ref r); break;
-                            case "idx": idx = ReadInt(ref r); break;
+                            case "idx": idx = ReadFieldNumber(ref r); break;
                             case "struct": str = ReadInt(ref r); break;
                             default: throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in a proj payload.");
                         }
@@ -5920,13 +6024,19 @@ public sealed class ExportReader
                     // stands in for the whole node.
                     ExpectStartObject(ref r);
                     int inner = -1;
+                    bool sawData = false;
                     while (NextProperty(ref r, out string p))
                     {
                         if (p == "expr") inner = ReadInt(ref r);
+                        else if (p == "data" && _asLean) { SkipAnnotation(ref r); sawData = true; }
+                        else if (_format32 && _asLean) throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in an mdata payload.");
                         else SkipValue(ref r);
                     }
+                    if (!sawData) MissingMember("data");
                     if (inner < 0) throw Error(ExportErrorCode.MissingProperty, "An mdata payload is missing 'expr'.");
                     result = ResolveExpr(inner);
+                    _annotated ??= [];
+                    _metAnnotation = true;
                     break;
                 }
 
@@ -5963,10 +6073,26 @@ public sealed class ExportReader
         int shifted = index - _exprIdentityCount;
         if (_exprTable.IsDefined(shifted))
             throw Error(ExportErrorCode.DuplicateIndex, $"The expression index {index} is already defined.");
-        if (_options.RequireSequentialIndices && shifted != _exprTable.DenseCount)
+        if (_sequential && shifted != _exprTable.DenseCount)
             throw Error(ExportErrorCode.NonSequentialIndex,
                 $"Expected expression index {_exprIdentityCount + _exprTable.DenseCount}, found {index}.");
         _exprTable.Define(shifted, result);
+        if (_annotated is null) return;
+        if (_metAnnotation) _annotated.Add(index);
+        _metAnnotation = false;
+    }
+
+    /// <summary>Takes a declaration that Lean compares with its own as written, annotations included.</summary>
+    /// <remarks>
+    /// Lean refuses an inductive type or a constructor inside an annotation, and a recursor or a
+    /// quotient constant that differs from its own by one. The terms here have no annotations, so
+    /// this kernel cannot tell such a file from a good one, and leaves it undecided.
+    /// </remarks>
+    private void AddCompared(ExportedDeclaration declaration)
+    {
+        if (_metAnnotation)
+            throw Error(ExportErrorCode.AnnotatedDeclaration, "An inductive type or quotient constant is stated with an annotation (mdata) inside.");
+        _decls.Add(declaration);
     }
 
     // ---- declarations ----------------------------------------------------
@@ -6028,6 +6154,7 @@ public sealed class ExportReader
         _decls.Add(theorem
             ? new ExportedTheorem(n, parameters, t, v, all)
             : new ExportedDefinition(n, parameters, t, v, hint, DefinitionSafety.Safe, all));
+        _metAnnotation = false;
         return true;
 
         static bool Consume(ref ReadOnlySpan<byte> rest, ReadOnlySpan<byte> prefix)
@@ -6160,8 +6287,8 @@ public sealed class ExportReader
         {
             0 => _levels.Succ(ResolveLevel(a)),
             1 => _levels.Param(ResolveName(a)),
-            2 => _levels.Max(ResolveLevel(a), ResolveLevel(b)),
-            _ => _levels.IMax(ResolveLevel(a), ResolveLevel(b)),
+            2 => _levels.MaxAsWritten(ResolveLevel(a), ResolveLevel(b)),
+            _ => _levels.IMaxAsWritten(ResolveLevel(a), ResolveLevel(b)),
         };
         CheckIndex(index, _levelTable, "level");
         _levelTable.Define(index, result);
@@ -6447,7 +6574,7 @@ public sealed class ExportReader
                 all, ctorNames, (uint)numNested, isRec, isUnsafe, isReflexive, flags);
         }
 
-        _decls.Add(new ExportedInductive(types, ctors, recs));
+        AddCompared(new ExportedInductive(types, ctors, recs));
         return true;
     }
 
@@ -6474,10 +6601,12 @@ public sealed class ExportReader
                 case "def": _decls.Add(ReadDefinition(ref r)); break;
                 case "thm": _decls.Add(ReadTheorem(ref r)); break;
                 case "opaque": _decls.Add(ReadOpaque(ref r)); break;
-                case "quot": _decls.Add(ReadQuot(ref r)); break;
-                case "inductive": _decls.Add(ReadInductive(ref r)); break;
+                case "quot": AddCompared(ReadQuot(ref r)); break;
+                case "inductive": if (ReadInductive(ref r) is { } group) AddCompared(group); break;
                 default: throw Error(ExportErrorCode.UnknownRecordKind, $"Unknown declaration kind '{prop}'.");
             }
+
+            _metAnnotation = false;
         }
     }
 
@@ -6485,8 +6614,8 @@ public sealed class ExportReader
     {
         ExpectStartObject(ref r);
         int name = -1, type = -1;
-        NameId[] lp = [];
-        bool isUnsafe = false;
+        NameId[]? lp = null;
+        bool? isUnsafe = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6501,15 +6630,16 @@ public sealed class ExportReader
         }
 
         Require(name >= 0 && type >= 0, "An axiom is missing a required field.");
-        CheckSafety(isUnsafe);
-        return new ExportedAxiom(ResolveName(name), lp, ResolveExpr(type), isUnsafe);
+        bool declaredUnsafe = Stated(isUnsafe, "isUnsafe");
+        CheckSafety(declaredUnsafe);
+        return new ExportedAxiom(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), declaredUnsafe);
     }
 
     private ExportedDefinition ReadDefinition(ref Utf8JsonReader r)
     {
         ExpectStartObject(ref r);
         int name = -1, type = -1, value = -1;
-        NameId[] lp = [], all = [];
+        NameId[]? lp = null, all = null;
         ReducibilityHint hints = ReducibilityHint.Opaque;
         DefinitionSafety safety = DefinitionSafety.Safe;
         bool sawHints = false, sawSafety = false;
@@ -6532,14 +6662,14 @@ public sealed class ExportReader
         Require(name >= 0 && type >= 0 && value >= 0 && sawHints && sawSafety,
             "A definition is missing a required field.");
         CheckSafety(safety != DefinitionSafety.Safe);
-        return new ExportedDefinition(ResolveName(name), lp, ResolveExpr(type), ResolveExpr(value), hints, safety, all);
+        return new ExportedDefinition(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), ResolveExpr(value), hints, safety, Stated(all, "all"));
     }
 
     private ExportedTheorem ReadTheorem(ref Utf8JsonReader r)
     {
         ExpectStartObject(ref r);
         int name = -1, type = -1, value = -1;
-        NameId[] lp = [], all = [];
+        NameId[]? lp = null, all = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6555,15 +6685,15 @@ public sealed class ExportReader
         }
 
         Require(name >= 0 && type >= 0 && value >= 0, "A theorem is missing a required field.");
-        return new ExportedTheorem(ResolveName(name), lp, ResolveExpr(type), ResolveExpr(value), all);
+        return new ExportedTheorem(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), ResolveExpr(value), Stated(all, "all"));
     }
 
     private ExportedOpaque ReadOpaque(ref Utf8JsonReader r)
     {
         ExpectStartObject(ref r);
         int name = -1, type = -1, value = -1;
-        NameId[] lp = [], all = [];
-        bool isUnsafe = false;
+        NameId[]? lp = null, all = null;
+        bool? isUnsafe = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6580,15 +6710,17 @@ public sealed class ExportReader
         }
 
         Require(name >= 0 && type >= 0 && value >= 0, "An opaque is missing a required field.");
-        CheckSafety(isUnsafe);
-        return new ExportedOpaque(ResolveName(name), lp, ResolveExpr(type), ResolveExpr(value), isUnsafe, all);
+        // Lean's reader before format 3.2 takes an opaque constant without this member as safe.
+        bool declaredUnsafe = _format32 ? Stated(isUnsafe, "isUnsafe") : isUnsafe == true;
+        CheckSafety(declaredUnsafe);
+        return new ExportedOpaque(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), ResolveExpr(value), declaredUnsafe, Stated(all, "all"));
     }
 
     private ExportedQuot ReadQuot(ref Utf8JsonReader r)
     {
         ExpectStartObject(ref r);
         int name = -1, type = -1;
-        NameId[] lp = [];
+        NameId[]? lp = null;
         QuotKind kind = QuotKind.Type;
         bool sawKind = false;
 
@@ -6605,15 +6737,15 @@ public sealed class ExportReader
         }
 
         Require(name >= 0 && type >= 0 && sawKind, "A quot is missing a required field.");
-        return new ExportedQuot(ResolveName(name), lp, ResolveExpr(type), kind);
+        return new ExportedQuot(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), kind);
     }
 
-    private ExportedInductive ReadInductive(ref Utf8JsonReader r)
+    private ExportedInductive? ReadInductive(ref Utf8JsonReader r)
     {
         ExpectStartObject(ref r);
-        List<InductiveType> types = [];
-        List<ConstructorInfo> ctors = [];
-        List<RecursorInfo> recs = [];
+        List<InductiveType>? types = null;
+        List<ConstructorInfo>? ctors = null;
+        List<RecursorInfo>? recs = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6621,14 +6753,17 @@ public sealed class ExportReader
             {
                 case "types":
                     ExpectStartArray(ref r);
+                    types = [];
                     while (StartOfArrayElement(ref r)) types.Add(ReadInductiveType(ref r));
                     break;
                 case "ctors":
                     ExpectStartArray(ref r);
+                    ctors = [];
                     while (StartOfArrayElement(ref r)) ctors.Add(ReadConstructor(ref r));
                     break;
                 case "recs":
                     ExpectStartArray(ref r);
+                    recs = [];
                     while (StartOfArrayElement(ref r)) recs.Add(ReadRecursor(ref r));
                     break;
                 default:
@@ -6636,8 +6771,13 @@ public sealed class ExportReader
             }
         }
 
-        Require(types.Count > 0, "An inductive declaration has no types.");
-        return new ExportedInductive([.. types], [.. ctors], [.. recs]);
+        if (types is null) MissingMember("types");
+        if (ctors is null) MissingMember("ctors");
+        if (recs is null) MissingMember("recs");
+        // Lean takes a group with nothing in it, and it declares nothing.
+        if (_asLean && types is [] && ctors is [] && recs is []) return null;
+        Require(types is { Count: > 0 }, "An inductive declaration has no types.");
+        return new ExportedInductive([.. types!], [.. ctors ?? []], [.. recs ?? []]);
     }
 
     private bool HasFeatures => LeanProfile.Renovated && _metadata?.FormatVersion == "3.2.0";
@@ -6645,9 +6785,9 @@ public sealed class ExportReader
     private InductiveType ReadInductiveType(ref Utf8JsonReader r)
     {
         int name = -1, type = -1;
-        long numParams = -1, numIndices = -1, numNested = 0;
-        NameId[] lp = [], all = [], ctors = [];
-        bool isRec = false, isUnsafe = false, isReflexive = false;
+        long numParams = -1, numIndices = -1, numNested = -1;
+        NameId[]? lp = null, all = null, ctors = null;
+        bool? isRec = null, isUnsafe = null, isReflexive = null;
         bool? imp = null, k = null, projections = null, eta = null, large = null;
 
         while (NextProperty(ref r, out string p))
@@ -6676,7 +6816,9 @@ public sealed class ExportReader
 
         Require(name >= 0 && type >= 0 && numParams >= 0 && numIndices >= 0,
             "An inductive type is missing a required field.");
-        CheckSafety(isUnsafe);
+        bool declaredUnsafe = Stated(isUnsafe, "isUnsafe");
+        CheckSafety(declaredUnsafe);
+        if (numNested < 0) MissingMember("numNested");
         InductiveFeatures? features = null;
         if (HasFeatures)
         {
@@ -6684,16 +6826,17 @@ public sealed class ExportReader
                 "An inductive type is missing a feature flag.");
             features = new InductiveFeatures(imp == true, k == true, projections == true, eta == true, large == true);
         }
-        return new InductiveType(ResolveName(name), lp, ResolveExpr(type), (uint)numParams, (uint)numIndices,
-            all, ctors, (uint)numNested, isRec, isUnsafe, isReflexive, features);
+        return new InductiveType(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), (uint)numParams, (uint)numIndices,
+            Stated(all, "all"), Stated(ctors, "ctors"), (uint)Math.Max(numNested, 0), Stated(isRec, "isRec"), declaredUnsafe,
+            HasFeatures ? false : Stated(isReflexive, "isReflexive"), features);
     }
 
     private ConstructorInfo ReadConstructor(ref Utf8JsonReader r)
     {
         int name = -1, type = -1, induct = -1;
         long cidx = -1, numParams = -1, numFields = -1;
-        NameId[] lp = [];
-        bool isUnsafe = false;
+        NameId[]? lp = null;
+        bool? isUnsafe = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6713,18 +6856,19 @@ public sealed class ExportReader
 
         Require(name >= 0 && type >= 0 && induct >= 0 && cidx >= 0 && numParams >= 0 && numFields >= 0,
             "A constructor is missing a required field.");
-        CheckSafety(isUnsafe);
-        return new ConstructorInfo(ResolveName(name), lp, ResolveExpr(type), ResolveName(induct),
-            (uint)cidx, (uint)numParams, (uint)numFields, isUnsafe);
+        bool declaredUnsafe = Stated(isUnsafe, "isUnsafe");
+        CheckSafety(declaredUnsafe);
+        return new ConstructorInfo(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), ResolveName(induct),
+            (uint)cidx, (uint)numParams, (uint)numFields, declaredUnsafe);
     }
 
     private RecursorInfo ReadRecursor(ref Utf8JsonReader r)
     {
         int name = -1, type = -1;
         long numParams = -1, numIndices = -1, numMotives = -1, numMinors = -1;
-        NameId[] lp = [], all = [];
-        List<RecursorRule> rules = [];
-        bool k = false, isUnsafe = false;
+        NameId[]? lp = null, all = null;
+        List<RecursorRule>? rules = null;
+        bool? k = null, isUnsafe = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -6742,6 +6886,7 @@ public sealed class ExportReader
                 case "isUnsafe": isUnsafe = ReadBool(ref r); break;
                 case "rules":
                     ExpectStartArray(ref r);
+                    rules = [];
                     while (StartOfArrayElement(ref r)) rules.Add(ReadRule(ref r));
                     break;
                 default: throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' on a recursor.");
@@ -6750,9 +6895,11 @@ public sealed class ExportReader
 
         Require(name >= 0 && type >= 0 && numParams >= 0 && numIndices >= 0 && numMotives >= 0 && numMinors >= 0,
             "A recursor is missing a required field.");
-        CheckSafety(isUnsafe);
-        return new RecursorInfo(ResolveName(name), lp, ResolveExpr(type), all,
-            (uint)numParams, (uint)numIndices, (uint)numMotives, (uint)numMinors, [.. rules], k, isUnsafe);
+        if (rules is null) MissingMember("rules");
+        bool declaredUnsafe = Stated(isUnsafe, "isUnsafe");
+        CheckSafety(declaredUnsafe);
+        return new RecursorInfo(ResolveName(name), Stated(lp, "levelParams"), ResolveExpr(type), Stated(all, "all"),
+            (uint)numParams, (uint)numIndices, (uint)numMotives, (uint)numMinors, [.. rules ?? []], Stated(k, "k"), declaredUnsafe);
     }
 
     private RecursorRule ReadRule(ref Utf8JsonReader r)
@@ -6855,19 +7002,74 @@ public sealed class ExportReader
     {
         if (r.TokenType != JsonTokenType.Number)
             throw Error(ExportErrorCode.WrongPropertyType, $"Expected a number, found {r.TokenType}.");
-        if (!r.TryGetInt32(out int v) || v < 0)
-            throw Error(ExportErrorCode.IndexOutOfRange, "Expected a non-negative 32-bit integer.");
-        return v;
+        if (r.TryGetInt32(out int v) && v >= 0) return v;
+        if (TryGetNatural(ref r, out BigInteger number) && number <= int.MaxValue) return (int)number;
+        throw Error(ExportErrorCode.IndexOutOfRange, "Expected a non-negative 32-bit integer.");
     }
 
-    private long ReadLong(ref Utf8JsonReader r)
+    // The number a record gives itself. Lean before format 3.2 takes any natural number here. A
+    // larger one than the tables can hold says nothing against the file, so it is left undecided.
+    private int ReadIndex(ref Utf8JsonReader r)
+    {
+        if (!r.Read()) throw Error(ExportErrorCode.MalformedJson, "Expected a value.");
+        if (_asLean && !_sequential && r.TokenType == JsonTokenType.Number && !r.TryGetInt32(out _)
+            && TryGetNatural(ref r, out BigInteger number) && number > int.MaxValue)
+            throw Error(ExportErrorCode.TermTableFull, "A record has a number of 2147483648 or more.");
+        return GetInt(ref r);
+    }
+
+    // A field number of a projection may be any natural number. No structure has as many fields as
+    // the largest number kept here, so a larger one is ill-typed just like it wherever it is used.
+    private int ReadFieldNumber(ref Utf8JsonReader r)
+    {
+        if (!r.Read()) throw Error(ExportErrorCode.MalformedJson, "Expected a value.");
+        return r.TokenType == JsonTokenType.Number && !r.TryGetInt32(out _)
+            && TryGetNatural(ref r, out BigInteger number) && number > int.MaxValue ? int.MaxValue : GetInt(ref r);
+    }
+
+    // The number at the reader's place, of any size, as Lean takes it. Before format 3.2 that is also
+    // one with an exponent: 1e0 is 1 and 1.5e1 is 15, but 1.0 and 10e-1 are no natural numbers, and
+    // an exponent is at most 100000.
+    private bool TryGetNatural(ref Utf8JsonReader r, out BigInteger number)
+    {
+        number = default;
+        ReadOnlySpan<byte> text = r.ValueSpan;
+        if ((_format32 || !_asLean) && text.IndexOfAny((byte)'.', (byte)'e', (byte)'E') >= 0) return false;
+        bool minus = text[0] == (byte)'-';
+        if (minus) text = text[1..];
+        int shift = 0;
+        int e = text.IndexOfAny((byte)'e', (byte)'E');
+        if (e >= 0)
+        {
+            ReadOnlySpan<byte> exponent = text[(e + 1)..];
+            bool down = exponent[0] == (byte)'-';
+            if (exponent[0] is (byte)'-' or (byte)'+') exponent = exponent[1..];
+            exponent = exponent.TrimStart((byte)'0');
+            if (exponent.Length > 6) return false;
+            foreach (byte digit in exponent) shift = shift * 10 + (digit - '0');
+            if (shift > 100000 || (down && shift > 0)) return false;
+            text = text[..e];
+        }
+        int point = text.IndexOf((byte)'.');
+        int decimals = point < 0 ? 0 : text.Length - point - 1;
+        if (decimals > shift) return false;
+        string digits = Encoding.ASCII.GetString(text).Replace(".", "", StringComparison.Ordinal);
+        number = BigInteger.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture) * BigInteger.Pow(10, shift - decimals);
+        return !minus || number.IsZero;
+    }
+
+    // A natural number of any size.
+    private BigInteger ReadNatural(ref Utf8JsonReader r)
     {
         if (!r.Read()) throw Error(ExportErrorCode.MalformedJson, "Expected a value.");
         if (r.TokenType != JsonTokenType.Number)
             throw Error(ExportErrorCode.WrongPropertyType, $"Expected a number, found {r.TokenType}.");
-        if (!r.TryGetInt64(out long v) || v < 0)
-            throw Error(ExportErrorCode.InvalidLiteral, "Expected a non-negative 64-bit integer.");
-        return v;
+        if (r.TryGetInt64(out long v) && v >= 0) return v;
+        string digits = Encoding.ASCII.GetString(r.HasValueSequence ? r.ValueSequence.ToArray() : r.ValueSpan);
+        if (!BigInteger.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out BigInteger number)
+            && !TryGetNatural(ref r, out number))
+            throw Error(ExportErrorCode.InvalidLiteral, "Expected a natural number.");
+        return number;
     }
 
     private (int, int) ReadIntPair(ref Utf8JsonReader r)
@@ -6935,9 +7137,13 @@ public sealed class ExportReader
     {
         // Nat literals are strings precisely because they are unbounded.
         string s = ReadString(ref r);
-        if (s.Length == 0 || !BigInteger.TryParse(s, out BigInteger v) || v.Sign < 0)
+        // Lean before format 3.2 takes single underscores between digits.
+        string digits = _format32 || s.StartsWith('_') || s.EndsWith('_') || s.Contains("__", StringComparison.Ordinal)
+            ? s : s.Replace("_", "", StringComparison.Ordinal);
+        // Digits and nothing else: the parser below would take zero characters after them.
+        if (digits.Length == 0 || digits.AsSpan().ContainsAnyExceptInRange('0', '9'))
             throw Error(ExportErrorCode.InvalidLiteral, $"'{s}' is not a natural number literal.");
-        return v;
+        return BigInteger.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture);
     }
 
     private NameId[] ReadNameArray(ref Utf8JsonReader r)
@@ -6971,12 +7177,67 @@ public sealed class ExportReader
         bool saw = false;
         while (NextProperty(ref r, out string p))
         {
-            if (p == "regular") { height = (uint)ReadInt(ref r); saw = true; }
+            // Lean keeps a height in 32 bits, and takes any natural number modulo 2^32.
+            if (p == "regular") { height = (uint)(ReadNatural(ref r) & uint.MaxValue); saw = true; }
             else throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' in hints.");
         }
 
         if (!saw) throw Error(ExportErrorCode.MissingProperty, "A hints object is missing 'regular'.");
         return ReducibilityHint.Regular(height);
+    }
+
+    // Lean asks for every member of a record. A format-only reader takes the usual value.
+    private void MissingMember(string member)
+    {
+        if (_asLean) throw Error(ExportErrorCode.MissingProperty, $"A record is missing '{member}'.");
+    }
+
+    private NameId[] Stated(NameId[]? names, string member)
+    {
+        if (names is null) MissingMember(member);
+        return names ?? [];
+    }
+
+    private bool Stated(bool? flag, string member)
+    {
+        if (flag is null) MissingMember(member);
+        return flag == true;
+    }
+
+    // The data of an annotation, which is not kept. Lean wants an object, and in format 3.2 whole
+    // numbers without an exponent and well-formed text in it.
+    private void SkipAnnotation(ref Utf8JsonReader r)
+    {
+        ExpectStartObject(ref r);
+        if (!_format32) { r.Skip(); return; }
+        int depth = r.CurrentDepth;
+        while (r.Read() && (r.TokenType != JsonTokenType.EndObject || r.CurrentDepth != depth))
+        {
+            if (r.TokenType is JsonTokenType.PropertyName or JsonTokenType.String) DecodeText(ref r);
+            else if (r.TokenType == JsonTokenType.Number && r.ValueSpan.IndexOfAny((byte)'.', (byte)'e', (byte)'E') >= 0)
+                throw Error(ExportErrorCode.InvalidLiteral, "Expected a whole number without an exponent.");
+        }
+    }
+
+    // A key inside an annotation before format 3.2. Lean reads half of a surrogate pair there as
+    // the replacement character, and so two different halves are the same key.
+    private static string AnnotationKey(ref Utf8JsonReader r)
+    {
+        string raw = Encoding.UTF8.GetString(r.ValueSpan);
+        if (!r.ValueIsEscaped) return raw;
+        var text = new StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] != '\\') { text.Append(raw[i]); continue; }
+            char escaped = raw[++i];
+            if (escaped != 'u') text.Append(escaped switch { 'b' => '\b', 'f' => '\f', 'n' => '\n', 'r' => '\r', 't' => '\t', _ => escaped });
+            else
+            {
+                text.Append((char)int.Parse(raw.AsSpan(i + 1, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+                i += 4;
+            }
+        }
+        return Encoding.Unicode.GetString(Encoding.Unicode.GetBytes(text.ToString()));
     }
 
     private void SkipValue(ref Utf8JsonReader r)
@@ -7021,7 +7282,7 @@ public sealed class ExportReader
         if (table.IsDefined(declared))
             throw Error(ExportErrorCode.DuplicateIndex, $"The {tableName} index {declared} is already defined.");
 
-        if (_options.RequireSequentialIndices && declared != table.DenseCount)
+        if (_sequential && declared != table.DenseCount)
             throw Error(ExportErrorCode.NonSequentialIndex,
                 $"Expected {tableName} index {table.DenseCount}, found {declared}.");
     }
@@ -7047,6 +7308,7 @@ public sealed class ExportReader
             return new ExprId((uint)index);
         if (index < _exprIdentityCount || !_exprTable.TryGet(index - _exprIdentityCount, out ExprId value))
             throw Error(ExportErrorCode.ForwardReference, $"Expression index {index} is not yet defined.");
+        if (_annotated is not null && _annotated.Contains(index)) _metAnnotation = true;
         return value;
     }
 
@@ -7054,7 +7316,7 @@ public sealed class ExportReader
     /// The indices a file has defined so far in one of its three tables.
     /// </summary>
     /// <remarks>
-    /// The format asks only that an index be unused when it is defined and defined before it is
+    /// Before format 3.2 an index only has to be unused when it is defined and defined before it is
     /// referred to. Real exporters number consecutively, so the consecutive run lives in a list;
     /// an index beyond it is kept aside rather than padded up to, because a single record naming
     /// index two billion would otherwise ask for eight gigabytes of nothing. A gap is never a

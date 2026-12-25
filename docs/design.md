@@ -95,9 +95,16 @@ This is a complete decision procedure for level inequality. Lean's kernel uses a
 normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
 measured how often that happens in practice.
 
+A level that a file writes is kept as it is written, `max u u` and `imax u 0` included
+(`MaxAsWritten`, `IMaxAsWritten`), because Lean compares what a file states about an inductive type or a
+quotient with `==`, and that tells `max u u` from `u`. Where parameters are filled in, `MaxInstantiated`
+and `IMaxInstantiated` simplify exactly as `mk_max` and `mk_imax` of Lean's `level.cpp` do, since a
+derived recursor of a nested type holds such levels. Levels that inference makes are simplified more
+freely (`Max`, `IMax`). Whether a level is zero, or at most another, is always asked of its normal form.
+
 Each immutable level node records the second argument of the first `imax` in preorder.
 An `imax` supplies its own argument, a successor inherits its child's choice and a maximum
-prefers its left child. Zero denotes absence because construction simplifies `imax a 0` to zero.
+prefers its left child. Zero denotes absence: a normalized level has no `imax a 0`.
 The recorded id is used only on normalized levels, where the checker verifies that the argument
 is atomic before splitting. This saves a search of both subtrees at each comparison step.
 The id refers to a descendant in the same arena. Frozen parent nodes refer only to parent
@@ -319,8 +326,7 @@ unsound when distinct ids represent equal terms:
   `_a.SameLeaf`, which compares constant name and level-list contents when ids differ),
   `QuickIsDefEq` (compares literals by value via `LiteralsEqual`, never by id inequality),
   `MatchesUnderSubst` and `ClosuresEqual` (conservative fast paths that return `false` and fall
-  back to full `IsDefEq` on mismatch), `SameUpToBinderTypes` (recurses structurally when ids
-  differ), `TryFindAuxiliary` (falls back to `_a.StructurallyEqual` on non-matching ids), and
+  back to full `IsDefEq` on mismatch), `TryFindAuxiliary` (falls back to `_a.StructurallyEqual` on non-matching ids), and
   built-in validation (compares freshly-interned scratch forms or calls `IsDefEq` / structural
   walks). No path treats `a != b` as proving semantic inequality.
 - **Id-keyed caches (`_whnfCache`, `_whnfCoreCache`, `_inferCache`, `_inferOnlyCache`,
@@ -1059,10 +1065,14 @@ is known, not by how the decision is built, and both versions' declarations pass
 versions have not been tried.
 
 **Quotients.** `AddQuot` admits `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` only under those
-names, with the expected number of universe parameters, at types definitionally equal to the four
-canonical ones, and in an order where each constant it is stated in terms of already exists.
-`Quot.lift` also requires `Eq` to be an inductive type with one universe parameter, the canonical
-type, and `Eq.refl` at its canonical type as its only constructor. The reduction rule fires for
+names, with the expected number of universe parameters, at the four canonical types as Lean writes
+them (binder names and annotations aside), and in an order where each constant it is stated in terms
+of already exists. All of them require `Eq` to be an inductive type with one universe parameter, the
+canonical type, and `Eq.refl` at its canonical type as its only constructor, and none of the four
+names to belong to another declaration. `Quot.lift` needs `Eq` to be there. For the others the
+question is asked again by `CheckQuotients` when the whole file has been read, as a file may declare
+`Eq` later. The driver also requires the universe parameters to be called `u` and `v`, as Lean's are.
+The reduction rule fires for
 `Quot.lift` and `Quot.ind` applied to a `Quot.mk`.
 
 **Caches.** The `Whnf`, `WhnfCore`, inference (checked and unchecked), definitional-equality and
@@ -1861,9 +1871,10 @@ short by one.
      `ResourceBudget`, discards the classic term memos on exit, and rolls `ExprArena` back to its mark so
      no scratch `ExprId` survives. The classic local context is not part of what is discarded.
      The call is made in the middle of work that holds terms over the variables already in it:
-     `RuleMatches` opens a stated recursor rule's binders one by one, compares each binder type
-     through the public `IsDefEq`, and compares the bodies as terms over the variables opened
-     so far. Emptying the context there gave the next binder the id of an earlier one, and a
+     `RuleMatches` then opened a stated recursor rule's binders one by one, compared each binder
+     type through the public `IsDefEq`, and compared the bodies as terms over the variables opened
+     so far. (It compares whole terms now and opens nothing.) Emptying the context there gave the
+     next binder the id of an earlier one, and a
      rule naming the wrong variable matched (found by review, 15 December 2026). The call now
      takes back only the variables it entered itself (`RestoreLocalContext`), whose types are
      among the terms rolled back, and `RecursorRuleLocalContextTests` fails under either fault:
@@ -2077,13 +2088,23 @@ directly. For a family of one type, V5 makes the derived terms beside the stated
 derived node first looks at the stated node in the same place and takes over its id if kind,
 binder annotation and children are the same. The stated terms never decide what is derived, and
 the comparison that follows is unchanged. It is then mostly between equal ids. A recursor has the K property when the type is a single inductive in `Prop` with one
-constructor and no fields. A type with one constructor and no indices is recorded as a structure,
-which permits projections. It also supports eta when no constructor field mentions a type of the
-family as written (Lean's syntactic `is_rec`), even where reduction would erase the mention.
+constructor and no fields. A type with one constructor is recorded as a structure, which permits
+projections; from Lean 4.38 it must have no indices. It also supports eta when it has no indices and
+no constructor field mentions a type of the family as written (Lean's syntactic `is_rec`), even where
+reduction would erase the mention.
 
-**Known differences from Lean.** Lean refuses a declaration whose names use the reserved `_nested`
-prefix of its auxiliary types (`check_no_nested_aux`); Diesis builds no auxiliary types and does
-not check the prefix. Lean compares a field's universe with the family's by `is_geq`, which is
+**The reserved prefix.** Lean refuses a family whose types or constructors mention a name below
+`_nested`, the prefix of its auxiliary types (`check_no_nested_aux`). Diesis builds no auxiliary
+types; the driver refuses such a family because Lean does. A file whose name table lacks the prefix
+is not searched.
+
+**Annotations.** The reader drops annotations (`mdata`), which mean nothing to a kernel in other
+declarations. In an inductive type, its constructors and recursors and in the quotient constants Lean
+does see them: it refuses a type or constructor inside one, and compares the rest as written. A file
+with an annotation there is therefore left undecided (exit code 2). Only
+`leanexport --export-mdata` writes annotations at all.
+
+**Known differences from Lean.** Lean compares a field's universe with the family's by `is_geq`, which is
 incomplete; Diesis decides the comparison exactly, so it can accept a field universe that Lean's
 check would not confirm.
 Lean 4.38.0-rc1 gives an auxiliary type the projections of its container, and so refuses an
@@ -2091,6 +2112,20 @@ impredicative proposition nested in a structure. Diesis follows the rule Lean ad
 after the release candidate ([lean4#17366](https://github.com/leanprover/lean4/pull/17366)). It does
 not apply that change's two new refusals, which 4.38.0-rc1 does not make: a type with large
 elimination nested in one without, and a type that is not impredicative nested in one that is.
+
+**String and byte array literals under Lean 4.38.** Lean 4.38 gives a string literal its UTF-8 bytes. The
+checker reads it as `String.ofList` applied to its characters, as Lean did up to 4.37. With Lean's own
+library both are the same string. A file that brings another `Char.ofNat` or `String.ofList` can have a
+statement about a literal accepted that Lean refuses, or the other way round. The literal is the same
+term everywhere here, so we know of no way to a false statement about the file's own declarations, and
+have no proof that there is none. A literal has a type only in a file that has `Nat`, `Char.ofNat` and
+`String.ofList`; Lean's exporter writes them with every literal. A byte array literal is read as the
+term Lean gives for it, so a recursor that writes out that term in place of the literal is accepted.
+
+**A universe recorded twice.** When Lean fills in the parameters of `max u v`, it asks whether two
+universes are the same object in memory. A file that records one universe under two numbers can so keep
+a `max u u` where Diesis has `u`, and the stated recursor is then refused by one and accepted by the
+other. The two universes are equal, so this concerns no proof. Lean's exporter records each universe once.
 
 Recursors are named by the caller. The driver uses `<Type>.rec` for declared types and
 `<FirstType>.rec_1`, `rec_2`, ... for nested occurrences.
@@ -2113,28 +2148,34 @@ that fits a nonnegative Int32. It counts the level parameters and checks that ea
 exists before allocating the array. It resolves the member of `all` independently of
 `name`, just as the general reader does. It appends a declaration only after matching the
 whole line and resolving every reference. Other layouts go through `Utf8JsonReader`.
-The reader rejects unknown properties, references to indices that are not yet defined, and
-declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
+The reader rejects unknown properties, text that is not well-formed Unicode, references to indices
+that are not yet defined, and
+declarations marked `unsafe` or `partial`. For a check it otherwise takes a text exactly as
+`leanchecker --from-export` of the same Lean version does: a property twice in one object, a member
+left out and a blank line are refused. Table indices need not be consecutive in format 3.1.0 and must
+be in 3.2.0. Numbers with an exponent are natural numbers in 3.1.0 only. Lines in the writer's exact
+layout do not reach these tests, because the direct readers match a whole line byte for byte.
 
 For an inductive record the driver first checks that the record is consistent: who owns which
 constructor, and that every member lists the same family. It hands the declared types to the kernel
 and then compares what the record states with what the kernel derived: the number of nested
-occurrences, the set of recursor names, and for each recursor its universe parameters, its counts
+occurrences, the number of fields of each constructor, from format 3.2.0 on whether each type is
+recursive, the set of recursor names, and for each recursor its universe parameters by name, its counts
 of parameters, indices, motives and minor premises, its K flag, the constructor and field count of
-each rule, its type, and the right-hand side of each rule. Types are compared by identity first and
-by definitional equality second. A rule's right-hand side must be the derived term, its binder
-types allowed to differ up to definitional equality; its body is compared as a term, never by
-definitional equality. A difference is a rejection, and the family is withdrawn: the driver
+each rule, its type, and the right-hand side of each rule. The universe a recursor eliminates into is
+called `u`, or the first of `u_1`, `u_2`, … that is no parameter of the family. The type and the
+rules must be the derived terms, binder names and annotations aside. That is Lean's `==` on terms,
+with which its own program compares them; being definitionally equal is not enough. A difference is
+a rejection, and the family is withdrawn: the driver
 holds an admission open around the kernel's checks and its own. The kernel still reduces with its
 own derived recursors in every case and never uses a stated rule.
 
 When the first structural comparison fails, V5 compares the two rule expressions
 again with binder annotations ignored. The walk remembers pairs of subterms so
 that shared bodies stay shared. It checks every expression kind, domain, body
-and leaf. If the walk cannot establish agreement, the checker opens the binders
-and compares their types by conversion as before.
+and leaf.
 
-A recursor type that is not identical but is definitionally equal is counted as differing in form.
+A recursor type that differs in binder annotations alone is counted as differing in form.
 On `Init` (Lean 4.36) three do, each in one binder annotation: `Lean.Order.PartialOrder.rec` and
 the `rec` of `Lean.Grind.Linarith.Poly.NonnegCoeffs.below` and
 `Lean.Grind.CommRing.Poly.NonnegCoeffs.below`. The export, not the kernel, is the cause.
@@ -2423,7 +2464,8 @@ order, with other table indices or other sharing, give the same fingerprints. `F
 Every object is encoded as bytes that start with a tag naming its kind, give every variable-length
 part its length, and contain the digests of its parts, never their table indices. Integers are
 little-endian. Names: anonymous `0x31`; a string component `0x32`, the prefix's digest, the length
-and the UTF-8 bytes; a numeric component `0x33`, the prefix's digest and the number as 64 bits.
+and the UTF-8 bytes; a numeric component `0x33`, the prefix's digest and the number as 64 bits, or from 2^63 on `0x34`,
+the prefix's digest, the count of its decimal digits and the digits.
 Levels: `0x21` zero, `0x22` successor, `0x23` max, `0x24` imax, `0x25` a parameter with its name's
 digest. Terms: `0x01` bound variable and index, `0x02` sort, `0x03` constant, `0x04` application,
 `0x05` lambda, `0x06` forall, `0x07` let, `0x08` natural number literal (its bytes), `0x09` string
@@ -3001,7 +3043,7 @@ verdict on invalid input within a memory bound uses one thread, which a memory l
 
 **What is the same and what is not.** For an accepted file the verdict and every count in the
 report about the file are those of the single-threaded check: declarations checked and assumed,
-inductive types, recursors identical and definitionally equal, recursor rules, flag
+inductive types, recursors identical and equal up to annotations, recursor rules, flag
 disagreements, structures, built-ins, the sample theorem and its axioms. The lines about the
 run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
 maxima over the threads and differ from the single-threaded run and between runs, because each

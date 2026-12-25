@@ -15,6 +15,8 @@ using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Unicode;
 #else
+using System.Globalization;
+using System.Numerics;
 using System.Text;
 #endif
 
@@ -63,6 +65,7 @@ public sealed class NameTable
         // -1: numeric component (Data is Num).
         // -2: valid UTF-8 component longer than SlabSize, stored in _extraStrings[(int)Data].
         // -3: invalid UTF-16 string (unpaired surrogate), stored in _extraStrings[(int)Data].
+        // -4: numeric component of 2^63 or more, its digits stored in _extraStrings[(int)Data].
         public readonly int StrLen;
         public readonly long Data;
 
@@ -74,8 +77,8 @@ public sealed class NameTable
             Data = data;
         }
 #else
-        public readonly string? Str;   // null iff this is a numeric component
-        public readonly long Num;
+        public readonly string? Str;   // null iff this is a numeric component below 2^63
+        public readonly long Num;      // 1 with a string: Str is the digits of a number of 2^63 or more
 
         public Entry(NameId prefix, string? str, long num)
         {
@@ -262,6 +265,39 @@ public sealed class NameTable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal NameId NumUnchecked(NameId prefix, long n) => InternNum(prefix, n);
 #endif
+
+    /// <summary>Appends a numeric component of any size: a component is a natural number in Lean.</summary>
+    public NameId Num(NameId prefix, BigInteger n)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(n);
+        if (n <= long.MaxValue) return Num(prefix, (long)n);
+        CheckId(prefix);
+        string digits = n.ToString(CultureInfo.InvariantCulture);
+#if DIESIS_V5
+        return InternExtraString(prefix, digits, -4);
+#else
+        return Intern(new Key(prefix.Value, digits, 1), new Entry(prefix, digits, 1));
+#endif
+    }
+
+    /// <summary>
+    /// The digits of the last component of a name if it is a number of 2^63 or more.
+    /// <see cref="TryDecompose"/> has no room for one and gives -1, so whoever reads numbers there
+    /// asks here too.
+    /// </summary>
+    public bool TryGetLargeNumber(NameId id, out string digits)
+    {
+        CheckId(id);
+        Entry e = _entries[id.Value];
+#if DIESIS_V5
+        bool large = e.StrLen == -4;
+        digits = large ? _extraStrings![(int)e.Data] : "";
+#else
+        bool large = e.Str is not null && e.Num == 1;
+        digits = large ? e.Str! : "";
+#endif
+        return large;
+    }
 
     /// <summary>Appends a numeric component: <c>prefix.n</c>.</summary>
     public NameId Num(NameId prefix, long n)
@@ -555,7 +591,9 @@ public sealed class NameTable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private NameId InternInvalidUtf16(NameId prefix, string str)
+    private NameId InternInvalidUtf16(NameId prefix, string str) => InternExtraString(prefix, str, -3);
+
+    private NameId InternExtraString(NameId prefix, string str, int kind)
     {
         uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
         uint hash = CharHash(seed, str);
@@ -568,7 +606,7 @@ public sealed class NameTable
             int id = slots[bucket];
             if (id == 0) break;
             ref readonly Entry e = ref entries[id];
-            if (e.Hash == hash && e.StrLen == -3 && e.Prefix == prefix
+            if (e.Hash == hash && e.StrLen == kind && e.Prefix == prefix
                 && string.Equals(_extraStrings![(int)e.Data], str, StringComparison.Ordinal))
                 return new NameId(id);
             if (++bucket == slots.Length) bucket = 0;
@@ -579,7 +617,7 @@ public sealed class NameTable
         _extraStrings.Add(str);
         int fresh = _entryCount;
         if (fresh == entries.Length) entries = GrowEntries();
-        entries[fresh] = new Entry(prefix, hash, -3, extraIdx);
+        entries[fresh] = new Entry(prefix, hash, kind, extraIdx);
         _entryCount = fresh + 1;
         slots[bucket] = fresh;
         if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
@@ -688,12 +726,13 @@ public sealed class NameTable
         }
         else
         {
-            str = _extraStrings![(int)e.Data];
-            num = 0;
+            str = e.StrLen == -4 ? null : _extraStrings![(int)e.Data];
+            num = e.StrLen == -4 ? -1 : 0;
         }
 #else
-        str = e.Str;
-        num = e.Num;
+        bool large = e.Str is not null && e.Num == 1;
+        str = large ? null : e.Str;
+        num = large ? -1 : e.Num;
 #endif
         return !id.IsAnonymous;
     }

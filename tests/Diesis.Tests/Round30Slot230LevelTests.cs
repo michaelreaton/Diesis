@@ -14,7 +14,7 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class Round30Slot230LevelTests
 {
-    private static LevelId Reference(LevelArena lv, LevelId l, NameId[] ps, LevelId[] args)
+    internal static LevelId Reference(LevelArena lv, LevelId l, NameId[] ps, LevelId[] args)
     {
         switch (lv.Kind(l))
         {
@@ -24,12 +24,56 @@ public sealed class Round30Slot230LevelTests
             case LevelKind.Succ:
                 return lv.Succ(Reference(lv, lv.ChildA(l), ps, args));
             case LevelKind.Max:
-                return lv.Max(Reference(lv, lv.ChildA(l), ps, args), Reference(lv, lv.ChildB(l), ps, args));
             case LevelKind.IMax:
-                return lv.IMax(Reference(lv, lv.ChildA(l), ps, args), Reference(lv, lv.ChildB(l), ps, args));
+                LevelId a = Reference(lv, lv.ChildA(l), ps, args), b = Reference(lv, lv.ChildB(l), ps, args);
+                if (a == lv.ChildA(l) && b == lv.ChildB(l)) return l;
+                return lv.Kind(l) == LevelKind.Max ? MkMax(lv, a, b) : MkIMax(lv, a, b);
             default:
                 return l;
         }
+    }
+
+    // Lean's mk_max, mk_imax, to_offset, is_explicit and is_not_zero, line by line from kernel/level.cpp:
+    // a level whose parameters are replaced is put together again with these.
+    private static (LevelId Of, int Offset) ToOffset(LevelArena lv, LevelId l)
+    {
+        int k = 0;
+        for (; lv.Kind(l) == LevelKind.Succ; l = lv.ChildA(l)) k++;
+        return (l, k);
+    }
+
+    private static bool Is(LevelArena lv, LevelId l, LevelKind kind) => lv.Kind(l) == kind;
+    private static bool IsNumber(LevelArena lv, LevelId l) => Is(lv, ToOffset(lv, l).Of, LevelKind.Zero);
+    private static bool HasSide(LevelArena lv, LevelId max, LevelId side)
+        => Is(lv, max, LevelKind.Max) && (lv.ChildA(max) == side || lv.ChildB(max) == side);
+
+    private static LevelId MkMax(LevelArena lv, LevelId a, LevelId b)
+    {
+        (LevelId Of, int Offset) p = ToOffset(lv, a), q = ToOffset(lv, b);
+        if (IsNumber(lv, a) && IsNumber(lv, b)) return p.Offset >= q.Offset ? a : b;
+        if (a == b) return a;
+        if (Is(lv, a, LevelKind.Zero)) return b;
+        if (Is(lv, b, LevelKind.Zero)) return a;
+        if (HasSide(lv, b, a)) return b;
+        if (HasSide(lv, a, b)) return a;
+        if (p.Of == q.Of) return p.Offset > q.Offset ? a : b;
+        return lv.MaxAsWritten(a, b);
+    }
+
+    private static bool IsNotZero(LevelArena lv, LevelId l) => lv.Kind(l) switch
+    {
+        LevelKind.Succ => true,
+        LevelKind.Max => IsNotZero(lv, lv.ChildA(l)) || IsNotZero(lv, lv.ChildB(l)),
+        LevelKind.IMax => IsNotZero(lv, lv.ChildB(l)),
+        _ => false,
+    };
+
+    private static LevelId MkIMax(LevelArena lv, LevelId a, LevelId b)
+    {
+        if (IsNotZero(lv, b)) return MkMax(lv, a, b);
+        if (Is(lv, b, LevelKind.Zero)) return b;
+        if (IsNumber(lv, a) && ToOffset(lv, a).Offset <= 1) return b;
+        return a == b ? a : lv.IMaxAsWritten(a, b);
     }
 
     private static void Grow(LevelArena lv, List<LevelId> pool, Random random, int count)

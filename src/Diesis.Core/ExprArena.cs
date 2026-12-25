@@ -1994,6 +1994,19 @@ public sealed class ExprArena
 #if DIESIS_V5
         return StructurallyEqualWalk(a, b);
 #else
+        return StructurallyEqual(a, b, ignoreBinderInfo: false);
+#endif
+    }
+
+#if !DIESIS_V5
+    /// <summary>
+    /// Alpha-equality that also ignores <see cref="BinderInfo"/>, as Lean's <c>==</c> on terms does.
+    /// </summary>
+    public bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
+        => a == b || StructurallyEqual(a, b, ignoreBinderInfo: true);
+
+    private bool StructurallyEqual(ExprId a, ExprId b, bool ignoreBinderInfo)
+    {
         var stack = new Stack<(ExprId, ExprId)>();
         var visited = new HashSet<(uint, uint)>();
         stack.Push((a, b));
@@ -2004,7 +2017,7 @@ public sealed class ExprArena
             if (!visited.Add((x.Value, y.Value))) continue;
             ref readonly Node nx = ref this[x];
             ref readonly Node ny = ref this[y];
-            if (nx.Tag != ny.Tag || nx.Binder != ny.Binder) return false;
+            if (nx.Tag != ny.Tag || (nx.Binder != ny.Binder && !ignoreBinderInfo)) return false;
             switch (nx.Tag)
             {
                 case ExprKind.BVar:
@@ -2037,8 +2050,8 @@ public sealed class ExprArena
             }
         }
         return true;
-#endif
     }
+#endif
 
 #if DIESIS_V5
     // One pair table and one stack per thread, kept between calls. A new
@@ -2064,7 +2077,7 @@ public sealed class ExprArena
     /// annotations of a binder take part in typing or reduction, so two terms that differ only
     /// there are definitionally equal.
     /// </summary>
-    internal bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
+    public bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
         => a == b || StructurallyEqualWalk(a, b, ignoreBinderInfo: true);
 
     /// <summary>

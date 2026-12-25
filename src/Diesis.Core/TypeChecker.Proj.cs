@@ -10,7 +10,7 @@ public sealed partial class TypeChecker
 {
     private readonly record struct StructureInfo(NameId Constructor, bool SupportsEta);
 
-    /// <summary>Projection and eta metadata for single-constructor families without indices.</summary>
+    /// <summary>Projection and eta metadata for single-constructor families.</summary>
     /// <remarks>
     /// Recursive single-constructor inductives support projections, but Lean does not apply
     /// definitional structure eta to them. Keeping both facts in one record preserves projection
@@ -94,6 +94,10 @@ public sealed partial class TypeChecker
             throw new TypeCheckException(
                 $"this quotient constant has {levelCount} universe parameter(s), not {levelParams.Length}");
 
+        // Lean adds the four at once, after it has looked at `Eq` and at all four names.
+        RequireFreeQuotNames(names);
+        if (_env.Contains(names.Eq)) RequireEquality(names);
+
         // Each constant is stated in terms of the ones before it, and those must be the
         // quotient constants themselves, not something else that was given their name.
         if (which != QuotConstant.Type) RequireQuotConstant(names.Quot);
@@ -169,7 +173,7 @@ public sealed partial class TypeChecker
 
         CheckLevelParamsDeclared(levelParams, type);
         EnsureSort(type);
-        if (type != expected && !IsDefEq(type, expected))
+        if (!SameAsWritten(type, expected))
             throw new TypeCheckException("a quotient constant is declared at a type other than its own");
 
         ConstantInfo info = AddChecked(ConstantKind.Quot, name, levelParams, type, null);
@@ -182,6 +186,35 @@ public sealed partial class TypeChecker
 
         return info;
     }
+
+    /// <summary>
+    /// What <see cref="AddQuot"/> asks of the constants around the quotient ones, asked once more
+    /// when the whole file has been read: a file may declare them after. It asks nothing if no
+    /// quotient constant was admitted.
+    /// </summary>
+    public void CheckQuotients(QuotNames names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        if (!IsQuot(names.Quot) && !IsQuot(names.Mk) && !IsQuot(names.Lift) && !IsQuot(names.Ind)) return;
+        RequireFreeQuotNames(names);
+        RequireEquality(names);
+    }
+
+    private bool IsQuot(NameId name) => _env.Contains(name) && _env.Get(name).Kind == ConstantKind.Quot;
+
+    private void RequireFreeQuotNames(QuotNames names)
+    {
+        foreach (NameId name in (ReadOnlySpan<NameId>)[names.Quot, names.Mk, names.Lift, names.Ind])
+            if (_env.Contains(name) && !IsQuot(name))
+                throw new TypeCheckException("the name of a quotient constant belongs to another declaration");
+    }
+
+    /// <summary>
+    /// Whether a type is written as Lean writes it, binder names and annotations aside. That is
+    /// Lean's own comparison; a type that is merely equal after computing is refused.
+    /// </summary>
+    private bool SameAsWritten(ExprId type, ExprId expected)
+        => type == expected || _a.StructurallyEqualIgnoringBinderInfo(type, expected);
 
     private void RequireQuotConstant(NameId name)
     {
@@ -227,10 +260,24 @@ public sealed partial class TypeChecker
             _a.Forall(none, _a.BVar(0),
                 _a.App(_a.App(_a.App(eqConst, _a.BVar(1)), _a.BVar(0)), _a.BVar(0))));
 
-        if ((eq.Type != eqType && !IsDefEq(eq.Type, eqType))
+        if (!SameAsWritten(eq.Type, eqType)
             || !refl.LevelParams.AsSpan().SequenceEqual(eq.LevelParams)
-            || (refl.Type != reflType && !IsDefEq(refl.Type, reflType)))
+            || !SameAsWritten(refl.Type, reflType))
             throw new TypeCheckException(NotEquality);
+    }
+
+    /// <summary>Records a family with one constructor, if Lean allows projections from it.</summary>
+    /// <remarks>
+    /// Lean's kernel before 4.38 allows them from a family with indices too: its <c>infer_proj</c>
+    /// asks for as many arguments as there are parameters and indices. From 4.38 such a family has
+    /// none. Definitional eta is for families without indices whose fields do not mention the family,
+    /// in every version (Lean's <c>is_non_rec_structure</c>).
+    /// </remarks>
+    private void RegisterIfStructure(InductiveDecl decl, bool isRecursive)
+    {
+        bool indexed = decl.NumIndices != 0;
+        if (decl.Features?.Projections ?? (decl.Ctors.Length == 1 && !(indexed && LeanProfile.Renovated)))
+            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !(isRecursive || indexed));
     }
 
     internal void RegisterStructure(NameId inductiveName, NameId ctorName, bool supportsEta)

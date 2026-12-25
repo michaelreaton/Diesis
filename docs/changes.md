@@ -2,6 +2,54 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 1.7.3
+
+**This version repairs wrong verdicts. Please update.** Every earlier version accepts some files that
+Lean's own checker refuses. They state something that the checker derives itself and state it wrongly
+or in other words. The checker used what it had derived and never what the file said, so no false
+statement could be proved with them, and the verdict on Mathlib is the same as before. Lean does not
+write such files. The checker now refuses:
+
+- a constructor stated with a wrong number of fields, and from Lean 4.38 a type stated as recursive
+  that is not, or the other way round;
+- a recursor or one of its rules that is equal to the derived one after computing but written
+  differently, or whose universe parameters have other names;
+- a quotient constant written differently from Lean's, a quotient in a file without the right `Eq`,
+  and another declaration under the name of a quotient constant;
+- a type or constructor that uses a name below `_nested`, which Lean reserves;
+- an inductive type, recursor, quotient constant or `Eq` whose universes are equal but written
+  otherwise, such as `max u u` for `u`;
+- a text that Lean's own reader refuses: a key twice in one object, a member left out (such as
+  `levelParams` or `isUnsafe`), a blank line, a number literal with a sign or a space, a bound variable
+  numbered 1048575 or higher, and from Lean 4.38 table numbers that are not consecutive.
+
+Some files were refused although Lean accepts them, and are now accepted: names with a number of 2^63
+or more, definitions with a height of 2^31 or more, and for Lean 4.35 to 4.37 numbers with an
+exponent, such as `1e0`, and number literals with underscores.
+
+Small files that share one part many times could take minutes and gigabytes. Such a file writes a
+chain of `let` expressions or universes in which every step names the one before it twice, or compares
+universes with many `imax`. Each shared part is now worked through once. A full check of Mathlib takes
+about 0.3% more instructions for this and the other repairs.
+
+A record of an inductive group without types was refused. It declares nothing, and like Lean the checker
+now passes over it.
+
+A projection from a value of a type with an index was refused although Lean accepts it up to 4.37, and is
+now accepted for those versions. Lean 4.38 refuses it, and so does the checker.
+
+A file with an annotation (`mdata`) inside an inductive type or a quotient constant is now left
+undecided, with exit code 2. Lean looks at annotations there and this checker does not keep them. Only
+`leanexport --export-mdata` writes annotations.
+
+The size of a numeral is counted as Lean counts it, in whole words of eight bytes. Lean refuses to
+compute a power whose base times the exponent takes more than 128 MB, so `2 ^ (2 ^ 24 + 1)` is now left
+undecided. It was computed before.
+
+A declaration that writes a universe like `max u u` has another fingerprint than before.
+
+[Findings](findings.md), F-018, has the details.
+
 ## Changes in 1.7.2
 
 This version repairs two faults. Neither makes a verdict wrong.

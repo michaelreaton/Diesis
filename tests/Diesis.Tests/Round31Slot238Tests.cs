@@ -16,23 +16,9 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class Round31Slot238Tests
 {
+    // The plain walk, with Lean's own rules for putting a level together again.
     private static LevelId Reference(LevelArena lv, LevelId l, NameId[] ps, LevelId[] args)
-    {
-        switch (lv.Kind(l))
-        {
-            case LevelKind.Param:
-                int at = Array.IndexOf(ps, lv.ParamName(l));
-                return at < 0 ? l : args[at];
-            case LevelKind.Succ:
-                return lv.Succ(Reference(lv, lv.ChildA(l), ps, args));
-            case LevelKind.Max:
-                return lv.Max(Reference(lv, lv.ChildA(l), ps, args), Reference(lv, lv.ChildB(l), ps, args));
-            case LevelKind.IMax:
-                return lv.IMax(Reference(lv, lv.ChildA(l), ps, args), Reference(lv, lv.ChildB(l), ps, args));
-            default:
-                return l;
-        }
-    }
+        => Round30Slot230LevelTests.Reference(lv, l, ps, args);
 
     private static NameId[] SixNames(NameTable table)
     {
@@ -109,9 +95,10 @@ public sealed class Round31Slot238Tests
         Assert.Equal(expected, lv.InstantiateParams(l, [n[2], n[1], n[3], n[0]], [a, two, b, one]));
         Assert.Equal(expected, lv.InstantiateParams(l, [n[0], n[1], n[0]], [one, two, two]));
         // Swapped values are another request, and so is a name left out.
-        Assert.Equal(lv.IMax(lv.Succ(two), one), lv.InstantiateParams(l, [n[0], n[1]], [two, one]));
+        // Lean's mk_imax gives mk_max where the right side is a successor: imax 3 1 is 3, imax (a+1) 2 is max (a+1) 2.
+        Assert.Equal(lv.Literal(3), lv.InstantiateParams(l, [n[0], n[1]], [two, one]));
         Assert.Equal(lv.IMax(lv.Succ(one), b), lv.InstantiateParams(l, [n[0]], [one]));
-        Assert.Equal(lv.IMax(lv.Succ(a), two), lv.InstantiateParams(l, [n[1]], [two]));
+        Assert.Equal(lv.Max(lv.Succ(a), two), lv.InstantiateParams(l, [n[1]], [two]));
         Assert.Equal(l, lv.InstantiateParams(l, [n[4]], [one]));
         Assert.Equal(expected, lv.InstantiateParams(l, [n[0], n[1]], [one, two]));
     }

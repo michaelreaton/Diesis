@@ -503,24 +503,7 @@ public sealed partial class TypeChecker
     /// two-constructor family in <c>Sort u</c> an eliminator into every universe, and at
     /// <c>u := 0</c> proof irrelevance would then equate what that eliminator tells apart.
     /// </remarks>
-    internal bool IsNeverZero(LevelId level)
-    {
-#if DIESIS_V5
-        return _lv.IsAlwaysPositive(level);
-#else
-        switch (_lv.Kind(level))
-        {
-            case LevelKind.Succ:
-                return true;
-            case LevelKind.Max:
-                return IsNeverZero(_lv.ChildA(level)) || IsNeverZero(_lv.ChildB(level));
-            case LevelKind.IMax:
-                return IsNeverZero(_lv.ChildB(level));
-            default:
-                return false;
-        }
-#endif
-    }
+    internal bool IsNeverZero(LevelId level) => _lv.IsAlwaysPositive(level);
 
     /// <summary>
     /// Whether a term is a family member applied to exactly the family's parameters, with no
@@ -1590,13 +1573,12 @@ public sealed partial class TypeChecker
             if (!member.IsAuxiliary)
             {
                 InductiveDecl decl = members[i];
-                if (decl.Features?.Projections ?? (decl.Ctors.Length == 1 && decl.NumIndices == 0))
-                    RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !familyIsRecursive);
+                RegisterIfStructure(decl, familyIsRecursive);
 
                 var memberNames = new NameId[members.Length];
                 for (int m = 0; m < members.Length; m++) memberNames[m] = members[m].Name;
                 _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, levelParams, decl.NumParams,
-                    decl.NumIndices, memberNames, [.. ownNames[i]], (uint)auxiliaryCount, decl.Features);
+                    decl.NumIndices, memberNames, [.. ownNames[i]], (uint)auxiliaryCount, decl.Features) { IsRecursive = familyIsRecursive };
             }
 
             var rec = new RecursorMeta(allRecursorNames[i], member.InductiveName, (uint)nParams,
@@ -3666,12 +3648,9 @@ public sealed partial class TypeChecker
         var ownCtorNames = new NameId[nCtors];
         for (int i = 0; i < ownCtorNames.Length; i++) ownCtorNames[i] = decl.Ctors[i].Name;
         _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
-            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features);
+            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features) { IsRecursive = isRec };
 
-        // A single-constructor family without indices supports projections, and eta when no
-        // field mentions it (Lean's `is_non_rec_structure`).
-        if (decl.Features?.Projections ?? (nCtors == 1 && nIndices == 0))
-            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !isRec);
+        RegisterIfStructure(decl, isRec);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)nCtors, ctorNames, fieldCounts, ctorRecursive,
@@ -3928,12 +3907,9 @@ public sealed partial class TypeChecker
         var ownCtorNames = new NameId[decl.Ctors.Length];
         for (int i = 0; i < ownCtorNames.Length; i++) ownCtorNames[i] = decl.Ctors[i].Name;
         _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
-            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features);
+            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features) { IsRecursive = isRec };
 
-        // A single-constructor family without indices supports projections, and eta when no
-        // field mentions it (Lean's `is_non_rec_structure`).
-        if (decl.Features?.Projections ?? (decl.Ctors.Length == 1 && nIndices == 0))
-            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !isRec);
+        RegisterIfStructure(decl, isRec);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
@@ -4014,8 +3990,8 @@ public sealed partial class TypeChecker
     /// <summary>Rules whose stated right-hand side was the derived one, term for term.</summary>
     public int RulesIdentical { get; private set; }
 
-    /// <summary>Rules whose stated right-hand side differed from the derived one only in binder types.</summary>
-    public int RulesEqualUpToBinderTypes { get; private set; }
+    /// <summary>Rules whose stated right-hand side differed from the derived one only in binder annotations.</summary>
+    public int RulesEqualUpToBinderInfo { get; private set; }
 
 #if DIESIS_V5
     private RecursorMeta? _lastRuleRec;
@@ -4030,11 +4006,9 @@ public sealed partial class TypeChecker
     /// Whether the right-hand side an export states for a recursor's rule is the one derived.
     /// </summary>
     /// <remarks>
-    /// The two must be the same term, except that the type of each binder may be written
-    /// differently as long as the two types are definitionally equal: the recursor's own type
-    /// is compared the same way, because the export does not keep enough to reproduce Lean's
-    /// spelling of every binder type. The bodies are compared as terms and never by
-    /// definitional equality, under which a different rule could pass by proof irrelevance.
+    /// The two must be the same term, binder names and annotations aside: an export writes one
+    /// term for terms that differ only there. They are never compared by definitional equality,
+    /// under which a different rule could pass by proof irrelevance, and Lean does not either.
     /// Reduction never uses a stated rule; this only decides whether the export states the
     /// recursor this family has, as Lean's own checker requires.
     /// </remarks>
@@ -4121,19 +4095,12 @@ public sealed partial class TypeChecker
                 }
                 if (bodyMatch != ExprArena.StructuralMatch.Different)
                 {
-                    RulesEqualUpToBinderTypes++;
+                    RulesEqualUpToBinderInfo++;
                     return true;
                 }
-                if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
-                RulesEqualUpToBinderTypes++;
-                return true;
+                return false;
             }
-            if (structuralFailed)
-            {
-                if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
-                RulesEqualUpToBinderTypes++;
-                return true;
-            }
+            if (structuralFailed) return false;
         }
 
         ExprArena.StructuralMatch match = _a.StructurallyEqualMatch(mine, stated);
@@ -4144,13 +4111,11 @@ public sealed partial class TypeChecker
         }
         if (match == ExprArena.StructuralMatch.IgnoringBinderInfo)
         {
-            RulesEqualUpToBinderTypes++;
+            RulesEqualUpToBinderInfo++;
             return true;
         }
 
-        if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
-        RulesEqualUpToBinderTypes++;
-        return true;
+        return false;
 #else
         if (_a.StructurallyEqual(mine, stated))
         {
@@ -4158,66 +4123,10 @@ public sealed partial class TypeChecker
             return true;
         }
 
-        if (!SameUpToBinderTypes(mine, stated)) return false;
-        RulesEqualUpToBinderTypes++;
+        if (!_a.StructurallyEqualIgnoringBinderInfo(mine, stated)) return false;
+        RulesEqualUpToBinderInfo++;
         return true;
 #endif
-    }
-
-#if DIESIS_V5
-    private bool SameUpToBinderTypes(ExprId x, ExprId y, bool skipStructural = false)
-    {
-        if (!skipStructural && _a.StructurallyEqualIgnoringBinderInfo(x, y)) return true;
-#else
-    private bool SameUpToBinderTypes(ExprId x, ExprId y)
-    {
-#endif
-        var pending = new Stack<(ExprId, ExprId)>();
-        pending.Push((x, y));
-        while (pending.Count > 0)
-        {
-            Burn();
-            (ExprId l, ExprId r) = pending.Pop();
-            if (l == r) continue;
-            if (_a.Kind(l) != _a.Kind(r)) return false;
-
-            switch (_a.Kind(l))
-            {
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                {
-                    ExprId domain = _a.BindingDomain(l);
-                    if (!IsDefEq(domain, _a.BindingDomain(r))) return false;
-                    ExprId local = PushLocal(domain);
-                    pending.Push((Subst.Instantiate1(_a, _a.BindingBody(l), local),
-                        Subst.Instantiate1(_a, _a.BindingBody(r), local)));
-                    break;
-                }
-                case ExprKind.LetE:
-                {
-                    ExprId type = _a.LetType(l);
-                    if (!IsDefEq(type, _a.LetType(r))) return false;
-                    ExprId local = PushLocal(type);
-                    pending.Push((_a.LetValue(l), _a.LetValue(r)));
-                    pending.Push((Subst.Instantiate1(_a, _a.LetBody(l), local),
-                        Subst.Instantiate1(_a, _a.LetBody(r), local)));
-                    break;
-                }
-                case ExprKind.App:
-                    pending.Push((_a.AppFn(l), _a.AppFn(r)));
-                    pending.Push((_a.AppArg(l), _a.AppArg(r)));
-                    break;
-                case ExprKind.Proj:
-                    if (_a.ProjStruct(l) != _a.ProjStruct(r) || _a.ProjIndex(l) != _a.ProjIndex(r)) return false;
-                    pending.Push((_a.ProjExpr(l), _a.ProjExpr(r)));
-                    break;
-                default:
-                    if (!_a.SameLeaf(l, r)) return false;
-                    break;
-            }
-        }
-
-        return true;
     }
 
     private bool TryFindAuxiliary(FamilyContext context, ExprId key, out int target)

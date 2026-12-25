@@ -38,7 +38,7 @@ with Lean. The [other tools](#install-the-command-line-tool) are for Lean 4.35.0
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v1.7.2
+      - uses: michaelreaton/Diesis@v1.7.3
 ```
 
 This builds your project on GitHub and checks all of its proofs. A wrong proof, a `sorry` or a new axiom fails
@@ -117,8 +117,8 @@ For each declaration in the export, in file order:
   universe parameters are declared and distinct, and a theorem states a proposition.
 - **Inductive types**, including mutual and nested ones. The kernel checks the declared types and
   constructors (parameter telescopes, universe levels, strict positivity), derives every recursor,
-  and the driver requires each exported recursor to be identical or definitionally equal to the
-  derived one. Reduction always uses the derived recursors.
+  and the driver requires each exported recursor to be the derived one, binder names and annotations
+  aside. Reduction always uses the derived recursors.
 - **Quotients.** `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` are admitted only at their
   canonical types, and only once `Eq` has its canonical definition.
 - **Axioms** are admitted after their type is checked, and counted.
@@ -545,8 +545,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.7.2, the default Release build passed 4,817 tests. The V5 build for
-Lean 4.38.0-rc1 passed 6,692 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.7.3, the default Release build passed 6,417 tests. The V5 build for
+Lean 4.38.0-rc1 passed 8,312 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 The [earlier results](docs/results.md) on Lean 4.36.0 cover eight libraries, with times and memory on
 one thread and on eight, and how they moved from build to build.

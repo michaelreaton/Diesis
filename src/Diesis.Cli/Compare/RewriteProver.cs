@@ -233,8 +233,8 @@ internal sealed class RewriteProver
             {
                 case LevelKind.Zero: copied.Add(l.Value, LevelArena.Zero); break;
                 case LevelKind.Succ: copied.Add(l.Value, to.Succ(a)); break;
-                case LevelKind.Max: copied.Add(l.Value, to.Max(a, b)); break;
-                case LevelKind.IMax: copied.Add(l.Value, to.IMax(a, b)); break;
+                case LevelKind.Max: copied.Add(l.Value, to.MaxAsWritten(a, b)); break;
+                case LevelKind.IMax: copied.Add(l.Value, to.IMaxAsWritten(a, b)); break;
                 case LevelKind.Param:
                 {
                     int place = Array.IndexOf(oldParams, from.ParamName(l));

@@ -108,7 +108,9 @@ internal sealed class ExportSide
             }
             components.Push(text is not null
                 ? (at, Tag.NameText, _numbers.OfText(text), 0)
-                : (at, Tag.NameNumber, (int)(number >> 32), (int)number));
+                : File.Names.TryGetLargeNumber(at, out string digits)
+                    ? (at, Tag.NameLargeNumber, _numbers.OfText(digits), 0)
+                    : (at, Tag.NameNumber, (int)(number >> 32), (int)number));
             at = rest;
         }
         while (components.TryPop(out (NameId Name, int Tag, int Hi, int Lo) c))

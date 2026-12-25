@@ -55,11 +55,15 @@ internal sealed class ExportModel
 
     public static ExportModel Load(string path) => Parse(File.ReadAllText(path));
 
+    /// <summary>The same declarations with the numbers in the order of the lines, as Lean 4.38 wants them.</summary>
+    public static string InOrder(string export) => Parse(export).Write();
+
     public static ExportModel Parse(string export)
     {
         string[] lines = export.TrimEnd('\n').Split('\n');
         var model = new ExportModel { Header = lines[0] };
-        List<Node> names = [model._noName], levels = [model._zero], terms = [];
+        // The lines of a file written by hand may have any numbers.
+        Dictionary<int, Node> names = new() { [0] = model._noName }, levels = new() { [0] = model._zero }, terms = [];
         foreach (string line in lines.Skip(1))
         {
             char table = line.Contains("\"in\":", StringComparison.Ordinal) ? 'n'
@@ -67,7 +71,7 @@ internal sealed class ExportModel
                 : line.Contains("\"ie\":", StringComparison.Ordinal) ? 'e' : 'd';
             var node = new Node(table, [], []);
             string key = "";
-            int from = 0;
+            int from = 0, number = 0;
             for (int p = 0; p < line.Length;)
             {
                 if (line[p] == '"')
@@ -86,7 +90,7 @@ internal sealed class ExportModel
                 int stop = p;
                 while (char.IsAsciiDigit(line[stop])) stop++;
                 bool own = key is "in" or "il" or "ie";
-                List<Node>? refersTo = key switch
+                Dictionary<int, Node>? refersTo = key switch
                 {
                     "arg" or "fn" or "body" or "type" or "value" or "struct" or "rhs" => terms,
                     "name" or "typeName" or "pre" or "all" or "ctors" or "ctor" or "induct" or "levelParams" or "param" => names,
@@ -95,17 +99,33 @@ internal sealed class ExportModel
                 };
                 if (own || refersTo is not null)
                 {
+                    int index = int.Parse(line[p..stop], System.Globalization.CultureInfo.InvariantCulture);
+                    if (own) number = index;
                     node.Text.Add(line[from..p]);
-                    node.Parts.Add(own ? null : refersTo![int.Parse(line[p..stop], System.Globalization.CultureInfo.InvariantCulture)]);
+                    node.Parts.Add(own ? null : refersTo![index]);
                     from = stop;
                 }
                 p = stop;
             }
             node.Text.Add(line[from..]);
-            (table switch { 'n' => names, 'l' => levels, 'e' => terms, _ => model.Declarations }).Add(node);
+            switch (table)
+            {
+                case 'n':
+                    names[number] = node;
+                    model.Names.Add(node);
+                    break;
+                case 'l':
+                    levels[number] = node;
+                    break;
+                case 'e':
+                    terms[number] = node;
+                    model.Terms.Add(node);
+                    break;
+                default:
+                    model.Declarations.Add(node);
+                    break;
+            }
         }
-        model.Names.AddRange(names.Skip(1));
-        model.Terms.AddRange(terms);
         return model;
     }
 

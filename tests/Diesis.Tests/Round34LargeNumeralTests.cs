@@ -115,15 +115,16 @@ public sealed class Round34LargeNumeralTests
     [InlineData(true)]
     public void The_size_rule_does_not_depend_on_how_a_result_is_computed(bool useValueChecker)
     {
+        // A base of one word counts as eight bytes, however small it is.
         var lean = new Lean(useValueChecker);
-        lean.Tc.MaxNatBytes = 64;
+        lean.Tc.MaxNatBytes = 64 * 8;
         Assert.Equal(Bit(64), lean.Value(lean.Apply("pow", 2, 64)));
         Assert.Equal(LongPower(3, 64), lean.Value(lean.Apply("pow", 3, 64)));
         foreach (int radix in (int[])[2, 3, 128, 255])
         {
             // A checker of its own, as a declined reduction stops partway.
             var own = new Lean(useValueChecker);
-            own.Tc.MaxNatBytes = 64;
+            own.Tc.MaxNatBytes = 64 * 8;
             Assert.Throws<BudgetExceededException>(() => own.Tc.Whnf(own.Apply("pow", radix, 65)));
         }
         foreach (BigInteger x in (BigInteger[])[Bit(300), Bit(300) + 1])

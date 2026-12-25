@@ -393,7 +393,7 @@ public abstract class NestedOccurrenceOpaqueTestsBase(ValueKernelClassGuard guar
             text = text.Replace("\"isRec\":", "\"isReflexive\":false,\"isRec\":", StringComparison.Ordinal);
         }
         string path = Path.Combine(_dir, "file.ndjson");
-        File.WriteAllText(path, ProfileFixtures.Header + "\n" + text + "\n");
+        File.WriteAllText(path, ExportModel.InOrder(ProfileFixtures.Header + "\n" + text));
         (int exit, string output, string error) = Cli.RunWithKernel(UseValueChecker, "--check-export", path, "--jobs", jobs.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return (exit, output + error);
     }

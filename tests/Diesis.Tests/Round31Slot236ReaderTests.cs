@@ -163,7 +163,7 @@ public sealed class Round31Slot236ReaderTests
     [InlineData("{\"app\":{\"arg\":44,\"fn\":45},\"ie\":0@}", false)]
     [InlineData("{\"app\":{\"arg\":44,\"fn\":45},\"ie\":7}", false)]
     [InlineData("{\"app\":{\"arg\":044,\"fn\":45},\"ie\":@}", false)]
-    [InlineData("{\"app\":{\"arg\":44,\"fn\":45,\"fn\":45},\"ie\":@}", true)]
+    [InlineData("{\"app\":{\"arg\":44,\"fn\":45,\"fn\":45},\"ie\":@}", false)]
     [InlineData("{\"app\":{\"arg\":44,\"fn\":45,\"x\":45},\"ie\":@}", false)]
     [InlineData("{\"app\":{\"arg\":@,\"fn\":45},\"ie\":@}", false)]
     [InlineData("{\"app\":{\"arg\":44,\"fn\":99999999},\"ie\":@}", false)]

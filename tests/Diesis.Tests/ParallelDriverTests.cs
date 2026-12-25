@@ -461,11 +461,12 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     }
 
     [Fact]
-    public void What_a_quotient_constant_can_read_is_checked_before_it_is_admitted()
+    public void A_quotient_constant_stated_through_a_definition_is_refused_on_several_threads_too()
     {
         // P : Type := Prop, and Quot.{u} : {α : Sort u} → (α → α → P) → Sort u, which is the
-        // type `Quot` has once `P` is unfolded.
-        string path = WriteExport("quot.ndjson",
+        // type `Quot` has once `P` is unfolded. Lean refuses the file: it compares what is written, and
+        // there is no `Eq`. So no quotient constant that is accepted reads a definition.
+        string path = WriteExport("quot.ndjson", ExportModel.InOrder(string.Join('\n',
         [
             Header,
             """{"in":1,"str":{"pre":0,"str":"P"}}""",
@@ -489,16 +490,16 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
             """{"ie":9,"forallE":{"binderInfo":"implicit","body":8,"name":3,"type":3}}""",
             """{"def":{"all":[1],"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":1,"value":0}}""",
             """{"quot":{"kind":"type","levelParams":[3],"name":2,"type":9}}""",
-        ]);
+        ])).TrimEnd('\n'));
 
         (int single, string reference, _) = Run("--check-export", path);
         (int exit, string output, _) = Run("--check-export", path, "--jobs", "2");
 
-        Assert.Equal(0, single);
-        Assert.Equal(0, exit);
-        Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+        Assert.Equal(CheckExport.ExitRejected, single);
+        Assert.Equal(CheckExport.ExitRejected, exit);
+        Assert.Contains("a quotient constant is declared at a type other than its own", output, StringComparison.Ordinal);
+        Assert.Contains(Again, output, StringComparison.Ordinal);
         Assert.Equal(Results(reference), Results(output));
-        Assert.Equal((1, 1, 0, 0, 1, 1), CheckedFirst(output));
     }
 
     [Fact]

@@ -931,6 +931,15 @@ public sealed class Fingerprinter
                     buffer.AddRange(word.AsSpan(0, 4));
                     buffer.AddRange(utf8);
                 }
+                else if (_names.TryGetLargeNumber(id, out string digits))
+                {
+                    // 2^63 or more: a tag of its own, because the length of the number varies.
+                    BinaryPrimitives.WriteUInt32LittleEndian(word, (uint)digits.Length);
+                    buffer.Add(0x34);
+                    buffer.AddRange(prefixBytes);
+                    buffer.AddRange(word.AsSpan(0, 4));
+                    buffer.AddRange(Encoding.ASCII.GetBytes(digits));
+                }
                 else
                 {
                     BinaryPrimitives.WriteInt64LittleEndian(word, num);

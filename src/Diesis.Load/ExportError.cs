@@ -60,6 +60,15 @@ public enum ExportErrorCode
     /// largest array the runtime allows, so this says nothing about the file except its size.
     /// </summary>
     TermTableFull,
+
+    /// <summary>
+    /// An inductive type, constructor, recursor or quotient constant contains an annotation
+    /// (mdata). Lean compares annotations there, and this reader does not keep them.
+    /// </summary>
+    AnnotatedDeclaration,
+
+    /// <summary>An object of a record has the same property twice.</summary>
+    DuplicateProperty,
 }
 
 /// <summary>Raised when an export file fails validation.</summary>

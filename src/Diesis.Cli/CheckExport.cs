@@ -488,7 +488,8 @@ public static class CheckExport
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
-    /// proof. So is a file with more distinct terms than the term table can hold. Everything
+    /// proof. So is a file with more distinct terms than the term table can hold, and one with an
+    /// annotation inside an inductive type or a quotient constant. Everything
     /// else is a file that states something no valid export states, including a declaration
     /// marked unsafe or partial, and that is a rejection.
     /// </remarks>
@@ -500,6 +501,8 @@ public static class CheckExport
                 ($"DECLINED  the export is in a format this checker does not read: {ex.Message}", ExitDeclined),
             ExportErrorCode.TermTableFull =>
                 ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
+            ExportErrorCode.AnnotatedDeclaration =>
+                ($"DECLINED  the export has annotations where this checker does not keep them: {ex.Message}", ExitDeclined),
             _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
         };
         (output ?? Console.Out).WriteLine(line);
@@ -1472,6 +1475,7 @@ public static class CheckExport
             {
                 ResourceBudget = resourceBudget,
                 RequireMatchingToolchain = true,
+                IsExcerpt = part?.IsExcerpt == true,
                 ArenaHeaders = arena,
                 RequireSequentialIndices = false,
                 TermTableSlots = TermTableSlotsForTesting,
@@ -1702,6 +1706,10 @@ public static class CheckExport
         int etaFlagMismatches = 0;
         var etaMismatchNames = new List<string>();
         QuotNames quotNames = QuotNamesOf(file.Names);
+        // A name the table did not have is in no term of the file.
+        int namesInFile = file.Names.Count;
+        NameId nestedPrefix = file.Names.FromParts("_nested");
+        bool namesNestedPrefix = nestedPrefix.Value < namesInFile;
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
@@ -1961,6 +1969,7 @@ public static class CheckExport
 
         void AdmitQuot(ExportedQuot q)
         {
+            RequireQuotientLevels(q, file.Names);
             AdmitInFull(
                 [q.Type],
                 () => tc.AddQuot(quotNames, (QuotConstant)(int)q.Kind, q.Name, q.LevelParams, q.Type));
@@ -2146,12 +2155,12 @@ public static class CheckExport
             report.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                               $"generated type identical to Lean's own");
             report.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
-                              $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
+                              $"syntactically; {recursorsDefEq:N0} of them in binder annotations alone, " +
                               $"{recursorsMismatched - recursorsDefEq:N0} not");
             if (mismatches.Count > 0)
                 report.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
-            report.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
-                              $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
+            report.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderInfo,6:N0}   " +
+                              $"as derived; {tc.RulesEqualUpToBinderInfo:N0} of them with binder annotations " +
                               "written differently");
             report.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
             if (kMismatchNames.Count > 0)
@@ -2161,7 +2170,7 @@ public static class CheckExport
                 report.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
             report.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                               $"{tc.EtaStructureCount:N0} eta-capable, " +
-                              $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
+                              $"{tc.StructureCount - tc.EtaStructureCount:N0} without eta, being recursive or indexed");
             (int trustedBuiltins, int reservedBuiltins) = tc.BuiltinCounts;
             report.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
 
@@ -2286,17 +2295,11 @@ public static class CheckExport
                         // used: who owns which constructor, that every member lists the same
                         // family, and that the recursors are the family's own and no others.
                         ValidateFamilyRecord(ind);
+                        if (namesNestedPrefix) RefuseNestedPrefix(ind, nestedPrefix, file);
                         GeneratedFamilyPlan plan = BuildFamilyPlan(ind, file.Names);
                         InductiveDecl[] declarations = plan.Declarations;
 
-                        // If Lean's recursor carries one more universe parameter than the
-                        // inductive, that extra one is the motive's, and matching its name is
-                        // what makes the generated type comparable to the exported one.
-                        tc.MotiveUniverse =
-                            plan.Recursors[0] is { } firstStated
-                            && firstStated.LevelParams.Length > declarations[0].LevelParams.Length
-                            ? firstStated.LevelParams[0]
-                            : file.Names.FromParts("u");
+                        tc.MotiveUniverse = MotiveUniverseOf(declarations[0].LevelParams, file.Names);
 
                         // A family the driver rejects below, after the kernel admitted it, is
                         // withdrawn again, as Lean keeps nothing of a declaration that fails.
@@ -2310,6 +2313,8 @@ public static class CheckExport
                             if (type.NumNested != (uint)nestedCount)
                                 throw new InductiveException(InductiveErrorCode.MalformedRecord,
                                     $"the record states {type.NumNested} nested occurrence(s) and the family has {nestedCount}");
+                        if (DescribeMemberDifference(ind, tc, derivedRecursors, file.Names) is { } memberDifference)
+                            throw new InductiveException(InductiveErrorCode.MalformedRecord, memberDifference);
 
                         var statedByName = new Dictionary<int, RecursorInfo>();
                         foreach (RecursorInfo stated in ind.Recs) statedByName[stated.Name.Value] = stated;
@@ -2331,9 +2336,9 @@ public static class CheckExport
                         // two are compared rather than assumed to agree.
                         foreach (InductiveType type in ind.Types)
                         {
-                            bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
+                            bool structure = type.Ctors.Length == 1 && type.NumIndices == 0;
                             bool etaCapable = tc.TryEtaStructureConstructor(type.Name, out _);
-                            if (etaCapable != (type.Features?.Eta ?? (projectionCapable && !type.IsRec)))
+                            if (etaCapable != (type.Features?.Eta ?? (structure && !type.IsRec)))
                             {
                                 etaFlagMismatches++;
                                 if (etaMismatchNames.Count < reportTop)
@@ -2381,23 +2386,14 @@ public static class CheckExport
                             {
                                 recursorsMismatched++;
 
-                                // Syntactic identity is the strong question. Whether the two types
-                                // are nonetheless DEFINITIONALLY equal is the one that matters: it
-                                // separates "this kernel generates a different recursor" from "the
-                                // same recursor written differently". Only the first is a
-                                // disagreement. The second happens because lean4export writes one
-                                // term for terms that differ only in binder names and annotations,
-                                // so a constructor or type former in the export can carry another
-                                // term's annotations (docs/design.md, section 5). Running out of
-                                // budget here declines the declaration.
-                                bool sameUpToDefEq = false;
-                                if (difference is null)
-                                {
-                                    try { sameUpToDefEq = tc.IsDefEq(generated.Type, exported.Type); }
-                                    catch (TypeCheckException) { }
-                                }
-
-                                if (sameUpToDefEq) recursorsDefEq++;
+                                // Binder annotations may differ: lean4export writes one term for
+                                // terms that differ only in binder names and annotations, so a
+                                // constructor or type former in the export can carry another term's
+                                // annotations (docs/design.md, section 5). Nothing else may, even
+                                // where the two types are definitionally equal: Lean compares the
+                                // recursor a file states as it is written.
+                                if (difference is null && file.Exprs.StructurallyEqualIgnoringBinderInfo(generated.Type, exported.Type))
+                                    recursorsDefEq++;
                                 else difference ??= "its type is not the one the kernel derives";
 
                                 string? where = FirstDifference(file.Exprs, generated.Type, exported.Type);
@@ -2432,6 +2428,7 @@ public static class CheckExport
                     }
                 }
 
+                if (seen + 1 == file.Declarations.Count) tc.CheckQuotients(quotNames);
                 gate?.Entered(decl);
             }
             catch (Exception) when (onThreads)
@@ -2964,6 +2961,71 @@ public static class CheckExport
     }
 
     /// <summary>
+    /// Refuses a quotient constant whose universe parameters are not named as Lean names them,
+    /// which its checker compares with the rest of the declaration.
+    /// </summary>
+    internal static void RequireQuotientLevels(ExportedQuot stated, NameTable names)
+    {
+        NameId[] levels = stated.Kind == QuotKind.Lift ? [names.FromParts("u"), names.FromParts("v")] : [names.FromParts("u")];
+        if (!stated.LevelParams.AsSpan().SequenceEqual(levels))
+            throw new TypeCheckException($"this quotient constant has {levels.Length} universe parameter(s), named {string.Join(", ", levels.Select(names.Format))}");
+    }
+
+    /// <summary>
+    /// Refuses a family whose types or constructors mention a name below <c>_nested</c>, as a
+    /// constant or as the structure of a projection.
+    /// </summary>
+    /// <remarks>
+    /// Lean reserves the prefix (<c>check_no_nested_aux</c>) for the copies of containers that
+    /// its check of a nested family makes. This kernel makes no copies, so the name means nothing
+    /// to it, and the family is refused only because Lean refuses it.
+    /// </remarks>
+    internal static void RefuseNestedPrefix(ExportedInductive family, NameId prefix, ExportFile file)
+    {
+        ExprArena a = file.Exprs;
+        var seen = new HashSet<ExprId>();
+        var pending = new Stack<ExprId>();
+        foreach (InductiveType type in family.Types) pending.Push(type.Type);
+        foreach (ConstructorInfo ctor in family.Ctors) pending.Push(ctor.Type);
+        while (pending.TryPop(out ExprId e))
+        {
+            if (!seen.Add(e)) continue;
+            switch (a.Kind(e))
+            {
+                case ExprKind.Const:
+                    RefuseBelow(a.ConstName(e));
+                    break;
+                case ExprKind.Proj:
+                    RefuseBelow(a.ProjStruct(e));
+                    pending.Push(a.ProjExpr(e));
+                    break;
+                case ExprKind.App:
+                    pending.Push(a.AppFn(e));
+                    pending.Push(a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    pending.Push(a.BindingDomain(e));
+                    pending.Push(a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    pending.Push(a.LetType(e));
+                    pending.Push(a.LetValue(e));
+                    pending.Push(a.LetBody(e));
+                    break;
+            }
+        }
+
+        void RefuseBelow(NameId name)
+        {
+            for (NameId n = name; file.Names.TryDecompose(n, out NameId above, out _, out _); n = above)
+                if (n == prefix)
+                    throw new InductiveException(InductiveErrorCode.MalformedRecord,
+                        $"{file.Names.Format(name)} uses the reserved prefix _nested");
+        }
+    }
+
+    /// <summary>
     /// Turns a validated inductive record into what the kernel checks, and pairs every declared
     /// member with the recursor the record states for it.
     /// </summary>
@@ -3013,6 +3075,49 @@ public static class CheckExport
         var rules = new ExprId[only.Rules.Length];
         for (int i = 0; i < rules.Length; i++) rules[i] = only.Rules[i].Rhs;
         return new StatedRecursor(only.Type, rules);
+    }
+
+    /// <summary>
+    /// Lean's name for the universe a recursor eliminates into: <c>u</c>, or the first of
+    /// <c>u_1</c>, <c>u_2</c>, … that is no universe parameter of the family.
+    /// </summary>
+    internal static NameId MotiveUniverseOf(NameId[] family, NameTable names)
+    {
+        NameId u = names.FromParts("u");
+        for (int i = 1; Array.IndexOf(family, u) >= 0; i++)
+            u = names.FromParts("u_" + i.ToString(CultureInfo.InvariantCulture));
+        return u;
+    }
+
+    /// <summary>
+    /// What, if anything, the record states about its types and constructors that is not what the
+    /// kernel derived: how many fields a constructor has, and whether a type is recursive.
+    /// </summary>
+    /// <remarks>
+    /// Nothing the kernel does rests on either. Lean's own program for export files compares them,
+    /// the second from format 3.2.0 on, and so refuses a file that misstates them.
+    /// </remarks>
+    internal static string? DescribeMemberDifference(
+        ExportedInductive family, TypeChecker tc, RecursorMeta[] derived, NameTable names)
+    {
+        var stated = new Dictionary<int, ConstructorInfo>();
+        foreach (ConstructorInfo ctor in family.Ctors) stated[ctor.Name.Value] = ctor;
+
+        for (int i = 0; i < family.Types.Length; i++)
+        {
+            InductiveType type = family.Types[i];
+            if (type.Features is not null && tc.FindInductive(type.Name)!.IsRecursive != type.IsRec)
+                return $"the record states isRec = {(type.IsRec ? "true" : "false")} for {names.Format(type.Name)} and the kernel derives the opposite";
+
+            for (int c = 0; c < type.Ctors.Length; c++)
+            {
+                uint fields = derived[i].CtorFieldCounts[c];
+                if (stated[type.Ctors[c].Value].NumFields != fields)
+                    return $"the record states {stated[type.Ctors[c].Value].NumFields} field(s) for {names.Format(type.Ctors[c])} and it has {fields}";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
