@@ -4043,6 +4043,9 @@ public sealed partial class TypeChecker
         ArgumentNullException.ThrowIfNull(derived);
         if (_runIdle) EndRun();
         ExprId mine = derived.RuleRightHandSides[rule];
+        // The derived rule has no variable without a binder. A stated one that has is another
+        // rule, and comparing it would make a local for every number up to that of the variable.
+        if (_a.LooseBVars(stated) != 0) return false;
 #if DIESIS_V5
         if (mine == stated)
         {

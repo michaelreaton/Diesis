@@ -16,6 +16,9 @@ internal sealed partial class ValueChecker
     private int _lastLocalCount = -1;
     private long _lastLocalGeneration = -1;
 
+    // Every constant that this session of questions can have found has an earlier place than this.
+    private int _seenBelow;
+
     // Session-scoped maps from ValueStore NeuLocal.A (unique monotonic localId) back to
     // external FVar ids and loose input BVar indices, plus the active readback binder map.
     private readonly Dictionary<uint, uint> _externalFVarByLocalId = new();
@@ -66,6 +69,8 @@ internal sealed partial class ValueChecker
             // failed for one before, since what followed from that may be stored.
             && !_comparisonFailed
             && _a.Epoch == _lastArenaEpoch
+            // An answer does not say what it has read, so a question that sees less starts from nothing.
+            && visibleBelow >= _seenBelow
             && envCount == _lastEnvCount
             && localCount == _lastLocalCount
             && localGeneration == _lastLocalGeneration
@@ -78,6 +83,7 @@ internal sealed partial class ValueChecker
         {
             _levelsStand = false;
             ResetSessionStore();
+            _seenBelow = 0;
             _sessionDirty = false;
             _lastWasDirect = true;
             _lastOrder = -1;
@@ -92,6 +98,8 @@ internal sealed partial class ValueChecker
             _store.NextDeclaration();
         }
 
+        // The end of the environment and not the bound itself, which is no place when all is visible.
+        _seenBelow = Math.Max(_seenBelow, Math.Min(visibleBelow, _env.NextOrder));
         _visibleBelow = visibleBelow;
         _lookupsFrom++;
         _checkState = checkState;
