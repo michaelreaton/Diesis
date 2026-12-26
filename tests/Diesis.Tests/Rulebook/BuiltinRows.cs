@@ -384,6 +384,112 @@ internal static class BuiltinRows
         yield return Limit("mul-size", "a product has at most 128 MiB", size, Computes(Squared(7), No), Computes(Squared(4), No));
     }
 
+    // The library of the rows about string literals. It has one byte for a character.
+    private static readonly T Character = C("Char"), Byte = C("UInt8"), Bytes = C("ByteArray"), Text = C("String");
+
+    private static T List(T of) => C("List", Lv.Zero)[of];
+    private static T Listed(T of, params T[] items) => items.Reverse().Aggregate(C("List.nil", Lv.Zero)[of], (rest, item) => C("List.cons", Lv.Zero)[of, item, rest]);
+    private static T BytesOf(T list) => C("ByteArray.mk")[C("Array.mk", Lv.Zero)[Byte, list]];
+    private static T TextOf(T list) => C("String.ofByteArray")[BytesOf(list), C("fine")[BytesOf(list)]];
+
+    /// <summary><c>String.ofList ['a']</c>, written with characters.</summary>
+    internal static T WrittenText => C("String.ofList")[Listed(Character, C("Char.ofNat")[Num(97)])];
+
+    /// <summary>
+    /// A theorem <c>x : left = right</c> by reflexivity below everything a string literal stands on. The
+    /// file can give another <c>Char.ofNat</c>, <c>String.ofList</c> or <c>UInt8.ofNat</c>, and can
+    /// declare the last of them after <c>String.ofList</c>.
+    /// </summary>
+    internal static Action<Book> LiteralFile(T type, T left, T right, T? ofNat = null, T? ofList = null, T? byteOfNat = null, bool bytesLast = false) => b =>
+    {
+        TextLibrary(b, ofNat, ofList, byteOfNat, bytesLast);
+        // The proof names all three: Lean's replay declares only what a declaration names, and a literal needs them.
+        T named = Lam([Local("s", Text), Local("n", Byte)], C("Eq.refl", Lv.One)[type, left])[WrittenText, C("UInt8.ofNat")[Num(97)]];
+        b.Thm("x", C("Eq", Lv.One)[type, left, right], named);
+    };
+
+    private static void TextLibrary(Book b, T? ofNat = null, T? ofList = null, T? byteOfNat = null, bool bytesLast = false)
+    {
+        TLocal alpha = Local("α", Sort(Lv.S(U))), data = Local("b", Bytes);
+        TLocal head = Local("c", Character), tail = Local("cs", List(Character)), rest = Local("r", List(Byte)), all = Local("l", List(Character));
+        T value = C("Char.rec", Lv.One)[Fun(Character, _ => Byte), Fun(Nat, n => C("UInt8.mk")[n]), head];
+        T encoded = C("List.rec", Lv.One, Lv.Zero)[Character, Fun(List(Character), _ => List(Byte)), Listed(Byte), Lam([head, tail, rest], C("List.cons", Lv.Zero)[Byte, value, rest]), all];
+        void DefineByte() => b.Def("UInt8.ofNat", Arrow(Nat, Byte), byteOfNat ?? Fun(Nat, n => C("UInt8.mk")[n]));
+
+        UpTo("Eq")(b);
+        b.Inductive(Lists());
+        b.Inductive(new() { LevelParams = ["u"], Params = 1, NumParams = "1", Types = [new Member("Array", Pi(alpha, Sort(Lv.S(U))), new Ctor("Array.mk", Pi(alpha, Arrow(C("List", U)[alpha], C("Array", U)[alpha]))))] });
+        b.Inductive(Of("UInt8", Type0, new Ctor("UInt8.mk", Arrow(Nat, Byte))));
+        if (!bytesLast) DefineByte();
+        b.Inductive(Of("ByteArray", Type0, new Ctor("ByteArray.mk", Arrow(C("Array", Lv.Zero)[Byte], Bytes))));
+        b.Inductive(Of("Char", Type0, new Ctor("Char.mk", Arrow(Nat, Character)))).Def("Char.ofNat", Arrow(Nat, Character), ofNat ?? Fun(Nat, n => C("Char.mk")[n]));
+        b.Axiom("Fine", Arrow(Bytes, Prop)).Axiom("fine", Pi(data, C("Fine")[data]));
+        b.Inductive(Of("String", Type0, new Ctor("String.ofByteArray", Pi(data, Arrow(C("Fine")[data], Text)))));
+        b.Def("String.ofList", Arrow(List(Character), Text), ofList ?? Lam([all], TextOf(encoded)));
+        if (bytesLast) DefineByte();
+    }
+
+    /// <summary>
+    /// A family <c>W : ByteArray → Type</c> whose constructor <c>w</c> has the index <paramref name="declared"/>
+    /// and whose recursor is stated with <paramref name="stated"/> in its place.
+    /// </summary>
+    private static Action<Book> Indexed(T declared, T stated) => b =>
+    {
+        TextLibrary(b);
+        b.Inductive(new() { Types = [new Member("W", Arrow(Bytes, Type0), new Ctor("w", C("W")[declared]))], Edit = r => r[0].Type = r[0].Type.Map(0, (t, _) => T.Same(t, declared) ? stated : null) });
+    };
+
+    /// <summary>
+    /// A family called <c>UInt8</c> with a constructor whose type is right only if two byte arrays without
+    /// a byte are equal. Each is the literal or written out, and <c>List.nil UInt8</c> in it is nested.
+    /// </summary>
+    private static Action<Book> BytesInFamily(bool firstLiteral, bool secondLiteral) => b =>
+    {
+        T own = C("List.nil", Lv.Zero)[Byte], written = C("ByteArray.mk")[C("Array.mk", Lv.Zero)[Byte, own]], literal = T.Hex("");
+        TLocal alpha = Local("α", Sort(Lv.S(U))), data = Local("b", Bytes), of = Local("p", C("P")[data]);
+        b.Axiom("N", Type0);
+        b.Inductive(new() { LevelParams = ["u"], Params = 1, NumParams = "1", Types = [new Member("List.nil", Pi(alpha, Sort(Lv.S(U))), new Ctor("List.nil.mk", Pi(alpha, C("List.nil", U)[alpha])))] });
+        b.Inductive(new() { LevelParams = ["u"], Types = [new Member("Array", Sort(Lv.S(Lv.S(U))), new Ctor("Array.mk", Pi(alpha, Arrow(Sort(Lv.S(U)), C("Array", U)))))] });
+        b.Inductive(Of("ByteArray", Sort(Lv.Two), new Ctor("ByteArray.mk", Arrow(C("Array", Lv.Zero), Bytes))));
+        b.Axiom("P", Arrow(Bytes, Type0)).Axiom("p", Pi(data, C("P")[data]));
+        b.Def("Q", Pi([data, of], Type0), Lam([data, of], C("N")));
+        b.Inductive(new()
+        {
+            Types = [new Member("UInt8", Type0, new Ctor("UInt8.a", Arrow(C("Q")[firstLiteral ? literal : written, C("p")[secondLiteral ? literal : written]], Byte)))],
+            Nested = [new Member("List.nil", Type0, new Ctor("List.nil.mk", own)) { Applied = _ => own, CtorApplied = (c, _) => C(c, Lv.Zero)[Byte] }],
+        });
+    };
+
+    /// <summary>
+    /// What a string literal is when it is computed with: from 4.38 its bytes, before that
+    /// <c>String.ofList</c> of its characters.
+    /// </summary>
+    public static IEnumerable<Row> Texts()
+    {
+        const string only438 = "Up to 4.37 the literal is String.ofList of its characters, whatever these are.";
+        Row About(string id, string what, Action<Book> bad, Action<Book> good)
+            => new("text-" + id, what, [new("kernel/type_checker.cpp", "if (sname == *g_string && idx == 0) return some_expr(string_lit_bytes(c));") { From438 = true }], new Place("Diesis.Core/TypeChecker.Str.cs", "private bool ExpandsToItsBytes("), bad, good);
+        T a = WrittenText, literal = T.Str("a"), first = Proj("String", "0", literal);
+        yield return About("char", "a literal is the string of its characters only where Char.ofNat gives them", LiteralFile(Text, a, literal, ofNat: Fun(Nat, _ => C("Char.mk")[Num(98)])), LiteralFile(Text, a, literal)) with { Lenient = Accepts.Until437, Note = only438 };
+        yield return About("list", "a literal is String.ofList of its characters only where that has its bytes", LiteralFile(Text, a, literal, ofList: Fun(List(Character), _ => TextOf(Listed(Byte)))), LiteralFile(Text, a, literal)) with { Lenient = Accepts.Until437, Note = only438 };
+        yield return About("bytes", "the first field of a literal is its bytes", LiteralFile(Bytes, first, BytesOf(Listed(Byte, C("UInt8.ofNat")[Num(98)]))), LiteralFile(Bytes, first, BytesOf(Listed(Byte, C("UInt8.ofNat")[Num(97)]))));
+        yield return About("bytes-list", "the first field of a literal is not what a forged String.ofList gives", LiteralFile(Bytes, first, BytesOf(Listed(Byte)), ofList: Fun(List(Character), _ => TextOf(Listed(Byte)))), LiteralFile(Bytes, first, BytesOf(Listed(Byte, C("UInt8.ofNat")[Num(97)])))) with { Lenient = Accepts.Until437, Note = only438 };
+        // One digit pair for each byte; a let that computes the same is another term.
+        T digits = T.Hex("61"), spelled = T.Let("b", Bytes, BytesOf(Listed(Byte, C("UInt8.ofNat")[Num(97)])), T.Var(0));
+        yield return new("literal-bytes-stated", "a byte array literal is another term than the bytes it stands for, where terms are compared as written",
+            [new("kernel/expr.cpp", "case literal_kind::ByteArray: return a.get_byte_array() == b.get_byte_array();") { From438 = true }],
+            new("Diesis.Core/ExprArena.cs", "public ExprId ByteArrayLit("), Indexed(digits, spelled), Indexed(digits, digits)) { Versions = ["4.38.0-rc1"], Says = "RecursorMismatch" };
+        yield return new("literal-bytes-declared", "bytes written out are another term than the literal, where terms are compared as written",
+            [new("kernel/expr.cpp", "case literal_kind::ByteArray: return a.get_byte_array() == b.get_byte_array();") { From438 = true }],
+            new("Diesis.Core/ExprArena.cs", "public ExprId ByteArrayLit("), Indexed(spelled, digits), Indexed(spelled, spelled)) { Versions = ["4.38.0-rc1"], Says = "RecursorMismatch" };
+        Row Nested(string id, bool first) => new("literal-bytes-" + id, "a byte array literal in a family does not stand for a term with a nested occurrence of the family",
+            [new(Checker, "throw app_type_mismatch_exception(env(), m_lctx, e, f_type, a_type);", 2)], new("Diesis.Core/TypeChecker.Inductive.cs", "a byte array literal stands for a term with a nested occurrence of the family"),
+            BytesInFamily(first, !first), BytesInFamily(false, false)) { Versions = ["4.38.0-rc1"], Says = "NotStrictlyPositive" };
+        yield return Nested("nested-first", true);
+        yield return Nested("nested-second", false);
+        yield return About("length", "literals of another length are other strings", LiteralFile(Text, literal, T.Str("ab")), LiteralFile(Text, literal, T.Str("a")));
+    }
+
     public static IEnumerable<Row> All()
     {
         foreach (Row row in Shapes().Concat(Simple()).Concat(Conditions()).Concat(WellFounded()).Concat(Others()).Concat(Unbreakable())) yield return row;

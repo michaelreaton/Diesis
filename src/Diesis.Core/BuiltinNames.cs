@@ -78,6 +78,10 @@ public sealed class BuiltinNames
     public NameId ListType { get; init; }
     public NameId ListNil { get; init; }
     public NameId ListCons { get; init; }
+    public NameId ByteArrayMk { get; init; }
+    public NameId ArrayMk { get; init; }
+    public NameId ByteType { get; init; }
+    public NameId UInt8OfNat { get; init; }
 
     public NameId Not { get; init; }
     public NameId Eq { get; init; }

@@ -13,6 +13,9 @@ internal sealed record Place(string File, string Text, int Nth = 1)
 
     /// <summary>What stands there from Lean 4.38 on, where that is another text.</summary>
     public string? In438 { get; init; }
+
+    /// <summary>Which of the places with the text it is from Lean 4.38 on, where that is another one; 0 where not.</summary>
+    public int Nth438 { get; init; }
 }
 
 /// <summary>Which Lean versions accept a file that breaks the condition of a row.</summary>

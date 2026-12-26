@@ -384,6 +384,12 @@ internal sealed class ExportSide
                 AddBuiltin(found, "String", "ofList");
                 AddBuiltin(found, "List", "nil");
                 AddBuiltin(found, "List", "cons");
+                if (LeanProfile.Renovated)
+                {
+                    AddBuiltin(found, "ByteArray", "mk");
+                    AddBuiltin(found, "Array", "mk");
+                    AddBuiltin(found, "UInt8", "ofNat");
+                }
             }
         }
         return [.. found];

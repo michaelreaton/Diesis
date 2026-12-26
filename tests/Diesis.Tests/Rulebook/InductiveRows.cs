@@ -176,6 +176,16 @@ internal static class InductiveRows
             b => b.Inductive(AtLevel(Lv.Zero)), b => b.Inductive(AtLevel(U)));
 
         // ---- elim_nested_inductive_fn ------------------------------------------
+        Row Named(string id, string what, string first, string second, string goodFirst, string goodSecond) => new("nest-ctor-name" + id, what,
+            In("J_cnstr_name.replace_prefix(J_name, auxJ_name)"), AtDriver("a container's constructor without its type's name"),
+            b => HiddenContainer(b, first: first, second: second), b => HiddenContainer(b, first: goodFirst, second: goodSecond))
+        { Says = "a container's constructor without its type's name", Note = "Lean says that the constant has already been declared: its copy of the constructor keeps the name." };
+        yield return Named("", "a constructor of a container has its type's name in front", "F.mk", "Other.mk", "F.mk", "G.mk");
+        yield return Named("-group", "that holds for every type the container was declared with, and with the name of its own type", "G.first", "G.mk", "F.first", "G.mk");
+        yield return Named("-part", "the type's name is a whole part of the name", "F.mk", "Gm.mk", "F.mk", "G.m.k");
+        yield return Named("-private", "a private constructor has another name in front", "F.mk", "_private.Module.G.mk", "F.mk", "G._private.mk");
+        yield return new("nest-ctor-name-unused", "a constructor may have any name where no type is nested in its type", [], null, null,
+            b => b.Inductive(Single("X", Type0, 0, true, false, new Ctor("Other.mk", C("X"))))) { Note = "The rows nest-ctor-name ask it only of containers." };
         yield return new("nest-empty", "a family has a type", In("it must contain at least one inductive type"),
             AtDriver("an inductive record declares no type"),
             b => b.Line("""{"inductive":{"ctors":[],"recs":[],"types":[]}}"""), GoodNumbers)
@@ -206,6 +216,18 @@ internal static class InductiveRows
             [new(LeanEnv, "throw already_declared_exception")], At("is already declared\"", 1),
             b => { b.Axiom("Tree.rec_1", Prop); b.Inductive(Lists()); b.Inductive(Trees(r => r.RemoveAt(1))); },
             b => { b.Axiom("Tree.rec_7", Prop); b.Inductive(Lists()); b.Inductive(Trees()); }) { Says = "already declared" };
+
+        Action<Book> With(string? axiom, params Member[] types) => b => { if (axiom is not null) b.Axiom(axiom, Prop); b.Inductive(new Family { Types = [.. types] }); };
+        Member Plain(string name, params string[] ctors) => new(name, Type0, [.. System.Linq.Enumerable.Select(ctors, c => new Ctor(c, C(name)))]);
+        Row Taken(string id, string what, Action<Book> bad, Action<Book> good) => new("name-taken-" + id, what, [new(LeanEnv, "throw already_declared_exception")], null, bad, good) { Says = "declared" };
+        yield return Taken("type", "the name of an inductive type is free", With("X", Plain("X", "X.mk")), With("Y", Plain("X", "X.mk")));
+        yield return Taken("ctor", "the name of a constructor is free", With("X.mk", Plain("X", "X.mk")), With("X.m", Plain("X", "X.mk")));
+        yield return Taken("ctor-type", "a constructor has not the name of a type of its family", With(null, Plain("X", "Z"), Plain("Z", "Z.mk")), With(null, Plain("X", "Y"), Plain("Z", "Z.mk")));
+        yield return Taken("ctor-other", "two types of a family have no constructor of one name", With(null, Plain("X", "X.mk"), Plain("Z", "X.mk")), With(null, Plain("X", "X.mk"), Plain("Z", "X.m")));
+        yield return Taken("ctor-rec", "a constructor has not the name of its type's recursor", With(null, Plain("X", "X.rec")), With(null, Plain("X", "X.rec_1")));
+        yield return Taken("ctor-rec-other", "a constructor has not the name of another type's recursor", With(null, Plain("X", "Z.rec"), Plain("Z", "Z.mk")), With(null, Plain("X", "Z.re"), Plain("Z", "Z.mk")));
+        Action<Book> Tree(string ctor) => b => { Family f = Trees(); f.Types[0].Ctors[0].Name = ctor; b.Inductive(Lists()).Inductive(f); };
+        yield return Taken("ctor-rec-nested", "a constructor has not the name of a nested recursor", Tree("Tree.rec_1"), Tree("Tree.rec_2"));
 
         // ---- check_inductive_types -----------------------------------------------
         yield return new("ind-levels-twice", "no universe parameter is declared twice",
@@ -396,6 +418,11 @@ internal static class InductiveRows
         foreach ((string member, string value) in new[] { ("isRec", "false"), ("isReflexive", "true"), ("numNested", "1") })
             yield return new("say-type-" + member, $"a type states its true `{member}`", member == "isReflexive" ? [] : [new(Replay, "Invalid inductive type {val.name}") { From438 = true }], member == "isReflexive" ? null : AtDriver(member == "isRec" ? "and the kernel derives the opposite" : "nested occurrence(s) and the family has"), Lie(member, value), GoodNumbers)
             { Lenient = Accepts.Until437, Note = Unread, Differs = member == "numNested" ? "Ours compares it." : "", Versions = member == "isReflexive" ? NoFlags : ["4.36.0", "4.37.0", "4.37.1", "4.38.0-rc1"] };
+        Family Entwined(bool backwards) => new() { TypesBackwards = backwards, Types = [new Member("L", Type0, new Ctor("L.a", C("L")), new Ctor("L.b", Arrow(C("M"), C("L")))), new Member("M", Type0, new Ctor("M.c", Arrow(C("L"), C("M"))))] };
+        yield return new("say-type-order", "the types of a family are listed in the order of its `all`", [], AtDriver("a type's member list is not the family it is declared in"),
+            b => b.Inductive(Entwined(true)), b => b.Inductive(Entwined(false))) { Lenient = Accepts.Always, Note = "Lean's program looks the types up by name.", Differs = "Ours wants the order Lean writes." };
+        yield return new("say-type-two-families", "a record holds one family", [], AtDriver("a type's member list is not the family it is declared in"),
+            b => b.Together(Two(), Numbers()), b => b.Inductive(Two()).Inductive(Numbers())) { Lenient = Accepts.Always, Note = "Lean's program looks the types up by name.", Differs = "Ours wants a record for each family, as Lean writes it." };
         yield return new("say-type-all-stranger", "a type's list of its family has the type itself", [new(Replay, "is not listed in its own `all` field") { From438 = true }], AtDriver("a type's member list is not the family it is declared in"),
             b => { b.Inductive(Two()); Family f = Numbers(); f.Types[0].Lies["all"] = $"[{b.Name("Two")}]"; b.Inductive(f); }, b => b.Inductive(Two()).Inductive(Numbers()));
         yield return new("say-type-all-ghost", "every name in a type's list of its family is a type of the file", [new(Replay, "is not a stored inductive type") { From438 = true }], AtDriver("a type's member list is not the family it is declared in"),
@@ -498,7 +525,7 @@ internal static class InductiveRows
         });
     }
 
-    private static void HiddenContainer(Book b, bool hide)
+    private static void HiddenContainer(Book b, bool hide = false, string first = "F.mk", string second = "G.mk")
     {
         T type = Pi(Alpha, Type0);
         b.Def("K", Sort(Lv.Two), type);
@@ -508,16 +535,16 @@ internal static class InductiveRows
             Params = 1, NumParams = "1", Whnf = t => t is TConst { Name: "K" } ? type : t,
             Types =
             [
-                new Member("F", type, new Ctor("F.mk", Pi(Alpha, Of("F", Alpha)))),
-                new Member("G", hide ? C("K") : type, new Ctor("G.mk", Pi(Alpha, Arrow(Alpha, Of("G", Alpha))))),
+                new Member("F", type, new Ctor(first, Pi(Alpha, Of("F", Alpha)))),
+                new Member("G", hide ? C("K") : type, new Ctor(second, Pi(Alpha, Arrow(Alpha, Of("G", Alpha))))),
             ],
         });
         T x = C("X");
-        Member Copy(string n, T ctor) => new(n, Type0, new Ctor(n + ".mk", ctor)) { Applied = _ => C(n)[x], CtorApplied = (c, _) => C(c)[x] };
+        Member Copy(string n, string name, T ctor) => new(n, Type0, new Ctor(name, ctor)) { Applied = _ => C(n)[x], CtorApplied = (c, _) => C(c)[x] };
         b.Inductive(new Family
         {
             Types = [new Member("X", Type0, new Ctor("X.mk", Arrow(Of("G", x), x)))],
-            Nested = [Copy("F", Of("F", x)), Copy("G", Arrow(x, Of("G", x)))],
+            Nested = [Copy("F", first, Of("F", x)), Copy("G", second, Arrow(x, Of("G", x)))],
         });
     }
 

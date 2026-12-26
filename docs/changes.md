@@ -2,6 +2,23 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in the next version (not released)
+
+A string literal is checked by Lean 4.38's rule, in builds for that version. There it stands for its
+UTF-8 bytes and no longer for its characters. The two are the same in Lean's library. In a file that
+declares another `Char.ofNat` or `String.ofList` they can differ, and such a file could be accepted
+although Lean refuses it. The fingerprint of a declaration with a string literal is another than
+before in builds for 4.38. A byte array literal is now another term than its bytes written out, so a
+recursor that has one in place of the other is refused. An inductive type is refused if a byte array
+literal in one of its constructors stands for a term in which the type is nested.
+
+A type is refused, as Lean does, if it is nested in a type with a constructor that does not begin with
+its type's name. A private constructor is one. Lean refuses such a type because of the way it names its
+own copies; nothing false could be proved with it.
+
+A constructor with the name of a nested recursor of its own family (`Tree.rec_1`) is refused. It ended the
+program with an internal error before.
+
 ## Changes in 1.7.3
 
 **This version repairs wrong verdicts. Please update.** Every earlier version accepts some files that

@@ -800,6 +800,10 @@ public static class CheckExport
         ListType = names.FromParts("List"),
         ListNil = names.FromParts("List", "nil"),
         ListCons = names.FromParts("List", "cons"),
+        ByteArrayMk = names.FromParts("ByteArray", "mk"),
+        ArrayMk = names.FromParts("Array", "mk"),
+        ByteType = names.FromParts("UInt8"),
+        UInt8OfNat = names.FromParts("UInt8", "ofNat"),
         Not = names.FromParts("Not"),
         Eq = names.FromParts("Eq"),
         LeLe = names.FromParts("LE", "le"),
@@ -2309,6 +2313,7 @@ public static class CheckExport
                         // The family is valid. Now the record must state its recursors, all of
                         // them and nothing else, and the right number of nested occurrences.
                         int nestedCount = derivedRecursors.Length - declarations.Length;
+                        RequireNamesOfContainers(derivedRecursors.AsSpan(declarations.Length), file.Names);
                         foreach (InductiveType type in ind.Types)
                             if (type.NumNested != (uint)nestedCount)
                                 throw new InductiveException(InductiveErrorCode.MalformedRecord,
@@ -3022,6 +3027,34 @@ public static class CheckExport
                 if (n == prefix)
                     throw new InductiveException(InductiveErrorCode.MalformedRecord,
                         $"{file.Names.Format(name)} uses the reserved prefix _nested");
+        }
+    }
+
+    /// <summary>
+    /// Requires that every constructor of a container that a family nests in has the name of its type
+    /// in front.
+    /// </summary>
+    /// <remarks>
+    /// Lean copies the container, and each type declared with it, under a helper name and puts that
+    /// name in place of the type's in front of each constructor (<c>elim_nested_inductive_fn</c>). A
+    /// constructor without it keeps its name, which is taken, and Lean refuses the family. This kernel
+    /// makes no copies, so the name means nothing to it, and the family is refused only because Lean
+    /// refuses it. A private constructor has such a name.
+    /// </remarks>
+    /// <param name="nested">The derived recursors of the nested occurrences, one for each copy Lean makes.</param>
+    internal static void RequireNamesOfContainers(ReadOnlySpan<RecursorMeta> nested, NameTable names)
+    {
+        foreach (RecursorMeta copy in nested)
+            foreach (NameId ctor in copy.CtorNames)
+                if (!IsBelow(ctor, copy.InductiveName))
+                    throw new InductiveException(InductiveErrorCode.MalformedRecord,
+                        $"a container's constructor without its type's name: {names.Format(ctor)} of {names.Format(copy.InductiveName)}");
+
+        bool IsBelow(NameId name, NameId prefix)
+        {
+            for (NameId n = name; names.TryDecompose(n, out NameId above, out _, out _); n = above)
+                if (above == prefix) return true;
+            return false;
         }
     }
 

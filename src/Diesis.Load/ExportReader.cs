@@ -7107,7 +7107,7 @@ public sealed class ExportReader
         }
         ExprId data = _exprs.App(AtByte("Array", "mk"), bytes);
         ExprId value = _exprs.App(_exprs.Const(_names.FromParts("ByteArray", "mk"), []), data);
-        return _exprs.Let(NameId.Anonymous, _exprs.Const(_names.FromParts("ByteArray"), []), value, _exprs.BVar(0));
+        return _exprs.ByteArrayLit(_exprs.Const(_names.FromParts("ByteArray"), []), value);
     }
 
     private string DecodeText(ref Utf8JsonReader r)
