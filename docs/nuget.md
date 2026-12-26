@@ -19,10 +19,10 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-**Version 1.7.3 repairs wrong verdicts. Please update.** Every earlier version accepts some invalid files
-that were made by hand. For those that 1.7.2 accepts no proof of `False` is known; versions before 1.7.1
+**Version 1.7.4 repairs wrong verdicts. Please update.** Every earlier version accepts some invalid files
+that were made by hand. For those that 1.7.1 to 1.7.3 accept no proof of `False` is known; versions before 1.7.1
 accept even [proofs of `False`](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-171).
-See [what was wrong](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-173).
+See [what was wrong](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-174).
 
 Version 1.7 checks faster and answers new questions:
 [`--why`](#find-out-which-proof-to-finish-first) shows which unfinished proof to finish first,
@@ -164,7 +164,7 @@ first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-1.7.1 to 1.7.3 are as fast as 1.7.0. See the
+1.7.1 to 1.7.4 are as fast as 1.7.0. See the
 [1.7.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-170)
 for local comparisons and the measurement method.
 

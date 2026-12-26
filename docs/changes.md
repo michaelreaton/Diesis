@@ -2,7 +2,11 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
-## Changes in the next version (not released)
+## Changes in 1.7.4
+
+**This version repairs wrong verdicts. Please update.** Version 1.7.3 accepts some files made by hand that
+Lean's own checker refuses. We know of no false statement that can be proved with one. Lean does not
+write such files.
 
 A string literal is checked by Lean 4.38's rule, in builds for that version. There it stands for its
 UTF-8 bytes and no longer for its characters. The two are the same in Lean's library. In a file that
