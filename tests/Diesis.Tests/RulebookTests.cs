@@ -30,7 +30,7 @@ namespace Diesis.Tests;
 public abstract class RulebookTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
     private static readonly Dictionary<string, Row> Rows =
-        new[] { InductiveRows.All(), QuotientRows.All(), WrittenRows.All(), KernelRows.All(), BuiltinRows.All(), BuiltinRows.Limits() }.SelectMany(static r => r).ToDictionary(static r => r.Id);
+        new[] { InductiveRows.All(), QuotientRows.All(), WrittenRows.All(), KernelRows.All(), BuiltinRows.All(), BuiltinRows.Limits(), BuiltinRows.Texts() }.SelectMany(static r => r).ToDictionary(static r => r.Id);
 
     public static TheoryData<string> Broken { get; } = Ids(static r => r.Breaks is not null);
     public static TheoryData<string> Satisfied { get; } = Ids(static r => r.Satisfies is not null);

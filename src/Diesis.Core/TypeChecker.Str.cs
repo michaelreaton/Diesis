@@ -32,6 +32,14 @@ internal sealed class StringOps
     public NameId CharOfNat { get; init; } = NameId.None;
     public NameId ListNil { get; init; } = NameId.None;
     public NameId ListCons { get; init; } = NameId.None;
+    public NameId StringType { get; init; } = NameId.None;
+    public NameId ByteArrayMk { get; init; } = NameId.None;
+    public NameId ArrayMk { get; init; } = NameId.None;
+    public NameId ByteType { get; init; } = NameId.None;
+    public NameId UInt8OfNat { get; init; } = NameId.None;
+
+    /// <summary>Whether everything that the bytes of a literal are written with is there.</summary>
+    public bool WritesBytes => !ByteArrayMk.IsNone && !ArrayMk.IsNone && !ByteType.IsNone && !UInt8OfNat.IsNone;
 }
 
 public sealed partial class TypeChecker
@@ -75,6 +83,64 @@ public sealed partial class TypeChecker
         }
 
         result = _a.App(_a.Const(_str.StringOfList, ReadOnlySpan<LevelId>.Empty), list);
-        return true;
+        return !LeanProfile.Renovated || ExpandsToItsBytes(lit.Str, result);
+    }
+
+    /// <summary>
+    /// For each literal asked about, whether its expansion has the bytes Lean gives the literal.
+    /// An entry is <c>false</c> while the question is being answered.
+    /// </summary>
+    private readonly Dictionary<string, bool> _hasItsBytes = new(StringComparer.Ordinal);
+
+    // The constants the answers were found with. Another set of them starts anew.
+    private StringOps? _askedWith;
+
+    /// <summary>
+    /// Whether the string <paramref name="expanded"/> has the UTF-8 bytes of <paramref name="text"/>.
+    /// </summary>
+    /// <remarks>
+    /// Lean 4.38 gives a string literal its bytes and nothing else: its first field is
+    /// <c>ByteArray.mk (Array.mk [UInt8.ofNat b, …])</c> (<c>string_lit_bytes</c>,
+    /// <c>byte_array_lit_data</c>). Here a literal is an abbreviation for <c>String.ofList</c>
+    /// applied to its characters, which is a string whatever the file's declarations are, while
+    /// the bytes would need a proof that they are valid. With Lean's own library the two are the
+    /// same string. A file with another <c>Char.ofNat</c> or <c>String.ofList</c> can make them
+    /// differ, and then the literal is not expanded.
+    /// </remarks>
+    private bool ExpandsToItsBytes(string text, ExprId expanded)
+    {
+        StringOps str = _str!;
+        if (!str.WritesBytes) return false;
+        if (!ReferenceEquals(_askedWith, str))
+        {
+            _askedWith = str;
+            _hasItsBytes.Clear();
+        }
+
+        if (_hasItsBytes.TryGetValue(text, out bool known)) return known;
+        _hasItsBytes[text] = false;
+
+        LevelId[] zero = [LevelArena.Zero];
+        ExprId u8 = _a.Const(str.ByteType, ReadOnlySpan<LevelId>.Empty);
+        ExprId ofNat = _a.Const(str.UInt8OfNat, ReadOnlySpan<LevelId>.Empty);
+        ExprId cons = _a.App(_a.Const(str.ListCons, zero), u8);
+        ExprId list = _a.App(_a.Const(str.ListNil, zero), u8);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        for (int i = bytes.Length - 1; i >= 0; i--)
+            list = _a.App(_a.App(cons, _a.App(ofNat, _a.NatLit(bytes[i]))), list);
+        ExprId array = _a.App(_a.App(_a.Const(str.ArrayMk, zero), u8), list);
+        ExprId whole = _a.App(_a.Const(str.ByteArrayMk, ReadOnlySpan<LevelId>.Empty), array);
+
+        bool same;
+        try { same = IsDefEq(_a.Proj(str.StringType, 0, expanded), whole); }
+        catch (TypeCheckException) { same = false; }
+        catch
+        {
+            _hasItsBytes.Remove(text);
+            throw;
+        }
+
+        _hasItsBytes[text] = same;
+        return same;
     }
 }

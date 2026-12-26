@@ -38,7 +38,7 @@ with Lean. The [other tools](#install-the-command-line-tool) are for Lean 4.35.0
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v1.7.3
+      - uses: michaelreaton/Diesis@v1.7.4
 ```
 
 This builds your project on GitHub and checks all of its proofs. A wrong proof, a `sorry` or a new axiom fails

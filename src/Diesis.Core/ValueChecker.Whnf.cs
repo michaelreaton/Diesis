@@ -3481,7 +3481,50 @@ internal sealed partial class ValueChecker
 
         one[0] = list;
         result = _store.MkApp(strOfList, one);
-        return true;
+        return !LeanProfile.Renovated || ExpandsToItsBytes(lit.Str, result);
+    }
+
+    private readonly Dictionary<string, bool> _hasItsBytes = new(StringComparer.Ordinal);
+    private StringOps? _askedWith;
+
+    // As TypeChecker.ExpandsToItsBytes, which says why.
+    // What a remembered answer has read is not noted again. All of it was declared before String.ofList or
+    // Char.ofNat or is one of them, and a check without the two has no _str, and a session of its own.
+    private bool ExpandsToItsBytes(string text, uint expanded)
+    {
+        StringOps str = _str!;
+        if (!str.WritesBytes) return false;
+        if (!ReferenceEquals(_askedWith, str))
+        {
+            _askedWith = str;
+            _hasItsBytes.Clear();
+        }
+
+        if (_hasItsBytes.TryGetValue(text, out bool known)) return known;
+        _hasItsBytes[text] = false;
+
+        uint zero = _store.InternLevelList([LevelArena.Zero]);
+        uint u8 = _store.MkConst(str.ByteType, ValueStore.EmptyLevelList);
+        uint ofNat = _store.MkConst(str.UInt8OfNat, ValueStore.EmptyLevelList);
+        uint cons = _store.MkConst(str.ListCons, zero);
+        uint list = _store.MkApp(_store.MkConst(str.ListNil, zero), [u8]);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        for (int i = bytes.Length - 1; i >= 0; i--)
+            list = _store.MkApp(cons, [u8, _store.MkApp(ofNat, [_store.MkNatSmall(bytes[i])]), list]);
+        uint array = _store.MkApp(_store.MkConst(str.ArrayMk, zero), [u8, list]);
+        uint whole = _store.MkApp(_store.MkConst(str.ByteArrayMk, ValueStore.EmptyLevelList), [array]);
+
+        bool same;
+        try { same = IsDefEq(_store.MkProj(str.StringType, 0, expanded), whole); }
+        catch (TypeCheckException) { ResumeAfterFailure(); same = false; }
+        catch
+        {
+            _hasItsBytes.Remove(text);
+            throw;
+        }
+
+        _hasItsBytes[text] = same;
+        return same;
     }
 
     private bool TryNatValueSmall(uint val, out ulong small)

@@ -1039,6 +1039,18 @@ likes, and the checks pin down only what they must reduce to for the equations t
 literal's type is the `String` that `String.ofList` returns, and a wrong `Char` or `String` only
 changes what that type is. The kernel computes nothing else on strings.
 
+Lean 4.38 no longer expands a string literal into its characters. The literal's first field is its
+UTF-8 bytes, `ByteArray.mk (Array.mk [UInt8.ofNat b, …])`. This checker keeps the expansion, because
+`String.ofList` applied to characters is a string whatever the file declares, while a string made of
+bytes needs a proof that they are valid. In Lean's library both are the same string. So that a file with
+another `Char.ofNat` or `String.ofList` gets Lean's answer, a build for 4.38 expands a literal only if
+the first field of the expansion is definitionally equal to those bytes. The four constants the bytes are
+written with have to be declared before `String.ofList`. If they are not, or the bytes differ, the
+literal has a type but is equal only to itself. Where Lean would go on with the bytes, the file is
+refused. A byte array literal is computed with as the bytes it stands for. Where terms are compared as
+written, as in a recursor, it is another term than those bytes written out. A family is refused if a
+byte array literal in one of its constructors stands for a term with a nested occurrence of the family.
+
 The rest of the kernel's name-keyed behaviour needs no reservation. `Quot`, `Quot.mk`, `Quot.lift`
 and `Quot.ind` are admitted only from a `quot` record, at their canonical types, and `Eq` is
 checked when `Quot.lift` is (below). `eagerReduce` only allows arithmetic on open terms, which is
@@ -2098,6 +2110,14 @@ reduction would erase the mention.
 types; the driver refuses such a family because Lean does. A file whose name table lacks the prefix
 is not searched.
 
+**Constructor names in a container.** For a field such as `Option T` in the declaration of `T`, Lean copies
+`Option`, and every type declared with it, under a helper name and exchanges the name in front of each
+constructor. A constructor that does not begin with its type's name keeps its own, and Lean refuses `T`
+because that name is taken. Diesis makes no copies; the driver refuses `T` because Lean does. A private
+constructor has such a name, so Lean's own language refuses `T` as well. The helper names can also meet one
+another, as when containers `A` and `A_1.c` are declared together and `A` has a constructor `A.c_2`. Lean
+refuses that too. Diesis does not work out the helper names and accepts it.
+
 **Annotations.** The reader drops annotations (`mdata`), which mean nothing to a kernel in other
 declarations. In an inductive type, its constructors and recursors and in the quotient constants Lean
 does see them: it refuses a type or constructor inside one, and compares the rest as written. A file
@@ -2113,20 +2133,10 @@ after the release candidate ([lean4#17366](https://github.com/leanprover/lean4/p
 not apply that change's two new refusals, which 4.38.0-rc1 does not make: a type with large
 elimination nested in one without, and a type that is not impredicative nested in one that is.
 
-**String and byte array literals under Lean 4.38.** Lean 4.38 gives a string literal its UTF-8 bytes. The
-checker reads it as `String.ofList` applied to its characters, as Lean did up to 4.37. With Lean's own
-library both are the same string. A file that brings another `Char.ofNat` or `String.ofList` can have a
-statement about a literal accepted that Lean refuses, or the other way round. The literal is the same
-term everywhere here, so we know of no way to a false statement about the file's own declarations, and
-have no proof that there is none. A literal has a type only in a file that has `Nat`, `Char.ofNat` and
-`String.ofList`; Lean's exporter writes them with every literal. A byte array literal is read as the
-term Lean gives for it, so a recursor that writes out that term in place of the literal is accepted.
-
-**Constructor names in a container.** For a field such as `Option T` in the declaration of `T`, Lean copies
-`Option` under a helper name and exchanges the name in front of each constructor. A constructor that does
-not begin with its type's name keeps its own, and Lean refuses `T` because that name is taken. Diesis
-accepts it. Nothing about the types themselves is wrong, and Lean's own language always puts the type's
-name in front.
+**String literals under Lean 4.38.** A string literal has a type only in a file that has `Nat`, `Char.ofNat`
+and `String.ofList`, and it is computed with only if `ByteArray.mk`, `Array.mk` and `UInt8.ofNat` are declared
+before `String.ofList`. Lean 4.38 asks for less, so it can accept a file made by hand that Diesis refuses.
+Lean's exporter writes all of them with every literal.
 
 **A universe recorded twice.** When Lean fills in the parameters of `max u v`, it asks whether two
 universes are the same object in memory. A file that records one universe under two numbers can so keep
@@ -2475,7 +2485,8 @@ the prefix's digest, the count of its decimal digits and the digits.
 Levels: `0x21` zero, `0x22` successor, `0x23` max, `0x24` imax, `0x25` a parameter with its name's
 digest. Terms: `0x01` bound variable and index, `0x02` sort, `0x03` constant, `0x04` application,
 `0x05` lambda, `0x06` forall, `0x07` let, `0x08` natural number literal (its bytes), `0x09` string
-literal (its UTF-8 bytes), `0x0A` projection. A constant or projection carries the referenced
+literal (its UTF-8 bytes), `0x0A` projection, `0x0C` byte array literal (encoded as the let it is
+read as). A constant or projection carries the referenced
 name's digest followed by a *reference*: `0` and the declaration fingerprint of the declaration
 that introduced the name; `1` for a member of the inductive declaration being hashed; `2` for a name
 not yet admitted. Binder names, binder annotations, `mdata` and the `nondep` flag of a let are not
@@ -2493,7 +2504,7 @@ definitions and theorems are not encoded; the kernel does not read them.
 
 The kernel types and expands literals at constants it finds by name, not by reference: `Nat` for a
 number; for a string also `String`, `Char`, `Char.ofNat`, `String.ofList`, `List.nil` and
-`List.cons`. So when the cone of a declaration contains a literal, D also covers those names as the
+`List.cons`, and from Lean 4.38 `ByteArray.mk`, `Array.mk` and `UInt8.ofNat`. So when the cone of a declaration contains a literal, D also covers those names as the
 environment holds them when the declaration is checked: their D, or that they are absent.
 
 The **statement fingerprint** S of a constant is the digest of a domain string, its universe

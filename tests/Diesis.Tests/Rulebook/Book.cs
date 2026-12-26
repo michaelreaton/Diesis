@@ -41,6 +41,8 @@ internal abstract class T
     public static T Var(int index) => new TVar(index);
     public static T Nat(string digits) => new TNat(digits);
     public static T Str(string text) => new TStr(text);
+    /// <summary>A byte array literal, which files from 4.38 on have, by its hexadecimal digits.</summary>
+    public static T Hex(string digits) => new TBytes(digits);
     public static T Proj(string structure, string index, T of) => new TProj(structure, index, of);
     public static T Let(string name, T type, T value, T body) => new TLet(name, type, value, body);
     public static TLocal Local(string name, T type) => new(name, type);
@@ -104,6 +106,7 @@ internal abstract class T
         (TMeta x, TMeta y) => Same(x.Of, y.Of),
         (TNat x, TNat y) => x.Digits == y.Digits,
         (TStr x, TStr y) => x.Text == y.Text,
+        (TBytes x, TBytes y) => x.Digits == y.Digits,
         _ => false,
     };
 }
@@ -114,6 +117,7 @@ internal sealed class TConst(string name, Lv[] levels) : T { public string Name 
 internal sealed class TApp(T f, T a) : T { public T F { get; } = f; public T A { get; } = a; }
 internal sealed class TNat(string digits) : T { public string Digits { get; } = digits; }
 internal sealed class TStr(string text) : T { public string Text { get; } = text; }
+internal sealed class TBytes(string digits) : T { public string Digits { get; } = digits; }
 internal sealed class TLocal(string name, T type) : T { public string Name { get; } = name; public T Type { get; } = type; }
 internal sealed class TBind(bool isPi, string name, T type, T body) : T
 {
@@ -219,6 +223,9 @@ internal sealed class Family
 
     /// <summary>Whether the record lists its constructors and recursors from the last to the first.</summary>
     public bool Backwards { get; init; }
+
+    /// <summary>Whether the record lists its types in another order than their <c>all</c>.</summary>
+    public bool TypesBackwards { get; init; }
 
     /// <summary>A name for the motive's universe other than Lean's.</summary>
     public string? MotiveName { get; init; }
@@ -455,6 +462,7 @@ internal sealed class Book
         TMeta m => Raw($"\"mdata\":{{\"data\":{{}},\"expr\":{Term(m.Of)}}}"),
         TNat n => Raw($"\"natVal\":\"{n.Digits}\""),
         TStr s => Raw($"\"strVal\":{Quote(s.Text)}"),
+        TBytes d => Raw($"\"byteArrayVal\":\"{d.Digits}\""),
         _ => throw new ArgumentException("a variable was left open: " + (t as TLocal)?.Name, nameof(t)),
     };
 
@@ -508,12 +516,21 @@ internal sealed class Book
         return "{" + string.Join(',', members.Select(m => $"\"{m.Key}\":{m.Value}")) + "}";
     }
 
-    public Book Inductive(Family f)
+    public Book Inductive(Family f) => Together(f);
+
+    /// <summary>One record for the families; Lean writes one record for each.</summary>
+    public Book Together(params ReadOnlySpan<Family> families)
+    {
+        List<string> types = [], ctors = [], recs = [];
+        foreach (Family f in families) Add(f, types, ctors, recs);
+        Line($"{{\"inductive\":{{\"ctors\":[{string.Join(',', ctors)}],\"recs\":[{string.Join(',', recs)}],\"types\":[{string.Join(',', types)}]}}}}");
+        return this;
+    }
+
+    private void Add(Family f, List<string> types, List<string> ctors, List<string> recs)
     {
         string levels = Names(f.LevelParams), all = Names(f.Types.Select(t => t.Name));
         bool rec = f.IsRecursive;
-        var types = new List<string>();
-        var ctors = new List<string>();
         foreach (Member m in f.Types)
         {
             string own = Names(m.Ctors.Select(c => c.Name));
@@ -550,7 +567,6 @@ internal sealed class Book
             }
         }
 
-        var recs = new List<string>();
         foreach (Recursor r in f.Recursors(HasFlags))
         {
             // From 4.38 a recursor that eliminates only into Prop has no rules (mk_rec_rules).
@@ -566,8 +582,7 @@ internal sealed class Book
         }
 
         if (f.Backwards) { ctors.Reverse(); recs.Reverse(); }
-        Line($"{{\"inductive\":{{\"ctors\":[{string.Join(',', ctors)}],\"recs\":[{string.Join(',', recs)}],\"types\":[{string.Join(',', types)}]}}}}");
-        return this;
+        if (f.TypesBackwards) types.Reverse();
     }
 
     private static bool Reflexive(Family f, Ctor c)

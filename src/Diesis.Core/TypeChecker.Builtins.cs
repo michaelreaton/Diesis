@@ -246,6 +246,10 @@ public sealed partial class TypeChecker
         // A string literal is its characters, each a numeral, built into a string. Every piece
         // of that has to be the built-in before the literal means anything.
         bool strings = nat && Trusted(Builtin.CharOfNat) && Trusted(Builtin.StringOfList);
+        // The bytes of a literal are written with four more constants. Only what was declared before
+        // String.ofList counts, so what a literal means does not depend on what a file adds later.
+        int ofList = strings ? _env.Find(n.StringOfList)!.Order : 0;
+        NameId Bytes(NameId name) => strings && !name.IsAnonymous && _env.Find(name) is { } c && c.Order < ofList ? name : NameId.None;
         _str = !strings ? null : new StringOps
         {
             StringOfList = Known(strings, n.StringOfList),
@@ -253,6 +257,11 @@ public sealed partial class TypeChecker
             CharOfNat = Known(strings, n.CharOfNat),
             ListNil = Known(strings, n.ListNil),
             ListCons = Known(strings, n.ListCons),
+            StringType = Known(strings, n.StringType),
+            ByteArrayMk = Bytes(n.ByteArrayMk),
+            ArrayMk = Bytes(n.ArrayMk),
+            ByteType = Bytes(n.ByteType),
+            UInt8OfNat = Bytes(n.UInt8OfNat),
         };
         StringName = Known(strings, n.StringType);
 

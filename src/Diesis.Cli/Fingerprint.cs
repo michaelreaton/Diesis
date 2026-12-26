@@ -130,7 +130,8 @@ public readonly record struct Fingerprint(ulong P0, ulong P1, ulong P2, ulong P3
 /// <para>
 /// Literals are typed and expanded at constants the kernel finds by name (<c>Nat</c>,
 /// <c>String</c>, <c>Char</c>, <c>Char.ofNat</c>, <c>String.ofList</c>, <c>List.nil</c>,
-/// <c>List.cons</c>), whether or not the declaration mentions them. So when a declaration's
+/// <c>List.cons</c>, and from 4.38 <c>ByteArray.mk</c>,
+/// <c>Array.mk</c> and <c>UInt8.ofNat</c>), whether or not the declaration mentions them. So when a declaration's
 /// cone contains a natural number or string literal, its fingerprint also covers those
 /// constants as the environment holds them when the declaration is checked: their fingerprints,
 /// or that they are absent.
@@ -210,6 +211,10 @@ public sealed class Fingerprinter
             _names.FromParts("String", "ofList"),
             _names.FromParts("List", "nil"),
             _names.FromParts("List", "cons"),
+            // From 4.38 the bytes of a literal count, and these write them.
+            .. LeanProfile.Renovated
+                ? [_names.FromParts("ByteArray", "mk"), _names.FromParts("Array", "mk"), _names.FromParts("UInt8", "ofNat")]
+                : Array.Empty<NameId>(),
         ];
     }
 
@@ -761,7 +766,7 @@ public sealed class Fingerprinter
                 (Fingerprint b, Cone cb) = Child(_a.LetBody(e));
                 cone = ct | cv | cb;
                 _length = 0;
-                Put(0x07);
+                Put(_a.IsByteArrayLit(e) ? (byte)0x0C : (byte)0x07);
                 Put(t);
                 Put(v);
                 Put(b);

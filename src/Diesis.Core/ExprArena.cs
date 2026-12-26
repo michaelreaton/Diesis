@@ -925,6 +925,24 @@ public sealed class ExprArena
     public ExprId Let(NameId name, ExprId type, ExprId value, ExprId body)
         => MkBinder(ExprKind.LetE, name, BinderInfo.Default, type.Value, value.Value, body.Value);
 
+    /// <summary>
+    /// A byte array literal, given what it stands for: <c>let _ : type := value; _</c>, marked so that
+    /// it is another term than the same let written out.
+    /// </summary>
+    /// <remarks>
+    /// Typing and reduction read it as the let it is. Where terms are compared as written, Lean
+    /// tells a literal from the term it stands for, and the mark does. No file can write the mark,
+    /// and nothing rebuilds the term without it, because it is closed and has no universe parameter.
+    /// </remarks>
+    public ExprId ByteArrayLit(ExprId type, ExprId value)
+        => MkBinder(ExprKind.LetE, NameId.Anonymous, LiteralMark, type.Value, value.Value, BVar(0).Value);
+
+    /// <summary>Whether a let is a byte array literal.</summary>
+    public bool IsByteArrayLit(ExprId e) => Field(e, ExprKind.LetE).Binder == LiteralMark;
+
+    // A let has no annotation of its own, so any but the default can be the mark.
+    private const BinderInfo LiteralMark = BinderInfo.Implicit;
+
     public ExprId Proj(NameId structName, uint fieldIndex, ExprId value)
         => Mk(ExprKind.Proj, BinderInfo.Default, (uint)structName.Value, fieldIndex, value.Value);
 
@@ -2037,6 +2055,7 @@ public sealed class ExprArena
                     stack.Push((new ExprId(nx.B), new ExprId(ny.B)));
                     break;
                 case ExprKind.LetE:
+                    if (nx.Binder != ny.Binder) return false;
                     stack.Push((new ExprId(nx.A), new ExprId(ny.A)));
                     stack.Push((new ExprId(nx.B), new ExprId(ny.B)));
                     stack.Push((new ExprId(nx.C), new ExprId(ny.C)));
@@ -2156,6 +2175,7 @@ public sealed class ExprArena
                     children = 2;
                     break;
                 case ExprKind.LetE:
+                    if (nx.Binder != ny.Binder) { equal = false; goto done; }
                     children = 3;
                     break;
                 case ExprKind.Proj:

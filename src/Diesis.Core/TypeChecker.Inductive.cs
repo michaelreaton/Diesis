@@ -1364,6 +1364,15 @@ public sealed partial class TypeChecker
 
         var allRecursorNames = new NameId[family.Count];
         var claimed = new HashSet<int>();
+        // That the declared names are new and distinct is known. The recursors of nested occurrences
+        // are named here, and a type or constructor of this family may have such a name.
+        if (family.Count > members.Length)
+            foreach (InductiveDecl member in members)
+            {
+                claimed.Add(member.Name.Value);
+                foreach (ConstructorDecl ctor in member.Ctors) claimed.Add(ctor.Name.Value);
+            }
+
         for (int i = 0; i < family.Count; i++)
         {
             allRecursorNames[i] = i < members.Length
@@ -2543,7 +2552,13 @@ public sealed partial class TypeChecker
                 {
                     ExprId t = Child(_a.LetType(e)), v = Child(_a.LetValue(e)), b = Child(_a.LetBody(e));
                     if (stack.Count == waiting && (t != _a.LetType(e) || v != _a.LetValue(e) || b != _a.LetBody(e)))
+                    {
+                        // A byte array literal that stands for a term with a nested occurrence is refused.
+                        if (_a.IsByteArrayLit(e))
+                            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                                "a byte array literal stands for a term with a nested occurrence of the family");
                         result = _a.Let(_a.BinderName(e), t, v, b);
+                    }
                     break;
                 }
                 case ExprKind.Proj:

@@ -17,7 +17,7 @@ internal static class KernelRows
     private static readonly Place[] Loose = [new("kernel/type_checker.cpp|kernel/environment.cpp", "type checker does not support loose bound variables")];
 
     private static Place[] In(string file, string text, int nth = 1) => [new(file, text, nth)];
-    private static Place[] Projection(int nth) => In(Checker, "throw invalid_proj_exception", nth);
+    private static Place[] Projection(int nth, int nth438 = 0) => [new(Checker, "throw invalid_proj_exception", nth) { Nth438 = nth438 }];
 
     private static readonly TLocal P = Local("p", Prop), H = Local("h", P);
     private static readonly T Trivial = Pi(P, Arrow(P, P)), Proof = Lam([P, H], H);
@@ -140,6 +140,21 @@ internal static class KernelRows
         yield return new("chk-unsafe", "a safe declaration uses no unsafe one", In(Checker, "invalid declaration, it uses unsafe declaration"), null, null, null) { Note = "Rows file-unsafe-*." };
         yield return new("chk-partial", "a safe declaration uses no partial one", In(Checker, "safe declaration must not contain partial declaration"), null, null, null) { Note = "Rows file-unsafe-*." };
 
+        // ---- what Lean's program passes over -------------------------------------------
+        const string over = "Lean's program passes over unsafe and partial declarations without checking them; this kernel refuses the file.";
+        Place[] passes = In("Lean/Replay.lean", "We skip unsafe constants, and also partial constants.");
+        Action<Book> sound = On(b => b.Def("d", C("A"), C("a"))), uses = On(b => { b.Def("d", C("A"), C("a")); b.Def("x", C("A"), C("d")); });
+        foreach (string kind in new[] { "unsafe", "partial" })
+        {
+            yield return new($"file-{kind}", "no declaration is " + kind, passes, null, On(b => b.Def("d", C("A"), C("a"), kind, [])), sound) { Lenient = Accepts.Always, Differs = over };
+            yield return new($"file-{kind}-wrong", $"a declaration that is {kind} has its type", passes, null, On(b => b.Def("d", C("A"), C("t"), kind, [])), sound) { Lenient = Accepts.Always, Differs = over };
+            yield return new($"file-{kind}-used", $"a safe declaration uses no {kind} one", passes, null, On(b => { b.Def("d", C("A"), C("a"), kind, []); b.Def("x", C("A"), C("d")); }), uses);
+        }
+
+        yield return new("file-unsafe-axiom", "no axiom is unsafe", passes, null, On(b => b.Axiom("d", C("A"), true, [])), On(b => b.Axiom("d", C("A")))) { Lenient = Accepts.Always, Differs = over };
+        yield return new("file-unsafe-axiom-used", "a safe declaration uses no unsafe axiom", passes, null,
+            On(b => { b.Axiom("d", C("A"), true, []); b.Def("x", C("A"), C("d")); }), On(b => { b.Axiom("d", C("A")); b.Def("x", C("A"), C("d")); }));
+
         // ---- projections -------------------------------------------------------------------
         T type = C("T");
         Family Two() => Structure("Two", Type0, type, type);
@@ -155,8 +170,8 @@ internal static class KernelRows
             Project(new Family { Types = [new Member("Two", Type0, new Ctor("Two.mk", Arrow(type, Arrow(type, C("Two")))), new Ctor("Two.no", C("Two")))] }, "Two", "1", C("Two"), type), second);
         yield return new("proj-none", "a projection is of a type with a constructor", Projection(5), null,
             Project(new Family { Types = [new Member("Two", Type0)] }, "Two", "0", C("Two"), type), second);
-        yield return new("proj-field", "a projection is of a field that is there", Projection(8), null, Project(Two(), "Two", "2", C("Two"), type), second);
-        yield return new("proj-field-far", "a projection is of a field that is there, also far beyond the last", Projection(7), null, Project(Two(), "Two", "5", C("Two"), type), second);
+        yield return new("proj-field", "a projection is of a field that is there", Projection(9), null, Project(Two(), "Two", "2", C("Two"), type), second);
+        yield return new("proj-field-far", "a projection is of a field that is there, also far beyond the last", Projection(7, 8), null, Project(Two(), "Two", "5", C("Two"), type), second);
         yield return new("proj-indexed", "a type with an index has no projections from 4.38 on", In(Checker, "I_val.has_projections()"), null,
             Project(Structure("In", Arrow(type, Type0), 1, [type, type]), "In", "1", C("In")[C("t")], type), second) { Versions = Flags };
         yield return new("proj-indexed-before", "up to 4.37 a type with an index has projections", [], null, null,
@@ -200,10 +215,12 @@ internal static class KernelRows
             return new() { Large = false, Impredicative = true, Types = [new Member("Ex", Prop, new Ctor("Ex.mk", uses ? Pi(w, Arrow(C("Q")[w], C("Ex"))) : Arrow(C("T"), Arrow(C("A"), C("Ex")))))] };
         }
         Action<Book> FromProp(bool uses, string index, T of) => On(b => { b.Axiom("Q", Arrow(C("T"), Prop)); b.Inductive(Exists(uses)); b.Axiom("s", C("Ex")); b.Def("x", of, Proj("Ex", index, C("s"))); });
-        yield return new("proj-prop-data", "no data is taken out of a proposition", In(Checker, "is_prop_type && !is_prop(r)"), null, FromProp(false, "0", C("T")), FromProp(false, "1", C("A"))) { Versions = NoFlags };
-        yield return new("proj-prop-dependent", "no field is taken out of a proposition that depends on data in it", In(Checker, "is_prop_type && !is_prop(binding_domain(r))"), null,
+        yield return new("proj-prop-data", "no data is taken out of a proposition", [.. In(Checker, "is_prop_type && !is_prop(r)"), .. Projection(10)], null, FromProp(false, "0", C("T")), FromProp(false, "1", C("A"))) { Versions = NoFlags };
+        yield return new("proj-prop-dependent", "no field is taken out of a proposition that depends on data in it", [.. In(Checker, "is_prop_type && !is_prop(binding_domain(r))"), .. Projection(8)], null,
             FromProp(true, "1", C("Q")[Proj("Ex", "0", C("s"))]), FromProp(false, "1", C("A"))) { Versions = NoFlags };
         yield return new("proj-prop", "an impredicative proposition has no projections from 4.38 on", In(Checker, "I_val.has_projections()"), null, FromProp(false, "1", C("A")), second) { Versions = Flags };
-        yield return new("proj-params", "the constructor has a binder for each parameter", Projection(6), null, null, null) { Note = "add_inductive has already refused a constructor without its parameters (row nest-params-ctor)." };
+        yield return new("proj-params", "the constructor has a binder for each parameter", Projection(6, 7), null, null, null) { Note = "add_inductive has already refused a constructor without its parameters (row nest-params-ctor)." };
+        yield return new("proj-arguments", "the structure has as many arguments as parameters", [new(Checker, "throw invalid_proj_exception", 6) { From438 = true }], null, null, null)
+            { Note = "A value's type is a type, so all parameters are given, and has_projections has already refused a type with an index (row proj-indexed)." };
     }
 }
