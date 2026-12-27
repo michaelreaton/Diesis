@@ -18,8 +18,7 @@ namespace Diesis;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A term's number is its representative. A closed function, function type or
-/// projection is its own. Which loose variables a term
+/// A term's number is its representative. A closed term is its own. Which loose variables a term
 /// reads is not said here but in <see cref="Node.Reads"/>, up to the 63rd. The top bit is set in the
 /// number of a representative that a later term is named by.
 /// </para>
@@ -310,9 +309,10 @@ internal static class ShapeNumbers
         internal long Bytes => Entries.Length * 16L + Far.Length * 8L;
     }
 
-    // Room for a block more. Without it nothing is lost but time. The first room is for half as many
-    // names as there are places to find them by, which a large file nearly needs: pages that nothing
-    // is written to take no memory, and each step on the way there copied all that was written so far.
+    // Room for a block more. Without it nothing is lost but time. A large file
+    // used fewer than one name for every sixteen places in the wide table.
+    // Start there, then double as needed. Untouched pages cost no physical
+    // memory, but the collector counts the full reservation against its limit.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool GrowWide(WideNames wide, int places)
     {
@@ -320,7 +320,7 @@ internal static class ShapeNumbers
         if (wide.Closed) return false;
         WideName[]? next = null;
         long least = Math.Max(4L * Block, wide.Entries.Length * 2L);
-        if (wide.Entries.Length == 0 && places / 2 > least) next = RoomFor(places / 2);
+        if (wide.Entries.Length == 0 && places / 16 > least) next = RoomFor(places / 16);
         next ??= RoomFor((int)Math.Min(Array.MaxLength, least));
         if (next is null) { wide.Closed = true; return false; }
         wide.Entries.AsSpan(0, Math.Min(wide.Count, wide.Entries.Length)).CopyTo(next);
@@ -744,21 +744,21 @@ internal static class ShapeNumbers
         {
             if (NodeAt(ref nodes, id).Tag == ExprKind.App)
             {
+                // A closed term is its own representative and no other term's, so it needs no place. A term that is
+                // like it would be closed as well, and a file that shares its terms has no such pair. In another
+                // file the two have two names, which gives up a reuse and claims nothing.
+                if ((long)NodeAt(ref nodes, id).Reads <= 0) goto FarOrClosed;
                 nint partA = (nint)NodeAt(ref nodes, id).A, partB = (nint)NodeAt(ref nodes, id).B;
                 uint one = Read(ref names, partA), other = Read(ref names, partB);
                 nint at = (nint)((one + other * 8) & extent.LastPlace);
-                // The part of a far term may have the number of a place elsewhere, and any place here is
-                // as good as another then: the term leaves without having taken it.
                 if (Unsafe.Add(ref places, at) == 0)
                 {
-                    if ((long)NodeAt(ref nodes, id).Reads < 0) goto Far;
                     // Written out, as most terms end here.
                     Unsafe.Add(ref places, at) = (uint)id;
                     Write(ref names, id, (uint)id);
                     if ((id += TermNodes.Step) != extent.Count) continue;
                     return;
                 }
-                if ((long)NodeAt(ref nodes, id).Reads < 0) goto Far;
 
                 AppAt:
                 nint term = TermAt(ref places, at);
@@ -795,9 +795,9 @@ internal static class ShapeNumbers
             }
             if (NodeAt(ref nodes, id).Tag is ExprKind.Lam or ExprKind.ForallE)
             {
+                if ((long)NodeAt(ref nodes, id).Reads <= 0) goto FarOrClosed;
                 uint one = Read(ref names, (nint)NodeAt(ref nodes, id).A), other = Read(ref names, (nint)NodeAt(ref nodes, id).B);
                 nint at = (nint)((other + one * 8) & extent.LastPlace);
-                if ((long)NodeAt(ref nodes, id).Reads < 0) goto Far;
                 // A body that reads far, whose binder does not: the body reads its own variable at most.
                 if ((other & Named) != 0) goto Itself;
                 if (Unsafe.Add(ref places, at) == 0)
@@ -805,8 +805,6 @@ internal static class ShapeNumbers
                     Unsafe.Add(ref places, at) = (uint)id;
                     goto Itself;
                 }
-                // A closed one is its own representative.
-                if (NodeAt(ref nodes, id).Reads == 0) goto Itself;
 
                 BinderAt:
                 nint term = TermAt(ref places, at);
@@ -849,6 +847,9 @@ internal static class ShapeNumbers
             Itself:
             Write(ref names, id, (uint)id);
             goto next;
+
+            FarOrClosed:
+            if (NodeAt(ref nodes, id).Reads == 0) goto Itself;
 
             Far:
             Write(ref names, id, Named);

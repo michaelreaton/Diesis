@@ -45,7 +45,7 @@ public sealed class Round38Slot291Tests
 
     // Each part by its name and the ranks of its variables among those of the whole, in a
     // dictionary: no hash of ours, no slots and no limit.
-    // With names for the far terms, a binder that hides such a body has its own name.
+    // With names for the far terms, a binder that hides such a body has its own name. So has a closed term.
     private static uint[] Plain(ReadOnlySpan<Node> terms)
     {
         ulong[] supports = Supports(terms);
@@ -72,7 +72,7 @@ public sealed class Round38Slot291Tests
             uint name = (uint)id;
             if (n.Tag == ExprKind.BVar && n.A < 63) name = ShapeNumbers.BareVar;
             else if (n.Tag is ExprKind.Lam or ExprKind.ForallE && supports[n.B] >= Far) { }
-            else if ((own & Far) == 0 && (n.Tag == ExprKind.App || (own != 0 && n.Tag is ExprKind.Lam or ExprKind.ForallE or ExprKind.Proj && own != 0)))
+            else if ((own & Far) == 0 && own != 0 && n.Tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE or ExprKind.Proj)
             {
                 var key = n.Tag switch
                 {

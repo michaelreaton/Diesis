@@ -110,9 +110,15 @@ public sealed class Round39Slot304Tests
     {
         const int Room = 1 << 21;
         long bytes = 0;
-        foreach (Array table in ArraysOf(new ValueStore(65_536, sessionValues: 917_504, valueRoom: Room)))
-            bytes += SizeOf(table);
+        var store = new ValueStore(65_536, sessionValues: 917_504, valueRoom: Room);
+        foreach (Array table in ArraysOf(store)) bytes += SizeOf(table);
         Assert.InRange(bytes, (TypeChecker.BytesReservedForValue - 10L) * Room, (long)TypeChecker.BytesReservedForValue * Room);
+        foreach (string name in new[] { "LevelPool", "LevelListStart", "LevelListLen", "Subs", "_lvlListSlots", "_subSlots", "_subParams" })
+        {
+            var table = (Array)typeof(ValueStore).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(store)!;
+            bytes += name == "_subParams" ? table.LongLength * IntPtr.Size : SizeOf(table);
+        }
+        Assert.True(bytes <= (long)TypeChecker.BytesReservedForValue * Room);
     }
 
     private static long SizeOf(Array table)
@@ -205,6 +211,75 @@ public sealed class Round39Slot304Tests
         for (int i = 0; i < before.Count; i++) Assert.Same(before[i], after[i]);
         var fresh = new ValueStore(65_536);
         Assert.Equal(Fill(fresh, levels, 5_000), Fill(roomy, levels, 5_000));
+    }
+
+    // The operating system may give back some or all of the pages, or none.
+    // Check both ordinary reuse and reuse after writing a nonzero pattern to
+    // all the places the old session had to let go.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_new_session_uses_no_old_contents_of_the_six_pools(bool overwrite)
+    {
+        const int Room = 1 << 20;
+        var s = new ValueStore(65_536, sessionValues: 131_072, valueRoom: Room);
+        var levels = new LevelArena();
+        LevelId u = levels.Succ(LevelArena.Zero);
+        uint list = s.InternLevelList([u]);
+        var captures = (uint[])typeof(ValueStore).GetField("_captures", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(s)!;
+        Array[] pools = [s.NodeUnits, s.EnvUnits, s.ClosureUnits, s.SpinePool, s.EnvPool, captures];
+
+        void Run(uint first)
+        {
+            uint f = s.MkConst(new NameId(7), list);
+            for (uint i = 0; i < 4_096; i++)
+            {
+                uint x = s.MkNatSmall(first + i);
+                uint y = s.MkNatSmall(first + i + 1);
+                uint app = s.MkApp2(f, x, y);
+                uint frame = s.EnvFrame([x, y, app]);
+                uint env = s.EnvPush(frame, f);
+                int id = s.FindOrAddCaptured(i + 1, env, 0b1110, create: true);
+                Assert.Equal((int)(i + 1) * Closures.Step, id);
+                Assert.Equal(id, s.FindOrAddCaptured(i + 1, env, 0b1110, create: false));
+                Assert.Equal(0u, s.Graph[id].Value);
+                Assert.Equal(0u, s.Graph[id].CheckedType);
+                s.Graph[id].Value = app;
+                s.Graph[id].CheckedType = f;
+                Assert.Equal(first + i, s.Nodes[x].A);
+                Assert.Equal(f, s.Nodes[app].A);
+                Assert.Equal(2u, s.Nodes[app].C);
+                Assert.Equal(x, s.SpinePool[s.Nodes[app].B]);
+                Assert.Equal(y, s.SpinePool[s.Nodes[app].B + 1]);
+                Assert.Equal(f, s.EnvLookup(env, 0));
+                Assert.Equal(x, s.EnvLookup(env, 1));
+                Assert.Equal(y, s.EnvLookup(env, 2));
+                Assert.Equal(app, s.EnvLookup(env, 3));
+            }
+        }
+
+        Run(10_000);
+        s.ResetSession(Room, keepLevels: true);
+        Assert.Same(pools[0], s.NodeUnits);
+        Assert.Same(pools[1], s.EnvUnits);
+        Assert.Same(pools[2], s.ClosureUnits);
+        Assert.Same(pools[3], s.SpinePool);
+        Assert.Same(pools[4], s.EnvPool);
+        Assert.Same(pools[5], typeof(ValueStore).GetField("_captures", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(s));
+        Assert.Equal((1, 1, 0), (s.ValueCount, s.EnvCount, s.GraphCount));
+        Assert.Equal(ValKind.Dummy, s.Nodes[0].Kind);
+        Assert.Equal(EnvNode.FrameBit, s.Envs[0].Meta);
+        Assert.Equal(u, Assert.Single(s.LevelListSpan(list).ToArray()));
+        if (overwrite)
+        {
+            s.NodeUnits.AsSpan(ValNodes.Step).Fill(ulong.MaxValue);
+            s.EnvUnits.AsSpan(EnvNodes.Step).Fill(ulong.MaxValue);
+            s.ClosureUnits.AsSpan(Closures.Step).Fill(ulong.MaxValue);
+            s.SpinePool.AsSpan().Fill(uint.MaxValue);
+            s.EnvPool.AsSpan().Fill(uint.MaxValue);
+            captures.AsSpan().Fill(uint.MaxValue);
+        }
+        Run(20_000);
     }
 
     [Fact]

@@ -223,7 +223,7 @@ internal sealed partial class ValueChecker
     {
         ulong which = 0;
         for (int i = 0; i < ops.Length; i++)
-            if (ops[i].Kind is TeleOpKind.AppConstN or TeleOpKind.AppValN) which |= 1UL << i;
+            if ((ops[i].Kind & TeleOpKind.Without) is TeleOpKind.AppConstN or TeleOpKind.AppValN) which |= 1UL << i;
         return which;
     }
 

@@ -27,8 +27,9 @@ public sealed class TableMaskTests
         ("_valueMask", "_valSlots", 1), ("_graphMask", "_graphIndex", 1), ("_frameMask", "_envFrameSlots", 1),
         ("_monoMask", "_constMonoSlots", 1), ("_sortMask", "_sortSlots", 1), ("_lambdaMask", "_lambdaSlots", 1),
         ("_recentMask", "_recentClosure", 1), ("_openMask", "_checkedOpenBits", 1),
-        ("_polyMask", "_constPolySlots", 2), ("_localMask", "_canonLocalSlots", 2), ("_closedMask", "_evalClosedSlots", 2),
-        ("_exactMask", "_exactClosures", 2), ("_pushMask", "_pushSlots", 2), ("_trimMask", "_trimSlots", 2),
+        ("LevelListSubstMask", "_lvlListSubstSlots", 2), ("_picksMask", "_listPicks", 2),
+        ("_polyMask", "_constPolySlots", 1), ("_localMask", "_canonLocalSlots", 2), ("_closedMask", "_evalClosedSlots", 2),
+        ("_exactMask", "_exactClosures", 2), ("_pushMask", "_pushSlots", 1), ("_trimMask", "_trimSlots", 2),
         ("EvalConstMask", "_evalConstSlots", 2), ("DefEqPosMask", "_conversions", 2),
     ];
 
@@ -36,7 +37,7 @@ public sealed class TableMaskTests
     [
         ("_prefixMask", "_prefix", 1), ("_defProjMask", "_defProjs", 1), ("_fieldReadMask", "_fieldReads", 1),
         ("_chainEndMask", "_chainEnds", 1), ("_revLambdaMask", "_revLambdas", 1),
-        ("_mask19", "_links", 1), ("_mask17", "_checkOnly", 1), ("_mask16", "_checkedLists", 1), ("_mask16", "_headResults", 1),
+        ("_linkMask", "_links", 1), ("_mask17", "_checkOnly", 1), ("_mask16", "_checkedLists", 1), ("_mask16", "_headResults", 1),
     ];
 
     // Those that grow, those that a new session cuts back, and those that keep their first array.
@@ -103,6 +104,79 @@ public sealed class TableMaskTests
                 default: throw new ArgumentOutOfRangeException(nameof(table), table, null);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_sibling_index_holds_only_ids_and_releases_them_before_reuse(bool compact)
+    {
+        var store = new ValueStore(initialCapacity: 2_048);
+        uint left = store.MkNatSmall(1_000), right = store.MkNatSmall(2_000);
+        uint a = store.EnvPush(ValueStore.EmptyEnv, left);
+        uint b = store.EnvPush(ValueStore.EmptyEnv, right);
+        uint first = store.EnvPush(a, left);
+        uint second = store.EnvPush(a, right);
+        uint third = store.EnvPush(a, ValueStore.DummyVal);
+        _ = store.EnvPush(b, left);
+        uint other = store.EnvPush(b, right);
+        var slots = Field<uint[]>(typeof(ValueStore), store, "_pushSlots");
+        Assert.DoesNotContain(first, slots);
+        Assert.Contains(second, slots);
+        Assert.Contains(third, slots);
+        Assert.Contains(other, slots);
+        Assert.NotEqual(second, third);
+        Assert.NotEqual(second, other);
+        Assert.Equal(second, store.EnvPush(a, right));
+        Assert.Equal(third, store.EnvPush(a, ValueStore.DummyVal));
+        Assert.Equal(other, store.EnvPush(b, right));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Same(slots, Field<uint[]>(typeof(ValueStore), store, "_pushSlots"));
+        Assert.All(slots, id => Assert.Equal(0u, id));
+        Assert.Equal(left, store.MkNatSmall(3_000));
+        Assert.Equal(right, store.GetOrCreateLooseBVar(0));
+        Assert.Equal(a, store.EnvPush(ValueStore.EmptyEnv, left));
+        _ = store.EnvPush(a, left);
+        uint fresh = store.EnvPush(a, right);
+        Assert.True(store.Envs[fresh].IsOpen);
+        Assert.Equal(right, store.EnvLookup(fresh, 0));
+        Assert.Equal(left, store.EnvLookup(fresh, 1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Constants_in_the_index_are_from_this_session_and_keep_both_keys(bool compact)
+    {
+        var store = new ValueStore(initialCapacity: 2_048);
+        var name = new NameId(9);
+        uint first = store.MkConst(name, 2);
+        uint second = store.MkConst(name, 3);
+        uint third = store.MkConst(new NameId(10), 2);
+        var slots = Field<uint[]>(typeof(ValueStore), store, "_constPolySlots");
+        Assert.Contains(first, slots);
+        Assert.Contains(second, slots);
+        Assert.Contains(third, slots);
+        Assert.NotEqual(first, second);
+        Assert.NotEqual(first, third);
+        Assert.Equal(first, store.ConstPolyAt(9, 2));
+        Assert.Equal(second, store.MkConst(name, 3));
+        Assert.Equal(third, store.MkConst(new NameId(10), 2));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Same(slots, Field<uint[]>(typeof(ValueStore), store, "_constPolySlots"));
+        Assert.All(slots, id => Assert.Equal(0u, id));
+        // Reuse the same two words and id for a value of a different kind.
+        Assert.Equal(first, store.MkNatSmall((2UL << 32) + 9));
+        Assert.Equal(0u, store.ConstPolyAt(9, 2));
+        uint fresh = store.PutNewEvalConst(Nth(11), 0, 9, 2);
+        Assert.NotEqual(first, fresh);
+        Assert.Equal(ValKind.NeuConst, store.Nodes[fresh].Kind);
+        Assert.Equal(fresh, store.MkConst(name, 2));
+        Assert.Equal(fresh, store.ConstPolyAt(9, 2));
     }
 
     public static TheoryData<string> GrowingTables => [.. Growing];
@@ -254,6 +328,46 @@ public sealed class TableMaskTests
             Assert.Equal(slot, again);
             Assert.InRange(slot, 0, Places(store, "_conversions") * 2 - 2);
         }
+    }
+
+    [Theory]
+    [InlineData(0, 20)]
+    [InlineData(131_072, 19)]
+    public void Worker_memos_take_their_masks_from_their_own_sizes(int sessionValues, int bits)
+    {
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels);
+        var env = new Env();
+        var owner = new TypeChecker(env, arena) { UseValueChecker = true };
+        var checker = new ValueChecker(owner, env, arena, levels, sessionValues: sessionValues);
+        Assert.Equal(1 << (bits - 1), Field<Array>(typeof(ValueChecker), checker, "_links").Length);
+        Assert.Equal(1 << bits, Places(checker, "_lvlListSubstSlots"));
+        Assert.Equal(1 << bits, Places(checker, "_conversions"));
+        AssertMasks(typeof(ValueChecker), checker, OfChecker);
+        AssertMasks(checker);
+    }
+
+    // Force both substitutions and distinct source lists to the same cell.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_level_list_memo_hit_needs_the_substitution_list_and_epoch(int shift)
+    {
+        var store = new ValueStore(cacheShift: shift);
+        AssertMasks(store);
+        Replace(store, "_lvlListSubstSlots", 1);
+        AssertMasks(store);
+        store.PutLevelListSubst(1, 2, 3);
+        Assert.True(store.TryGetLevelListSubst(1, 2, out uint first));
+        Assert.Equal(3u, first);
+        Assert.False(store.TryGetLevelListSubst(2, 2, out _));
+        Assert.False(store.TryGetLevelListSubst(1, 4, out _));
+        store.PutLevelListSubst(2, 2, 5);
+        Assert.False(store.TryGetLevelListSubst(1, 2, out _));
+        Assert.True(store.TryGetLevelListSubst(2, 2, out uint second));
+        Assert.Equal(5u, second);
+        store.ResetSession();
+        Assert.False(store.TryGetLevelListSubst(2, 2, out _));
     }
 
     [Fact]

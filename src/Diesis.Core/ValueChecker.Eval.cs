@@ -1146,7 +1146,7 @@ internal sealed partial class ValueChecker
     {
         ref readonly LevelSubNode sub = ref base.SubAt(subId);
         ReadOnlySpan<LevelId> values = base.LevelListSpan(sub.LevelListId);
-        LevelId res = values.Length == sub.ParamCount
+        LevelId res = values.Length == base.ParamsOf(in sub).Length
             ? LevelUnder(level, in sub, values, LevelWalk)
             : _lv.InstantiateParams(level, base.ParamsOf(in sub), values);
         res = _lv.Normalize(res, _levelStep);
@@ -1182,8 +1182,23 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    // As EvalPlanConstSlow: most lists are known from another constant, and most constants from another
+    // term. That way saves no register and leaves by a jump. No table has an entry for the empty list.
     private uint EvalConstSlow(ExprId expr, NameId name, uint sub, uint srcListId)
+    {
+        uint levels;
+        if (sub == ValueStore.EmptySub)
+        {
+            if (!base.TryGetIdentLevelList(srcListId, out levels)) return EvalConstNewList(expr, name, sub, srcListId);
+        }
+        else if (!base.TryGetLevelListSubst(sub, srcListId, out levels)) return EvalConstNewList(expr, name, sub, srcListId);
+        uint first = base.ConstPolyAt((uint)name.Value, levels);
+        if (first == 0) return base.PutNewEvalConst(expr, sub, (uint)name.Value, levels);
+        return base.PutEvalConst(expr, sub, first);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalConstNewList(ExprId expr, NameId name, uint sub, uint srcListId)
         => base.PutEvalConst(expr, sub, base.MkConst(name, EvalList(srcListId, sub)));
 
     private uint EvalConstLevelList(ExprId expr, uint sub)
@@ -1232,7 +1247,51 @@ internal sealed partial class ValueChecker
             ? EvalLevelSlow(level, subId)
             : EvalLevelNormal(level, subId);
 
+    // Three lists in four have only parameters. Which ones, does not change with the substitution, so it is
+    // read once for each list of parameters.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint SubstituteList(uint srcListId, uint subId)
+    {
+        ref readonly LevelSubNode sub = ref base.SubAt(subId);
+        if (!base.TryGetPicks(sub.Group, srcListId, out ulong picks)) return SubstituteNewList(srcListId, subId);
+        if (picks == 0) return SubstituteOtherList(srcListId, subId);
+        uint list = sub.LevelListId;
+        if (picks != ValueStore.AllInOrder && !base.TryPickLevels(list, picks, out list)) return SubstituteOtherList(srcListId, subId);
+        base.PutLevelListSubst(subId, srcListId, list);
+        return list;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint SubstituteNewList(uint srcListId, uint subId)
+    {
+        ref readonly LevelSubNode sub = ref base.SubAt(subId);
+        if (sub.Group == 0) return SubstituteOtherList(srcListId, subId);
+        NameId[] names = base.ParamsOf(in sub);
+        ReadOnlySpan<LevelId> levels = _a.LevelList((int)srcListId);
+        ulong picks = 0;
+        if (levels.Length <= sizeof(ulong) && names.Length < byte.MaxValue)
+        {
+            bool inOrder = levels.Length == names.Length;
+            for (int i = 0; i < levels.Length; i++)
+            {
+                int at = _lv.TryGetParamName(levels[i], out int name) ? Array.IndexOf(names, new NameId(name)) : -1;
+                if (at < 0)
+                {
+                    picks = 0;
+                    inOrder = false;
+                    break;
+                }
+                inOrder &= at == i;
+                picks |= (ulong)(uint)(at + 1) << (i * 8);
+            }
+            if (inOrder) picks = ValueStore.AllInOrder;
+        }
+        base.RememberPicks(sub.Group, srcListId, picks);
+        return picks == 0 ? SubstituteOtherList(srcListId, subId) : SubstituteList(srcListId, subId);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint SubstituteOtherList(uint srcListId, uint subId)
     {
         ReadOnlySpan<LevelId> src = _a.LevelList((int)srcListId);
 #else
@@ -1267,16 +1326,7 @@ internal sealed partial class ValueChecker
             LevelId mapped;
             LevelKind kind = _lv.Inspect(s0, out LevelTraits traits, out int p0, out _);
             if (kind != LevelKind.Param) mapped = EvalWrittenLevel(s0, kind, traits, subId);
-            else if (sub.Param0 == p0)
-            {
-                if (sub.ParamCount == 1)
-                {
-                    uint idDst = sub.LevelListId;
-                    base.PutLevelListSubst(subId, srcListId, idDst);
-                    return idDst;
-                }
-                mapped = sub.Val0;
-            }
+            else if (sub.Param0 == p0) mapped = sub.Val0;
             else if (sub.Param1 == p0) mapped = sub.Val1;
             else if (sub.Param2 == p0) mapped = sub.Val2;
             else mapped = EvalLevelNormal(s0, subId);
@@ -1290,31 +1340,6 @@ internal sealed partial class ValueChecker
             return dstId;
         }
 #if DIESIS_V5
-        if (len == 2)
-        {
-            ref readonly LevelSubNode sub = ref base.SubAt(subId);
-            if (sub.ParamCount == 2
-                && _lv.TryGetParamName(src[0], out int p0) && sub.Param0 == p0
-                && _lv.TryGetParamName(src[1], out int p1) && sub.Param1 == p1)
-            {
-                uint idDst = sub.LevelListId;
-                base.PutLevelListSubst(subId, srcListId, idDst);
-                return idDst;
-            }
-        }
-        else if (len == 3)
-        {
-            ref readonly LevelSubNode sub = ref base.SubAt(subId);
-            if (sub.ParamCount == 3
-                && _lv.TryGetParamName(src[0], out int p0) && sub.Param0 == p0
-                && _lv.TryGetParamName(src[1], out int p1) && sub.Param1 == p1
-                && _lv.TryGetParamName(src[2], out int p2) && sub.Param2 == p2)
-            {
-                uint idDst = sub.LevelListId;
-                base.PutLevelListSubst(subId, srcListId, idDst);
-                return idDst;
-            }
-        }
         if (len <= 16)
         {
             ref LevelId srcBase = ref MemoryMarshal.GetReference(src);
@@ -1460,15 +1485,15 @@ internal sealed partial class ValueChecker
         uint rep = number & ShapeNumbers.Name;
         ulong term = ((ulong)rep << 32) | _generation;
         ref uint top = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)(uint)revEnv.Length - 1);
-        ulong first = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)), second = 0;
+        ulong first = Unsafe.Add(ref top, -Bits.Lowest(support)), second = 0;
         if ((support &= support - 1) != 0)
         {
-            first |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+            first |= (ulong)Unsafe.Add(ref top, -Bits.Lowest(support)) << 32;
             if ((support &= support - 1) != 0)
             {
-                second = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+                second = Unsafe.Add(ref top, -Bits.Lowest(support));
                 if ((support &= support - 1) != 0)
-                    second |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+                    second |= (ulong)Unsafe.Add(ref top, -Bits.Lowest(support)) << 32;
             }
         }
         uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
@@ -1709,31 +1734,36 @@ internal sealed partial class ValueChecker
         if ((number & ShapeNumbers.Named) != 0 || BitOperations.PopCount(support) > RevLambdaCaptures || namesVariable || _scratchDepth != 0
             || 64 - BitOperations.LeadingZeroCount(support) > revEnv.Length)
             return EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
+        return KeptRevLambda(expr, number & ShapeNumbers.Name, support, revEnv, sub);
+    }
 
+    // The function with this name reads no more than four of the registers, and all of them are there.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint KeptRevLambda(ExprId expr, uint rep, ulong support, ReadOnlySpan<uint> revEnv, uint sub)
+    {
         ulong first = 0, second = 0;
         if (support != 0)
         {
-            ref uint last = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length - 1);
-            first = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
+            ref uint last = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)(uint)revEnv.Length - 1);
+            first = Unsafe.Add(ref last, -Bits.Lowest(support));
             if ((support &= support - 1) != 0)
             {
-                first |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+                first |= (ulong)Unsafe.Add(ref last, -Bits.Lowest(support)) << 32;
                 if ((support &= support - 1) != 0)
                 {
-                    second = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
+                    second = Unsafe.Add(ref last, -Bits.Lowest(support));
                     if ((support &= support - 1) != 0)
-                        second |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+                        second |= (ulong)Unsafe.Add(ref last, -Bits.Lowest(support)) << 32;
                 }
             }
         }
-        uint rep = number & ShapeNumbers.Name;
         ulong function = ((ulong)rep << 32) | _generation;
         uint hash = (uint)ShapeHash(ShapeHash(rep ^ (sub << 16), first), second);
         nint place = (nint)(hash & _revLambdaMask);
         ref RevLambda slot = ref Table.AtField(in _revLambdas, place);
         if (slot.First == first && slot.Function == function && slot.Second == second && slot.Sub == sub)
             return slot.Lambda;
-        uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable);
+        uint lambda = EvalRevLambdaSlow(expr, revEnv, sub, namesVariable: false);
         slot = new RevLambda { Function = function, First = first, Second = second, Sub = sub, Lambda = lambda };
         return lambda;
     }
@@ -1805,7 +1835,7 @@ internal sealed partial class ValueChecker
         ref uint at = ref Unsafe.As<WideRevAppValues, uint>(ref key.Values);
         do
         {
-            at = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+            at = Unsafe.Add(ref top, -Bits.Lowest(support));
             at = ref Unsafe.Add(ref at, 1);
         } while ((support &= support - 1) != 0);
         ref ulong words = ref Unsafe.As<WideRevApp, ulong>(ref key);
@@ -1852,11 +1882,14 @@ internal sealed partial class ValueChecker
         if (loose != 0 && revEnv.Length != 0)
         {
             if (loose > (uint)revEnv.Length) ThrowLooseBound(revEnv.Length);
-            uint support = node.Support;
-            if ((support & ExprArena.SupportWideBit) == 0 && loose <= 31)
-                env = DenseSupport(loose, support)
-                    ? base.TryRegisterFrame(revEnv[^(int)loose..], support)
-                    : base.TryRegisterSparseFrame(revEnv[^(int)loose..], support);
+            if (loose <= 31)
+            {
+                // Then every variable that it reads has a bit in the lower half.
+                uint support = (uint)node.Reads;
+                ReadOnlySpan<uint> read = MemoryMarshal.CreateReadOnlySpan(
+                    ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)(uint)revEnv.Length - (nint)loose), (int)loose);
+                env = DenseSupport(loose, support) ? base.TryRegisterFrame(read, support) : base.TryRegisterSparseFrame(read, support);
+            }
             if (env == ValueStore.EmptyEnv) env = MaterializeOwnFrame(expr, revEnv);
         }
         return base.MkLam(expr, env, sub, namesVariable, canonical: true);
@@ -2132,7 +2165,13 @@ internal sealed partial class ValueChecker
         CountStep();
         ref readonly Node node = ref TermAt(expr);
 #if DIESIS_V5
-        if (node.Tag == ExprKind.BVar) return base.EnvLookup(envId, node.A);
+        return node.Tag == ExprKind.BVar ? base.EnvLookup(envId, node.A) : EvalOther(expr, in node, envId, subId);
+    }
+
+    // The same for a term that is no variable and that the caller has read. The step is counted.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalOther(ExprId expr, in Node node, uint envId, uint subId)
+    {
         if (node.Tag == ExprKind.App) return EvalApp(expr, in node, envId, subId);
 #else
         if (node.Tag == ExprKind.App) return EvalCompound(expr, in node, envId, subId);
@@ -2148,6 +2187,14 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    // For a method that evaluates in many places and seldom runs. With a copy of the evaluation in each,
+    // its frame would be large, and all of it is cleared on every entry.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalApart(ExprId expr, uint envId, uint subId) => Eval(expr, envId, subId);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InstForallApart(uint forallValId, uint argValId) => InstForall(forallValId, argValId);
+
     // Nearly every literal is a small number that has its value already. It is read
     // where it lies: the literal is a 40-byte struct with a reference, and copied
     // here it gave every evaluation a zeroed frame slot and a vector-register epilog.
@@ -2184,6 +2231,7 @@ internal sealed partial class ValueChecker
     // Agreement on every free variable gives the same trimmed frame. Compare
     // the two source environments before building that frame again. This
     // supplies only a value, never a type.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalLambda(ExprId expr, in Node node, uint envId, uint subId)
     {
         uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
@@ -2265,6 +2313,7 @@ internal sealed partial class ValueChecker
     // This method holds only the reads of the exact tables and makes no call
     // except in tail position, so it needs no frame. Everything else happens
     // in the methods it hands over to.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId)
     {
         if (node.Loose == 0) return EvalAppClosed(expr, in node, subId);
@@ -2272,7 +2321,7 @@ internal sealed partial class ValueChecker
             return EvalAppUnderLevels(expr, in node, envId, subId);
         ref ValueStore.ExactClosure slots = ref base.ExactClosureSlots;
         nint place = base.ExactClosurePlace(expr, envId);
-        if (Table.AfterDoubled(ref slots, place).Expr != expr.Value || Table.AfterDoubled(ref slots, place).Env != envId || Table.AfterDoubled(ref slots, place).Epoch != base.Epoch)
+        if (Table.AfterDoubled(ref slots, place).Expr != expr.Value || Table.AfterDoubled(ref slots, place).StampedEnv != base.Stamped(envId))
             return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
         int closure = Table.AfterDoubled(ref slots, place).Closure;
         uint forced = Closures.At(ref Table.First(in base.ClosureUnits), (nint)(uint)closure).Value;
@@ -2309,7 +2358,7 @@ internal sealed partial class ValueChecker
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         ref readonly ValueStore.Key2ValSlot first = ref base.EvalClosedFirst(expr, effSub);
-        return first.KeyA == expr.Value && first.KeyB == effSub && first.Epoch == base.Epoch
+        return first.KeyA == expr.Value && first.StampedKey == base.Stamped(effSub)
             ? first.Val
             : EvalNewAppClosed(expr, in node, effSub);
     }
@@ -2352,7 +2401,7 @@ internal sealed partial class ValueChecker
             closure = made;
         }
 
-        EnsureStack();
+        EnsureStack(ref effSub);
         ref EnvPlan plans = ref Table.Before(in _envPlans);
         nint place = (nint)(expr.Value & _mask18);
         uint result;
@@ -2535,6 +2584,7 @@ internal sealed partial class ValueChecker
         return result;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalCompound(ExprId expr, in Node node, uint envId, uint subId)
     {
         if (node.Tag == ExprKind.LetE) return EvalLets(expr, in node, envId, subId);
@@ -3392,7 +3442,10 @@ internal sealed partial class ValueChecker
         // plans below read it from, so it marks the depth as well.
         EnsureStack(ref argVal);
         if (bn.Loose == 0)
-            return Eval(bodyExpr, ValueStore.EmptyEnv, sub);
+        {
+            CountStep();
+            return EvalOther(bodyExpr, in bn, ValueStore.EmptyEnv, sub);
+        }
         if (env == ValueStore.EmptyEnv)
         {
             if (bn.Tag == ExprKind.Proj)
@@ -3417,8 +3470,10 @@ internal sealed partial class ValueChecker
                     return ExecTelePlan(in _telePlans[planId], bodyExpr, new ReadOnlySpan<uint>(in argVal), sub, 0);
             }
         }
-        uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
-        return Eval(bodyExpr, base.EnvPush(env, bound), sub);
+        uint bound = ExprArena.UsesBVar0(in bn) ? argVal : ValueStore.DummyVal;
+        uint inner = base.EnvPush(env, bound);
+        CountStep();
+        return EvalOther(bodyExpr, in bn, inner, sub);
     }
 
 #endif

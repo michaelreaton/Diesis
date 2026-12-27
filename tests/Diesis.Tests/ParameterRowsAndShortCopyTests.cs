@@ -35,12 +35,22 @@ public sealed class ParameterRowsAndShortCopyTests
     private static void HoldsTheRows(ValueStore store, uint list, uint[] subs, int seed)
     {
         Assert.Equal(subs.Length, subs.Distinct().Count());
+#if DIESIS_V5
+        var groups = new Dictionary<uint, NameId[]>();
+#endif
         for (int i = 0; i < subs.Length; i++)
         {
             LevelSubNode found = store.Subs[subs[i]];
             Assert.Equal((int)subs[i], found.Id);
             Assert.Equal(Row(seed + i), store.ParamsOf(in found));
+#if DIESIS_V5
+            // Rows as long as the list have a number, and rows with one number are the same.
+            Assert.Equal(Row(seed + i).Length == store.LevelListSpan(list).Length, found.Group != 0);
+            if (found.Group != 0 && groups.TryGetValue(found.Group, out NameId[]? row)) Assert.Equal(row, Row(seed + i));
+            else if (found.Group != 0) groups.Add(found.Group, Row(seed + i));
+#else
             Assert.Equal(Row(seed + i).Length, found.ParamCount);
+#endif
             Assert.Equal(list, found.LevelListId);
             Assert.Equal(subs[i], store.InternSub(Row(seed + i), list));
         }
@@ -288,7 +298,12 @@ public sealed class ParameterRowsAndShortCopyTests
     {
         const int Block = 1 << 15;
         MethodInfo grow = typeof(ShapeNumbers).GetMethod("GrowWide", Hidden)!;
-        foreach ((int places, int first) in new[] { (2, 4 * Block), (8 * Block, 4 * Block), (8 * Block + 2, 4 * Block + 1), (32 * Block, 16 * Block) })
+        foreach ((int places, int first) in new[]
+        {
+            (2, 4 * Block), (8 * Block, 4 * Block), (8 * Block + 2, 4 * Block), (32 * Block, 4 * Block),
+            (64 * Block, 4 * Block), (64 * Block + 15, 4 * Block), (64 * Block + 16, 4 * Block + 1),
+            (256 * Block, 16 * Block),
+        })
         {
             var wide = new ShapeNumbers.WideNames();
             Assert.Equal(true, grow.Invoke(null, [wide, places]));

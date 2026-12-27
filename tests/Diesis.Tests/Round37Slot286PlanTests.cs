@@ -61,11 +61,14 @@ public sealed class Round37Slot286PlanTests
         for (int i = 0; i < count; i++)
         {
             object op = ops.GetValue(start + i)!;
-            string kind = Get(op, "Kind").ToString()!;
+            // The kind, and after it what the plan says about the levels of the head.
+            object told = Get(op, "Kind");
+            byte all = Convert.ToByte(told, null), without = Convert.ToByte(Enum.Parse(told.GetType(), "Without"), null);
+            string kind = Enum.ToObject(told.GetType(), (byte)(all & without)).ToString()!;
             byte arity = (byte)Get(op, "ArityOrFlags");
             uint b = (uint)Get(op, "B");
             string last = kind is "AppConstN" or "AppValN" ? string.Join(",", arguments.AsSpan((int)b, arity & 0x3F).ToArray()) : $"at {b}";
-            text.Add($"{kind} {Get(op, "Target")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
+            text.Add($"{kind}+{all & ~without} {Get(op, "Target")} {arity} {Get(op, "Arg0")} {Get(op, "A")} {last}");
         }
         return text;
     }

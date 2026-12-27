@@ -73,13 +73,14 @@ public sealed class Round35Slot266NumberTests
             // The place comes from the numbers that the names stand for.
             uint Name(uint part) => (numbers[part] & ShapeNumbers.Name) is ShapeNumbers.BareVar and var bare ? bare : (numbers[part] & ShapeNumbers.Name) * TermNodes.Step;
             uint first;
+            // A closed term keeps its own name, also where a file has it twice.
+            if (support == 0) continue;
             if (n.Tag == ExprKind.App) first = Name(n.A) + Name(n.B) * 8;
             // With names for the far terms, a binder that hides such a body has its own name.
             else if (n.Tag is ExprKind.Lam or ExprKind.ForallE && supports[n.B] < Far) first = Name(n.B) + Name(n.A) * 8;
-            else if (n.Tag == ExprKind.Proj && support != 0) first = Name(n.C) + (n.A + n.B) * 8;
+            else if (n.Tag == ExprKind.Proj) first = Name(n.C) + (n.A + n.B) * 8;
             else continue;
-            // A closed binder takes the first place if that is free, and asks for no other.
-            int most = n.Tag != ExprKind.App && support == 0 ? 0 : Math.Min(64, places.Length);
+            int most = Math.Min(64, places.Length);
             // The parts by their names, and by the ranks of their variables.
             static (uint, uint, uint, uint) Parts(Node n, uint[] numbers) => n.Tag switch
             {
@@ -103,7 +104,6 @@ public sealed class Round35Slot266NumberTests
                     places[at] = (uint)id;
                     break;
                 }
-                if (most == 0) break;
                 longest = Math.Max(longest, step + 1);
                 Node known = terms[(int)term];
                 // Only these kinds take places, so each has parts.

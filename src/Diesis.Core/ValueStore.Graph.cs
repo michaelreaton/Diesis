@@ -72,14 +72,22 @@ internal partial class ValueStore
     // may return for the pair. Every reset advances the epoch.
     internal struct ExactClosure
     {
+        // Env and Epoch together are what Stamped gives.
         internal uint Expr, Env, Epoch;
         internal int Closure;
+        internal ulong StampedEnv
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            readonly get => Unsafe.As<uint, ulong>(ref Unsafe.AsRef(in Env));
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set => Unsafe.As<uint, ulong>(ref Env) = value;
+        }
     }
 
     private ExactClosure[] _exactClosures = [];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ExactClosureHashDoubled(uint expr, uint env) => unchecked(expr * 2 + env * 0x9E3779B1u);
+    private static uint ExactClosureHashDoubled(uint expr, uint env) => unchecked(expr + env * 8);
 
     // The place itself, for tests that fill an entry on their own.
     private static uint ExactClosureHash(uint expr, uint env) => ExactClosureHashDoubled(expr, env) >> 1;
@@ -103,8 +111,7 @@ internal partial class ValueStore
     {
         ref ExactClosure slots = ref ExactClosureSlots;
         nint place = ExactClosurePlace(expr, env);
-        return Table.AfterDoubled(ref slots, place).Expr == expr.Value && Table.AfterDoubled(ref slots, place).Env == env
-            && Table.AfterDoubled(ref slots, place).Epoch == _epoch ? Table.AfterDoubled(ref slots, place).Closure : 0;
+        return Table.AfterDoubled(ref slots, place).Expr == expr.Value && Table.AfterDoubled(ref slots, place).StampedEnv == Stamped(env) ? Table.AfterDoubled(ref slots, place).Closure : 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -113,8 +120,7 @@ internal partial class ValueStore
         ref ExactClosure slots = ref ExactClosureSlots;
         nint place = ExactClosurePlace(expr, env);
         Table.AfterDoubled(ref slots, place).Expr = expr.Value;
-        Table.AfterDoubled(ref slots, place).Env = env;
-        Table.AfterDoubled(ref slots, place).Epoch = _epoch;
+        Table.AfterDoubled(ref slots, place).StampedEnv = Stamped(env);
         Table.AfterDoubled(ref slots, place).Closure = closure;
     }
 
@@ -146,6 +152,17 @@ internal partial class ValueStore
     // never changes, so an entry stays exact until the graph and this pool
     // reset together.
     private uint[] _captures = new uint[4096];
+
+    // The first end of a key that leaves too little room behind it, and the number of the last
+    // node there is room for. Both are set whenever their array is another one.
+    private int _captureLimit = 4096 - CaptureRoom;
+    private int _closureLimit;
+
+    private void SetClosureLimits()
+    {
+        _captureLimit = _captures.Length - CaptureRoom;
+        _closureLimit = ClosureUnits.Length - Closures.Step;
+    }
     private int _captureCount;
 
     // The checker that numbers the shapes of the loaded terms. It names itself
@@ -173,6 +190,7 @@ internal partial class ValueStore
         if (required > Array.MaxLength) throw StoreFull("closure captures", Array.MaxLength);
         uint[] old = _captures;
         _captures = GrownPrefix(old, NextPoolCapacity(old.Length, (int)required), used);
+        SetClosureLimits();
         _retired.Add(old);
     }
 
@@ -230,18 +248,19 @@ internal partial class ValueStore
             return seed;
         }
         ulong hash = seed;
+        // Counted from the end up to zero, so that the addition is the test as well.
+        nint at = Unsafe.ByteOffset(ref end, ref first);
         do
         {
-            hash = System.Runtime.Intrinsics.X86.Sse42.X64.Crc32(hash, Unsafe.As<uint, ulong>(ref first));
-            first = ref Unsafe.Add(ref first, 2);
-        } while (Unsafe.IsAddressLessThan(ref first, ref end));
+            hash = System.Runtime.Intrinsics.X86.Sse42.X64.Crc32(hash, Unsafe.As<uint, ulong>(ref Unsafe.AddByteOffset(ref end, at)));
+            at += 2 * sizeof(uint);
+        } while (at < 0);
         return (uint)hash;
     }
 
     // The node of a shape under the values that the environment gives to the
-    // support, in ascending order. The support is not empty. Zero means it
-    // does not exist and was not to be made, and a negative answer that the
-    // environment lacks a value.
+    // support, in ascending order. The support is not empty. A negative answer means
+    // that the environment lacks a value.
     //
     // The values are staged behind the published keys. Nothing refers to them
     // before a new node moves the count, and everything that can throw comes
@@ -250,17 +269,18 @@ internal partial class ValueStore
     //
     // A view keeps a block of room before each of its halves, so the block that
     // ends at any of its values lies in the buffer.
-    internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
+    internal int FindOrAddCaptured(uint expr, uint env, ulong support)
     {
-        if (env != _flat.EnvId) return FindOrAddCapturedNewView(expr, env, support, create);
+        if (env != _flat.EnvId) return FindOrAddCapturedNewView(expr, env, support);
         if (!PicksBlocks) goto Other;
         // Every call here ends the method, and the two halves of the support are
         // read one after the other. Few enough values are alive at any time to
         // need no saved register.
         ref uint end = ref Table.AtField(in _captures, (nint)_captureCount + 1);
-        // The cut looks at eight bits of the count only.
+        // The cut looks at eight bits of the count only, and the shift below at six.
         nuint pushes = (nuint)(uint)_flat.PushLen;
-        ulong near = pushes >= 64 ? support : System.Runtime.Intrinsics.X86.Bmi2.X64.ZeroHighBits(support, pushes);
+        if (pushes >= 64) goto Other;
+        ulong near = System.Runtime.Intrinsics.X86.Bmi2.X64.ZeroHighBits(support, pushes);
         if (near != 0)
         {
             ref ulong lanes = ref Table.Before(in _pickedLanes);
@@ -277,7 +297,7 @@ internal partial class ValueStore
         // Read again: a value kept over the loop above would need a saved register.
         int pushed = _flat.PushLen;
         ulong far = support >> pushed;
-        if (far != 0 && pushed < 64)
+        if (far != 0)
         {
             int above = 63 - BitOperations.LeadingZeroCount(far);
             int first = _flat.BaseStart;
@@ -317,18 +337,18 @@ internal partial class ValueStore
             if (n.Expr == expr && n.Sub == CaptureTag
                 && SameBlocks(ref Table.AtField(in _captures, (nint)(n.Env & ~CaptureTag) + 1),
                     ref staged, count)) return id;
-            return FindOrAddBehind(expr, create, hash, count, id);
+            return FindOrAddBehind(expr, hash, count, id);
         }
-        return create ? AddCaptured(expr, hash, count) : 0;
+        return AddCaptured(expr, hash, count);
 
     Other:
         // The environment of the view. Not taken from the argument, which would hold a register all the way.
-        return FindOrAddCapturedOneByOne(expr, _flat.EnvId, support, create);
+        return FindOrAddCapturedOneByOne(expr, _flat.EnvId, support, create: true);
     }
 
     // The search goes on behind the first node of a chain.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int FindOrAddBehind(uint expr, bool create, uint hash, int count, int id)
+    private int FindOrAddBehind(uint expr, uint hash, int count, int id)
     {
         ref uint staged = ref Table.AtField(in _captures, (nint)_captureCount + 1);
         ref ClosureUnit graph = ref Table.Before(in ClosureUnits);
@@ -339,30 +359,30 @@ internal partial class ValueStore
                 && SameBlocks(ref Table.AtField(in _captures, (nint)(n.Env & ~CaptureTag) + 1),
                     ref staged, count)) return id;
         }
-        return create ? AddCaptured(expr, hash, count) : 0;
+        return AddCaptured(expr, hash, count);
     }
 
     // The same after the view of the environment was built.
-    private int FindOrAddCapturedNewView(uint expr, uint env, ulong support, bool create)
+    private int FindOrAddCapturedNewView(uint expr, uint env, ulong support)
     {
-        if (EnvNodes.At(ref Table.First(in EnvUnits), (nint)env).IsFrame) return FindOrAddCapturedOneByOne(expr, env, support, create);
-        if (!TryBuildFlatEnv(env)) return FindOrAddCapturedBehindView(expr, env, support, create);
-        return FindOrAddCaptured(expr, env, support, create);
+        if (EnvNodes.At(ref Table.First(in EnvUnits), (nint)env).IsFrame) return FindOrAddCapturedOneByOne(expr, env, support, create: true);
+        if (!TryBuildFlatEnv(env)) return FindOrAddCapturedBehindView(expr, env, support);
+        return FindOrAddCaptured(expr, env, support);
     }
 
     // The same for an environment whose view takes more than a plain walk.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int FindOrAddCapturedBehindView(uint expr, uint env, ulong support, bool create)
+    private int FindOrAddCapturedBehindView(uint expr, uint env, ulong support)
     {
         SyncFlatEnvOther(env);
         return env == _flat.EnvId
-            ? FindOrAddCaptured(expr, env, support, create)
-            : FindOrAddCapturedOneByOne(expr, env, support, create);
+            ? FindOrAddCaptured(expr, env, support)
+            : FindOrAddCapturedOneByOne(expr, env, support, create: true);
     }
 
-    // The same for an environment that does not lie in blocks.
+    // The same for an environment that does not lie in blocks, and for a node that is not to be made.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private int FindOrAddCapturedOneByOne(uint expr, uint env, ulong support, bool create)
+    internal int FindOrAddCapturedOneByOne(uint expr, uint env, ulong support, bool create)
     {
         ref uint staged = ref Table.AtField(in _captures, (nint)_captureCount + 1);
         if (!TryReadCaptures(env, support, ref staged)) return -1;
@@ -428,7 +448,7 @@ internal partial class ValueStore
     {
         int start = _captureCount;
         int next = start + 1 + count;
-        if (_captures.Length - next <= CaptureRoom || _lastClosure + Closures.Step == ClosureUnits.Length) return AddCapturedAfterGrowth(expr, hash, count);
+        if (next >= _captureLimit || _lastClosure >= _closureLimit) return AddCapturedAfterGrowth(expr, hash, count);
         // Behind the count this is still a staged word.
         Unsafe.Add(ref Table.First(in _captures), (nint)start) = hash;
         int added = _lastClosure += Closures.Step;
@@ -554,7 +574,7 @@ internal partial class ValueStore
             for (nint at = 0; at < length; at += 8) Vector256<uint>.Zero.StoreUnsafe(ref Unsafe.Add(ref frame, at));
             do
             {
-                Unsafe.Add(ref frame, (nint)(uint)BitOperations.TrailingZeroCount(places)) = value;
+                Unsafe.Add(ref frame, Bits.Lowest(places)) = value;
                 value = ref Unsafe.Add(ref value, 1);
             } while ((places &= places - 1) != 0);
             return InternStagedFrame(ref frame, length);
@@ -881,6 +901,7 @@ internal partial class ValueStore
         _retired.Add(ClosureUnits);
         _retired.Add(_graphIndex);
         ClosureUnits = GrownPrefix(ClosureUnits, newGraphLen * Closures.Step, _lastClosure + Closures.Step);
+        SetClosureLimits();
         var next = LargePages.NewArray<int>(newIndexLen);
 #else
         Array.Resize(ref ClosureUnits, ClosureUnits.Length * 2);
@@ -973,7 +994,10 @@ internal partial class ValueStore
     // already interned by content. An id can only be reused after a reset.
     // V5 keeps the first child on its parent and indexes only siblings.
 #if DIESIS_V5
-    private Key2ValSlot[] _pushSlots;
+    // Each sibling already stores its parent and bound value. Neither changes
+    // during a session. Zero is the empty environment, never a child. ResetGraph
+    // clears the index before the next session can reuse an id.
+    private uint[] _pushSlots;
     private int _pushCount;
 
     // Store push depth above the base frame in bits 3..31 of Meta (0 on overflow).
@@ -1025,25 +1049,25 @@ internal partial class ValueStore
     }
 
     // The numbers come in at the width of an address.
+    [MethodImpl(NativeCode.Inline)]
     private uint InternOverflow(nuint parent, nuint value)
     {
-        uint epoch = _epoch;
-        ref Key2ValSlot slots = ref Table.Before(in _pushSlots);
-        nint bucket = (nint)(Hash2((uint)parent, (uint)value) & _pushMask);    // twice the place
+        ref uint slots = ref Table.Before(in _pushSlots);
+        nint bucket = (nint)((Hash2((uint)parent, (uint)value) >> 1) & _pushMask);
         uint id;
-        while (Table.AfterDoubled(ref slots, bucket).Epoch == epoch)
+        while ((id = Table.After(ref slots, bucket)) != 0)
         {
-            if (Table.AfterDoubled(ref slots, bucket).KeyA == (uint)parent && Table.AfterDoubled(ref slots, bucket).KeyB == (uint)value)
+            ref readonly EnvNode child = ref EnvNodes.At(ref Table.First(in EnvUnits), (nuint)id);
+            if (child.A == (uint)parent && child.B == (uint)value)
             {
-                id = Table.AfterDoubled(ref slots, bucket).Val;
                 if ((uint)parent != _flat.EnvId) return id;
                 goto Advance;
             }
-            bucket = (bucket + 2) & (nint)_pushMask;
+            bucket = (bucket + 1) & (nint)_pushMask;
         }
 
         id = (uint)NextEnv;
-        if ((int)id >= EnvUnits.Length || Crowded(_pushCount, _pushSlots.Length)
+        if ((int)id >= _pushLimit
             || ((uint)parent == _flat.EnvId && _flat.PushLen == _flatStride))
             return GrowOverflow((uint)parent, (uint)value);
         uint meta = PushMetaFrom(in EnvNodes.At(ref Table.First(in EnvUnits), parent), value);
@@ -1053,12 +1077,11 @@ internal partial class ValueStore
         EnvNodes.After(ref envs, (nuint)id).FirstChild = 0;
         EnvNodes.After(ref envs, (nuint)id).A = (uint)parent;
         EnvNodes.After(ref envs, (nuint)id).B = (uint)value;
-        Table.AfterDoubled(ref slots, bucket).Epoch = epoch;
-        Table.AfterDoubled(ref slots, bucket).KeyA = (uint)parent;
-        Table.AfterDoubled(ref slots, bucket).KeyB = (uint)value;
-        Table.AfterDoubled(ref slots, bucket).Val = id;
+        Table.After(ref slots, bucket) = id;
         _pushCount++;
-        if ((uint)parent != _flat.EnvId) return id;
+        // That the view has room was asked above.
+        if ((uint)parent == _flat.EnvId) AppendToFlatEnv(id, (uint)value);
+        return id;
     Advance:
         if (_flat.PushLen == _flatStride) return GrowOverflow((uint)parent, (uint)value);
         AppendToFlatEnv(id, (uint)value);
@@ -1072,6 +1095,7 @@ internal partial class ValueStore
             throw StoreFull("binding index", _pushSlots.Length);
         if (NextEnv >= EnvUnits.Length) GrowEnvs(NextEnv);
         if (NeedsGrowth(_pushCount + 1, _pushSlots.Length)) GrowPushIndex();
+        SetEnvLimits();
         if (parent == _flat.EnvId && _flat.PushLen == _flatStride) GrowFlatBuf(_flatStride + 1);
         return InternOverflow(parent, value);
     }
@@ -1083,18 +1107,18 @@ internal partial class ValueStore
         if (oldLen >= MaxTableSlots) throw StoreFull("binding index", MaxTableSlots);
         int newLen = oldLen < 262_144 ? oldLen * 4 : oldLen * 2;
         if (newLen > MaxTableSlots || newLen <= 0) newLen = MaxTableSlots;
-        var next = LargePages.NewArray<Key2ValSlot>(newLen);
+        var next = LargePages.NewArray<uint>(newLen);
         uint mask = (uint)newLen - 1;
-        uint epoch = _epoch;
-        Key2ValSlot[] old = _pushSlots;
-        ref Key2ValSlot oldBase = ref MemoryMarshal.GetArrayDataReference(old);
-        ref Key2ValSlot nextBase = ref MemoryMarshal.GetArrayDataReference(next);
+        uint[] old = _pushSlots;
+        ref uint oldBase = ref MemoryMarshal.GetArrayDataReference(old);
+        ref uint nextBase = ref MemoryMarshal.GetArrayDataReference(next);
         for (int i = 0; i < old.Length; i++)
         {
-            Key2ValSlot entry = Unsafe.Add(ref oldBase, i);
-            if (entry.Epoch != epoch) continue;
-            uint bucket = (Hash2(entry.KeyA, entry.KeyB) >> 1) & mask;
-            while (Unsafe.Add(ref nextBase, (nuint)bucket).Epoch == epoch) bucket = (bucket + 1) & mask;
+            uint entry = Unsafe.Add(ref oldBase, i);
+            if (entry == 0) continue;
+            ref readonly EnvNode child = ref EnvNodes.At(ref Table.First(in EnvUnits), (nuint)entry);
+            uint bucket = (Hash2(child.A, child.B) >> 1) & mask;
+            while (Unsafe.Add(ref nextBase, (nuint)bucket) != 0) bucket = (bucket + 1) & mask;
             Unsafe.Add(ref nextBase, (nuint)bucket) = entry;
         }
         _retired.Add(old);
@@ -1203,6 +1227,7 @@ internal partial class ValueStore
     private void ResetGraph()
     {
 #if DIESIS_V5
+        if (_pushCount != 0) Array.Clear(_pushSlots);
         _pushCount = 0;
 #else
         if (_pushCount != 0)
@@ -1323,12 +1348,12 @@ internal sealed partial class ValueChecker
             {
                 // The values of a term that has no copy need not be read to find another one.
                 if (number == expr.Value) return DemandEnvironment(expr, in syntax, env, sub, create);
-                int known = base.FindOrAddCaptured(number & ShapeNumbers.Name, env, syntax.Reads, create);
+                int known = create ? base.FindOrAddCaptured(number & ShapeNumbers.Name, env, syntax.Reads) : base.FindOrAddCapturedOneByOne(number & ShapeNumbers.Name, env, syntax.Reads, create: false);
                 return known >= 0 ? known : DemandEnvironment(expr, in syntax, env, sub, create);
             }
             ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
             if (m.Expr != expr.Value || m.Support == 0) return DemandCaptures(expr, in syntax, env, create);
-            int id = base.FindOrAddCaptured(m.Rep, env, m.Support, create);
+            int id = create ? base.FindOrAddCaptured(m.Rep, env, m.Support) : base.FindOrAddCapturedOneByOne(m.Rep, env, m.Support, create: false);
             if (id >= 0) return id;
         }
         return DemandEnvironment(expr, in syntax, env, sub, create);
@@ -1348,7 +1373,7 @@ internal sealed partial class ValueChecker
             if (HasFewValues(in syntax)) return DemandNewApplication(expr, in syntax, env);
             ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
             if (m.Expr != expr.Value || m.Support == 0) return DemandCaptures(expr, in syntax, env, create: true);
-            int id = base.FindOrAddCaptured(m.Rep, env, m.Support, create: true);
+            int id = base.FindOrAddCaptured(m.Rep, env, m.Support);
             return id >= 0 ? id : DemandEnvironment(expr, in syntax, env, ValueStore.EmptySub, create: true);
         }
         ulong support = syntax.Reads;
@@ -1360,23 +1385,45 @@ internal sealed partial class ValueChecker
             // One or two values are the key themselves. Only the name is kept over the calls here.
             uint name = number & ShapeNumbers.Name;
             uint first = (uint)BitOperations.TrailingZeroCount(support);
+            // Nearly always the values were bound last, and those are read as they are.
             if (rest == 0)
             {
-                long only = base.TryEnvLookupPacked(env, first);
-                if (only >= 0) return base.FindOrAddClosureNoRecent(new ExprId(name), (uint)only | ValueStore.CaptureTag, (uint)only);
+                uint value;
+                if (base.IsPushed(env, first)) value = base.Pushed(first);
+                else
+                {
+                    long only = base.TryEnvLookupPacked(env, first);
+                    if (only < 0) goto NotFound;
+                    value = (uint)only;
+                }
+                return base.FindOrAddClosureNoRecent(new ExprId(name), value | ValueStore.CaptureTag, value);
             }
             else
             {
-                long pair = base.TryEnvLookup2Packed(env, first, (uint)BitOperations.TrailingZeroCount(rest));
-                if (pair >= 0) return base.FindOrAddClosureNoRecent(new ExprId(name), (uint)pair | ValueStore.CaptureTag, (uint)(pair >> 32));
+                uint last = (uint)BitOperations.TrailingZeroCount(rest);
+                uint value, other;
+                if (base.IsPushed(env, last))
+                {
+                    value = base.Pushed(first);
+                    other = base.Pushed(last);
+                }
+                else
+                {
+                    long pair = base.TryEnvLookup2Packed(env, first, last);
+                    if (pair < 0) goto NotFound;
+                    value = (uint)pair;
+                    other = (uint)(pair >> 32);
+                }
+                return base.FindOrAddClosureNoRecent(new ExprId(name), value | ValueStore.CaptureTag, other);
             }
         }
         // The values of a term that has no copy need not be read to find another one.
         else if (number != expr.Value)
         {
-            int known = base.FindOrAddCaptured(number & ShapeNumbers.Name, env, support, create: true);
+            int known = base.FindOrAddCaptured(number & ShapeNumbers.Name, env, support);
             if (known >= 0) return known;
         }
+    NotFound:
         return DemandEnvironment(expr, in syntax, env, ValueStore.EmptySub, create: true);
     }
 
@@ -1462,13 +1509,13 @@ internal sealed partial class ValueChecker
                         ? base.FindOrAddClosureNoRecent(new ExprId(name), (uint)pair | ValueStore.CaptureTag, (uint)(pair >> 32))
                         : base.FindClosure(new ExprId(name), (uint)pair | ValueStore.CaptureTag, (uint)(pair >> 32), out _);
                 }
-                id = base.FindOrAddCaptured(name, env, reads, create);
+                id = create ? base.FindOrAddCaptured(name, env, reads) : base.FindOrAddCapturedOneByOne(name, env, reads, create: false);
             }
             else if (syntax.Loose > 64) id = DemandFar(expr, in syntax, env, create);
             else
             {
                 uint rep = DescribeFirst(expr.Value, in syntax, out ulong support);
-                if (support != 0) id = base.FindOrAddCaptured(rep, env, support, create);
+                if (support != 0) id = create ? base.FindOrAddCaptured(rep, env, support) : base.FindOrAddCapturedOneByOne(rep, env, support, create: false);
             }
             if (id >= 0) return id;
         }

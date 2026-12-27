@@ -266,30 +266,25 @@ internal sealed partial class ValueChecker
             if (head.Kind == ValKind.NeuConst)
             {
                 NameId name = new((int)head.A);
-                bool plain = IsPlain(name, out ConstantInfo? found);
-                if (plain || (found = FindGuarded(name)) is not null)
+                if (IsPlain(name, out ConstantInfo? info) || (info = FindTaking(name, head.B)) is not null)
                 {
-                    ConstantInfo info = found!;
-                    if (plain || TakesLevels(info, head.B))
+                    if (info.IsDeltaCandidate)
                     {
-                        if (info.IsDeltaCandidate)
+                        // Only reuse the actual result of unfolding each application.
+                        // Zero and one encode missing and blocked steps. Successful
+                        // conversions through a third term need not be transitive.
+                        uint delta = ValNodes.After(ref nodesBase0, one).Memo.DeltaOrDomain;
+                        if (delta >= 2 && delta == base.ValueAt((uint)two).Memo.DeltaOrDomain)
                         {
-                            // Only reuse the actual result of unfolding each application.
-                            // Zero and one encode missing and blocked steps. Successful
-                            // conversions through a third term need not be transitive.
-                            uint delta = ValNodes.After(ref nodesBase0, one).Memo.DeltaOrDomain;
-                            if (delta >= 2 && delta == base.ValueAt((uint)two).Memo.DeltaOrDomain)
-                            {
-                                Verdict met = EqualBelow((uint)one, (uint)two);
-                                if (Settles(met)) return met == Verdict.Equal;
-                            }
-                            if (ArgumentsEqualWithinSteps((uint)one, (uint)two, info, firstDiff)) return true;
-                            return IsDefEqBodyTail((uint)one, (uint)two, info);
+                            Verdict met = EqualBelow((uint)one, (uint)two);
+                            if (Settles(met)) return met == Verdict.Equal;
                         }
-                        if (info.Kind is ConstantKind.Inductive or ConstantKind.Constructor or ConstantKind.Axiom
-                            && VisibleNotProof(info, (int)ValNodes.After(ref nodesBase0, one).C))
-                            return CompareRigidSpines((uint)one, (uint)two, info, firstDiff);
+                        if (ArgumentsEqualWithinSteps((uint)one, (uint)two, info, firstDiff)) return true;
+                        return IsDefEqBodyTail((uint)one, (uint)two, info);
                     }
+                    if (info.Kind is ConstantKind.Inductive or ConstantKind.Constructor or ConstantKind.Axiom
+                        && VisibleNotProof(info, (int)ValNodes.After(ref nodesBase0, one).C))
+                        return CompareRigidSpines((uint)one, (uint)two, info, firstDiff);
                     if (info.Kind == ConstantKind.Recursor)
                     {
                         if (SameDefinitionApplied((uint)one, (uint)two) && EqualBeforeComputing((uint)one, (uint)two, firstDiff))
@@ -449,11 +444,11 @@ internal sealed partial class ValueChecker
                 : leftInfo is not null
                     ? ConstAppStaticallyNotProofWithInfo(leftInfo, in left)
                         || (rightInfo is not null ? ConstAppStaticallyNotProofWithInfo(rightInfo, in right)
-                            : (rightKind <= ValKind.ForallLam && rightKind != ValKind.Lam) || StaticallyNotProof(s, out _))
+                            : (rightKind <= ValKind.ForallLam && rightKind != ValKind.Lam) || StaticallyNotProof(s))
                     : (leftKind <= ValKind.ForallLam && leftKind != ValKind.Lam)
                         || (rightKind <= ValKind.ForallLam && rightKind != ValKind.Lam)
-                        || StaticallyNotProof(t, out _)
-                        || (rightInfo is not null ? ConstAppStaticallyNotProofWithInfo(rightInfo, in right) : StaticallyNotProof(s, out _));
+                        || StaticallyNotProof(t)
+                        || (rightInfo is not null ? ConstAppStaticallyNotProofWithInfo(rightInfo, in right) : StaticallyNotProof(s));
             if (!skipProofCheck)
             {
                 Verdict early = CompareProofTypes(t, s);
@@ -1730,7 +1725,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private Verdict EqualByTypes(uint t, uint s)
     {
-        if (StaticallyNotProof(t, out _) || StaticallyNotProof(s, out _)) return Verdict.Equal;
+        if (StaticallyNotProof(t) || StaticallyNotProof(s)) return Verdict.Equal;
         uint left, right;
         try { left = TypeOf(t); right = TypeOf(s); }
         catch (TypeCheckException) { ResumeAfterFailure(); return Verdict.Equal; }
@@ -1744,7 +1739,7 @@ internal sealed partial class ValueChecker
     private Verdict IsDefEqProofIrrelevant(uint t, uint s)
     {
 #if DIESIS_V5
-        if (StaticallyNotProof(t, out _) || StaticallyNotProof(s, out _)) return Verdict.Unknown;
+        if (StaticallyNotProof(t) || StaticallyNotProof(s)) return Verdict.Unknown;
         return CompareProofTypes(t, s);
     }
 
@@ -2283,6 +2278,7 @@ internal sealed partial class ValueChecker
     {
         bool tNatChecked = false;
         bool sNatChecked = false;
+        uint met;
         while (true)
         {
             Burn();
@@ -2304,15 +2300,15 @@ internal sealed partial class ValueChecker
                     if (!tNatChecked)
                     {
                         if (ntn0.Kind == ValKind.NeuApp && (ntn0.C == 1 || ntn0.C == 2)
-                            && TryArithmeticOrMeet(tn, tn, sn, dt, ds, out uint tv))
-                            return tv == Met ? Verdict.Equal : Decided(IsDefEq(tv, sn));
+                            && TryArithmeticOrMeet(tn, tn, sn, dt, ds, out met))
+                            return met == Met ? Verdict.Equal : Decided(IsDefEq(met, sn));
                         tNatChecked = true;
                     }
                     if (!sNatChecked)
                     {
                         if (nsn0.Kind == ValKind.NeuApp && (nsn0.C == 1 || nsn0.C == 2)
-                            && TryArithmeticOrMeet(sn, tn, sn, dt, ds, out uint sv))
-                            return sv == Met ? Verdict.Equal : Decided(IsDefEq(tn, sv));
+                            && TryArithmeticOrMeet(sn, tn, sn, dt, ds, out met))
+                            return met == Met ? Verdict.Equal : Decided(IsDefEq(tn, met));
                         sNatChecked = true;
                     }
                 }
@@ -2776,7 +2772,7 @@ internal sealed partial class ValueChecker
     // Both rules need a zero or a successor on each side. Only a literal,
     // the zero constant or a unary application of the successor can be
     // either, so any other pair is answered from the two node records.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private Verdict IsDefEqOffsetNat(uint t, uint s)
     {
         if (_nat is null || !MayBeNatOffset(t) || !MayBeNatOffset(s)) return Verdict.Unknown;

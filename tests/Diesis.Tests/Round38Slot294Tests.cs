@@ -480,7 +480,9 @@ public sealed class Round38Slot294Tests
         var hash = Hash<Func<uint, uint, uint>>("ExactClosureHash");
         for (uint env = 1; env < 200; env++)
         {
-            ExprId one = new(unchecked(99u - hash(0, env))), two = new(unchecked(99u - hash(0, env + 1)));
+            // The place of the next environment is reached again from a term this much earlier.
+            ExprId one = new(4096), two = new(4096 - 2 * (hash(4096, env + 1) - hash(4096, env)));
+            Assert.NotEqual(one, two);
             Assert.Equal(hash(one.Value, env), hash(two.Value, env + 1));
             r.Store.RememberExactClosure(one, env, 5);
             Assert.Equal(5, r.Store.ExactClosureFor(one, env));

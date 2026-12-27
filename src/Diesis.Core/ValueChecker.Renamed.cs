@@ -139,7 +139,7 @@ internal sealed partial class ValueChecker
     {
         ref NodeUnit nodes = ref Table.First(in base.NodeUnits);
         uint oldest = uint.MaxValue, newest = 0;
-        for (int i = 0; i < count; i++)
+        for (nint i = 0; i < count; i++)
         {
             uint a = Unsafe.Add(ref now, i), b = Unsafe.Add(ref then, i);
             ref readonly ValNode x = ref ValNodes.At(ref nodes, (nint)a);
@@ -159,7 +159,7 @@ internal sealed partial class ValueChecker
                 // One variable for one variable. Before the first renamed one all pairs are equal.
                 if (oldest != uint.MaxValue)
                 {
-                    for (int j = 0; j < i; j++)
+                    for (nint j = 0; j < i; j++)
                         if ((Unsafe.Add(ref now, j) == a) != (Unsafe.Add(ref then, j) == b)) return 0;
                 }
             }
@@ -179,7 +179,7 @@ internal sealed partial class ValueChecker
     {
         uint[] pending = _renamedPending;
         int visits = RenamedVisits;
-        for (int i = 0; i < count; i++)
+        for (nint i = 0; i < count; i++)
         {
             uint value = Unsafe.Add(ref now, i);
             ref readonly ValNode captured = ref ValNodes.At(ref nodes, (nint)value);
@@ -196,7 +196,7 @@ internal sealed partial class ValueChecker
                 {
                     case ValKind.NeuLocal:
                         if (n.B == ValueStore.DummyVal) return true;
-                        for (int j = 0; j < count; j++)
+                        for (nint j = 0; j < count; j++)
                         {
                             uint a = Unsafe.Add(ref now, j), b = Unsafe.Add(ref then, j);
                             if (a != b && (a == value || b == value)) return true;

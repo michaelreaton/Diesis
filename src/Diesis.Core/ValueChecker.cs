@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Numerics;
 
@@ -281,16 +283,18 @@ internal sealed partial class ValueChecker : ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint CountOpen(uint domain, int depth)
     {
-        ReadOnlySpan<uint> open = _binderDomains.AsSpan(_binderBase);
-        if (!Vector256.IsHardwareAccelerated) return (uint)open[..depth].Count(domain);
+        // Every vector read below lies in the array: its first number is that of an open binder.
+        Debug.Assert(depth > 0 && _binderBase >= 0 && _binderBase + depth - 1 + Vector256<uint>.Count <= _binderDomains.Length);
+        ref uint open = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_binderDomains), (nint)_binderBase);
+        if (!Vector256.IsHardwareAccelerated) return (uint)MemoryMarshal.CreateReadOnlySpan(ref open, depth).Count(domain);
         Vector256<uint> wanted = Vector256.Create(domain);
         int found = 0;
         for (; depth > Vector256<uint>.Count; depth -= Vector256<uint>.Count)
         {
-            found += BitOperations.PopCount(Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits());
-            open = open[Vector256<uint>.Count..];
+            found += BitOperations.PopCount(Vector256.Equals(Vector256.LoadUnsafe(ref open), wanted).ExtractMostSignificantBits());
+            open = ref Unsafe.Add(ref open, Vector256<uint>.Count);
         }
-        uint last = Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits();
+        uint last = Vector256.Equals(Vector256.LoadUnsafe(ref open), wanted).ExtractMostSignificantBits();
         return (uint)(found + BitOperations.PopCount(last & ((1u << depth) - 1)));
     }
 
@@ -484,7 +488,9 @@ internal sealed partial class ValueChecker : ValueStore
 
         // Most of these are read without a test of the index, so its size is always the mask and one.
         int fewer = brief ? 6 : 0;
-        _mask19 = (1u << (19 - fewer)) - 1;
+        // As for the level-list memos, fewer places suffice for a worker's
+        // part of the file. A hit still needs the full expression id.
+        _linkMask = (1u << (brief ? 13 : sessionValues > 0 ? 18 : 19)) - 1;
         _mask18 = (1u << (18 - fewer)) - 1;
         _mask17 = (1u << (17 - fewer)) - 1;
         _mask16 = (1u << (16 - fewer)) - 1;
@@ -501,7 +507,7 @@ internal sealed partial class ValueChecker : ValueStore
         _shapeChecks = LargePages.NewArray<ShapeCheck>((int)SmallTableMask + 1);
         _checkOnly = LargePages.NewArray<CheckOnlySlot>((int)_mask17 + 1);
         _headResults = LargePages.NewArray<HeadResult>((int)_mask16 + 1);
-        _links = LargePages.NewArray<CallLink>((int)_mask19 + 1);
+        _links = LargePages.NewArray<CallLink>((int)_linkMask + 1);
         _checkedLists = LargePages.NewArray<CheckedList>((int)_mask16 + 1);
         // Whoever reads these masks the index with their length.
         _calls = LargePages.NewArray<CallCode>(1 << (17 - fewer));
@@ -532,7 +538,7 @@ internal sealed partial class ValueChecker : ValueStore
     // long check. Tables of one size share one, so that code which looks up a term in two of them
     // computes the place once. A table of another size only forgets sooner: every entry is
     // compared by its whole key.
-    private readonly uint _mask19, _mask18, _mask17, _mask16, _mask15;
+    private readonly uint _linkMask, _mask18, _mask17, _mask16, _mask15;
 
     // The masks of tables with other sizes. None of these arrays is ever replaced.
     private readonly uint _prefixMask, _defProjMask, _fieldReadMask, _chainEndMask, _revLambdaMask;
@@ -1431,8 +1437,9 @@ internal sealed partial class ValueChecker : ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureStack()
     {
-        Unsafe.SkipInit(out byte marker);
-        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref marker);
+        // A word that is written at once need not be set to zero first.
+        uint marker = 1;
+        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<uint>(), ref marker);
         if (here < _stackFloor) CheckStack(here);
     }
 
@@ -2292,14 +2299,8 @@ internal sealed partial class ValueChecker : ValueStore
     /// guaranteed NOT to inhabit a proposition (Prop), so proof irrelevance can be skipped
     /// without calling <c>TypeOf</c>.
     /// </summary>
-#if DIESIS_V5
-    private bool StaticallyNotProof(uint valId, out ConstantInfo? info)
-    {
-        info = null;
-#else
     private bool StaticallyNotProof(uint valId)
     {
-#endif
         ref readonly ValNode n = ref base.ValueAt(valId);
         switch (n.Kind)
         {
@@ -2316,8 +2317,7 @@ internal sealed partial class ValueChecker : ValueStore
 
             case ValKind.NeuConst:
 #if DIESIS_V5
-                info = FindConstant(new NameId((int)n.A));
-                return info is not null && VisibleNotProof(info, 0);
+                return FindConstant(new NameId((int)n.A)) is { } constant && VisibleNotProof(constant, 0);
 #else
                 return ConstStaticallyNotProof(new NameId((int)n.A), 0);
 #endif
@@ -2328,8 +2328,7 @@ internal sealed partial class ValueChecker : ValueStore
                 if (hn.Kind == ValKind.NeuConst)
 #if DIESIS_V5
                 {
-                    info = FindConstant(new NameId((int)hn.A));
-                    return info is not null && ConstAppStaticallyNotProofWithInfo(info, in n);
+                    return FindConstant(new NameId((int)hn.A)) is { } info && ConstAppStaticallyNotProofWithInfo(info, in n);
                 }
                 if (hn.Kind == ValKind.NeuLocal && hn.B != ValueStore.DummyVal)
                     return TypeValIsStaticallyNotProp(hn.B);

@@ -1403,6 +1403,7 @@ internal sealed partial class ValueChecker
         return new CasesBody(root, arity, info, args, places, callee, hn.B, hasLevelParam);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint UnfoldVisible(uint val, ConstantInfo info, uint levelListId, int spineStart, int spineLen, bool tryProj = true)
     {
         uint result;
@@ -2045,10 +2046,11 @@ internal sealed partial class ValueChecker
     {
         for (; count != 0; count--)
         {
-            if (_a.Kind(expr) != ExprKind.App) return false;
-            expr = _a.AppFn(expr);
+            ref readonly Node node = ref TermAt(expr);
+            if (node.Tag != ExprKind.App) return false;
+            expr = new ExprId(node.A);
         }
-        return _a.Kind(expr) != ExprKind.App;
+        return TermAt(expr).Tag != ExprKind.App;
     }
 
 #if DIESIS_V5

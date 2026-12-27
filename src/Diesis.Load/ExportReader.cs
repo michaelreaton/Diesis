@@ -2008,6 +2008,12 @@ public sealed class ExportReader
         return ref Unsafe.Add(ref words, at - origin);
     }
 
+    // The place of the node being entered. In the first block nothing may be taken away, not even a zero:
+    // the difference would be worked out before it is known to be one, in an instruction of its own.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint InBlock<TPlace>(nint next, nint origin) where TPlace : struct, IRunPlace
+        => TPlace.Tail ? next - origin : next;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref BinderFields FieldsAt<TPlace>(ref byte tables, nint slot) where TPlace : struct, IRunPlace
         => ref Unsafe.As<ulong, BinderFields>(ref Unsafe.Add(ref Unsafe.As<byte, ulong>(ref Unsafe.AddByteOffset(ref tables, TPlace.Nine ? BinderLayouts.NineFields : BinderLayouts.Fields)), slot));
@@ -2103,8 +2109,19 @@ public sealed class ExportReader
                             appPairs += Ssse3.MultiplyAddAdjacent(
                                 Ssse3.Shuffle(appFields.GetLower(), AppAt<TPlace>(ref tables, appSlot).Lead) & Vector128.Create((byte)3), LeadWeights);
                         Vector128<int> appQuads = Sse2.MultiplyAddAdjacent(appPairs, Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1));
-                        Vector128<int> appParts = Sse41.MultiplyLow(appQuads, Vector128.Create(TermNodes.Step * 10_000, TermNodes.Step, TermNodes.Step * 10_000, TermNodes.Step));
-                        Vector128<uint> ids = Ssse3.HorizontalAdd(appParts, appParts).AsUInt32();
+                        Vector128<uint> ids;
+                        if (TPlace.Nine)
+                        {
+                            Vector128<int> appParts = Sse41.MultiplyLow(appQuads, Vector128.Create(TermNodes.Step * 10_000, TermNodes.Step, TermNodes.Step * 10_000, TermNodes.Step));
+                            ids = Ssse3.HorizontalAdd(appParts, appParts).AsUInt32();
+                        }
+                        else
+                        {
+                            // Four digits and the weights fit in 16 bits. A ninth digit would not.
+                            ids = Sse2.MultiplyAddAdjacent(
+                                Sse2.PackSignedSaturate(appQuads, appQuads), Vector128.Create((short)(TermNodes.Step * 10_000), TermNodes.Step, TermNodes.Step * 10_000, TermNodes.Step,
+                                    TermNodes.Step * 10_000, TermNodes.Step, TermNodes.Step * 10_000, TermNodes.Step)).AsUInt32();
+                        }
                         nint fn = (nint)ids.ToScalar();
                         nint fnAt = fn;
                         nint argAt = (nint)ids.GetElement(1);
@@ -2119,7 +2136,7 @@ public sealed class ExportReader
                         // stored between, so that the compiler does not keep the node in a register.
                         Vector128<ushort> argument = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, argAt, origin)).AsUInt16();
                         Vector128<ushort> larger = Sse41.Max(argument, Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, fnAt, origin)).AsUInt16());
-                        Unsafe.Add(ref Unsafe.Add(ref words, 2), next - origin) = ids.AsUInt64().ToScalar();
+                        Unsafe.Add(ref Unsafe.Add(ref words, 2), InBlock<TPlace>(next, origin)) = ids.AsUInt64().ToScalar();
                         // A leaf holds its own number where an application holds the head of its spine, so
                         // the function's is the head of this one. An application's kind has every bit of
                         // that of a constant, a variable or an application. Any other function is seen to below.
@@ -2129,7 +2146,7 @@ public sealed class ExportReader
                             larger, 0x02);
                         if (((byte)NodeWords<TPlace>(ref below, ref words, fnAt, origin) & 0xFA) != 0)
                             node = Sse41.Insert((node & Vector128.Create(0xFFFFFFFF_FFFF0F00UL | (ulong)ExprKind.App, ulong.MaxValue).AsUInt16()).AsUInt32(), (uint)fn, 1).AsUInt16();
-                        node.AsUInt64().StoreUnsafe(ref Unsafe.Add(ref words, next - origin));
+                        node.AsUInt64().StoreUnsafe(ref Unsafe.Add(ref words, InBlock<TPlace>(next, origin)));
 
                         if (Avx.TestZ(appErrors | tailErrors, st.TailWide))
                         {
@@ -2233,7 +2250,7 @@ public sealed class ExportReader
                         uint self = (uint)next;
                         if (first == 0) first = self + 1;
 
-                        ref ulong made = ref Unsafe.Add(ref words, next - origin);
+                        ref ulong made = ref Unsafe.Add(ref words, InBlock<TPlace>(next, origin));
                         made = list.Head | ((ulong)self << 32);
                         Unsafe.Add(ref made, 1) = 0;
                         Unsafe.Add(ref made, 2) = list.List | constant;
@@ -2334,7 +2351,7 @@ public sealed class ExportReader
                     if (!Avx.TestZ(under.AsDouble(), Vector128.Create(0UL, 1UL << 63).AsDouble()))
                         reads = FarBody(dom, under);
                     front = Sse41.Blend(front, reads, 0xF0) | knownHead.AsUInt16();
-                    ref ulong own = ref Unsafe.Add(ref words, next - origin);
+                    ref ulong own = ref Unsafe.Add(ref words, InBlock<TPlace>(next, origin));
                     front.AsUInt64().StoreUnsafe(ref own);
                     Unsafe.Add(ref own, 2) = typeAndBody.AsUInt64().ToScalar();
                     Unsafe.Add(ref Unsafe.As<ulong, uint>(ref own), 1) = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(st.DenseNames), (nint)name).Value;

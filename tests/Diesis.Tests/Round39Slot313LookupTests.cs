@@ -24,7 +24,8 @@ public sealed class Round39Slot313LookupTests
         uint stride = (uint)slots.Length;
         var original = Nth(13);
         const uint Env = 21;
-        foreach (var (expr, env) in new[] { (new ExprId(original.Value + stride), Env), (original, Env + 2 * stride) })
+        // Both have the place of the original: what the second one writes takes it away.
+        foreach (var (expr, env) in new[] { (new ExprId(original.Value + 2 * stride), Env), (original, Env + 2 * stride) })
         {
             store.RememberExactClosure(original, Env, 5);
             Assert.Equal(5, store.ExactClosureFor(original, Env));

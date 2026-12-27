@@ -140,9 +140,13 @@ internal sealed partial class ValueChecker
 #else
     private static bool AnyPlaceNow => false;
 #endif
+    private bool Sees(in Closure entry) => Sees(entry.MaxOrder);
 #else
     // By reference, so that a caller does not read the field for nothing: such a read is a test for null.
     private static bool Sees(in int latest) => true;
+
+    // The place of a field is a test for null too where the entry has just been looked up again.
+    private static bool Sees(in Closure entry) => true;
 #endif
 
 #if DIESIS_PLACES

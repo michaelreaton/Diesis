@@ -1503,7 +1503,10 @@ public sealed class ExprArena
 
     /// <summary>Whether <c>BVar(0)</c> may occur loose in <paramref name="e"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool UsesBVar0(ExprId e) => (this[e].Reads & (1 | Node.Far)) != 0;
+    public bool UsesBVar0(ExprId e) => UsesBVar0(in this[e]);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UsesBVar0(in Node node) => (node.Reads & (1 | Node.Far)) != 0;
 
     /// <summary>
     /// Specialized bulk-load constructors for <see cref="BeginBulkLoad"/>: bypasses interning,

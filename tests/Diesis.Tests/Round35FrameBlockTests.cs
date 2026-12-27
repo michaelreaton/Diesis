@@ -168,14 +168,72 @@ public sealed class Round35FrameBlockTests
     {
         var slots = (Array)typeof(ValueStore).GetField("_envFrameSlots", Hidden)!.GetValue(store)!;
         Type kind = slots.GetType().GetElementType()!;
-        uint epoch = store.Epoch;
+        Assert.NotEqual(ValueStore.EmptyEnv, env);
         for (int i = 0; i < slots.Length; i++)
         {
             object slot = slots.GetValue(i)!;
-            if ((uint)kind.GetField("Epoch", Hidden)!.GetValue(slot)! == epoch && (uint)kind.GetField("Id", Hidden)!.GetValue(slot)! == env)
+            if ((uint)kind.GetField("Id", Hidden)!.GetValue(slot)! == env)
                 return (i, (uint)kind.GetField("Hash", Hidden)!.GetValue(slot)!);
         }
         throw new InvalidOperationException();
+    }
+
+    // The exact tables have no stamp. Reusing an id is safe only when its old
+    // entry is gone. A reset that keeps levels must leave just those entries.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void An_index_keeps_exactly_the_ids_that_are_still_in_use(bool compact, bool levels)
+    {
+        var store = new ValueStore(2_048);
+        var arena = new LevelArena();
+        NameId[] names = [new(1)];
+        const int Count = 4_000;
+        uint first = store.MkNatSmall(11);
+        for (int i = 1; i <= Count; i++)
+        {
+            uint arg = store.MkNatSmall((ulong)i + 1_000);
+            _ = store.EnvFrame([first, arg]);
+            uint list = store.InternLevelList1(arena.Literal(i));
+            _ = store.InternSub(names, list);
+        }
+
+        int Occupied(string field)
+        {
+            var table = (Array)typeof(ValueStore).GetField(field, Hidden)!.GetValue(store)!;
+            Type kind = table.GetType().GetElementType()!;
+            Assert.Equal(8, System.Runtime.InteropServices.Marshal.SizeOf(kind));
+            FieldInfo id = kind.GetField("Id", Hidden)!;
+            int count = 0;
+            foreach (object slot in table)
+                if ((uint)id.GetValue(slot)! != 0) count++;
+            return count;
+        }
+
+        Assert.Equal(Count, Occupied("_envFrameSlots"));
+        Assert.Equal(Count, Occupied("_lvlListSlots"));
+        Assert.Equal(Count, Occupied("_subSlots"));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession(keepLevels: levels);
+        Assert.Equal(0, Occupied("_envFrameSlots"));
+        Assert.Equal(levels ? Count : 0, Occupied("_lvlListSlots"));
+        Assert.Equal(levels ? Count : 0, Occupied("_subSlots"));
+
+        uint left = store.MkNatSmall(22);
+        uint right = store.GetOrCreateLooseBVar(0);
+        Assert.Equal(first, left);
+        uint frame = store.EnvFrame([left, right]);
+        Assert.Equal([left, right], Words(store, frame));
+        Assert.True(store.Envs[frame].IsOpen);
+        for (int i = Count; i > 0; i--)
+        {
+            uint list = store.InternLevelList1(arena.Literal(i));
+            Assert.Equal((uint)(levels ? i : Count - i + 1), list);
+            Assert.Equal(list, store.InternSub(names, list));
+        }
+        Assert.Equal(Count, Occupied("_lvlListSlots"));
+        Assert.Equal(Count, Occupied("_subSlots"));
     }
 
     // Another environment stands where the frame belongs, under the same hash.

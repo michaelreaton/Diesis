@@ -67,7 +67,7 @@ public sealed class Round24ValueStoreTests
             Assert.Equal(i == 777, store.Envs[envB[i]].IsOpen);
         }
 
-        // Negative case: ResetSession advances epoch so old _pushSlots entries are never returned
+        // Negative case: ResetSession clears the index so old _pushSlots entries are never returned
         // as stale IDs in the new session, and ExceedsRetention reflects trimmed state.
         store.ResetSession(maxRetainedValues: 4_096, compactNow: false);
         Assert.False(store.ExceedsRetention(4_096));
