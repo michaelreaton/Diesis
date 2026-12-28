@@ -24,16 +24,29 @@ public sealed class CheckCancellation
 
     /// <summary>A request that only a thread makes.</summary>
     /// <param name="outer">Another request that asks for the same stop.</param>
-    public CheckCancellation(CheckCancellation? outer = null) => _outer = outer;
+    public CheckCancellation(CheckCancellation? outer = null)
+    {
+        _outer = outer;
+        MayComeByItself = outer is not null;
+    }
 
     /// <summary>A request that also comes by itself after this many milliseconds.</summary>
     internal CheckCancellation(long milliseconds, CheckCancellation? outer = null) : this(outer)
-        => _until = Environment.TickCount64 + milliseconds;
+    {
+        _until = Environment.TickCount64 + milliseconds;
+        MayComeByItself = true;
+    }
 
     /// <summary>Whether a stop was requested.</summary>
     public bool Requested
         => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until)
             || _outer is { Requested: true };
+
+    /// <summary>Whether a thread has requested a stop here.</summary>
+    internal bool RequestedByThread => Volatile.Read(ref _requested) != 0;
+
+    /// <summary>Whether a stop can also come from the clock or from another request.</summary>
+    internal bool MayComeByItself { get; }
 
     /// <summary>Requests a stop. Returns true for the first caller only.</summary>
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
@@ -1102,11 +1115,6 @@ public sealed partial class TypeChecker
             ViewAsOf(info.Order);
             ValueChecker vc = GetValueChecker();
             long prevFuel = vc.FuelBurned;
-            long prevPi = vc.ProofIrrelevanceChecks;
-            long prevShc = vc.SameHeadArgumentChecks;
-            long prevShe = vc.SameHeadArgumentsEqual;
-            long prevSha = vc.SameHeadArgumentsAbandoned;
-            long prevPnc = vc.ProofArgumentsNotCompared;
             long prevRuns = vc.RunsOfDeclarations;
             long prevCont = vc.DeclarationsContinuingARun;
             ValueCheckerDeclarationsChecked++;
@@ -1144,11 +1152,6 @@ public sealed partial class TypeChecker
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
-                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
                 RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }

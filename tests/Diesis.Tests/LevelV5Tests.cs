@@ -90,6 +90,7 @@ public sealed class LevelV5Tests
 
             var short_ = typeof(LevelArena).GetMethod("MaxNormalized", Hidden)!.CreateDelegate<Func<LevelId, LevelId, LevelId>>(arena);
             var general = typeof(LevelArena).GetMethod("MaxOfAny", Hidden)!.CreateDelegate<Func<LevelId, LevelId, LevelId>>(arena);
+            var asked = new System.Collections.Generic.List<(LevelId A, LevelId B, LevelId Expected)>();
             for (int pair = 0; pair < 2000; pair++)
             {
                 LevelId a = levels[random.Next(levels.Count)], b = pair % 5 == 0 ? a : levels[random.Next(levels.Count)];
@@ -97,8 +98,19 @@ public sealed class LevelV5Tests
                 if (pair % 7 == 0) (a, b) = (arena.Succ(a), arena.Succ(b));
                 LevelId expected = general(a, b);
                 Assert.Equal(expected, short_(a, b));
+                // The second answer is the one that was kept.
+                Assert.Equal(expected, short_(a, b));
+                asked.Add((a, b, expected));
                 if (expected == a || expected == b) given++; else merged++;
             }
+
+            // What was kept goes on to the next fork together with the levels.
+            if (!reusable) continue;
+            LevelArena next = parent.ForkReusable(arena);
+            Assert.True(next.ReusedForkLevelsFrom(arena));
+            var later = typeof(LevelArena).GetMethod("MaxNormalized", Hidden)!.CreateDelegate<Func<LevelId, LevelId, LevelId>>(next);
+            for (int i = asked.Count - 1; i >= 0; i--)
+                Assert.Equal(asked[i].Expected, later(asked[i].A, asked[i].B));
         }
 
         Assert.True(merged > 1000 && given > 1000, $"{merged} merged, {given} given");

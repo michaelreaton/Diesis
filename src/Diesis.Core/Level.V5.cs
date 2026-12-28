@@ -98,6 +98,10 @@ public sealed partial class LevelArena
         spent._successorOwn = [];
         _normalParent = spent._normalParent;
         spent._normalParent = [];
+        _operands = spent._operands;
+        _merged = spent._merged;
+        spent._operands = [];
+        spent._merged = [];
         spent._spent = true;
         _reusedFrom = spent;
     }
@@ -609,7 +613,29 @@ public sealed partial class LevelArena
     /// </summary>
     private LevelId MaxNormalized(LevelId a, LevelId b)
     {
-        if (_operands.Length == 0) _operands = new Operand[4 * MostMerged];
+        MergedPair[] known = _merged;
+        if (known.Length == 0)
+        {
+            _merged = known = new MergedPair[MergedPairs];
+            _operands = new Operand[4 * MostMerged];
+        }
+        ref MergedPair last = ref known[(int)(HashKey(LevelKind.Max, a.Value, b.Value) % MergedPairs)];
+        if (last.Left == a.Value && last.Right == b.Value) return new LevelId(last.Result);
+        LevelId result = Merge(a, b);
+        last = new MergedPair(a.Value, b.Value, result.Value);
+        return result;
+    }
+
+    // The last maxima that were put together, each with its result. Levels are never taken back
+    // or changed, so an entry stays right. An empty one says that the maximum of 0 and 0 is 0.
+    private readonly record struct MergedPair(int Left, int Right, int Result);
+
+    private const int MergedPairs = 512;
+
+    private MergedPair[] _merged = [];
+
+    private LevelId Merge(LevelId a, LevelId b)
+    {
         Span<Operand> left = _operands.AsSpan(0, MostMerged), right = default;
         int i = Gather(a.Value, left, out bool leftAsWritten, out bool imax);
         if (i < 0) return MaxOfAny(a, b);

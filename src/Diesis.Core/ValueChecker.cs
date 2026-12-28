@@ -413,11 +413,12 @@ internal sealed partial class ValueChecker : ValueStore
 #else
     public long TraverseStepsThisDeclaration => _traverseSteps;
 #endif
-    public long ProofIrrelevanceChecks { get; private set; }
-    public long SameHeadArgumentChecks { get; private set; }
-    public long SameHeadArgumentsEqual { get; private set; }
-    public long SameHeadArgumentsAbandoned { get; private set; }
-    public long ProofArgumentsNotCompared { get; private set; }
+    // The checker that this one works for counts the first five.
+    public long ProofIrrelevanceChecks => _owner.ProofIrrelevanceChecks;
+    public long SameHeadArgumentChecks => _owner.SameHeadArgumentChecks;
+    public long SameHeadArgumentsEqual => _owner.SameHeadArgumentsEqual;
+    public long SameHeadArgumentsAbandoned => _owner.SameHeadArgumentsAbandoned;
+    public long ProofArgumentsNotCompared => _owner.ProofArgumentsNotCompared;
     public long RunsOfDeclarations { get; private set; }
     public long DeclarationsContinuingARun { get; private set; }
     private int _letDepth;
@@ -1494,6 +1495,24 @@ internal sealed partial class ValueChecker : ValueStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BurnAtLimit()
     {
+        // Most often it is only time to look and there is nothing to see. The step then counts
+        // as any other does, and this way through calls nothing.
+        long steps = _countedTo - _stepsLeft + 1;
+        if (steps > _boundLimit || steps > _postponeAt || _cancellation is not { RequestedByThread: false, MayComeByItself: false })
+        {
+            BurnAtLimitSlow();
+            return;
+        }
+        long next = steps + PollInterval - 1;
+        _nextPoll = next;
+        next = Math.Min(next, _boundLimit);
+        _countedTo = next;
+        _stepsLeft = next - steps;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BurnAtLimitSlow()
+    {
         // The step that passes the limit has not been counted yet.
         _stepsLeft--;
         _burnsCounted++;
@@ -1503,7 +1522,7 @@ internal sealed partial class ValueChecker : ValueStore
             return;
         }
 
-        // Most often it is only time to look. No bound is reached, and there is no budget and
+        // It is only time to look. No bound is reached, and there is no budget and
         // no ceiling, with either of which every step would be past the bound.
         if (_cancellation is { Requested: true }) ThrowCancelled();
         if (_fuelBurned > _postponeAt) ThrowPostponed();

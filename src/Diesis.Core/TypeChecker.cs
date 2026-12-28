@@ -781,11 +781,6 @@ public sealed partial class TypeChecker
         {
             ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
-            long prevPi = vc.ProofIrrelevanceChecks;
-            long prevShc = vc.SameHeadArgumentChecks;
-            long prevShe = vc.SameHeadArgumentsEqual;
-            long prevSha = vc.SameHeadArgumentsAbandoned;
-            long prevPnc = vc.ProofArgumentsNotCompared;
             ValueCheckerDirectCalls++;
             if (!_isFork) _threadValueCheckerOps++;
             try
@@ -809,11 +804,6 @@ public sealed partial class TypeChecker
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
-                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
             }
         }
 
@@ -1487,11 +1477,6 @@ public sealed partial class TypeChecker
         {
             ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
-            long prevPi = vc.ProofIrrelevanceChecks;
-            long prevShc = vc.SameHeadArgumentChecks;
-            long prevShe = vc.SameHeadArgumentsEqual;
-            long prevSha = vc.SameHeadArgumentsAbandoned;
-            long prevPnc = vc.ProofArgumentsNotCompared;
             ValueCheckerDirectCalls++;
             if (!_isFork) _threadValueCheckerOps++;
             try
@@ -1515,11 +1500,6 @@ public sealed partial class TypeChecker
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
-                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
             }
         }
 
@@ -1880,11 +1860,6 @@ public sealed partial class TypeChecker
 #endif
             ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
-            long prevPi = vc.ProofIrrelevanceChecks;
-            long prevShc = vc.SameHeadArgumentChecks;
-            long prevShe = vc.SameHeadArgumentsEqual;
-            long prevSha = vc.SameHeadArgumentsAbandoned;
-            long prevPnc = vc.ProofArgumentsNotCompared;
             ValueCheckerDirectCalls++;
             if (!_isFork) _threadValueCheckerOps++;
             try
@@ -1909,11 +1884,6 @@ public sealed partial class TypeChecker
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
-                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
             }
         }
 
@@ -2625,11 +2595,6 @@ public sealed partial class TypeChecker
 #endif
             ValueChecker vc = GetValueChecker();
             long prevFuel = vc.FuelBurned;
-            long prevPi = vc.ProofIrrelevanceChecks;
-            long prevShc = vc.SameHeadArgumentChecks;
-            long prevShe = vc.SameHeadArgumentsEqual;
-            long prevSha = vc.SameHeadArgumentsAbandoned;
-            long prevPnc = vc.ProofArgumentsNotCompared;
             long prevRuns = vc.RunsOfDeclarations;
             long prevCont = vc.DeclarationsContinuingARun;
             ValueCheckerDeclarationsChecked++;
@@ -2664,11 +2629,6 @@ public sealed partial class TypeChecker
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
-                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
                 RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }
@@ -3003,22 +2963,22 @@ public sealed partial class TypeChecker
     /// and it is tried on every pair that survives the cheaper rules. If abstraction work is
     /// concentrated in inference, this is the likeliest caller.
     /// </remarks>
-    public long ProofIrrelevanceChecks { get; private set; }
+    public long ProofIrrelevanceChecks { get; internal set; }
 
     /// <summary>
     /// How often the arguments of two applications of the same definition were compared
     /// before any other rule was tried.
     /// </summary>
-    public long SameHeadArgumentChecks { get; private set; }
+    public long SameHeadArgumentChecks { get; internal set; }
 
     /// <summary>How many of those comparisons found the arguments equal and so the terms.</summary>
-    public long SameHeadArgumentsEqual { get; private set; }
+    public long SameHeadArgumentsEqual { get; internal set; }
 
     /// <summary>
     /// How many of those comparisons were given up, for the steps they took or the stack they
     /// needed.
     /// </summary>
-    public long SameHeadArgumentsAbandoned { get; private set; }
+    public long SameHeadArgumentsAbandoned { get; internal set; }
 
     /// <summary>
     /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.

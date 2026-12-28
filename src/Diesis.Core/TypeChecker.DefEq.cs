@@ -636,7 +636,7 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Pairs of differing arguments left uncompared because they are proofs.</summary>
-    public long ProofArgumentsNotCompared { get; private set; }
+    public long ProofArgumentsNotCompared { get; internal set; }
 
     /// <summary>The masks found so far, by constant. Emptied when a constant is withdrawn.</summary>
     private Dictionary<int, ulong> _proofArgumentMasks = [];

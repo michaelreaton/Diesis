@@ -1401,7 +1401,7 @@ internal sealed partial class ValueChecker
 
     private void SkipProofArgument()
     {
-        ProofArgumentsNotCompared++;
+        _owner.ProofArgumentsNotCompared++;
         if (!LeanProfile.ProofMajorsAsWritten) _restsOnProofs = true;
     }
 
@@ -1552,7 +1552,7 @@ internal sealed partial class ValueChecker
     {
         if (definition is null || FirstOtherConstants(t, s, start) is not (>= 0 and int from) || !FamiliesClash(t, s, from)) return false;
         // Record it as any other failure, so unfolding does not try the arguments again.
-        SameHeadArgumentChecks++;
+        _owner.SameHeadArgumentChecks++;
         base.PutArgFail(t, s);
         return true;
     }
@@ -1581,11 +1581,11 @@ internal sealed partial class ValueChecker
     private bool NestedArgumentsEqual(uint t, uint s, ConstantInfo? definition, int start)
     {
         if (ArgumentsClash(t, s, definition, start)) return false;
-        SameHeadArgumentChecks++;
+        _owner.SameHeadArgumentChecks++;
         if (definition is null ? IsDefEqArgs(t, s)
             : CompareDefinitionSpines(t, s, definition, start))
         {
-            SameHeadArgumentsEqual++;
+            _owner.SameHeadArgumentsEqual++;
             return true;
         }
         base.PutArgFail(t, s);
@@ -1601,10 +1601,10 @@ internal sealed partial class ValueChecker
 #else
         if (_earlyDeadline != long.MaxValue)
         {
-            SameHeadArgumentChecks++;
+            _owner.SameHeadArgumentChecks++;
             if (IsDefEqArgs(t, s))
             {
-                SameHeadArgumentsEqual++;
+                _owner.SameHeadArgumentsEqual++;
                 return true;
             }
             base.PutArgFail(t, s);
@@ -1618,7 +1618,7 @@ internal sealed partial class ValueChecker
         left = Math.Min(left, TrialSteps);
 #endif
 
-        SameHeadArgumentChecks++;
+        _owner.SameHeadArgumentChecks++;
         long startFuel = _fuelBurned;
 #if DIESIS_V5
         BeginTrial(startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left);
@@ -1641,7 +1641,7 @@ internal sealed partial class ValueChecker
         catch (EarlyAbandoned)
         {
             ResumeAfterException(latestRead);
-            SameHeadArgumentsAbandoned++;
+            _owner.SameHeadArgumentsAbandoned++;
             equal = false;
             finished = false;
         }
@@ -1652,7 +1652,7 @@ internal sealed partial class ValueChecker
 
         if (equal)
         {
-            SameHeadArgumentsEqual++;
+            _owner.SameHeadArgumentsEqual++;
             return true;
         }
 
@@ -1731,7 +1731,7 @@ internal sealed partial class ValueChecker
         catch (TypeCheckException) { ResumeAfterFailure(); return Verdict.Equal; }
         // Mostly the two have one type, and then it does not matter whether that is a proposition.
         if (left == right || !IsPropVal(left)) return Verdict.Equal;
-        ProofIrrelevanceChecks++;
+        _owner.ProofIrrelevanceChecks++;
         return LeanProfile.EarlyProofIrrelevance ? Decided(IsDefEq(left, right)) : Verdict.Unknown;
     }
 
@@ -1756,7 +1756,7 @@ internal sealed partial class ValueChecker
         if (sc != 0 && TypeValIsStaticallyNotProp(sc)) return Verdict.Unknown;
 #endif
 
-        ProofIrrelevanceChecks++;
+        _owner.ProofIrrelevanceChecks++;
 
         uint tType;
 #if DIESIS_V5

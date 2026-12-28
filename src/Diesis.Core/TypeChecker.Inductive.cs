@@ -2730,11 +2730,6 @@ public sealed partial class TypeChecker
 
         ValueChecker vc = GetValueChecker();
         long prevFuel = vc.FuelBurned;
-        long prevPi = vc.ProofIrrelevanceChecks;
-        long prevShc = vc.SameHeadArgumentChecks;
-        long prevShe = vc.SameHeadArgumentsEqual;
-        long prevSha = vc.SameHeadArgumentsAbandoned;
-        long prevPnc = vc.ProofArgumentsNotCompared;
         ValueCheckerDirectCalls++;
         _threadValueCheckerOps++;
         try
@@ -2760,11 +2755,6 @@ public sealed partial class TypeChecker
         finally
         {
             FuelBurned += vc.FuelBurned - prevFuel;
-            ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
-            SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
-            SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
-            SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
-            ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
         }
     }
 
