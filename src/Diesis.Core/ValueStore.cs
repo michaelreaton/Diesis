@@ -664,12 +664,12 @@ internal partial class ValueStore
 
     public List<LiteralValue> RefLiterals = new(64);
     private Dictionary<RefLiteralKey, uint> _refLitIntern = new(64);
-    private readonly record struct RefLiteralKey(LiteralKind Kind, BigInteger Big, string? Str)
+    private readonly record struct RefLiteralKey(LiteralKind Kind, BigInteger Big, string? Str, int TextHash)
     {
         // Results of arithmetic reach millions of bits, and each is looked up
         // once. The hash only picks a bucket: equality compares every bit.
         public override int GetHashCode()
-            => Kind == LiteralKind.Nat ? HashNat(Big) : string.GetHashCode(Str);
+            => Kind == LiteralKind.Nat ? HashNat(Big) : TextHash;
     }
 
     // Beyond this size the copy of the digits would cost more memory than it is worth.
@@ -2138,8 +2138,8 @@ internal partial class ValueStore
             return MkNatSmall(lit.Small);
 
         var key = lit.Kind == LiteralKind.Nat
-            ? new RefLiteralKey(LiteralKind.Nat, lit.AsBigInteger(), null)
-            : new RefLiteralKey(LiteralKind.Str, default, lit.Str);
+            ? new RefLiteralKey(LiteralKind.Nat, lit.AsBigInteger(), null, 0)
+            : new RefLiteralKey(LiteralKind.Str, default, lit.Str, lit.TextHash);
         // Hashing reads the whole numeral, so one search both finds and adds.
         // Room in the list comes first: nothing after the search can throw
         // and leave a key that names another literal.

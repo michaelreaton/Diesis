@@ -40,8 +40,13 @@ public readonly struct LiteralValue
 
     public string? Str { get; }
 
+    // The runtime's keyed hash of the text, or zero. A text can be megabytes long, and each table that looks for it
+    // needs the hash, so it is taken once. It lies where the struct had unused bytes.
+    internal int TextHash { get; }
+
     private LiteralValue(LiteralKind kind, bool isBig, ulong small, BigInteger big, string? str)
     {
+        if (str is not null) TextHash = string.GetHashCode(str);
         Kind = kind;
         IsBig = isBig;
         Small = small;
@@ -354,7 +359,12 @@ public sealed class ExprArena
     private const int DictionaryBucketBytes = 4;
     private const int LiteralEntryBytes = 72;
 
-    private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
+    private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str, int TextHash)
+    {
+        internal LiteralKey(in LiteralValue v) : this(v.Kind, v.IsBig, v.Small, v.Big, v.Str, v.TextHash) { }
+
+        public override int GetHashCode() => Str is null ? HashCode.Combine(Small, Big) : TextHash;
+    }
 
     /// <param name="expectedNodes">
     /// Sizes the intern table up front. Growing it rehashes every entry and allocates on the
@@ -1066,7 +1076,7 @@ public sealed class ExprArena
 
     private ExprId LitFrom(LiteralValue v)
     {
-        var key = new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str);
+        var key = new LiteralKey(in v);
         if (!(_baseLiteralIntern is not null && _baseLiteralIntern.TryGetValue(key, out uint idx))
             && !_literalIntern.TryGetValue(key, out idx))
         {
@@ -3226,7 +3236,7 @@ public sealed class ExprArena
         for (int i = keptLiterals; i < _literals.Count; i++)
         {
             LiteralValue v = _literals[i];
-            _literalIntern.Remove(new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str));
+            _literalIntern.Remove(new LiteralKey(in v));
         }
         _literals.RemoveRange(keptLiterals, _literals.Count - keptLiterals);
 
