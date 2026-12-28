@@ -2260,7 +2260,9 @@ internal sealed partial class ValueChecker
                 }
             }
             else if (d.Tag == ExprKind.BVar)
-                // An earlier register. A variable from further out is never matched, only written out.
+                // An earlier register. There is no other variable in the type of a constant that was checked. But a
+                // constant can come into an Env unchecked, and a number beyond the registers would be read as a place
+                // in another table. Written out it is refused, as a loose variable.
                 operand = d.A < (uint)arity ? d.A : GeneralFallbackDomain;
             else if (d.Tag == ExprKind.Const && d.B == 0 && d.A < MonoDomain)
                 operand = MonoDomain | d.A;

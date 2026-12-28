@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Xunit;
 using static Diesis.Tests.TermArrays;
 
@@ -295,6 +296,41 @@ public sealed class MemoryReleaseTests
         Assert.Equal(a, store.MkNatSmall(10_000));
         Assert.Equal(b, store.MkNatSmall(10_001));
     }
+
+    // The second store has the room of a long session from the start, also for its levels.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1 << 21)]
+    public void An_abandoned_store_gives_back_every_large_table(int valueRoom)
+    {
+        // Elsewhere nothing is given back before a collection.
+        if (!OperatingSystem.IsLinux()) return;
+        var store = new ValueStore(initialCapacity: 65_536, valueRoom: valueRoom);
+        MethodInfo size = typeof(MemoryReleaseTests).GetMethod(nameof(Size), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var tables = new Dictionary<string, (Array Table, int Bytes)>();
+        foreach (FieldInfo field in typeof(ValueStore).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
+        {
+            if (field.GetValue(store) is not Array table) continue;
+            int bytes = (int)size.MakeGenericMethod(table.GetType().GetElementType()!).Invoke(null, [table])!;
+            if (bytes < LargePages.MinDeadBytes) continue;
+            tables.Add(field.Name, (table, bytes));
+            Content(table, bytes).Fill(0xFF);
+        }
+        Assert.Contains("_listPicks", tables);
+        Assert.Contains("NodeUnits", tables);
+
+        store.Abandon();
+        // All but the first and the last page, which it may share with other objects.
+        var kept = new List<string>();
+        foreach ((string name, (Array table, int bytes)) in tables)
+            if (Content(table, bytes)[Environment.SystemPageSize..^Environment.SystemPageSize].IndexOfAnyExcept((byte)0) >= 0) kept.Add($"{name}, {bytes} bytes");
+        Assert.Empty(kept);
+    }
+
+    // The bytes of the elements, or none if the collector looks into them.
+    private static int Size<T>(T[] array) => RuntimeHelpers.IsReferenceOrContainsReferences<T>() ? 0 : checked(array.Length * Unsafe.SizeOf<T>());
+
+    private static Span<byte> Content(Array array, int bytes) => MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(array), bytes);
 #endif
 
 #if DIESIS_V5

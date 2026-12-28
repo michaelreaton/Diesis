@@ -1806,6 +1806,17 @@ internal partial class ValueStore
         LargePages.Discard(_checkedExprSlots);
         LargePages.Discard(_conversions);
         LargePages.Discard(_identLevelListSlots);
+        LargePages.Discard(_listPicks);
+        LargePages.Discard(_lambdaSlots);
+        LargePages.Discard(_trimSlots);
+        LargePages.Discard(_typeFacts);
+        LargePages.Discard(_checkedClosedBits);
+        LargePages.Discard(LevelPool);
+        LargePages.Discard(LevelListStart);
+        LargePages.Discard(LevelListLen);
+        LargePages.Discard(_lvlListSlots);
+        LargePages.Discard(Subs);
+        LargePages.Discard(_subSlots);
         LargePages.Discard(_constPolySlots);
         LargePages.Discard(_evalClosedSlots);
         LargePages.Discard(_canonLocalSlots);
@@ -6743,8 +6754,8 @@ internal partial class ValueStore
     internal void RememberPicks(uint group, uint list, ulong picks)
         => Table.AfterDoubled(ref Table.Before(in _listPicks), PicksPlace(group, list)) = new ListPicks { Group = group, List = list, Picks = picks };
 
-    // The list of the levels that picks names in another list. It is written behind all lists, where it stays if it
-    // is new. False leaves everything as it was.
+    // Finds the list of the levels that picks names in another list. They are written behind all lists only to be
+    // compared, and nothing refers to that room. False if there is no such list yet: this method does not make one.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryPickLevels(uint from, ulong picks, out uint list)
     {

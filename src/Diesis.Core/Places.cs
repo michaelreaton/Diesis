@@ -140,13 +140,17 @@ internal sealed partial class ValueChecker
 #else
     private static bool AnyPlaceNow => false;
 #endif
+#if DIESIS_GRAPH
     private bool Sees(in Closure entry) => Sees(entry.MaxOrder);
+#endif
 #else
     // By reference, so that a caller does not read the field for nothing: such a read is a test for null.
     private static bool Sees(in int latest) => true;
+#if DIESIS_GRAPH
 
     // The place of a field is a test for null too where the entry has just been looked up again.
     private static bool Sees(in Closure entry) => true;
+#endif
 #endif
 
 #if DIESIS_PLACES
