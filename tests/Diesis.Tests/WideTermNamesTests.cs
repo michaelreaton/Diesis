@@ -344,6 +344,66 @@ public sealed class WideTermNamesTests
         Assert.True(plain.Missed * 5 < plain.Copies, $"{plain.Missed} missed of {plain.Copies}");
     }
 
+    // The last term of a block may be an application, and so may all others.
+    [Theory]
+    [InlineData(Block - 1)]
+    [InlineData(Block)]
+    [InlineData(Block + 1)]
+    [InlineData(2 * Block)]
+    [InlineData(3 * Block - 1)]
+    public void Each_application_has_its_name_wherever_a_block_ends(int count)
+    {
+        if (!ProcessorParts.NamesOfTerms) return;
+        var random = new Random(count);
+        var f = new File();
+        f.Add(ExprKind.Const, 1);
+        for (uint i = 0; i < 12; i++) f.Add(ExprKind.BVar, i);
+        while (f.Terms.Count < count)
+        {
+            int last = f.Terms.Count;
+            f.Add(ExprKind.App, (uint)random.Next(Math.Max(0, last - 40), last), (uint)random.Next(13));
+        }
+        Node[] terms = [.. f.Terms];
+        uint[] words = WideWords.Number(terms, out ShapeNumbers.WideNames wide);
+        var plain = new WideWords(terms);
+        plain.Near(words, wide);
+        int copies = 0;
+        for (int id = 13; id < count; id++)
+        {
+            uint expected = terms[id].Reads == 0 ? (uint)id : (uint)plain.First[id];
+            if (expected != id) copies++;
+            if ((words[id] & ShapeNumbers.Name) != expected) Assert.Fail($"{id} of {count}: named {words[id]:x}, not {expected:x}");
+        }
+        Assert.True(copies > 1000, $"{copies} copies");
+    }
+
+    // Applications that all begin their search at one place use up the steps that a block has. The others
+    // of the block that need a second place name themselves, and the next block has steps again.
+    [Fact]
+    public void Terms_made_to_collide_cost_no_more_than_a_block_has_steps()
+    {
+        if (!ProcessorParts.NamesOfTerms) return;
+        const int Heads = 24_001, Colliding = 3_000;
+        var f = new File();
+        uint variable = f.Add(ExprKind.BVar, 0), constants = (uint)f.Terms.Count;
+        for (uint i = 0; i < Heads; i++) f.Add(ExprKind.Const, i + 1);
+        uint heads = (uint)f.Terms.Count;
+        for (uint i = 0; i < Heads; i++) f.Add(ExprKind.App, constants + i, variable);
+        f.Pad(2 * Block - f.Terms.Count);
+        // The place is chosen by the function and eight times the argument.
+        uint Collide(int i) => f.Add(ExprKind.App, heads + (uint)(Heads - 1 - 8 * i), heads + (uint)i);
+        uint first = Collide(0);
+        for (int i = 1; i < Colliding; i++) Collide(i);
+        uint near = Collide(0), far = Collide(100);
+        f.Pad(3 * Block - f.Terms.Count);
+        uint later = Collide(100);
+        f.Pad(4 * Block - f.Terms.Count);
+        Node[] terms = [.. f.Terms];
+        uint[] words = WideWords.Number(terms, out ShapeNumbers.WideNames wide);
+        new WideWords(terms).Near(words, wide);
+        Assert.Equal((first, far, first + 100), (words[near] & ShapeNumbers.Name, words[far] & ShapeNumbers.Name, words[later] & ShapeNumbers.Name));
+    }
+
     // A binder that reads near variables only can hide a body past them, and one below the 65th a body past that.
     [Fact]
     public void A_body_past_a_border_is_told_apart_in_a_binder_that_is_not()

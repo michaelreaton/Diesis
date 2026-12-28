@@ -280,7 +280,7 @@ public sealed class TermNumberTests
         Assert.True(a.CompactLoadedBlocks());
         ushort[] numbers = ShapeNumbers.Number(a.LoadedNodes, ShapeNumbers.SlotsFor(a.LoadedCount), out _);
         Assert.Equal(6L * a.LoadedCount, Buffer.ByteLength(numbers));
-        Assert.Equal(Buffer.ByteLength(numbers) + 9L * ShapeNumbers.SlotsFor(a.LoadedCount), ShapeNumbers.BytesFor(a.LoadedCount));
+        Assert.Equal(Buffer.ByteLength(numbers) + 11L * ShapeNumbers.SlotsFor(a.LoadedCount), ShapeNumbers.BytesFor(a.LoadedCount));
     }
 #endif
 

@@ -100,14 +100,16 @@ internal static class ShapeNumbers
     internal static bool IsSupported => Bmi2.X64.IsSupported && Sse42.X64.IsSupported;
     /// <summary>The most that <see cref="Number"/> holds at once, for so many terms.</summary>
     /// <remarks>But for the names of far terms, which take room as they come. Without it they get none.</remarks>
-    internal static long BytesFor(int terms) => terms * ((long)sizeof(ushort) * TermNodes.Step) + SlotsFor(terms) * 9L;
+    internal static long BytesFor(int terms) => terms * ((long)sizeof(ushort) * TermNodes.Step) + SlotsFor(terms) * 11L;
 
     // Where the terms named so far are found again: two places for each slot asked for. Term zero has
     // no parts and is never entered, so it marks a free place.
     private sealed class Known
     {
+        // Applications have Count places of their own, after Others places for all other terms. So
+        // whatever an application finds at a place is one too.
         internal readonly uint[] Places;
-        internal readonly int Count;
+        internal readonly int Count, Others;
 
         // The names of the terms past the 63rd variable, and the places of those that are the first
         // ones of their kind. There are far fewer than other terms.
@@ -120,7 +122,8 @@ internal static class ShapeNumbers
         internal Known(int slots)
         {
             Count = Math.Max(slots * 2, 2);
-            Places = LargePages.Allocate<uint>(Count);
+            Others = Math.Max(slots / 2, 2);
+            Places = LargePages.Allocate<uint>(Count + Others);
         }
 
         internal void Discard()
@@ -166,16 +169,31 @@ internal static class ShapeNumbers
         var extent = new Extent
         {
             Count = to, LastPlace = (uint)known.Count - 1, LastOfLater = (uint)known.Count - 1,
-            FarTerms = ref MemoryMarshal.GetArrayDataReference(known.FarTerms),
+            OtherBits = -(nint)known.Others, StepsLeft = MostSteps * Block, FarTerms = ref MemoryMarshal.GetArrayDataReference(known.FarTerms),
         };
         ref ulong nodes = ref MemoryMarshal.GetReference(terms);
         ref ushort names = ref MemoryMarshal.GetArrayDataReference(numbers);
-        FillPlaces(ref nodes, from, ref names, ref MemoryMarshal.GetArrayDataReference(known.Places), ref extent);
+        ref uint places = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(known.Places), known.Others);
+        // Up to the last term that is no application only such terms need be asked whether they are the last.
+        int others = to;
+        while (others > from && NodeAt(ref nodes, others - TermNodes.Step).Tag == ExprKind.App) others -= TermNodes.Step;
+        if (others > from)
+        {
+            extent.Count = others;
+            FillPlaces<EndsAtOther>(ref nodes, from, ref names, ref places, ref extent);
+            extent.Count = to;
+        }
+        if (others < to) FillPlaces<EndsAnywhere>(ref nodes, others, ref names, ref places, ref extent);
         if (extent.FarCount != 0) NameFarTerms(ref nodes, known.FarTerms.AsSpan(0, extent.FarCount), ref names, numbers.Length / TermNodes.Step, known);
     }
 
     // What the loop over the terms needs once a term or less. Behind one reference they take
     // one register, and there are not enough for each to have its own.
+    // What the last of some terms may be.
+    private interface IEnd { static abstract bool AtApp { get; } }
+    private readonly struct EndsAnywhere : IEnd { public static bool AtApp => true; }
+    private readonly struct EndsAtOther : IEnd { public static bool AtApp => false; }
+
     private ref struct Extent
     {
         internal nint Count;
@@ -184,6 +202,10 @@ internal static class ShapeNumbers
         // The same again for the second and later places of a term. Most terms ask for one, and
         // then the compiler need not keep the mask in a register that it has to load first.
         internal uint LastOfLater;
+        // The bits that every place of another term has. Such places are counted from -1 down.
+        internal nint OtherBits;
+        // How many second and later places the binders and applications of a block may still ask for.
+        internal int StepsLeft;
         internal ref uint FarTerms;
         internal int FarCount;
     }
@@ -341,6 +363,7 @@ internal static class ShapeNumbers
         internal ref uint Places, WidePlaces;
         internal ref ushort Words;
         internal uint LastPlace, LastWide;
+        internal nint OtherBits;
         internal uint Count;
         internal WideNames Names;
         internal int Terms;
@@ -368,14 +391,14 @@ internal static class ShapeNumbers
         ref WideName wide = ref MemoryMarshal.GetArrayDataReference(names.Entries);
         var work = new WideWork
         {
-            Places = ref MemoryMarshal.GetArrayDataReference(known.Places), Words = ref words,
+            Places = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(known.Places), known.Others), OtherBits = -(nint)known.Others, Words = ref words,
             WidePlaces = ref MemoryMarshal.GetArrayDataReference(known.WidePlaces), LastWide = (uint)known.WidePlaces.Length - 1,
             LastPlace = (uint)known.Count - 1, Count = (uint)names.Count, Names = names, Terms = terms,
         };
         foreach (uint id in ids)
         {
             ref Node node = ref NodeAt(ref nodes, (nint)id);
-            if (node.Tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE) NamePast(ref nodes, id, ref node, ref wide, ref work);
+            if (node.Loose <= 128 && node.Tag is (ExprKind.App or ExprKind.Lam or ExprKind.ForallE)) NamePast(ref nodes, id, ref node, ref wide, ref work);
             else NameFar(ref nodes, id, ref node, ref wide, ref work);
         }
         names.Count = (int)work.Count;
@@ -388,12 +411,16 @@ internal static class ShapeNumbers
         internal uint Start, At;
         internal int Left;
         internal bool Wide;
+        private readonly bool _app;
 
-        internal Search(uint start)
+        internal Search(uint start, bool app)
         {
+            _app = app;
             Start = At = start;
             Left = WideSteps;
         }
+
+        internal readonly nint PlaceIn(ref WideWork work) => _app ? (nint)(At & work.LastPlace) : (nint)At | work.OtherBits;
     }
 
     // The next earlier term, or zero after the last. Then the term given is among the far ones, if there is room.
@@ -407,7 +434,7 @@ internal static class ShapeNumbers
             if (search.Left != 0)
             {
                 search.Left--;
-                ref uint place = ref (search.Wide ? ref Unsafe.Add(ref work.WidePlaces, (nint)(search.At & work.LastWide)) : ref Unsafe.Add(ref work.Places, (nint)(search.At & work.LastPlace)));
+                ref uint place = ref (search.Wide ? ref Unsafe.Add(ref work.WidePlaces, (nint)(search.At & work.LastWide)) : ref Unsafe.Add(ref work.Places, search.PlaceIn(ref work)));
                 uint term = place;
                 search.At += Stride;
                 if (term - 1 < id - 1) return term;
@@ -479,6 +506,8 @@ internal static class ShapeNumbers
             if (body) other = (other >> 1) | (next << 63);
             ulong both = one | other;
             if (!Unsafe.IsNullRef(ref own)) Unsafe.Add(ref own, i) = both;
+            // Most sets lie at both ends of a long row.
+            if (both == 0) continue;
             // Below 64 here, and what is shifted out of the word is refused right after.
             first |= Bmi2.X64.ParallelBitExtract(one, both) << before;
             second |= Bmi2.X64.ParallelBitExtract(other, both) << before;
@@ -535,12 +564,12 @@ internal static class ShapeNumbers
         return entry.Name;
     }
 
-    // An application or a binder that reads a variable past the 63rd. With one past the 128th it is
-    // left to the method below.
+    // An application or a binder that reads a variable past the 63rd and none past the 128th. If its
+    // body does, it is left to the method below.
     private static void NamePast(ref ulong nodes, uint id, ref Node node, ref WideName wide, ref WideWork work)
     {
         WideNames names = work.Names;
-        if (node.Loose > 128 || NodeAt(ref nodes, (nint)node.B).Loose > 128 || names.Far.Length - names.FarCount < 2)
+        if (NodeAt(ref nodes, (nint)node.B).Loose > 128 || names.Far.Length - names.FarCount < 2)
         {
             NameFar(ref nodes, id, ref node, ref wide, ref work);
             return;
@@ -566,7 +595,7 @@ internal static class ShapeNumbers
         uint kind = app ? (byte)node.Tag : HeaderOf(ref node);
         if (!app) second = second * 2 + bound;
         uint name = id;
-        var search = new Search(app ? one + other * 8 : other + one * 8);
+        var search = new Search(app ? one + other * 8 : other + one * 8, app);
         for (uint term; (term = Next(ref search, id, ref work)) != 0;)
         {
             ref Node known = ref NodeAt(ref nodes, (nint)term);
@@ -655,7 +684,7 @@ internal static class ShapeNumbers
                 second = node.A;
                 other = node.B;
             }
-            var search = new Search(projection ? one + ((uint)second + other) * 8 : under == 0 ? one + other * 8 : other + one * 8);
+            var search = new Search(projection ? one + ((uint)second + other) * 8 : under == 0 ? one + other * 8 : other + one * 8, !projection && under == 0);
             for (uint term; (term = Next(ref search, id, ref work)) != 0;)
             {
                 if (!IsFarCopy(ref nodes, term, kind, one, other, first, second, ref wide, ref work)) continue;
@@ -724,21 +753,28 @@ internal static class ShapeNumbers
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nint PlaceAfter(nint place, ref Extent extent) => (nint)(((uint)place + Stride) & extent.LastOfLater);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint OtherPlaceAfter(nint place, ref Extent extent) => (place + (nint)Stride) | extent.OtherBits;
+
     // The term at a place that was found taken. Read again, so that the test for a free place, which
     // is all that most terms need, compares in place and keeps nothing.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static nint TermAt(ref uint places, nint at) => (nint)Volatile.Read(ref Unsafe.Add(ref places, at));
 
-    // Where the search ends that began at the place of these names. Asked only after a miss, so that
-    // nothing has to be counted, and kept, while the first place is looked at.
+    // Whether the parts of an application have the ranks among its variables that those given have.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint LastPlaceOf(uint one, uint other, ref Extent extent)
-        => (one + other * 8 + unchecked(MostSteps * Stride)) & extent.LastOfLater;
+    private static bool SameRanks(ulong readsA, ulong readsB, ulong own, ref ulong nodes, nint term)
+    {
+        ulong its = NodeAt(ref nodes, term).Reads;
+        ulong first = Bmi2.X64.ParallelBitExtract(readsA, own) ^ Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, term).A), its);
+        ulong second = Bmi2.X64.ParallelBitExtract(readsB, own) ^ Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, term).B), its);
+        return (first | second) == 0;
+    }
 
     // The names of the near terms. A place is chosen by the names of two parts. Its bits are too few for
     // the top bit of a name, which may be set or not, to reach it.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void FillPlaces(ref ulong nodes, nint id, ref ushort names, ref uint places, ref Extent extent)
+    private static void FillPlaces<TEnd>(ref ulong nodes, nint id, ref ushort names, ref uint places, ref Extent extent) where TEnd : struct, IEnd
     {
         while (true)
         {
@@ -756,31 +792,27 @@ internal static class ShapeNumbers
                     // Written out, as most terms end here.
                     Unsafe.Add(ref places, at) = (uint)id;
                     Write(ref names, id, (uint)id);
-                    if ((id += TermNodes.Step) != extent.Count) continue;
+                    id += TermNodes.Step;
+                    if (!TEnd.AtApp || id != extent.Count) continue;
                     return;
                 }
 
                 AppAt:
                 nint term = TermAt(ref places, at);
-                if (NodeAt(ref nodes, term).Tag == ExprKind.App)
+                one ^= Read(ref names, (nint)NodeAt(ref nodes, term).A);
+                other ^= Read(ref names, (nint)NodeAt(ref nodes, term).B);
+                if (((one | other) & Name) == 0)
                 {
-                    one ^= Read(ref names, (nint)NodeAt(ref nodes, term).A);
-                    other ^= Read(ref names, (nint)NodeAt(ref nodes, term).B);
-                    if (((one | other) & Name) == 0)
+                    // The same parts. Are their variables the same ones, by rank?
+                    // With a closed function, which has no other name than its own, the argument has them all.
+                    ulong reads = ReadsAt(ref nodes, partA);
+                    if (reads == 0 || SameRanks(reads, ReadsAt(ref nodes, partB), NodeAt(ref nodes, id).Reads, ref nodes, term))
                     {
-                        // The same parts. Are their variables the same ones, by rank?
-                        ulong own = NodeAt(ref nodes, id).Reads, its = NodeAt(ref nodes, term).Reads;
-                        ulong first = Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, partA), own)
-                            ^ Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, term).A), its);
-                        ulong second = Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, partB), own)
-                            ^ Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, term).B), its);
-                        if ((first | second) == 0)
-                        {
-                            Repeat(term, ref names);
-                            Write(ref names, id, (uint)term);
-                            if ((id += TermNodes.Step) != extent.Count) continue;
-                            return;
-                        }
+                        Repeat(term, ref names);
+                        Write(ref names, id, (uint)term);
+                        id += TermNodes.Step;
+                        if (!TEnd.AtApp || id != extent.Count) continue;
+                        return;
                     }
                 }
                 // Seven in ten end at the first place. For the rest the names are read again, which
@@ -788,7 +820,9 @@ internal static class ShapeNumbers
                 one = Read(ref names, partA);
                 other = Read(ref names, partB);
                 at = PlaceAfter(at, ref extent);
-                if ((uint)at == LastPlaceOf(one, other, ref extent)) goto Itself;
+                int left = extent.StepsLeft - 1;
+                extent.StepsLeft = left;
+                if (left < 0) goto Itself;
                 if (Unsafe.Add(ref places, at) != 0) goto AppAt;
                 Unsafe.Add(ref places, at) = (uint)id;
                 goto Itself;
@@ -797,9 +831,7 @@ internal static class ShapeNumbers
             {
                 if ((long)NodeAt(ref nodes, id).Reads <= 0) goto FarOrClosed;
                 uint one = Read(ref names, (nint)NodeAt(ref nodes, id).A), other = Read(ref names, (nint)NodeAt(ref nodes, id).B);
-                nint at = (nint)((other + one * 8) & extent.LastPlace);
-                // A body that reads far, whose binder does not: the body reads its own variable at most.
-                if ((other & Named) != 0) goto Itself;
+                nint at = ((nint)other + (nint)one * 8) | extent.OtherBits;
                 if (Unsafe.Add(ref places, at) == 0)
                 {
                     Unsafe.Add(ref places, at) = (uint)id;
@@ -814,6 +846,8 @@ internal static class ShapeNumbers
                     other ^= Read(ref names, (nint)NodeAt(ref nodes, term).B);
                     if (((one | other) & Name) == 0)
                     {
+                        // A body that reads far, whose binder does not. The names of such bodies may claim nothing.
+                        if ((long)ReadsAt(ref nodes, (nint)NodeAt(ref nodes, id).B) < 0) goto Itself;
                         ulong own = NodeAt(ref nodes, id).Reads, its = NodeAt(ref nodes, term).Reads;
                         ulong first = Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, id).A), own)
                             ^ Bmi2.X64.ParallelBitExtract(ReadsAt(ref nodes, (nint)NodeAt(ref nodes, term).A), its);
@@ -831,8 +865,10 @@ internal static class ShapeNumbers
                 }
                 one = Read(ref names, (nint)NodeAt(ref nodes, id).A);
                 other = Read(ref names, (nint)NodeAt(ref nodes, id).B);
-                at = PlaceAfter(at, ref extent);
-                if ((uint)at == LastPlaceOf(other, one, ref extent)) goto Itself;
+                at = OtherPlaceAfter(at, ref extent);
+                int left = extent.StepsLeft - 1;
+                extent.StepsLeft = left;
+                if (left < 0) goto Itself;
                 if (Unsafe.Add(ref places, at) != 0) goto BinderAt;
                 Unsafe.Add(ref places, at) = (uint)id;
                 goto Itself;
@@ -867,8 +903,8 @@ internal static class ShapeNumbers
         if (node.Tag == ExprKind.BVar) return BareVar;
         if (node.Tag != ExprKind.Proj || node.Reads == 0) return id;
         uint one = Read(ref names, (nint)node.C) & Name;
-        nint at = (nint)((one + (node.A + node.B) * 8) & extent.LastPlace);
-        for (int step = 0; step < MostSteps; step++, at = PlaceAfter(at, ref extent))
+        nint at = (nint)(one + (node.A + node.B) * 8) | extent.OtherBits;
+        for (int step = 0; step < MostSteps; step++, at = OtherPlaceAfter(at, ref extent))
         {
             uint term = Unsafe.Add(ref places, at);
             if (term == 0)

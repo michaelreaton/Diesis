@@ -53,40 +53,46 @@ public sealed class Round35Slot266NumberTests
         return of;
     }
 
-    // The rules of ShapeNumbers for the terms that read near variables only, one after another. There
-    // are two places for each slot, and a search looks at 64 of them, or at each one once.
-    private static uint[] Plain(ReadOnlySpan<Node> terms, int slots, out int longest, out int otherRanks)
+    // The rules of ShapeNumbers for the terms that read near variables only, one after another. Applications
+    // have two places for each slot, and the other kinds one for two slots. A projection looks at 64
+    // of them. The others of a block may together look at 64 times as many as it has terms, not
+    // counting the first place of each. The words of the far terms are taken as they were found: the
+    // name of such a body says where its binder is looked for.
+    private static uint[] Plain(ReadOnlySpan<Node> terms, int slots, uint[] found, out int longest, out int otherRanks)
     {
         const uint Stride = 0x2545F49;
+        const int Block = 1 << 15;
         var numbers = new uint[terms.Length];
-        var places = new uint[Math.Max(2 * slots, 2)];
-        uint last = (uint)places.Length - 1;
+        uint[] ofApps = new uint[Math.Max(2 * slots, 2)], ofOthers = new uint[Math.Max(slots / 2, 2)];
+        int left = 0;
         longest = otherRanks = 0;
         ulong[] supports = Supports(terms);
         for (int id = 0; id < terms.Length; id++)
         {
+            if (id % Block == 0) left = 64 * Block;
             Node n = terms[id];
             ulong support = supports[id];
             numbers[id] = (uint)id;
             if ((support & Far) != 0) continue;
             if (n.Tag == ExprKind.BVar) numbers[id] = ShapeNumbers.BareVar;
             // The place comes from the numbers that the names stand for.
-            uint Name(uint part) => (numbers[part] & ShapeNumbers.Name) is ShapeNumbers.BareVar and var bare ? bare : (numbers[part] & ShapeNumbers.Name) * TermNodes.Step;
+            uint Word(uint part) => (supports[part] >= Far ? found[part] : numbers[part]) & ShapeNumbers.Name;
+            uint Name(uint part) => supports[part] >= Far || Word(part) == ShapeNumbers.BareVar ? Word(part) : Word(part) * TermNodes.Step;
             uint first;
             // A closed term keeps its own name, also where a file has it twice.
             if (support == 0) continue;
             if (n.Tag == ExprKind.App) first = Name(n.A) + Name(n.B) * 8;
-            // With names for the far terms, a binder that hides such a body has its own name.
-            else if (n.Tag is ExprKind.Lam or ExprKind.ForallE && supports[n.B] < Far) first = Name(n.B) + Name(n.A) * 8;
+            else if (n.Tag is ExprKind.Lam or ExprKind.ForallE) first = Name(n.B) + Name(n.A) * 8;
             else if (n.Tag == ExprKind.Proj) first = Name(n.C) + (n.A + n.B) * 8;
             else continue;
-            int most = Math.Min(64, places.Length);
+            uint[] places = n.Tag == ExprKind.App ? ofApps : ofOthers;
+            uint last = (uint)places.Length - 1;
             // The parts by their names, and by the ranks of their variables.
-            static (uint, uint, uint, uint) Parts(Node n, uint[] numbers) => n.Tag switch
+            (uint, uint, uint, uint) Parts(Node n) => n.Tag switch
             {
-                ExprKind.App => ((uint)n.Tag, 0, numbers[n.A] & ShapeNumbers.Name, numbers[n.B] & ShapeNumbers.Name),
-                ExprKind.Proj => ((uint)n.Tag, n.A, numbers[n.C] & ShapeNumbers.Name, n.B),
-                _ => ((uint)n.Tag, (uint)n.Binder, numbers[n.A] & ShapeNumbers.Name, numbers[n.B] & ShapeNumbers.Name),
+                ExprKind.App => ((uint)n.Tag, 0, Word(n.A), Word(n.B)),
+                ExprKind.Proj => ((uint)n.Tag, n.A, Word(n.C), n.B),
+                _ => ((uint)n.Tag, (uint)n.Binder, Word(n.A), Word(n.B)),
             };
             static (ulong, ulong) Ranks(Node n, ulong own, ulong[] supports) => n.Tag switch
             {
@@ -97,7 +103,7 @@ public sealed class Round35Slot266NumberTests
             uint at = first & last;
             for (int step = 0; ; step++, at = (at + Stride) & last)
             {
-                if (step != 0 && step >= most) break;
+                if (step != 0 && (n.Tag == ExprKind.Proj ? step >= 64 : --left < 0)) break;
                 uint term = places[at];
                 if (term == 0)
                 {
@@ -107,7 +113,9 @@ public sealed class Round35Slot266NumberTests
                 longest = Math.Max(longest, step + 1);
                 Node known = terms[(int)term];
                 // Only these kinds take places, so each has parts.
-                if (Parts(known, numbers) != Parts(n, numbers)) continue;
+                if (Parts(known) != Parts(n)) continue;
+                // A binder that hides a far body has its own name: that of the body may claim nothing.
+                if (n.Tag is ExprKind.Lam or ExprKind.ForallE && supports[n.B] >= Far) break;
                 if (Ranks(known, supports[term], supports) != Ranks(n, support, supports))
                 {
                     otherRanks++;
@@ -123,8 +131,8 @@ public sealed class Round35Slot266NumberTests
 
     private static void Same(ReadOnlySpan<Node> terms, int slots, out uint[] expected, out int longest, out int otherRanks)
     {
-        expected = Plain(terms, slots, out longest, out otherRanks);
         uint[] numbers = Number(terms, slots, out ShapeNumbers.WideNames wide);
+        expected = Plain(terms, slots, numbers, out longest, out otherRanks);
         numbers = new WideWords(terms).Near(numbers, wide);
         Assert.Equal(expected.Length, numbers.Length);
         for (int id = 0; id < numbers.Length; id++)
@@ -177,7 +185,7 @@ public sealed class Round35Slot266NumberTests
         foreach (int slots in new[] { 1, 2, 64, 1024, 4096, 8192 })
         {
             Same(terms, slots, out uint[] numbers, out int longest, out _);
-            if (slots <= 1024) Assert.Equal(Math.Min(64, 2 * slots), longest);
+            if (slots <= 1024) Assert.True(longest >= Math.Min(64, 2 * slots), $"{longest} places in a row");
             foreach (ExprKind kind in new[] { ExprKind.App, ExprKind.Lam, ExprKind.ForallE, ExprKind.Proj })
                 Assert.True(slots < 64 || Enumerable.Range(0, numbers.Length).Any(id => terms[id].Tag == kind && (numbers[id] & ShapeNumbers.Name) != (uint)id));
         }
@@ -338,7 +346,7 @@ public sealed class Round35Slot266NumberTests
             SameSupports(supports, a);
             ReadOnlySpan<Node> loaded = a.PlacedTerms();
             Assert.True(loaded.Length >= 2 * Block);
-            uint[] numbers = a.PlacedShapes(), plain = Plain(loaded, ShapeNumbers.SlotsFor(terms), out _, out _);
+            uint[] numbers = a.PlacedShapes(), plain = Plain(loaded, ShapeNumbers.SlotsFor(terms), numbers, out _, out _);
             reference ??= new WideWords(loaded);
             uint[] near = reference.Near(numbers, a.PlacedWideShapes());
             Assert.True(reference.Copies > 1000, $"{reference.Copies} copies");
@@ -452,7 +460,7 @@ public sealed class Round35Slot266NumberTests
         // Too few terms are left in whole blocks for names below two of them.
         Assert.True(a.NumberLoadedTerms());
         SameSupports(supports, a);
-        uint[] plain = Plain(a.PlacedTerms(), ShapeNumbers.SlotsFor(3 * Block), out _, out _);
+        uint[] plain = Plain(a.PlacedTerms(), ShapeNumbers.SlotsFor(3 * Block), a.PlacedShapes(), out _, out _);
         Assert.True(plain.AsSpan().SequenceEqual(new WideWords(a.PlacedTerms()).Near(a.PlacedShapes(), a.PlacedWideShapes())));
     }
 
