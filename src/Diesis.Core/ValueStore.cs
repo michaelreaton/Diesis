@@ -6042,6 +6042,7 @@ internal partial class ValueStore
         return TryLookupSparseFrame(in parent, idx, out uint value) ? value : LooseVariable(idx);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EnvLookupSync(uint envId, uint bvarIdx)
     {
         SyncFlatEnv(envId);

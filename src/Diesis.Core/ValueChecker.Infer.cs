@@ -907,8 +907,8 @@ internal sealed partial class ValueChecker
         return typeVal;
     }
 
-    // Most closed terms were checked before. That answer needs no frame, and the rest is
-    // reached by a jump. So this is not marked NoInlining, which would forbid the jump.
+    // In its callers: most closed terms were checked before.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint CheckClosed<TMode>(ExprId expr, in Node node) where TMode : struct
     {
         ref readonly ValueStore.CheckedExprSlot cached = ref base.CheckedExprSlotAt(expr);

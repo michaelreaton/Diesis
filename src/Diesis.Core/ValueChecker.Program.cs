@@ -4197,7 +4197,6 @@ internal sealed partial class ValueChecker
         internal uint PrefixType => (uint)TeleIndex;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryReuseClosedPrefixSlot(
         ExprId prefixExpr,
         int suffixCount,
@@ -4258,9 +4257,9 @@ internal sealed partial class ValueChecker
     // Resolve a closed application prefix into (teleIndex, piSub, arity) with its
     // evaluated registers placed at revEnv[..arity]. Arity > 0 continues the
     // Const-head telescope loop at index `arity`; Arity == 0 leaves _outType.
-    // A prefix resolved under the same parameters, or under none, needs no frame. Every other
-    // one goes on by a jump. So this is not marked NoInlining, which would forbid the jump.
+    // In its callers: most prefixes were resolved under the same parameters, or under none.
     // The arguments collected so far stand in the frame from its word `first` on.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ResolveClosedPrefix(ExprId prefixExpr, in Node prefixNode, nint first, int demand, ref uint frame)
     {
         ref readonly ClosedPrefixSlot slot = ref Table.AtField(in _closedPrefixes, (nint)(prefixExpr.Value & ClosedPrefixMask));

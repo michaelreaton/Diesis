@@ -897,7 +897,7 @@ internal static class ShapeNumbers
 
     // The name of a near term that is no application, function or function type. The parents of a
     // let name it by its own id.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint OtherPlace(ref Node node, uint id, ref ulong nodes, ref ushort names, ref uint places, ref Extent extent)
     {
         if (node.Tag == ExprKind.BVar) return BareVar;

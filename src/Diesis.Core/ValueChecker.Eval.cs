@@ -1470,8 +1470,7 @@ internal sealed partial class ValueChecker
         => Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
 
     // The value of an application over the registers. This method asks for one that an earlier
-    // call made, see RevApp. It calls nothing except as its last step, so a value that is
-    // there costs no frame. None of the methods that it goes on with is marked against
+    // call made, see RevApp. None of the methods that it goes on with is marked against
     // inlining if it ends in a call itself: the last call of one so marked is never a jump.
     private uint EvalRevMiss(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
@@ -1525,7 +1524,6 @@ internal sealed partial class ValueChecker
     }
 
     // The place holds the mark of this call, and its value takes the place of the mark.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevKept(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch, ref uint kept)
     {
         uint pending = kept;
@@ -3078,7 +3076,7 @@ internal sealed partial class ValueChecker
         return base.InternApp1(fn, a, headClosed: true);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalNeutral2<T, TSyntax>(uint fn, uint raw0, uint raw1, T source, uint sub)
         where T : struct, IArguments, allows ref struct where TSyntax : struct
     {

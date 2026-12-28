@@ -485,7 +485,7 @@ internal partial class ValueStore
     // The same values without a search, in blocks, or false if one is missing or
     // the environment does not lie in blocks. The target has room for a whole
     // block behind the last value. A push needs its view first.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryPickValues(uint env, ulong support, ref uint target)
     {
         int pushed = 0, first, length;
