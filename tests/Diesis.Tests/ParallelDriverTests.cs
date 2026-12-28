@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Diesis.Cli;
@@ -154,6 +155,54 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.Contains("VERDICT   rejected: 1 declaration(s) are not valid", reference, StringComparison.Ordinal);
         Assert.Equal(single, exit);
         Assert.Equal(Results(reference), Results(AfterTheSecondStart(output)));
+    }
+
+    // On threads, declarations that are only registered are taken in a loop of their own, up to the
+    // last one of the file, and one at a time where a test looks at each. Both ways end with the same counts.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void Declarations_registered_in_a_run_or_one_at_a_time_give_the_same_counts(int count)
+    {
+        string[] lines = [.. Prefix, YIsA, XIsY];
+        string path = WriteExport("counted.ndjson", lines[..^(4 - count)]);
+
+        (int single, string reference, _) = Run("--check-export", path);
+        (int run, string together, _) = Run("--check-export", path, "--jobs", "4");
+        int seen = 0;
+        CheckExport.BeforeDeclarationForTesting = _ => seen++;
+        (int each, string oneByOne, _) = Run("--check-export", path, "--jobs", "4");
+
+        Assert.Equal((0, 0, 0), (single, run, each));
+        Assert.Equal(count, seen);
+        foreach (string output in (string[])[together, oneByOne])
+        {
+            Assert.Contains("checking on 4 threads", output, StringComparison.Ordinal);
+            Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+            Assert.Equal(Results(reference), Results(output));
+        }
+    }
+
+    // Threads count what they checked many at a time. Every 25,000 are still said once, with that number.
+    [Fact]
+    public void Every_25000_declarations_checked_are_reported_once()
+    {
+        var lines = new List<string>(Prefix);
+        for (int i = 0; i < 50_100; i++)
+        {
+            int name = i + 5;
+            lines.Add($$$"""{"in":{{{name}}},"str":{"pre":0,"str":"d{{{i}}}"}}""");
+            lines.Add($$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":{{{name}}},"type":1}}""");
+        }
+        string path = WriteExport("many.ndjson", [.. lines]);
+
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "3");
+
+        Assert.Equal(0, exit);
+        string[] said = [.. Regex.Matches(output, @"\.\. *([\d,.]+) declarations checked on up to 3 threads").Select(m => m.Groups[1].Value)];
+        Assert.Equal([$"{25_000:N0}", $"{50_000:N0}"], said.Order(StringComparer.Ordinal));
     }
 
     [Theory]

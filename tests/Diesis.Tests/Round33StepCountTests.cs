@@ -42,7 +42,8 @@ public sealed class Round33StepCountTests
             var arena = new ExprArena(levels);
             var env = new Env();
             _checker = new ValueChecker(new TypeChecker(env, arena) { UseValueChecker = true }, env, arena, levels);
-            _burn = typeof(ValueChecker).GetMethod("Burn", Hidden)!.CreateDelegate<Action>(_checker);
+            var burn = typeof(ValueChecker).GetMethod("Burn", Hidden)!.CreateDelegate<Action<uint>>(_checker);
+            _burn = () => burn(1);
             _traverse = typeof(ValueChecker).GetMethod("CountTraverse", Hidden)!.CreateDelegate<Action>(_checker);
             Set("_resourceBudget", budget);
             Set("_cancellation", stop);

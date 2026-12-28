@@ -134,8 +134,15 @@ internal static class LargeNat
                 carry = (sum < b[i] ? 1U : 0) + (whole < sum ? 1U : 0);
                 low[i] = whole;
             }
-            // The word past the end of the longer operand is zero and takes the last carry.
-            for (int i = m; carry != 0; i++) carry = ++a[i] == 0 ? 1U : 0;
+            if (carry != 0)
+            {
+                // It runs through the words that are all ones. The word past the end of the
+                // longer operand is zero and takes it at the latest.
+                Span<ulong> above = a[m..];
+                int full = above.IndexOfAnyExcept(ulong.MaxValue);
+                above[..full].Clear();
+                above[full]++;
+            }
             return Made(a);
         }
         finally { ArrayPool<ulong>.Shared.Return(rented); }
@@ -174,8 +181,15 @@ internal static class LargeNat
                 borrow = (low[i] < b[i] ? 1U : 0) + (rest < borrow ? 1U : 0);
                 low[i] = whole;
             }
-            // The larger operand pays the last borrow, or this runs past its end and throws.
-            for (int i = m; borrow != 0; i++) borrow = a[i]-- == 0 ? 1U : 0;
+            if (borrow != 0)
+            {
+                // It runs through the words that are zero. The larger operand has one that is
+                // not, or none is found and this throws.
+                Span<ulong> above = a[m..];
+                int empty = above.IndexOfAnyExcept(0UL);
+                above[..empty].Fill(ulong.MaxValue);
+                above[empty]--;
+            }
             return Made(a);
         }
         finally { ArrayPool<ulong>.Shared.Return(rented); }

@@ -587,12 +587,190 @@ public sealed partial class LevelArena
         }
     }
 
+    // One operand of a maximum: a level that is no successor, how many successors stand above
+    // it, and the level that the two make together, or -1 while nobody has asked for it.
+    private readonly struct Operand(int @base, int off, int term)
+    {
+        internal readonly int Base = @base, Off = off, Term = term;
+    }
+
+    // A maximum of more operands than this is put together the general way.
+    private const int MostMerged = 48;
+
+    // Room for the operands of both sides and of the result. Nothing is read from it that the
+    // same call has not written.
+    private Operand[] _operands = [];
+
     /// <summary>
-    /// Normalizing <c>max</c>: flatten, decompose each operand into base + offset, keep the
+    /// The normal form of a maximum of two normal forms. Both have their operands in the
+    /// canonical order already, so one pass over the two merges them, and a side that has every
+    /// operand of the result is the result. Whatever does not look like that is left to
+    /// <see cref="MaxOfAny"/>, which finds the same level.
+    /// </summary>
+    private LevelId MaxNormalized(LevelId a, LevelId b)
+    {
+        if (_operands.Length == 0) _operands = new Operand[4 * MostMerged];
+        Span<Operand> left = _operands.AsSpan(0, MostMerged), right = default;
+        int i = Gather(a.Value, left, out bool leftAsWritten, out bool imax);
+        if (i < 0) return MaxOfAny(a, b);
+        left = left[i..];
+        bool rightAsWritten = false;
+        if (a.Value != b.Value)
+        {
+            right = _operands.AsSpan(MostMerged, MostMerged);
+            i = Gather(b.Value, right, out rightAsWritten, out bool other);
+            if (i < 0) return MaxOfAny(a, b);
+            right = right[i..];
+            imax |= other;
+        }
+
+        Span<Operand> all = _operands.AsSpan(2 * MostMerged);
+        int count = 0, ofLeft = 0, ofRight = 0;
+        i = 0;
+        int j = 0;
+        while (i < left.Length && j < right.Length)
+        {
+            ref readonly Operand x = ref left[i];
+            ref readonly Operand y = ref right[j];
+            bool takeLeft = x.Base < y.Base || (x.Base == y.Base && x.Off >= y.Off);
+            bool takeRight = y.Base < x.Base || (x.Base == y.Base && y.Off >= x.Off);
+            all[count++] = takeLeft ? x : y;
+            if (x.Base <= y.Base) i++;
+            if (y.Base <= x.Base) j++;
+            if (takeLeft) ofLeft++;
+            if (takeRight) ofRight++;
+        }
+        for (; i < left.Length; i++, ofLeft++) all[count++] = left[i];
+        for (; j < right.Length; j++, ofRight++) all[count++] = right[j];
+        all = all[..count];
+
+        if (imax && AnyBoundedIMax(all)) return MaxOfAny(a, b);
+
+        // Zero has the smallest id. So a numeral stands first, and it goes if another operand
+        // is at least as large for certain.
+        if (all[0].Base == 0 && Dominated(all))
+        {
+            if (left[0].Base == 0 && left[0].Off == all[0].Off) ofLeft--;
+            if (right.Length != 0 && right[0].Base == 0 && right[0].Off == all[0].Off) ofRight--;
+            all = all[1..];
+        }
+        if (leftAsWritten && ofLeft == all.Length && left.Length == all.Length) return a;
+        if (rightAsWritten && ofRight == all.Length && right.Length == all.Length) return b;
+
+        int result = Term(in all[0]);
+        for (i = 1; i < all.Length; i++) result = Mk(LevelKind.Max, result, Term(in all[i])).Value;
+        return new LevelId(result);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int Term(in Operand operand)
+        => operand.Term >= 0 ? operand.Term : AddOffset(new LevelId(operand.Base), operand.Off).Value;
+
+    private static bool Dominated(ReadOnlySpan<Operand> operands)
+    {
+        int numeral = operands[0].Off;
+        for (int i = 1; i < operands.Length; i++)
+            if (operands[i].Off >= numeral) return true;
+        return false;
+    }
+
+    // Reads the operands of a maximum that nests to the left only, from the last one on, and
+    // fills the room from its end. Returns where the first one lies, or -1 if they are not in
+    // strictly ascending order, a right side is a maximum itself, or the room is too small.
+    // As written means that no successor stands above a maximum: then these operands, each
+    // with its term, make this very level again.
+    private int Gather(int level, Span<Operand> room, out bool asWritten, out bool imax)
+    {
+        asWritten = true;
+        imax = false;
+        int at = room.Length, above = 0, next = int.MaxValue;
+        while (true)
+        {
+            // Every operand is a step.
+            _step?.Invoke();
+            int @base = level, off = above;
+            ref readonly LNode node = ref NodeRef(@base);
+            while (node.Kind == LevelKind.Succ)
+            {
+                off++;
+                @base = node.A;
+                node = ref NodeRef(@base);
+            }
+            bool last = node.Kind != LevelKind.Max;
+            if (!last)
+            {
+                if (off != above)
+                {
+                    above = off;
+                    asWritten = false;
+                }
+                level = node.A;
+                int operand = node.B;
+                _step?.Invoke();
+                @base = operand;
+                node = ref NodeRef(@base);
+                while (node.Kind == LevelKind.Succ)
+                {
+                    off++;
+                    @base = node.A;
+                    node = ref NodeRef(@base);
+                }
+                if (node.Kind == LevelKind.Max) return -1;
+                if (@base >= next || (uint)--at >= (uint)room.Length) return -1;
+                room[at] = new Operand(@base, off, above == 0 ? operand : -1);
+            }
+            else
+            {
+                if (@base >= next || (uint)--at >= (uint)room.Length) return -1;
+                room[at] = new Operand(@base, off, above == 0 ? level : -1);
+            }
+            if (node.Kind == LevelKind.IMax) imax = true;
+            if (last) return at;
+            next = @base;
+        }
+    }
+
+    // Whether MaxOfAny would replace an imax. If it would replace none of these, it replaces none.
+    private bool AnyBoundedIMax(ReadOnlySpan<Operand> operands)
+    {
+        for (int i = 0; i < operands.Length; i++)
+        {
+            ref readonly LNode operand = ref NodeRef(operands[i].Base);
+            if (operand.Kind == LevelKind.IMax && BoundedByOperands(operand.A, operands[i].Off, operands, i)) return true;
+        }
+        return false;
+    }
+
+    private bool BoundedByOperands(int level, int extra, ReadOnlySpan<Operand> operands, int skip)
+    {
+        Step();
+        int cur = level;
+        int off = extra;
+        while (true)
+        {
+            ref readonly LNode n = ref NodeRef(cur);
+            if (n.Kind != LevelKind.Succ) break;
+            off++;
+            cur = n.A;
+        }
+        ref readonly LNode end = ref NodeRef(cur);
+        if (end.Kind == LevelKind.Max)
+        {
+            int left = end.A, right = end.B;
+            return BoundedByOperands(left, off, operands, skip) && BoundedByOperands(right, off, operands, skip);
+        }
+        bool numeral = end.Kind == LevelKind.Zero;
+        for (int j = 0; j < operands.Length; j++)
+            if (j != skip && operands[j].Off >= off && (numeral || operands[j].Base == cur)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The same for operands in any order: flatten, decompose each operand into base + offset, keep the
     /// largest offset per base, drop numerals dominated by another operand's offset, and
     /// rebuild in a canonical order.
     /// </summary>
-    private LevelId MaxNormalized(LevelId a, LevelId b)
+    private LevelId MaxOfAny(LevelId a, LevelId b)
     {
         Unsafe.SkipInit(out Inline16<int> basesFrame);
         Span<int> bases = basesFrame;

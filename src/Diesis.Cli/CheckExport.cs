@@ -946,11 +946,16 @@ public static class CheckExport
         public long HeartbeatBase;
         public readonly object Reporting = new();
 
-        /// <summary>Counts one declaration checked and says so every 25,000.</summary>
-        public void Count(Stopwatch sw, int jobs, TextWriter output)
+        /// <summary>How many declarations a thread checks before it counts them for all.</summary>
+        public const int CountedTogether = 64;
+
+        /// <summary>Counts declarations checked, fewer than 25,000, and says so every 25,000.</summary>
+        public void Count(int more, Stopwatch sw, int jobs, TextWriter output)
         {
-            int done = System.Threading.Interlocked.Increment(ref Checked);
-            if (done % HeartbeatEvery != 0) return;
+            int done = System.Threading.Interlocked.Add(ref Checked, more);
+            int past = done % HeartbeatEvery;
+            if (past >= more) return;
+            done -= past;
             lock (Reporting)
             {
                 long now = sw.ElapsedMilliseconds;
@@ -1341,8 +1346,9 @@ public static class CheckExport
                     forks[worker] = fork;
                 }
 
-                // The end of one check is the start of the next.
-                long endMs = sw.ElapsedMilliseconds;
+                // The end of one check is the start of the next. The clock that ticks every few
+                // milliseconds is enough to see what takes a second, and costs less to read.
+                long endMs = Environment.TickCount64;
                 while (!cancellation.Requested && pieces.TryTake(worker, out int i))
                 {
                     ConstantInfo info = toCheck[i];
@@ -1353,17 +1359,18 @@ public static class CheckExport
                         if (!fork.TryCheckRegistered(info, stepsEach, anyPlace))
                         {
                             lock (postponed) postponed.Add(info);
-                            endMs = sw.ElapsedMilliseconds;
+                            endMs = Environment.TickCount64;
                             continue;
                         }
                     }
                     else
 #endif
                         fork.CheckRegistered(info);
-                    endMs = sw.ElapsedMilliseconds;
+                    endMs = Environment.TickCount64;
                     long ms = endMs - startMs;
                     mine++;
-                    progress.Count(sw, jobs, host.Out);
+                    if (mine % RoundProgress.CountedTogether == 0)
+                        progress.Count(RoundProgress.CountedTogether, sw, jobs, host.Out);
 
                     if (ms < slowMs) continue;
                     lock (progress.Reporting)
@@ -1387,6 +1394,7 @@ public static class CheckExport
             }
             finally
             {
+                if (mine % RoundProgress.CountedTogether is not 0 and int rest) progress.Count(rest, sw, jobs, host.Out);
                 System.Threading.Interlocked.Add(ref passed, mine);
                 fork?.FinishFork();
             }
@@ -1806,6 +1814,8 @@ public static class CheckExport
         if (onThreads)
             report.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
         int declarationIndex = 0;
+        // When the admission in full began on several threads, or -1. All else is only registered there.
+        long inFullFromMs = -1;
 
         // The threads and their checkers cost more than checking a small file does. Rounds
         // therefore start here, on the thread that admits, until they have taken this many
@@ -1867,7 +1877,7 @@ public static class CheckExport
                 tc.CheckRegistered(info);
                 long took = sw.ElapsedMilliseconds - startMs;
                 steps -= tc.FuelBurned - startSteps;
-                rounds.Count(sw, jobs, report);
+                rounds.Count(1, sw, jobs, report);
                 if (took >= slowMs)
                     slowDeclarations.Report(
                         took,
@@ -1968,13 +1978,78 @@ public static class CheckExport
             }
             else
             {
-                bool awaited = reached is not null && (reached[declarationIndex >> 6] >> (declarationIndex & 63) & 1) != 0;
-                ConstantInfo info = tc.Register(kind, name, levelParams, type, value, reducibility, hintHeight, awaited);
-                if (info.Order >= declarationOfOrder.Length)
-                    Array.Resize(ref declarationOfOrder, checked((info.Order + 1) * 2));
-                declarationOfOrder[info.Order] = declarationIndex;
-                registeredCount++;
+                RegisterOne(tc, kind, name, levelParams, type, value, reducibility, hintHeight);
             }
+        }
+
+        void RegisterOne(
+            TypeChecker kernel, ConstantKind kind, NameId name, NameId[] levelParams, ExprId type, ExprId? value,
+            ReducibilityKind reducibility, uint? hintHeight)
+        {
+            bool awaited = reached is not null && (reached[declarationIndex >> 6] >> (declarationIndex & 63) & 1) != 0;
+            ConstantInfo info = kernel.Register(kind, name, levelParams, type, value, reducibility, hintHeight, awaited);
+            if (info.Order >= declarationOfOrder.Length)
+                Array.Resize(ref declarationOfOrder, checked((info.Order + 1) * 2));
+            declarationOfOrder[info.Order] = declarationIndex;
+            registeredCount++;
+        }
+
+        // Registers the declarations from this one on, up to the first that is admitted in full or
+        // to the end given, and returns the number of that one. Negative if one was refused.
+        // What the loop below does around a declaration serves the checks made there, and a
+        // declaration that is only registered has none.
+        int RegisterRun(int from, int end)
+        {
+            TypeChecker kernel = tc;
+            List<ExportedDeclaration> declarations = file.Declarations;
+            int at = from, axioms = 0;
+            try
+            {
+                for (; at < end; at++)
+                {
+                    ExportedDeclaration decl = declarations[at];
+                    if (kernel.IsReservedName(decl.Name)) break;
+                    ConstantKind kind;
+                    ExprId type;
+                    ExprId? value;
+                    ReducibilityKind reducibility = ReducibilityKind.Regular;
+                    uint? height = null;
+                    if (decl is ExportedTheorem thm)
+                    {
+                        (kind, type, value) = (ConstantKind.Theorem, thm.Type, thm.Value);
+                        checkedTheorems.Add(thm.Name);
+                    }
+                    else if (decl is ExportedDefinition def)
+                    {
+                        (kind, type, value) = (ConstantKind.Definition, def.Type, def.Value);
+                        reducibility = ReducibilityOf(def.Hints);
+                        height = HeightOf(def.Hints);
+                    }
+                    else if (decl is ExportedOpaque op)
+                    {
+                        (kind, type, value) = (ConstantKind.Opaque, op.Type, op.Value);
+                        reducibility = ReducibilityKind.Opaque;
+                    }
+                    else if (decl is ExportedAxiom ax)
+                    {
+                        (kind, type, value) = (ConstantKind.Axiom, ax.Type, null);
+                        axioms++;
+                    }
+                    else break;
+
+                    host.ThrowIfStopped();
+                    declarationIndex = at;
+                    RegisterOne(kernel, kind, decl.Name, decl.LevelParams, type, value, reducibility, height);
+                }
+            }
+            catch (Exception)
+            {
+                // As in the loop below: what this is, is for the single-threaded check to say.
+                return -1;
+            }
+            assumed += axioms;
+            checkedOk += at - from - axioms;
+            return at;
         }
 
         // Each in a function of its own: what a lambda captures is allocated where the function
@@ -1983,6 +2058,7 @@ public static class CheckExport
             ConstantKind kind, NameId name, NameId[] levelParams, ExprId type, ExprId? value,
             ReducibilityKind reducibility, uint? hintHeight)
         {
+            if (inFullFromMs < 0) inFullFromMs = Environment.TickCount64;
             AdmitInFull(
                 value is { } v ? [type, v] : [type],
                 () => tc.AddDeclaration(kind, name, levelParams, type, value, reducibility, hintHeight));
@@ -1991,6 +2067,7 @@ public static class CheckExport
 
         void AdmitQuot(ExportedQuot q)
         {
+            if (inFullFromMs < 0) inFullFromMs = Environment.TickCount64;
             RequireQuotientLevels(q, file.Names);
             AdmitInFull(
                 [q.Type],
@@ -2200,10 +2277,21 @@ public static class CheckExport
             rounds.SchedulingMs += sw.ElapsedMilliseconds - startMs;
         }
 
-        // The end of one declaration is the start of the next.
-        long lastDeclEndMs = sw.ElapsedMilliseconds;
-        foreach (ExportedDeclaration decl in file.Declarations)
+        // The end of one declaration is the start of the next, by the clock that costs least to read.
+        long lastDeclEndMs = Environment.TickCount64;
+        // The last declaration always takes the way of the loop, which ends there. (A limit means one thread.)
+        bool registersInRuns = onThreads && !hasTargetHooks && gate is null && BeforeDeclarationForTesting is null;
+        int lastOfRuns = file.Declarations.Count - 1;
+        for (int next = 0; next < file.Declarations.Count; next++)
         {
+            if (registersInRuns && next < lastOfRuns)
+            {
+                int reachedNow = RegisterRun(next, lastOfRuns);
+                if (reachedNow < 0) return null;
+                if (reachedNow != next && allocOfInductives) CountAllocation(false);
+                next = processed = seen = reachedNow;
+            }
+            ExportedDeclaration decl = file.Declarations[next];
             long declStartMs = lastDeclEndMs;
             string? declarationName = hasTargetHooks ? file.Names.Format(decl.Name) : null;
             string DeclName() => declarationName ??= file.Names.Format(decl.Name);
@@ -2248,6 +2336,7 @@ public static class CheckExport
             // is invisible without this, and 44% of the run's allocation was unattributed.
             bool isInductive = decl is ExportedInductive;
             if (isInductive != allocOfInductives) CountAllocation(isInductive);
+            if (isInductive && onThreads) inFullFromMs = Environment.TickCount64;
 
             try
             {
@@ -2500,12 +2589,20 @@ public static class CheckExport
             // the full traversal budget — is something these two lines would have said in the
             // first ten minutes.
             //
-            // It costs one clock read and one subtraction per DECLARATION. The kernel's per-node
+            // It costs one clock read and one subtraction per DECLARATION, and nothing for one that
+            // is only registered here and checked later on another thread. The kernel's per-node
             // path is untouched: everything printed here comes from counters the kernel already
             // maintains for its own budgeting, so observability rides along on work that was
             // being done anyway rather than adding any.
-            lastDeclEndMs = sw.ElapsedMilliseconds;
-            long declMs = lastDeclEndMs - declStartMs;
+            if (onThreads && inFullFromMs < 0 && !hasTargetHooks)
+            {
+                seen++;
+                continue;
+            }
+
+            lastDeclEndMs = Environment.TickCount64;
+            long declMs = lastDeclEndMs - (inFullFromMs >= 0 ? inFullFromMs : declStartMs);
+            inFullFromMs = -1;
             if (declMs >= slowMs)
             {
                 slowDeclarations.Report(

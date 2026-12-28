@@ -2371,7 +2371,7 @@ internal sealed partial class ValueChecker
                     {
                         uint actualVal;
                         if (argNode.Tag == ExprKind.BVar)
-                            actualVal = TypeOf(base.EnvLookup(envId, argNode.A));
+                            actualVal = TypeOfVariable(envId, argNode.A);
                         else if (argNode.Tag == ExprKind.App && argNode.Loose != 0 && subId == ValueStore.EmptySub)
                         {
                             Burn();
@@ -2407,8 +2407,8 @@ internal sealed partial class ValueChecker
                     uint actualVal;
                     if (argNode.Tag == ExprKind.BVar)
                     {
-                        argValCached = base.EnvLookup(envId, argNode.A);
-                        actualVal = TypeOf(argValCached);
+                        actualVal = TypeOfVariable(envId, argNode.A);
+                        argValCached = _outVal;
                     }
                     else if (uses && argNode.Tag == ExprKind.App && argNode.Loose != 0)
                     {
@@ -2435,61 +2435,8 @@ internal sealed partial class ValueChecker
                 else if (argValCached != ValueStore.DummyVal) { CountStep(); argVal0 = argValCached; }
                 else if (child != 0) argVal0 = ForceApplication(child, args[i], envId, subId);
                 else argVal0 = EvalApart(args[i], envId, subId);
-                uint piEnv = base.EnvPush(piBodyEnv, argVal0);
-                uint piSub = piBodySub;
-                ExprId piExpr = piBodyExpr;
-                i++;
-                while (i < count)
-                {
-                    ref readonly Node pn = ref TermAt(piExpr);
-                    if (pn.Tag != ExprKind.ForallE) break;
-                    ExprId nextBody = new(pn.B);
-                    bool nextUses = _a.UsesBVar0(nextBody);
-                    int nextChild = 0;
-                    uint nextCached = ValueStore.DummyVal;
-                    if (checkMode)
-                    {
-                        uint nextDom = EvalApart(new ExprId(pn.A), piEnv, piSub);
-                        ExprId argExpr = args[i];
-                        ref readonly Node argNode = ref TermAt(argExpr);
-                        if (argNode.Tag == ExprKind.Lam && argNode.Loose != 0)
-                        {
-                            CheckTerm(argExpr, envId, subId, nextDom, null, argIndex: _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
-                        }
-                        else
-                        {
-                            uint actualVal;
-                            if (argNode.Tag == ExprKind.BVar)
-                            {
-                                nextCached = base.EnvLookup(envId, argNode.A);
-                                actualVal = TypeOf(nextCached);
-                            }
-                            else if (nextUses && argNode.Tag == ExprKind.App && argNode.Loose != 0)
-                            {
-                                Burn();
-                                actualVal = subId == ValueStore.EmptySub
-                                    ? VerifyOpenAppDemandOut(argExpr, in argNode, envId)
-                                    : VerifyClosureOut(argExpr, in argNode, envId, subId, demand: true);
-                                nextChild = _outClosure;
-                                nextCached = _outVal;
-                            }
-                            else if (nextUses && argNode.Tag == ExprKind.App && subId == ValueStore.EmptySub)
-                                actualVal = VerifyClosedApplication(argExpr, in argNode, out nextCached);
-                            else actualVal = Infer(argExpr, envId, subId, checkMode: true);
-                            if (actualVal != nextDom)
-                                ConvertArgument(actualVal, nextDom, argExpr, _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
-                        }
-                    }
-                    uint nextArgVal;
-                    if (!nextUses) nextArgVal = ValueStore.DummyVal;
-                    else if (nextCached != ValueStore.DummyVal) { CountStep(); nextArgVal = nextCached; }
-                    else if (nextChild != 0) nextArgVal = ForceApplication(nextChild, args[i], envId, subId);
-                    else nextArgVal = EvalApart(args[i], envId, subId);
-                    piEnv = base.EnvPush(piEnv, nextArgVal);
-                    piExpr = nextBody;
-                    i++;
-                }
-                fnType = EvalApart(piExpr, piEnv, piSub);
+                fnType = InferRemainingPis(cur, args, i + 1, argVal0, piBodyEnv, piBodySub, piBodyExpr, envId, subId, checkMode);
+                i = _outArity;
                 continue;
             }
 
@@ -2551,6 +2498,83 @@ internal sealed partial class ValueChecker
 
         return fnType;
     }
+
+#if DIESIS_V5
+    // The type of the value that an environment gives to a variable, which is left in _outVal.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint TypeOfVariable(uint env, uint index)
+    {
+        uint value = base.EnvLookup(env, index);
+        uint type = TypeOf(value);
+        _outVal = value;
+        return type;
+    }
+
+    // The arguments from number i on, as far as the type is written as one function type in
+    // another. The value of the argument before them is the innermost binding. The number of the
+    // first one after them is left in _outArity. In a method of its own: its places in the frame
+    // would be cleared for every application that has none of this.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InferRemainingPis(ExprId cur, ReadOnlySpan<ExprId> args, int i, uint before, uint piEnv, uint piSub, ExprId piExpr,
+        uint envId, uint subId, bool checkMode)
+    {
+        int count = args.Length;
+        piEnv = base.EnvPush(piEnv, before);
+        while (i < count)
+        {
+            ref readonly Node pn = ref TermAt(piExpr);
+            if (pn.Tag != ExprKind.ForallE) break;
+            ExprId nextBody = new(pn.B);
+            bool nextUses = _a.UsesBVar0(nextBody);
+            int nextChild = 0;
+            uint nextCached = ValueStore.DummyVal;
+            if (checkMode)
+            {
+                uint nextDom = EvalApart(new ExprId(pn.A), piEnv, piSub);
+                ExprId argExpr = args[i];
+                ref readonly Node argNode = ref TermAt(argExpr);
+                if (argNode.Tag == ExprKind.Lam && argNode.Loose != 0)
+                {
+                    CheckTerm(argExpr, envId, subId, nextDom, null, argIndex: _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
+                }
+                else
+                {
+                    uint actualVal;
+                    if (argNode.Tag == ExprKind.BVar)
+                    {
+                        nextCached = base.EnvLookup(envId, argNode.A);
+                        actualVal = TypeOf(nextCached);
+                    }
+                    else if (nextUses && argNode.Tag == ExprKind.App && argNode.Loose != 0)
+                    {
+                        Burn();
+                        actualVal = subId == ValueStore.EmptySub
+                            ? VerifyOpenAppDemandOut(argExpr, in argNode, envId)
+                            : VerifyClosureOut(argExpr, in argNode, envId, subId, demand: true);
+                        nextChild = _outClosure;
+                        nextCached = _outVal;
+                    }
+                    else if (nextUses && argNode.Tag == ExprKind.App && subId == ValueStore.EmptySub)
+                        actualVal = VerifyClosedApplication(argExpr, in argNode, out nextCached);
+                    else actualVal = Infer(argExpr, envId, subId, checkMode: true);
+                    if (actualVal != nextDom)
+                        ConvertArgument(actualVal, nextDom, argExpr, _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
+                }
+            }
+            uint nextArgVal;
+            if (!nextUses) nextArgVal = ValueStore.DummyVal;
+            else if (nextCached != ValueStore.DummyVal) { CountStep(); nextArgVal = nextCached; }
+            else if (nextChild != 0) nextArgVal = ForceApplication(nextChild, args[i], envId, subId);
+            else nextArgVal = EvalApart(args[i], envId, subId);
+            piEnv = base.EnvPush(piEnv, nextArgVal);
+            piExpr = nextBody;
+            i++;
+        }
+        uint type = EvalApart(piExpr, piEnv, piSub);
+        _outArity = i;
+        return type;
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint InferAppLarge(

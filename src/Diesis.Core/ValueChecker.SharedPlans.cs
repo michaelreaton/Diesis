@@ -42,9 +42,10 @@ internal sealed partial class ValueChecker
     /// its arena has at that moment.
     /// </para>
     /// <para>
-    /// Writers take turns. An entry of the index is published after the code it names has been
-    /// written, and neither changes after that, so a reader needs no lock: it finds complete
-    /// code or none. A term without room in the index or the store is compiled as before.
+    /// A writer takes room that no other gets, fills it, and then enters it in the index in one
+    /// step, if the place there is still empty. Neither changes after that, so a reader finds
+    /// complete code or none, and nobody waits. A term without room in the index or the store is
+    /// compiled as before.
     /// </para>
     /// </remarks>
     private sealed class CodeStore<T> where T : unmanaged
@@ -60,11 +61,9 @@ internal sealed partial class ValueChecker
         private readonly int _shift;
 
         // The code of a term lies within one chunk, its length in the cell before it. Chunks never move.
-        private readonly object _gate = new();
-        private T[]?[] _chunks = new T[]?[16];
-        private int _used = ChunkSize;
-        private int _chunkCount;
-        private readonly int _mostChunks;
+        private readonly T[]?[] _chunks;
+        // The cells given out so far, in all chunks together.
+        private long _given;
 
         internal CodeStore(int terms)
         {
@@ -72,7 +71,7 @@ internal sealed partial class ValueChecker
             _index = LargePages.NewArray<ulong>(slots);
             _shift = 32 - BitOperations.Log2((uint)slots);
             // No more than a small part of what the terms themselves take, whatever they are.
-            _mostChunks = Math.Min(terms / (4 * ChunkSize) + 1, (int)(Refused >> ChunkBits));
+            _chunks = new T[]?[Math.Min(terms / (4 * ChunkSize) + 1, (int)(Refused >> ChunkBits))];
         }
 
         /// <summary>
@@ -92,7 +91,7 @@ internal sealed partial class ValueChecker
                     if (position == Refused) return true;
                     position--;
                     // The chunk was entered before the code was published.
-                    T[] chunk = Volatile.Read(ref _chunks)[position >> ChunkBits]!;
+                    T[] chunk = _chunks[position >> ChunkBits]!;
                     int start = (int)(position & (ChunkSize - 1));
                     code = chunk.AsSpan(start + 1, MemoryMarshal.Read<int>(MemoryMarshal.AsBytes(chunk.AsSpan(start, 1))));
                     return true;
@@ -103,59 +102,65 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-        internal void Refuse(uint expr)
-        {
-            lock (_gate) Publish(expr, Refused);
-        }
+        internal void Refuse(uint expr) => Enter(expr, Refused);
 
         /// <summary>
-        /// Room for the code of a term, to be filled before the caller leaves the lock it holds,
-        /// or none. Nobody finds it before <see cref="Publish"/>.
+        /// Room for the code of a term, or none. Nobody else gets it, and nobody finds it
+        /// before <see cref="Publish"/>.
         /// </summary>
-        internal object Gate => _gate;
-
-        internal Span<T> Reserve(int length)
+        internal Span<T> Reserve(uint expr, int length, out uint position)
         {
-            if (_used + 1 + length > ChunkSize && !TryAddChunk()) return default;
-            T[] chunk = _chunks[_chunkCount - 1]!;
-            MemoryMarshal.Write(MemoryMarshal.AsBytes(chunk.AsSpan(_used, 1)), in length);
-            return chunk.AsSpan(_used + 1, length);
+            position = 0;
+            if (length >= ChunkSize || !HasPlace(expr)) return default;
+            while (true)
+            {
+                long end = Interlocked.Add(ref _given, length + 1), start = end - length - 1;
+                if (start >> ChunkBits >= _chunks.Length) return default;
+                // What does not fit into the rest of a chunk goes to the next one.
+                if (start >> ChunkBits != (end - 1) >> ChunkBits) continue;
+                position = (uint)start;
+                T[] chunk = Volatile.Read(ref _chunks[position >> ChunkBits]) ?? AddChunk(position >> ChunkBits);
+                int first = (int)(position & (ChunkSize - 1));
+                MemoryMarshal.Write(MemoryMarshal.AsBytes(chunk.AsSpan(first, 1)), in length);
+                return chunk.AsSpan(first + 1, length);
+            }
         }
 
-        /// <summary>Publishes the code just written to the room given last.</summary>
-        internal void PublishReserved(uint expr, int length)
+        /// <summary>Publishes the code written to the room at this position.</summary>
+        internal void Publish(uint expr, uint position) => Enter(expr, position + 1);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private T[] AddChunk(uint at)
         {
-            // Without a place in the index the room goes to the next code.
-            if (Publish(expr, (((uint)(_chunkCount - 1) << ChunkBits) | (uint)_used) + 1)) _used += 1 + length;
+            lock (_chunks) return _chunks[at] ??= LargePages.NewArray<T>(ChunkSize);
         }
 
-        private bool TryAddChunk()
+        // Whether the index has an empty place for this term and no entry yet.
+        private bool HasPlace(uint expr)
         {
-            if (_chunkCount == _mostChunks) return false;
-            var chunk = LargePages.NewArray<T>(ChunkSize);
-            T[]?[] chunks = _chunks;
-            if (_chunkCount == chunks.Length) Array.Resize(ref chunks, chunks.Length * 2);
-            chunks[_chunkCount] = chunk;
-            Volatile.Write(ref _chunks, chunks);
-            _chunkCount++;
-            _used = 0;
-            return true;
+            ulong[] index = _index;
+            uint at = (expr * 0x9E3779B1u) >> _shift;
+            for (int i = 0; i < Probes; i++)
+            {
+                ulong entry = Volatile.Read(ref index[(at + (uint)i) & (uint)(index.Length - 1)]);
+                if (entry == 0) return true;
+                if ((uint)entry == expr) return false;
+            }
+            return false;
         }
 
-        private bool Publish(uint expr, uint position)
+        private void Enter(uint expr, uint position)
         {
             ulong[] index = _index;
             uint at = (expr * 0x9E3779B1u) >> _shift;
             for (int i = 0; i < Probes; i++)
             {
                 ref ulong slot = ref index[(at + (uint)i) & (uint)(index.Length - 1)];
-                // Another worker may have compiled the same term at the same time.
-                if ((uint)slot == expr && slot != 0) return false;
-                if (slot != 0) continue;
-                Volatile.Write(ref slot, expr | ((ulong)position << 32));
-                return true;
+                ulong entry = Volatile.Read(ref slot);
+                if (entry == 0) entry = Interlocked.CompareExchange(ref slot, expr | ((ulong)position << 32), 0);
+                // It is in, or another worker has compiled the same term at the same time.
+                if (entry == 0 || (uint)entry == expr) return;
             }
-            return false;
         }
     }
 
@@ -187,27 +192,24 @@ internal sealed partial class ValueChecker
         ReadOnlySpan<byte> arguments = _teleArgOps.AsSpan(argumentStart, _teleArgOpCount - argumentStart);
         int marks = arguments.Length != 0 ? MarkCells(ops.Length) : 0;
         int length = 1 + ops.Length + marks + ArgumentCells(arguments.Length);
-        lock (store.Gate)
+        Span<TeleOp> room = store.Reserve(expr, length, out uint position);
+        if (room.IsEmpty) return;
+        room[0] = new TeleOp(default, 0, 0, 0,
+            (uint)ops.Length | ((uint)arguments.Length << 16), plan.MinRegs | ((uint)plan.ResultSlot << 8));
+        Span<TeleOp> kept = room.Slice(1, ops.Length);
+        ops.CopyTo(kept);
+        if (arguments.Length != 0)
         {
-            Span<TeleOp> room = store.Reserve(length);
-            if (room.IsEmpty) return;
-            room[0] = new TeleOp(default, 0, 0, 0,
-                (uint)ops.Length | ((uint)arguments.Length << 16), plan.MinRegs | ((uint)plan.ResultSlot << 8));
-            Span<TeleOp> kept = room.Slice(1, ops.Length);
-            ops.CopyTo(kept);
-            if (arguments.Length != 0)
+            for (int m = 0; m < marks; m++)
             {
-                for (int m = 0; m < marks; m++)
-                {
-                    Span<TeleOp> marked = MarkedBy(kept, m);
-                    ulong which = WideOperations(marked);
-                    MoveArguments(marked, which, -argumentStart);
-                    room[1 + ops.Length + m] = new TeleOp(default, 0, 0, 0, (uint)which, (uint)(which >> 32));
-                }
-                arguments.CopyTo(MemoryMarshal.AsBytes(room[(1 + ops.Length + marks)..]));
+                Span<TeleOp> marked = MarkedBy(kept, m);
+                ulong which = WideOperations(marked);
+                MoveArguments(marked, which, -argumentStart);
+                room[1 + ops.Length + m] = new TeleOp(default, 0, 0, 0, (uint)which, (uint)(which >> 32));
             }
-            store.PublishReserved(expr, length);
+            arguments.CopyTo(MemoryMarshal.AsBytes(room[(1 + ops.Length + marks)..]));
         }
+        store.Publish(expr, position);
     }
 
     // Each cell of marks speaks for this many operations.
@@ -300,14 +302,11 @@ internal sealed partial class ValueChecker
     private void SharePattern(CodeStore<TelePatNode> store, uint expr, int start)
     {
         ReadOnlySpan<TelePatNode> nodes = _telePats.AsSpan(start, _telePatCount - start);
-        lock (store.Gate)
-        {
-            Span<TelePatNode> room = store.Reserve(nodes.Length);
-            if (room.IsEmpty) return;
-            nodes.CopyTo(room);
-            MoveChildren(room, -start);
-            store.PublishReserved(expr, nodes.Length);
-        }
+        Span<TelePatNode> room = store.Reserve(expr, nodes.Length, out uint position);
+        if (room.IsEmpty) return;
+        nodes.CopyTo(room);
+        MoveChildren(room, -start);
+        store.Publish(expr, position);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -231,9 +231,13 @@ public sealed class ExprArena
     // The scratch slots in use, so that emptying the table touches only those.
     private List<uint> _scratchUsed = [];
 
-    // The let binders with a name in _binderNames, oldest first, so that a rollback removes the
-    // names of the ones it discards without reading every discarded node.
-    private readonly List<uint> _namedLets = [];
+    // The let binders that have a name, in the order of their ids, which is the order in which
+    // they are made: a rollback removes the last ones, and a name is found by halving. A lambda
+    // or forall keeps its name in the node's third operand, which those two kinds do not
+    // otherwise use and which is not part of their identity.
+    private readonly List<LetName> _letNames = [];
+
+    internal readonly record struct LetName(uint Term, NameId Name);
 
     private readonly LevelArena _levels;
 
@@ -266,12 +270,9 @@ public sealed class ExprArena
     private bool _isBranch, _hasBranches;
 
     // In a fork, the let binder names of the arena it was forked from: read, never written.
-    private readonly Dictionary<uint, NameId>? _baseBinderNames;
+    private readonly List<LetName>? _baseLetNames;
 
     // Side tables. None of this may ever move into Node.
-    // Names of let binders only. A lambda or forall keeps its name in the node's third operand,
-    // which those two kinds do not otherwise use and which is not part of their identity.
-    private readonly Dictionary<uint, NameId> _binderNames = new();
     // The universes of every list, end to end, and for each list where it starts (the low half)
     // and how many it has (the high half). Plain arrays rather than lists: a universe list is
     // read at every use of a polymorphic constant.
@@ -351,7 +352,6 @@ public sealed class ExprArena
     private const int UIntBytes = 4;
     private const int IntBytes = 4;
     private const int DictionaryBucketBytes = 4;
-    private const int BinderNameEntryBytes = 16;
     private const int LiteralEntryBytes = 72;
 
     private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
@@ -454,7 +454,7 @@ public sealed class ExprArena
 #endif
         _scratchFrom = _forkBase;
 
-        _baseBinderNames = parent._binderNames;
+        _baseLetNames = parent._letNames;
         _baseLevelPool = parent._levelPool;
         _baseLevelLists = parent._levelLists;
         _baseLevelListSlots = parent._levelListSlots;
@@ -741,7 +741,6 @@ public sealed class ExprArena
         get
         {
             int activeBlocks = ActiveBlockCount();
-            int binderCapacity = _binderNames.EnsureCapacity(0);
             int literalCapacity = _literalIntern.EnsureCapacity(0);
 
             long nodeBlockBytes = (long)activeBlocks * (_blockSize + TermNodes.Spill) * TermNodes.UnitBytes;
@@ -765,7 +764,7 @@ public sealed class ExprArena
                 (_internSlots.LongLength + _scratchSlots.LongLength + _scratchUsed.Capacity) * UIntBytes,
                 (long)_blocks.Length * IntPtr.Size,
                 (long)_maxFVarBlocks.Length * IntPtr.Size,
-                EstimateDictionaryBytes(binderCapacity, BinderNameEntryBytes),
+                (long)_letNames.Capacity * Unsafe.SizeOf<LetName>(),
                 levelSideTableBytes,
                 literalSideTableBytes,
                 (long)_rollbackMarks.Capacity * IntBytes,
@@ -956,10 +955,26 @@ public sealed class ExprArena
         if (IsNamedBinder(n.Tag)) return new NameId((int)n.C);
         if (n.Tag is not ExprKind.LetE)
             throw new InvalidOperationException($"Expression of kind {n.Tag} has no binder name.");
-        if (_binderNames.TryGetValue(e.Value, out NameId name)) return name;
-        return _baseBinderNames is not null && _baseBinderNames.TryGetValue(e.Value, out name)
-            ? name
-            : NameId.Anonymous;
+        return NameOfLet(_baseLetNames is not null && e.Value < (uint)_forkBase ? _baseLetNames : _letNames, e.Value);
+    }
+
+    private static NameId NameOfLet(List<LetName> names, uint term)
+    {
+        ReadOnlySpan<LetName> all = CollectionsMarshal.AsSpan(names);
+        int low = 0, high = all.Length;
+        while (low < high)
+        {
+            int middle = (int)(((uint)low + (uint)high) >> 1);
+            if (all[middle].Term < term) low = middle + 1; else high = middle;
+        }
+        return low < all.Length && all[low].Term == term ? all[low].Name : NameId.Anonymous;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AddLetName(uint term, NameId name)
+    {
+        System.Diagnostics.Debug.Assert(_letNames.Count == 0 || _letNames[^1].Term < term);
+        _letNames.Add(new LetName(term, name));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1087,13 +1102,8 @@ public sealed class ExprArena
     {
         ExprId id = Mk(kind, binder, a, b, c, out bool created);
         // Names are hints and are not part of identity. Record only the first creation: an
-        // intern hit has no new side-table state to add, and a direct Add is cheaper than a
-        // TryAdd that can never succeed for a newly-created id.
-        if (created && !name.IsAnonymous)
-        {
-            _binderNames.Add(id.Value, name);
-            _namedLets.Add(id.Value);
-        }
+        // intern hit has no new side-table state to add.
+        if (created && !name.IsAnonymous) AddLetName(id.Value, name);
         return id;
     }
 
@@ -1614,11 +1624,7 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void RecordBulkLetName(uint id, NameId name)
     {
-        if (!name.IsAnonymous)
-        {
-            _binderNames.Add(id, name);
-            _namedLets.Add(id);
-        }
+        if (!name.IsAnonymous) AddLetName(id, name);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3158,11 +3164,7 @@ public sealed class ExprArena
                 if (RemoveEntry(_internSlots, _internMask, id, _internOrigin)) _internCount--;
         }
 
-        while (_namedLets.Count > 0 && _namedLets[^1] >= (uint)keep)
-        {
-            _binderNames.Remove(_namedLets[^1]);
-            _namedLets.RemoveAt(_namedLets.Count - 1);
-        }
+        while (_letNames.Count > 0 && _letNames[^1].Term >= (uint)keep) _letNames.RemoveAt(_letNames.Count - 1);
 
         if (scratchFrom >= 0) _scratchFrom = Math.Min(scratchFrom, keep);
 
@@ -3256,7 +3258,7 @@ public sealed class ExprArena
         if (IsOversized(_levelPool.Length, _levelPoolUsed)) Array.Resize(ref _levelPool, _levelPoolUsed);
         if (IsOversized(_levelLists.Length, _levelListsUsed)) Array.Resize(ref _levelLists, _levelListsUsed);
         if (IsOversized(_literals.Capacity, _literals.Count)) _literals.TrimExcess();
-        if (IsOversized(_binderNames.EnsureCapacity(0), _binderNames.Count)) _binderNames.TrimExcess();
+        if (IsOversized(_letNames.Capacity, _letNames.Count)) _letNames.TrimExcess();
         // The table is at least twice as long as the lists are many, so it gets twice the margin.
         if (IsOversized(_levelListSlots.Length / 2, Math.Max(128, _levelListsUsed)))
             _levelListSlots = LevelListTable((int)BitOperations.RoundUpToPowerOf2(2u * (uint)Math.Max(128, _levelListsUsed)));

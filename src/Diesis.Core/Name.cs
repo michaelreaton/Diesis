@@ -856,6 +856,7 @@ public sealed class NameTable
 
 #if DIESIS_V5
     /// <summary>The name this one extends. It was entered before it. The root's is the root.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public NameId PrefixOf(NameId id)
         => _below is null ? _entries[id.Value].Prefix
             : id.Value < _from ? _below.PrefixOf(id) : _entries[id.Value - _from + 1].Prefix;

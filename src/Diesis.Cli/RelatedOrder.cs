@@ -266,7 +266,7 @@ internal static class RelatedOrder
             next[name]++;
         }
         for (int name = table - 1; name > 0; name--)
-            if (next[name] != 0) next[names.PrefixOf(new NameId(name)).Value] += next[name];
+            if (next[name] is not 0 and int size) next[names.PrefixOf(new NameId(name)).Value] += size;
 
         // From there the first place of each subtree, those of one prefix in the order of the
         // table. next[name] is then the first place below the name that is still free. What
@@ -274,11 +274,11 @@ internal static class RelatedOrder
         next[0] = 0;
         for (int name = 1; name < table; name++)
         {
-            int size = next[name];
-            if (size == 0) continue;
+            int below = next[name];
+            if (below == 0) continue;
             ref int place = ref next[names.PrefixOf(new NameId(name)).Value];
             next[name] = place;
-            place += size;
+            place += below;
         }
         return new NamePlaces(next, declared.Length, table);
     }

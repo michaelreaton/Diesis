@@ -527,7 +527,7 @@ internal sealed partial class ValueChecker : ValueStore
         _telePlans = LargePages.NewArray<TelePlan>(1 << (12 - fewer));
         _teleOps = LargePages.NewArray<TeleOp>(1 << (14 - fewer));
 #endif
-        _levelStep = Burn;
+        _levelStep = BurnAsAction;
 #if DIESIS_V5
         if (initCap == 65_536 && sessionValues != 0) MakeRoomForCode();
 #endif
@@ -1380,13 +1380,15 @@ internal sealed partial class ValueChecker : ValueStore
             $"The type checker reached the traversal ceiling set for this run, {_maxTraverseSteps:N0} nodes.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Burn()
-    {
 #if DIESIS_V5
+    private void Burn(uint marker = 1)
+    {
         // Compare the stack address with the watermark in line, so a step
         // that has not gone deeper pays three instructions, not a call.
-        EnsureStack();
+        EnsureStack(ref marker);
 #else
+    private void Burn()
+    {
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             if (_earlyDeadline != long.MaxValue)
@@ -1416,6 +1418,9 @@ internal sealed partial class ValueChecker : ValueStore
 #endif
     }
 
+    // For what counts its steps here through a delegate.
+    private void BurnAsAction() => Burn();
+
 #if DIESIS_V5
     // The same with a word of the caller's frame as the marker.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1435,13 +1440,10 @@ internal sealed partial class ValueChecker : ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureStack()
-    {
-        // A word that is written at once need not be set to zero first.
-        uint marker = 1;
-        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<uint>(), ref marker);
-        if (here < _stackFloor) CheckStack(here);
-    }
+    private void EnsureStack(uint marker = 1)
+        // The marker is an argument and not a variable of this method: a variable whose address
+        // is taken would be set to zero first at each place where this is inlined.
+        => EnsureStack(ref marker);
 
     // The same with a variable that the frame of the caller has anyway: a marker
     // of its own is one more word that every entry sets to zero.

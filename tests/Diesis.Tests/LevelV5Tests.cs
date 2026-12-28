@@ -54,6 +54,56 @@ public sealed class LevelV5Tests
         Assert.True(lv.IsAlwaysPositive(lv.Max(x, lv.Succ(y))));
     }
 
+    // Two ways to put a maximum together: one merges the operands of two normal forms, the other
+    // takes operands in any order. Both must find the same level, not only an equal one.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Merged_operands_make_the_level_that_the_general_way_makes(bool reusable)
+    {
+        const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var random = new Random(418);
+        int merged = 0, given = 0;
+        for (int round = 0; round < 40; round++)
+        {
+            var parent = new LevelArena();
+            int parameters = 2 + round % 7 * 9;
+            var levels = new System.Collections.Generic.List<LevelId> { LevelArena.Zero };
+            for (int i = 1; i <= parameters; i++) levels.Add(parent.Param(new NameId(i)));
+            LevelArena arena = parent;
+            for (int step = 0; step < 400; step++)
+            {
+                if (step == 150)
+                {
+                    parent.Freeze();
+                    arena = reusable ? parent.ForkReusable() : parent.Fork();
+                }
+
+                LevelId x = levels[random.Next(levels.Count)], y = levels[random.Next(levels.Count)];
+                levels.Add(arena.Normalize(random.Next(5) switch
+                {
+                    0 => arena.Succ(x),
+                    1 => arena.IMax(x, y),
+                    _ => arena.Max(x, y),
+                }));
+            }
+
+            var short_ = typeof(LevelArena).GetMethod("MaxNormalized", Hidden)!.CreateDelegate<Func<LevelId, LevelId, LevelId>>(arena);
+            var general = typeof(LevelArena).GetMethod("MaxOfAny", Hidden)!.CreateDelegate<Func<LevelId, LevelId, LevelId>>(arena);
+            for (int pair = 0; pair < 2000; pair++)
+            {
+                LevelId a = levels[random.Next(levels.Count)], b = pair % 5 == 0 ? a : levels[random.Next(levels.Count)];
+                // The successor of a maximum is no normal form, but this is how one is found.
+                if (pair % 7 == 0) (a, b) = (arena.Succ(a), arena.Succ(b));
+                LevelId expected = general(a, b);
+                Assert.Equal(expected, short_(a, b));
+                if (expected == a || expected == b) given++; else merged++;
+            }
+        }
+
+        Assert.True(merged > 1000 && given > 1000, $"{merged} merged, {given} given");
+    }
+
     // Names and levels are small numbers of one range here, so an operand of any other level
     // would pass for the name of a parameter.
     [Fact]

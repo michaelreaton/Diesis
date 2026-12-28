@@ -55,10 +55,8 @@ public sealed class Round34Slot256ReaderTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_bulkContiguous")]
     private static extern ref TermUnit[]? Contiguous(ExprArena arena);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_binderNames")]
-    private static extern ref Dictionary<uint, NameId> LetNames(ExprArena arena);
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_namedLets")]
-    private static extern ref List<uint> NamedLets(ExprArena arena);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_letNames")]
+    private static extern ref List<ExprArena.LetName> LetNames(ExprArena arena);
 
     private static byte[] Bytes(IEnumerable<string> lines) => Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n");
 
@@ -126,7 +124,6 @@ public sealed class Round34Slot256ReaderTests
         {
             Terms.CommitBulk(From);
             LetNames(Terms).Clear();
-            NamedLets(Terms).Clear();
             Count(Reader) = From;
             Line(Reader) = 0;
             RunCount(Reader) = -1;
@@ -166,10 +163,10 @@ public sealed class Round34Slot256ReaderTests
         Assert.Equal(expected, direct.Read(text));
         Assert.Equal(Line(general.Reader), Line(direct.Reader));
         Assert.Equal(general.Terms.Count, direct.Terms.Count);
+        Assert.Equal(LetNames(general.Terms), LetNames(direct.Terms));
         for (uint i = (uint)general.From; i < (uint)general.Terms.Count; i++)
         {
             var id = Nth(i);
-            Assert.Equal(LetNames(general.Terms).GetValueOrDefault(id.Value), LetNames(direct.Terms).GetValueOrDefault(id.Value));
             if (!general.Terms[id].Equals(direct.Terms[id]) || general.Terms.SupportMask(id) != direct.Terms.SupportMask(id))
                 Assert.Fail($"Term {i}: {general.Terms[id]} / {direct.Terms[id]}, "
                     + $"{general.Terms.SupportMask(id):x8} / {direct.Terms.SupportMask(id):x8}");

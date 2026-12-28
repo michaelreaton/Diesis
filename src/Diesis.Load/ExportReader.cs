@@ -1248,43 +1248,33 @@ public sealed class ExportReader
         if (_runCount != idCount)
         {
             if (idCount >= MostRunTerms) return pos;
-            TailState init = MakeAppTail(idCount);
-            _runCount = idCount;
-            _runLength = init.Length;
-            _runTailExpected = init.Expected;
-            _runTailMask = init.Mask;
-            _runTailWide = init.Wide;
-            _runTailStep = init.Step;
-            _runTailCarry10 = init.Carry10;
-            _runTailCarry100 = init.Carry100;
-            _runTailCarry1000 = init.Carry1000;
+            StartTail(idCount);
         }
 
         int firstId = idCount;
 
         ExprArena.BulkCursor cursor = exprs.GetBulkCursor();
         if (cursor.CurNodes is null) return pos;
-        RunBulkState st = new()
-        {
-            Blocks = cursor.Blocks!,
-            Reader = this,
-            Contiguous = cursor.Contiguous,
-            CurNodes = cursor.CurNodes,
-            BlockBase = cursor.BlockBase,
-            BlockEnd = cursor.BlockEnd,
-            Pos = pos,
-            IdCount = idCount,
-            IndexLength = _runLength,
-            TailLen = 9 + _runLength,
-            TailExpected = _runTailExpected,
-            TailMask = _runTailMask,
-            TailWide = _runTailWide,
-            TailStep = _runTailStep,
-            TailCarry10 = _runTailCarry10,
-            TailTens = _runTailCarry10 - _runTailStep,
-            TailCarry100 = _runTailCarry100,
-            TailCarry1000 = _runTailCarry1000,
-        };
+        // Filled in place: an initializer would build it beside this one and copy it.
+        RunBulkState st = default;
+        st.Blocks = cursor.Blocks!;
+        st.Reader = this;
+        st.Contiguous = cursor.Contiguous;
+        st.CurNodes = cursor.CurNodes;
+        st.BlockBase = cursor.BlockBase;
+        st.BlockEnd = cursor.BlockEnd;
+        st.Pos = pos;
+        st.IdCount = idCount;
+        st.IndexLength = _runLength;
+        st.TailLen = 9 + _runLength;
+        st.TailExpected = _runTailExpected;
+        st.TailMask = _runTailMask;
+        st.TailWide = _runTailWide;
+        st.TailStep = _runTailStep;
+        st.TailCarry10 = _runTailCarry10;
+        st.TailTens = _runTailCarry10 - _runTailStep;
+        st.TailCarry100 = _runTailCarry100;
+        st.TailCarry1000 = _runTailCarry1000;
 
         ref byte bufBase = ref MemoryMarshal.GetArrayDataReference(buf);
         ref ulong nodesBase = ref MemoryMarshal.GetArrayDataReference(st.CurNodes);
@@ -1431,20 +1421,7 @@ public sealed class ExportReader
                         break;
                     }
 
-                    TailState next = MakeAppTail(st.IdCount);
-                    st.IndexLength = next.Length;
-                    st.TailExpected = next.Expected;
-                    st.TailMask = next.Mask;
-                    st.TailWide = next.Wide;
-                    st.TailStep = next.Step;
-                    st.TailCarry10 = next.Carry10;
-                    st.TailTens = next.Carry10 - next.Step;
-                    st.TailCarry100 = next.Carry100;
-                    st.TailCarry1000 = next.Carry1000;
-                    _runTailCarry10 = next.Carry10;
-                    _runTailCarry100 = next.Carry100;
-                    _runTailCarry1000 = next.Carry1000;
-                    st.TailLen = 9 + next.Length;
+                    StartNextTail(ref st);
                 }
             }
             else
@@ -1468,6 +1445,42 @@ public sealed class ExportReader
             }
         }
         return st.Pos;
+    }
+
+    // The two parts of a run that build a tail anew. They are rare, and here
+    // what they build does not lie in the frame of the run, which is cleared on every entry.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StartTail(int idCount)
+    {
+        TailState init = MakeAppTail(idCount);
+        _runCount = idCount;
+        _runLength = init.Length;
+        _runTailExpected = init.Expected;
+        _runTailMask = init.Mask;
+        _runTailWide = init.Wide;
+        _runTailStep = init.Step;
+        _runTailCarry10 = init.Carry10;
+        _runTailCarry100 = init.Carry100;
+        _runTailCarry1000 = init.Carry1000;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StartNextTail(ref RunBulkState st)
+    {
+        TailState next = MakeAppTail(st.IdCount);
+        st.IndexLength = next.Length;
+        st.TailExpected = next.Expected;
+        st.TailMask = next.Mask;
+        st.TailWide = next.Wide;
+        st.TailStep = next.Step;
+        st.TailCarry10 = next.Carry10;
+        st.TailTens = next.Carry10 - next.Step;
+        st.TailCarry100 = next.Carry100;
+        st.TailCarry1000 = next.Carry1000;
+        _runTailCarry10 = next.Carry10;
+        _runTailCarry100 = next.Carry100;
+        _runTailCarry1000 = next.Carry1000;
+        st.TailLen = 9 + next.Length;
     }
 
     private const ulong AppSepFnShifted = AppSepFn << 16;
@@ -3169,6 +3182,16 @@ public sealed class ExportReader
 
     private readonly ParameterText[] _parameterTexts = new ParameterText[1024];
 
+    // Through a span: a write to an array of a class that has subclasses asks for the type of the
+    // object every time, and the list has no other array than one of its own type.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AddDeclaration(ExportedDeclaration declaration)
+    {
+        int count = _decls.Count;
+        CollectionsMarshal.SetCount(_decls, count + 1);
+        CollectionsMarshal.AsSpan(_decls)[count] = declaration;
+    }
+
     /// <summary>
     /// A theorem or a definition in the exporter's own layout, naming only itself in its list,
     /// whose level parameters were written alike before. Anything else is left, with nothing
@@ -3270,7 +3293,7 @@ public sealed class ExportReader
             || !_nameTable.TryGet((int)ids.A, out NameId id))
             goto general;
 
-        _decls.Add(theorem
+        AddDeclaration(theorem
             ? new ExportedTheorem(id, parameters, TermNodes.Nth(ids.B), TermNodes.Nth(ids.C))
             : new ExportedDefinition(id, parameters, TermNodes.Nth(ids.B), TermNodes.Nth(ids.C), hint, DefinitionSafety.Safe));
         _line++;
@@ -3443,7 +3466,7 @@ public sealed class ExportReader
         NameId[] parameters = lpCount == 0 ? [] : lpBuf[..lpCount].ToArray();
         ExprId t = TermNodes.Nth((uint)typeIdx);
         ExprId v = TermNodes.Nth((uint)valueIdx);
-        _decls.Add(theorem
+        AddDeclaration(theorem
             ? new ExportedTheorem(nameId, parameters, t, v, all)
             : new ExportedDefinition(nameId, parameters, t, v, hint, DefinitionSafety.Safe, all));
         _line++;
@@ -5834,7 +5857,7 @@ public sealed class ExportReader
         NameId n = ResolveName(name);
         ExprId t = ResolveExpr(type);
         ExprId v = ResolveExpr(value);
-        _decls.Add(theorem
+        AddDeclaration(theorem
             ? new ExportedTheorem(n, parameters, t, v, all)
             : new ExportedDefinition(n, parameters, t, v, hint, DefinitionSafety.Safe, all));
         _metAnnotation = false;

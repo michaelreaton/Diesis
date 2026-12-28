@@ -816,9 +816,11 @@ internal sealed partial class ValueChecker
         // arguments arrive, which leaves argument i in byte i. Bit i of the
         // pending mask marks an argument that still has to be compiled, or a
         // local variable. The first of those arrives last, so it ends on top
-        // of the stack. The loop calls nothing, so it runs in registers.
-        ulong slots = 0;
-        uint pending = 0;
+        // of the stack. The loop calls nothing, so it runs in registers, and its
+        // variables are its own: those that live on over the calls below would be
+        // written to memory in every round.
+        ulong gathered = 0;
+        uint open = 0;
         int argCount = 0;
         uint below = (byte)level;
         // An application records the head of its spine, so the loop need not keep the last term.
@@ -828,15 +830,15 @@ internal sealed partial class ValueChecker
         while (true)
         {
             ref readonly Node arg = ref OtherPlanNode<T>(c.Arena, last);
-            slots <<= 8;
-            pending <<= 1;
+            gathered <<= 8;
+            open <<= 1;
             argCount++;
             if (PlanPart<T>(ref loaded, last, in arg).Tag == ExprKind.BVar && PlanPart<T>(ref loaded, last, in arg).A - below < TeleTempBase)
                 // The low byte is empty and the register is below 128, so this puts its complement there.
-                slots = slots + byte.MaxValue - (PlanPart<T>(ref loaded, last, in arg).A - below);
+                gathered = gathered + byte.MaxValue - (PlanPart<T>(ref loaded, last, in arg).A - below);
             else
             {
-                pending |= 1;
+                open |= 1;
                 waiting = (uint)last;
                 waiting = ref Unsafe.Add(ref waiting, 1);
             }
@@ -848,9 +850,11 @@ internal sealed partial class ValueChecker
             }
             last = PlanPart<T>(ref loaded, function, in next).B;
             function = PlanPart<T>(ref loaded, function, in next).A;
-            if (argCount == sizeof(ulong)) return CompilePlanWideApp<T>(ref c, expr, level, slots, pending, (uint)last, (uint)function);
+            if (argCount == sizeof(ulong)) return CompilePlanWideApp<T>(ref c, expr, level, gathered, open, (uint)last, (uint)function);
         }
 
+        ulong slots = gathered;
+        uint pending = open;
         c.WaitingTop += BitOperations.PopCount(pending);
         bool isConst = node.Tag == ExprKind.Const;
         byte headSlot = 0;
@@ -1213,12 +1217,16 @@ internal sealed partial class ValueChecker
             ref uint end = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), bound);
             if (minRegs >= Vector128<uint>.Count)
             {
-                // Whole blocks from the last binding back. The one that ends
-                // the copy may overlap the block before it.
+                // Whole blocks from the first one used on. The one that ends the
+                // copy may overlap the block before it.
+                nint k = -minRegs;
+                do
+                {
+                    Vector128.LoadUnsafe(ref Unsafe.Add(ref end, k)).StoreUnsafe(ref Unsafe.Add(ref origin, k));
+                    k += Vector128<uint>.Count;
+                }
+                while (k < -Vector128<uint>.Count);
                 Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -Vector128<uint>.Count)).StoreUnsafe(ref Unsafe.Add(ref origin, -Vector128<uint>.Count));
-                for (nint k = 2 * Vector128<uint>.Count; k < minRegs; k += Vector128<uint>.Count)
-                    Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -k)).StoreUnsafe(ref Unsafe.Add(ref origin, -k));
-                Vector128.LoadUnsafe(ref Unsafe.Add(ref end, -minRegs)).StoreUnsafe(ref Unsafe.Add(ref origin, -minRegs));
             }
             else if (minRegs != 0)
             {
@@ -3068,6 +3076,14 @@ internal sealed partial class ValueChecker
         ref uint spine = ref Table.AtField(in base.SpinePool, (nint)value.B);
         ref TelePatNode child = ref Unsafe.Add(ref pats, (nint)p.B);
         nint k = 0;
+        // Mostly the first arguments, and often all, are variables with the very value that is
+        // wanted. This loop calls nothing, so all it needs stays in registers.
+        while (child.Kind == TelePatKind.BVar && child.A < count
+            && Unsafe.Add(ref spine, k) == Unsafe.Add(ref regEnd, ~(nint)child.A))
+        {
+            child = ref Unsafe.Add(ref child, 1);
+            if (++k == arity) return true;
+        }
         do
         {
             uint left = Unsafe.Add(ref spine, k);

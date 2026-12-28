@@ -314,6 +314,14 @@ public sealed class Round34SharedCodeTests
         Assert.Same(store, Store(other));
     }
 
+    // Every chunk it may have is there, and more cells were asked for than they hold.
+    private static void AssertFull(object code)
+    {
+        var chunks = (Array)Get(code, "_chunks");
+        Assert.All(chunks.Cast<Array?>(), Assert.NotNull);
+        Assert.True((long)Get(code, "_given") > (long)chunks.Length * (int)Get(code, "ChunkSize"));
+    }
+
     // Wide plans until the store takes no more. What does not fit is compiled as before.
     [Fact]
     public void A_full_store_keeps_what_it_has()
@@ -324,12 +332,12 @@ public sealed class Round34SharedCodeTests
         var expected = new Dictionary<ExprId, string>();
         foreach (ExprId root in world.Roots) expected[root] = Text(first, Compile(first, root));
         object store = Store(first)!, plans = Part(store, "Plans");
-        Assert.Equal((int)Get(plans, "_mostChunks"), (int)Get(plans, "_chunkCount"));
+        AssertFull(plans);
         ulong[] index = [.. Index(store)];
         Assert.True(index.Count(e => e != 0) < world.Roots.Count);
         foreach (ExprId root in world.Roots) Assert.Equal(expected[root], Text(second, Compile(second, root)));
         Assert.Equal(index, Index(store));
-        Assert.Equal((int)Get(plans, "_mostChunks"), (int)Get(plans, "_chunkCount"));
+        AssertFull(plans);
     }
 
     // Every term of these asks for the same place of the index first.
