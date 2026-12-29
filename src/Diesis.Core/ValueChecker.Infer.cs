@@ -1966,7 +1966,6 @@ internal sealed partial class ValueChecker
 
     // The same for types that are only read, and for checks under a level
     // substitution.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ReadArguments<TMode>(Span<uint> regs, int steps,
         uint envId, uint subId, bool demanded, uint piSub, int teleStart, ref uint revEpoch) where TMode : struct
     {
@@ -2814,6 +2813,7 @@ internal sealed partial class ValueChecker
         return TryInferOnlyOpen(expr, envId, effSub, out typeVal);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferLam(ExprId expr, uint envId, uint subId, bool checkMode)
     {
         ExprId domExpr = _a.BindingDomain(expr);
@@ -3622,7 +3622,6 @@ internal sealed partial class ValueChecker
         return resVal;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ForceApplication(int child, ExprId expr, uint env, uint sub)
     {
         CountStep();
@@ -3672,8 +3671,7 @@ internal sealed partial class ValueChecker
     // ---- value-level TypeOf & projection typing --------------------------
 
 #if DIESIS_V5
-    // Nearly every request reads the memo. Keep that read in the caller.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // Nearly every request reads the memo.
     private uint TypeOf(uint val)
     {
         uint cached = base.MemoAt(val).Type;
@@ -3855,6 +3853,7 @@ internal sealed partial class ValueChecker
     // TypeOf runs on values. Argument verification stays in InferApp. For
     // an explicit telescope, substitution into the result needs no domains.
     // The spine is already in EvalRev order (last argument is variable zero).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint ConstantSpineType(uint head, ReadOnlySpan<uint> args, out int consumed)
     {
         ref readonly ValNode node = ref base.ValueAt(head);

@@ -841,6 +841,7 @@ internal sealed partial class ValueChecker : ValueStore
     /// Checks an ordinary declaration (Axiom, Definition, Theorem, Opaque) against the
     /// current environment as of <paramref name="visibleBelow"/>.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void CheckDeclaration(
         ConstantKind kind,
         NameId name,
@@ -1763,7 +1764,6 @@ internal sealed partial class ValueChecker : ValueStore
         LookAgain();
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ConstructorMeta? FindVisibleConstructor(NameId ctorName)
     {
         ConstantInfo? c = FindConstant(ctorName);
@@ -1932,6 +1932,7 @@ internal sealed partial class ValueChecker : ValueStore
     }
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CheckLevelDeclared(LevelId level)
     {
         while (true)
@@ -1963,7 +1964,6 @@ internal sealed partial class ValueChecker : ValueStore
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool CheckLevelDeclaredBranch(LevelId level)
     {
         LevelKind kind = _lv.Inspect(level, out LevelTraits flags, out int a, out int b);

@@ -198,7 +198,6 @@ internal sealed partial class ValueChecker
         return val;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ReduceCoreLoop(uint val, bool cheapProj, ConstantInfo? firstHeadInfo)
     {
         uint cur = val;
@@ -3300,7 +3299,6 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
     // The visible constructor heading a value, or null, with the reads of
     // IsConstructorVal. A caller can reuse it for the unchanged value.
-    [MethodImpl(NativeCode.Inline)]
     private ConstructorMeta? ConstructorHead(uint val)
     {
         ref readonly ValNode n = ref base.ValueAt(val);

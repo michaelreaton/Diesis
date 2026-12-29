@@ -407,8 +407,6 @@ public sealed partial class LevelArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsAtomicNonZero(LevelId l) => CheckedNodeRef(l).Kind is LevelKind.Param or LevelKind.MVar;
 
-    // Not inlined: its callers are large, and keep their registers this way.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     public LevelId Succ(LevelId a)
     {
         int[] known = _successorOwn;

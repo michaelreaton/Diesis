@@ -1512,7 +1512,6 @@ public sealed class ExprArena
     /// conservative past the 63rd: such a variable keeps it set until the term is closed, and the
     /// other bits may miss it once binders have brought it near. Closed terms always return 0.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint SupportMask(ExprId e)
     {
         uint v = e.Value;
@@ -1589,7 +1588,6 @@ public sealed class ExprArena
     /// storage for the current block. The caller must call <see cref="CommitBulk"/> before calling
     /// any other arena method or returning control.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal BulkCursor GetBulkCursor()
     {
         if (CanAppendBulkLean && _blockShift == BulkBlockShift)
@@ -1782,7 +1780,6 @@ public sealed class ExprArena
     }
 #endif
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ExprId AppendConstBulk(NameId name, ReadOnlySpan<LevelId> levels)
     {
         if (!_bulkLoading || _frozen)
@@ -3535,7 +3532,6 @@ public sealed class ExprArena
                 (long)Largest * sizeof(ulong));
     }
 
-    [MethodImpl(NativeCode.Inline)]
     private uint InternLevelList(ReadOnlySpan<LevelId> levels)
     {
         if (levels.Length == 0) return 0;

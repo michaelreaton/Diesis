@@ -2378,6 +2378,7 @@ internal partial class ValueStore
     internal uint LevelEpoch => _levelEpoch;
 
     // The list is not empty, and the first place holds another constant or none.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal uint PutNewEvalConst(ExprId expr, uint subId, uint name, uint levels)
     {
         nint place = (nint)((Hash2(name, levels) >> 1) & _polyMask);
@@ -3988,6 +3989,7 @@ internal partial class ValueStore
         return InternSimple2Behind(kind, isOpen, a, b, hash);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InternSimple2Behind(ValKind kind, bool isOpen, uint a, uint b, uint hash)
     {
         ValueSlot[] slots = _valSlots;

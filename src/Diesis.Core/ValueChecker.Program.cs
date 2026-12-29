@@ -711,7 +711,6 @@ internal sealed partial class ValueChecker
     // byte and its depth into the rest.
     private const int PlanLevel = 1 << 8;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref readonly Node PlanNode<T>(ref TermUnit loaded, ExprArena arena, uint expr) where T : struct
         => ref typeof(T) == typeof(LoadedPlan)
             ? ref TermNodes.At(ref loaded, (nint)expr)
@@ -1176,7 +1175,6 @@ internal sealed partial class ValueChecker
             : Unsafe.Add(ref tmpBase, (nint)s);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalPlanConstHead(uint payload, byte flags, uint sub)
     {
         if ((flags & TeleFlagHasLevelParam) != 0)
@@ -2288,7 +2286,7 @@ internal sealed partial class ValueChecker
         return arity;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint CompileOtherDomain(in Node d)
     {
         if (d.Tag == ExprKind.Sort)
@@ -3619,6 +3617,7 @@ internal sealed partial class ValueChecker
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CheckOpenLamSingleArrowPat(
         ExprId term,
         in Node tn,
@@ -5043,7 +5042,6 @@ internal sealed partial class ValueChecker
     private static uint ProgramKey(ExprId expr) => expr.Value + 1;
 #endif
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ApplicationCode Program(ExprId expr, in Node node)
     {
 #if DIESIS_V5
@@ -5068,7 +5066,6 @@ internal sealed partial class ValueChecker
         return slot;
     }
 
-    [MethodImpl(NativeCode.Inline)]
     private ApplicationCode CompileApplication(ExprId expr, in Node root)
     {
         ExprId head = new(root.C);
@@ -5122,7 +5119,6 @@ internal sealed partial class ValueChecker
     }
 
     // The operands count the registers from the last one back.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint GatherOperands(uint fn, ulong ops, ref uint regEnd)
     {
         uint a = Unsafe.Add(ref regEnd, -(nint)(byte)ops);

@@ -108,7 +108,6 @@ public sealed partial class TypeChecker
         return page < (uint)pages.Length && pages[page] is { } bucket ? bucket[u & MetaPageMask] : null;
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public ConstructorMeta? FindConstructor(NameId n)
     {
         uint u = (uint)n.Value;

@@ -1510,6 +1510,7 @@ internal sealed partial class ValueChecker
     }
 
     // As above for a term with more captured values.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevWide(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
         uint number = ShapeNumber(expr.Value);
@@ -1631,7 +1632,6 @@ internal sealed partial class ValueChecker
             }
 #endif
 #if DIESIS_V5
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevMissNonApp(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
         switch (node.Tag)
@@ -1858,7 +1858,7 @@ internal sealed partial class ValueChecker
     // term reads them into the frame of its representative, which has the
     // layout that Representative gives it. Any other term, and one whose
     // registers do not reach, takes the frame of its own.
-    // Not marked against inlining, which would make each of the last calls keep this frame.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalRevLambdaSlow(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
     {
         if (!TryNumbered(expr.Value, out uint rep, out ulong support) || !ReferenceEquals(base.Shapes, this))
@@ -2157,7 +2157,6 @@ internal sealed partial class ValueChecker
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Eval(ExprId expr, uint envId, uint subId)
     {
         CountStep();
@@ -3260,6 +3259,7 @@ internal sealed partial class ValueChecker
 
 #if DIESIS_V5
     // Closure-side twin of EvalRevApp2.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalApp2(ExprId expr, ExprId fnExpr, uint envId, uint subId)
     {
         ref readonly Node fnNode = ref TermAt(fnExpr);
@@ -3475,7 +3475,6 @@ internal sealed partial class ValueChecker
     }
 
 #endif
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Apply1(uint fnVal, uint argVal)
     {
         ref readonly ValNode n = ref base.ValueAt(fnVal);
@@ -3601,7 +3600,6 @@ internal sealed partial class ValueChecker
         return ForceLamDomainSlow(lamValId);
     }
 
-    [MethodImpl(NativeCode.Inline)]
     private uint ForceLamDomainSlow(uint lamValId)
     {
         ref readonly ValNode lam = ref base.ValueAt(lamValId);

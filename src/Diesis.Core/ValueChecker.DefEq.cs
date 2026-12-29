@@ -788,7 +788,6 @@ internal sealed partial class ValueChecker
 
     // Whether the value is a call of a definition whose body is an application of
     // the other constant, as GE.ge a b is LE.le b a. A recursor has a rule above.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool WrittenWith(uint call, ConstantInfo info, ConstantInfo other)
     {
         // Mostly another constant stands there, which one number shows. The number is zero
@@ -1501,6 +1500,7 @@ internal sealed partial class ValueChecker
     /// that could join them, so comparing the pair always fails. Finding it first avoids comparing
     /// the arguments after it, which is often costly because they have different types.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool FamiliesClash(uint t, uint s, int start)
     {
         // Nothing here allocates a value, so both references stay current. The two
@@ -1577,7 +1577,6 @@ internal sealed partial class ValueChecker
         return _earlyDeadline == long.MaxValue ? TryEarlyArguments(t, s, definition, start) : NestedArgumentsEqual(t, s, definition, start);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool NestedArgumentsEqual(uint t, uint s, ConstantInfo? definition, int start)
     {
         if (ArgumentsClash(t, s, definition, start)) return false;
@@ -1960,6 +1959,7 @@ internal sealed partial class ValueChecker
 
     // A function fun x1 .. xk => g x1 .. xk whose g reads none of the xi is g
     // as soon as it has k arguments, by k steps of beta.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryPassedOn(uint function, int rest, out uint inner, out uint binders)
     {
         inner = 0;
