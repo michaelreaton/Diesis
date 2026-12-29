@@ -1036,7 +1036,7 @@ internal sealed partial class ValueChecker
     private bool SortLevelIs(uint actualLevelVal, LevelId written)
         => actualLevelVal == (uint)written.Value || SortLevelIsNormal(actualLevelVal, written);
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private bool SortLevelIsNormal(uint actualLevelVal, LevelId written)
         => actualLevelVal == (uint)_lv.Normalize(written, _levelStep).Value;
 
@@ -2303,7 +2303,7 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint EvalNeutralClosed(ExprId expr, in Node node, ExprId head, in Node headNode, uint sub)
         => EvalNeutral(expr, in node, head, in headNode, new FrameArgs(ValueStore.EmptyEnv), sub);
 

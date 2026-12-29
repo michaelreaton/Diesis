@@ -7410,7 +7410,7 @@ internal partial class ValueStore
     }
 
 #if DIESIS_V5
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint KnownClosedFurther(uint exprVal, uint subId, uint slot)
     {
         Key2ValSlot[] slots = _evalClosedSlots;

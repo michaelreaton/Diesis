@@ -2435,7 +2435,6 @@ public sealed class ExportReader
     }
 
     // As Node.ReadsUnder: the last bit of a body stands for all later variables and stays where it is.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static Vector128<ushort> FarBody(Vector128<ushort> dom, Vector128<ushort> under)
     {
         ulong body = under.AsUInt64().GetElement(1);
@@ -4136,7 +4135,6 @@ public sealed class ExportReader
 
     // One line for which the loop has no room, or that has a long string, a longer number, or the
     // hash of an earlier name: the bytes used, or zero with nothing changed for any other line.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private int SlowName(ref byte line, nint kindAt, NameId[] items, int count, out NameId name)
     {
         name = default;

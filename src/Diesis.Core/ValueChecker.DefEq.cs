@@ -2205,7 +2205,7 @@ internal sealed partial class ValueChecker
     // Computes an operation on numbers, or finds the sides equal without it. An
     // operand can take any time to compute, and the other side may contain it as it is.
     // The caller has seen that the value has one or two arguments.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private bool TryArithmeticOrMeet(uint val, uint t, uint s, ConstantInfo? dt, ConstantInfo? ds, out uint result)
     {
         result = 0;
@@ -2626,7 +2626,7 @@ internal sealed partial class ValueChecker
         return TryUnfoldProjAppSlow(val, out reduced);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private bool TryUnfoldProjAppSlow(uint val, out uint reduced)
     {
         reduced = WhnfCore(val, cheapProj: false);

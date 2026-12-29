@@ -474,7 +474,7 @@ internal sealed partial class ValueChecker
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint EvalTelescopeReturnSlow(int teleIndex, ReadOnlySpan<uint> revEnv, uint piSub, uint revEpoch)
     {
         ref TelescopeHeader tele = ref HeaderAt(teleIndex);
@@ -1128,7 +1128,7 @@ internal sealed partial class ValueChecker
         return ref Unsafe.Add(ref c.Ops, index);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private int AppendTeleArgOps(ReadOnlySpan<byte> args)
     {
         int start = _teleArgOpCount;
@@ -1498,7 +1498,7 @@ internal sealed partial class ValueChecker
         return EvalSingleBind(_a.BindingBody(new ExprId(lam.A)), lam.B, lam.C, a0);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint ExecPlanAppVal2(uint headVal, uint a0, uint a1)
     {
         return base.ValueAt(headVal).Kind == ValKind.Lam
@@ -4020,7 +4020,7 @@ internal sealed partial class ValueChecker
         return true;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private bool TryUpgradeAppWrapper(int binderIdx, uint headName, uint actualVal, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
     {
         // Most heads are known to be no wrapper.

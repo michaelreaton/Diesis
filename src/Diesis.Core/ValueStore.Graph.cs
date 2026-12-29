@@ -347,7 +347,7 @@ internal partial class ValueStore
     }
 
     // The search goes on behind the first node of a chain.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private int FindOrAddBehind(uint expr, uint hash, int count, int id)
     {
         ref uint staged = ref Table.AtField(in _captures, (nint)_captureCount + 1);
@@ -1196,7 +1196,7 @@ internal partial class ValueStore
         return AgreeOnCapturesMiss(env, other, support, ref row, knownEq, knownDiff);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private bool AgreeOnCapturesMiss(uint env, uint other, ulong support, ref CaptureAgreement row, ulong knownEq, ulong knownDiff)
     {
         ulong missing = support & ~knownEq;
@@ -1802,7 +1802,7 @@ internal sealed partial class ValueChecker
     // The representative of a term without a memo entry, and its support. A
     // support of zero says that the term has no loose variable, or that it
     // was not numbered.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint DescribeFirst(uint expr, in Node syntax, out ulong support)
     {
         // Every node may represent itself. A short session would not repay

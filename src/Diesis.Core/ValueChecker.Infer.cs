@@ -439,7 +439,7 @@ internal sealed partial class ValueChecker
     }
 
     // The recent judgment of a term that came back, or 0 after moving it to the graph.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint RecentOrKept(ExprId expr, in Node node, uint env)
     {
         uint known = RecentCheck(expr, in node, env);
@@ -868,7 +868,7 @@ internal sealed partial class ValueChecker
 
     // Closed applications needed immediately after checking can keep the
     // spine computed by InferApp. Both modes share the same judgment gate.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint VerifyClosedApplication(ExprId expr, in Node node)
     {
         Burn();
@@ -1720,12 +1720,12 @@ internal sealed partial class ValueChecker
         return GatherOperands(fn, operands, ref regEnd);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint ApplyRemaining(ExprId cur, ref uint frame, nint first, uint fnType, uint envId)
         => InferRemaining(cur, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<uint, ExprId>(ref Unsafe.Add(ref frame, first)), 32 - (int)first),
             0, fnType, envId, ValueStore.EmptySub, checkMode: true);
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint CheckOtherHead(ExprId cur, ref uint frame, nint first, uint envId)
         => ApplyRemaining(cur, ref frame, first, Infer(cur, envId, ValueStore.EmptySub, checkMode: true), envId);
 
@@ -2500,7 +2500,7 @@ internal sealed partial class ValueChecker
 
 #if DIESIS_V5
     // The type of the value that an environment gives to a variable, which is left in _outVal.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint TypeOfVariable(uint env, uint index)
     {
         uint value = base.EnvLookup(env, index);
@@ -3502,13 +3502,13 @@ internal sealed partial class ValueChecker
         return binders;
     }
 
-    // Keep conversion and its exception handler off the binder loop's stack.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private void ConvertArgument(uint actual, uint expected, ExprId expression, int index)
     {
         if (actual != expected && !base.HasDefEqPos(actual, expected)) ConvertOtherArgument(actual, expected, expression, index);
     }
 
+    // Keep conversion and its exception handler off the binder loop's stack.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ConvertOtherArgument(uint actual, uint expected, ExprId expression, int index)
     {

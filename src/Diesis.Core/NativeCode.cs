@@ -16,9 +16,13 @@ internal static class NativeCode
 #if DIESIS_NATIVE
     public const MethodImplOptions Inline = MethodImplOptions.AggressiveInlining;
     public const MethodImplOptions InlineOnlyThere = MethodImplOptions.AggressiveInlining;
+    // The native compiler may choose. The jit would copy the method into recursive callers, whose
+    // frames grow by it, and a deep term would no longer fit a small stack.
+    public const MethodImplOptions MayInlineOnlyThere = 0;
 #else
     public const MethodImplOptions Inline = 0;
     public const MethodImplOptions InlineOnlyThere = MethodImplOptions.NoInlining;
+    public const MethodImplOptions MayInlineOnlyThere = MethodImplOptions.NoInlining;
 #endif
 }
 
