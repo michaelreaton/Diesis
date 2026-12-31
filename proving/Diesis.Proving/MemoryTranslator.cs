@@ -226,9 +226,10 @@ internal sealed partial class MemoryTranslator
     /// <summary>The blocks before which every way ends, with the reason. Null as long as a method has a model that says all of it, or none.</summary>
     private readonly IReadOnlyDictionary<int, NotModeledException>? _ends;
 
-    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<int> rows, IReadOnlySet<Turn> turns, Beginning begin, IReadOnlyDictionary<int, NotModeledException>? ends)
+    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<int> rows, IReadOnlySet<Turn> turns, Beginning begin, IReadOnlyDictionary<int, NotModeledException>? ends, IReadOnlyDictionary<int, NotModeledException> stops)
     {
         _ends = ends;
+        _stops = stops;
         _turns = turns;
         _begin = begin;
         _code = code;
@@ -292,11 +293,12 @@ internal sealed partial class MemoryTranslator
         var turns = new HashSet<Turn>();
         Beginning begin = Beginning.Nothing;
         Dictionary<int, NotModeledException>? ends = null;
+        var stops = new Dictionary<int, NotModeledException>();
         while (true)
         {
             try
             {
-                return new MemoryTranslator(code, blocks, homes, rows, turns, begin, ends).Run();
+                return new MemoryTranslator(code, blocks, homes, rows, turns, begin, ends, stops).Run();
             }
             catch (NotModeledException) when (ends is null && method.Assembly.Library.IsOfProgram(method.Assembly))
             {
@@ -306,6 +308,12 @@ internal sealed partial class MemoryTranslator
             catch (NeedsEnd need)
             {
                 if (!ends!.TryAdd(need.Block, need.Reason)) throw new InvalidOperationException("No way goes on at this block.");
+            }
+            catch (NeedsStop need)
+            {
+                if (need.Offset < 0 || !method.Assembly.Library.IsOfProgram(method.Assembly)) throw need.Reason;
+                ends ??= [];
+                if (!stops.TryAdd(need.Offset, need.Reason)) throw new InvalidOperationException("No way goes on at this instruction.");
             }
             catch (NeedsPlace need)
             {

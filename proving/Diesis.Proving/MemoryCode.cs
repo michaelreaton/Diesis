@@ -60,6 +60,9 @@ internal sealed partial class MemoryCode
 
     public int Parameters { get; private set; }
 
+    /// <summary>How many variables the method itself has. Behind them are those of the methods in the place of their calls.</summary>
+    public int OwnVariables { get; private set; }
+
     public CodeOrigin OriginOf(CilInstruction instruction) => _origins[instruction.Offset];
 
     /// <summary>The type for an instruction that was written here and names none in a file.</summary>
@@ -230,6 +233,7 @@ internal sealed partial class MemoryCode
         CilType[] types = body.LocalSignature.IsNil ? [] : [.. assembly.Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(assembly.Types, method.Context)];
         IReadOnlyDictionary<int, string> names = assembly.LocalNames(method.Handle);
         for (int i = 0; i < types.Length; i++) _variables.Add(new MemoryVariable(names.GetValueOrDefault(i), types[i], body.LocalVariablesInitialized));
+        if (end is null) OwnVariables = _variables.Count;
 
         List<CilInstruction> code = CilCode.Read(body.GetILReader(), method.Display);
         assembly.Library.LoadedTypes.Require(method, body, code, types);

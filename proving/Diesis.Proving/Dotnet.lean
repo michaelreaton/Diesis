@@ -2146,4 +2146,12 @@ def Memory.pushArray (m : Memory) (type : String) (cells : List Cell) (length : 
       else m.objects o
     top := m.top - 1#64 }
 
+/-! A product and a sum that are rounded once. -/
+
+opaque Double.fma (a b c : Double) : Double
+opaque Single.fma (a b c : Single) : Single
+
+/-- The number of the thread that runs. Before .NET 11 it stands beside the thread and in no field, and no code writes to it. -/
+def Memory.threadNumber (m : Memory) : BitVec 32 := m.read32 (staticsOf "the runtime (of a thread)") 0#64 0#64
+
 end Dotnet

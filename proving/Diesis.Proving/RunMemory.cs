@@ -427,6 +427,8 @@ internal sealed class RunMemory
                 dimensions[(int)U(1)] = ((uint)U(2), 0);
                 return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
             }
+            // The run of the model and that of the method are on one thread.
+            case "threadNumber": return (UInt128)(uint)Environment.CurrentManagedThreadId;
             case "dimension": return (UInt128)(Find(U(0))?.Dimensions is { } counts && U(1) < (ulong)counts.Length ? counts[(int)U(1)].Count : throw Outside("a dimension"));
             case "firstIndex": return (UInt128)(Find(U(0))?.Dimensions is { } firsts && U(1) < (ulong)firsts.Length ? firsts[(int)U(1)].First : throw Outside("a dimension"));
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
