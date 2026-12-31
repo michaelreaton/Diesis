@@ -127,7 +127,7 @@ internal sealed partial class MethodTranslator
     /// <summary><c>(T)obj</c> for a number or a struct, when there is no box of that type. Null when it cannot be told.</summary>
     private bool? CastBox(ModelValue value, CilType type, ref StepPlace? place)
     {
-        if (type.IsReference || KnownType.TryFrom(_assembly, type) is not { IsValueType: true, IsNullable: false } known) return null;
+        if (!IsTakenOutOfABox(type) || KnownType.TryFrom(_assembly, type) is not { IsValueType: true, IsNullable: false } known) return null;
         if (value == _null) return Fails(_values.True, "System.NullReferenceException", ref place);
         // An enum in a box can be taken out as its number, and a number as the enum, though "is" says no to both.
         return _ofOtherType.ContainsKey(value) && IsNotOfType(value, type) && !known.IsEnum && !known.IsPrimitive ? Fails(_values.True, "System.InvalidCastException", ref place) : null;

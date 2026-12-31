@@ -473,13 +473,16 @@ internal sealed partial class MethodTranslator
     private bool IsHarmlessFormatArg(ModelValue? arg, bool isInvariant, CilInstruction instruction)
     {
         if (arg is null || arg == _null) return true;
-        if (IsCharacters(arg)) return !CatchesEndOfMemory(instruction) || (arg.Name is not null && arg.Name.Length <= MostFormatAlignment);
+        if (IsCharacters(arg)) return !CatchesEndOfMemory(instruction) || IsShortText(arg);
         if (_boxed.TryGetValue(arg, out (ModelValue Value, KnownType Type) boxed))
             return IsHarmlessFormatType(boxed.Type, isInvariant, allowString: !CatchesEndOfMemory(instruction));
         if (_boxedNullables.TryGetValue(arg, out KnownType? nullable))
             return IsHarmlessFormatType(nullable, isInvariant, allowString: !CatchesEndOfMemory(instruction));
         return false;
     }
+
+    /// <summary>Whether a text stands in the code and is short. A text that the method is given has a name too: that of the parameter.</summary>
+    private static bool IsShortText(ModelValue text) => text is { Operation: ModelOperation.Text, Name.Length: <= MostFormatAlignment };
 
     private static bool IsHarmlessFormatType(KnownType type, bool isInvariant, bool allowString)
     {
@@ -579,7 +582,7 @@ internal sealed partial class MethodTranslator
             // AppendLiteral calls value.TryCopyTo(...) and throws NullReferenceException on null.
             if (!IsCharacters(text) || (place is not null ? Known(_values.IsNull(text), place) : _values.IsNull(text)) != _values.False)
                 throw Refuse($"the method {callee.Display} with a text that may be null", instruction);
-            if (CatchesEndOfMemory(instruction) && (text.Name is null || text.Name.Length > MostFormatAlignment))
+            if (CatchesEndOfMemory(instruction) && !IsShortText(text))
                 throw Refuse($"the method {callee.Display}", instruction);
             _usedThrowOnlyMessages = true;
             return true;
@@ -630,7 +633,7 @@ internal sealed partial class MethodTranslator
             CilType valueType = callee.TypeArguments.Count == 1 ? callee.TypeArguments[0] : types[0];
             bool ok;
             if (valueType.Is(PrimitiveTypeCode.String))
-                ok = (formatted == _null || IsCharacters(formatted) || IsAnyText(formatted)) && (!CatchesEndOfMemory(instruction) || (formatted.Name is not null && formatted.Name.Length <= MostFormatAlignment));
+                ok = (formatted == _null || IsCharacters(formatted) || IsAnyText(formatted)) && (!CatchesEndOfMemory(instruction) || IsShortText(formatted));
             else if (CodeTypes.ElementOfSpan(valueType) is { } spanElem && spanElem.Is(PrimitiveTypeCode.Char))
                 ok = !CatchesEndOfMemory(instruction);
             else if (valueType.Is(PrimitiveTypeCode.Object))

@@ -399,7 +399,7 @@ internal sealed partial class MethodTranslator
     {
         CilType cilType = TypeIn(instruction);
         // The type parameter of a method can stand for a class.
-        if (cilType.IsReference) return CastObject(instruction, state, ref place);
+        if (!IsTakenOutOfABox(cilType)) return CastObject(instruction, state, ref place);
         ModelValue value = Pop(state, instruction);
         if (CastBox(value, cilType, ref place) is { } failed) return failed;
         if (_boxed.TryGetValue(value, out (ModelValue Value, KnownType Type) entry)
@@ -411,6 +411,9 @@ internal sealed partial class MethodTranslator
         }
         throw Refuse("the instruction unbox.any", instruction);
     }
+
+    /// <summary>A <c>Memory</c> stands for its array in a model. It is a struct all the same, and none is null.</summary>
+    private static bool IsTakenOutOfABox(CilType type) => !type.IsReference || CodeTypes.ElementOfMemory(type) is not null || CodeTypes.ElementOfSpan(type) is not null;
 
     private CilMethod WithKnownTypes(CilMethod callee, ModelValue?[] given)
     {

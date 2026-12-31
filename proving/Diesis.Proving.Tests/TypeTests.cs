@@ -210,6 +210,22 @@ namespace Diesis.Proving.Tests
         /// <summary>Wrong: GetEnumUnderlyingType throws ArgumentException on int.</summary>
         public static bool WrongUnderlyingOfInt() => typeof(int).GetEnumUnderlyingType() == typeof(int);
 
+        private static int TakenOut<T>()
+        {
+            _ = (T)(object?)null!;
+            return 1;
+        }
+
+        /// <summary>A <c>Memory</c> is a struct, so there is none in null. A class can be null.</summary>
+        public static int NothingInABox(int n) => n switch
+        {
+            0 => TakenOut<Memory<int>>(),
+            1 => TakenOut<ReadOnlyMemory<char>>(),
+            2 => TakenOut<int>(),
+            3 => TakenOut<ByteEnum>(),
+            _ => TakenOut<int[]>(),
+        };
+
         // ---- refused neighbours --------------------------------------------------------------
 
         public static bool UnknownTypeParameter(Type t) => t == typeof(int);
@@ -272,6 +288,7 @@ namespace Diesis.Proving.Tests
         [InlineData(nameof(ProposedTypes.NamesAndTypeCodes), 1)]
         [InlineData(nameof(ProposedTypes.KeptAcrossLoop), 0)]
         [InlineData(nameof(ProposedTypes.StaticTypeClassStillWorks), 0)]
+        [InlineData(nameof(ProposedTypes.NothingInABox), 4)]
         public void A_model_agrees_with_dotnet_on_every_edge(string method, int expectedThrows)
         {
             CodeModels models = CompiledCodeTests.ModelsOf(Here, $"{typeof(ProposedTypes).FullName}.{method}");
@@ -284,6 +301,7 @@ namespace Diesis.Proving.Tests
                 nameof(ProposedTypes.EnumAndGenericRelations) => [.. Enumerable.Range(0, 20)],
                 nameof(ProposedTypes.NamesAndTypeCodes) => [.. Enumerable.Range(0, 15)],
                 nameof(ProposedTypes.KeptAcrossLoop) => [-1, 0, 1, 5],
+                nameof(ProposedTypes.NothingInABox) => [.. Enumerable.Range(0, 5)],
                 _ => [int.MinValue, -129, -128, -1, 0, 1, 127, 128, 255, 256, 32767, 32768, int.MaxValue],
             };
             int thrown = 0;

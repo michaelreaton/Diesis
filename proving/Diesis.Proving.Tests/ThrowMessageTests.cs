@@ -48,6 +48,13 @@ internal static class ProposedThrowMessages
         => CaughtNonNegative(x) == (x < 0 ? 0 : x);
 }
 
+/// <summary>Messages with a text of any length, where the end of the memory is caught. .NET ends the memory at 1,073,741,791 characters.</summary>
+internal static class LongMessages
+{
+    public static int ByFormat(string x) { try { throw new InvalidOperationException(string.Format("{0}{0}", x)); } catch (OutOfMemoryException) { return -1; } }
+    public static int OfAShortText(int row) { try { throw new InvalidOperationException(string.Format("{0}{1}", "row ", row) + $"{"row "}{row}"); } catch (OutOfMemoryException) { return -1; } }
+}
+
 /// <summary>
 /// Throw-only message building via <see cref="string.Format(string, object?)"/>, <see cref="FormattableString.Invariant"/>,
 /// <see cref="DefaultInterpolatedStringHandler"/>, and verified embedded resources models exact exception types while refusing
@@ -129,6 +136,17 @@ public class ThrowMessageTests
         ExpectException("InterpolatedDivideBeforeThrow", [values.Literal(32, unchecked((ulong)-1)), values.Literal(32, 2)], "System.ArgumentException");
         ExpectException("InterpolatedNullPropertyBeforeThrow", [values.Characters(null), values.Literal(32, unchecked((ulong)-1))], "System.NullReferenceException");
         ExpectException("InterpolatedNullPropertyBeforeThrow", [values.Characters("ok"), values.Literal(32, unchecked((ulong)-1))], "System.ArgumentException");
+    }
+
+    /// <summary>The name of a parameter is short, and what the caller gives for it need not be.</summary>
+    [Theory]
+    [InlineData(nameof(LongMessages.ByFormat), "the method System.String.Format(string, object) with an argument whose text may fail or change state")]
+    [InlineData(nameof(LongMessages.OfAShortText), null)]
+    public void A_message_with_a_text_of_any_length_is_refused_where_the_end_of_the_memory_is_caught(string method, string? construct)
+    {
+        CodeModels ModelsOfIt() => CompiledCodeTests.ModelsOf(typeof(LongMessages).Assembly.Location, $"{typeof(LongMessages).FullName}.{method}");
+        if (construct is null) Assert.NotEmpty(ModelsOfIt().Methods);
+        else Assert.Equal(construct, Assert.Throws<NotModeledException>(ModelsOfIt).Construct);
     }
 
     [Theory]
