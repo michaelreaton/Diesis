@@ -184,7 +184,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             if (types[i].GetElementType() is not { IsValueType: true } number) continue;
             if (given[i] is { } value) given[i] = Copy(value);
             // The place for an out parameter is there before the call. For a nullable number it is a variable of the caller.
-            else if (Nullable.GetUnderlyingType(number) is null) given[i] = RuntimeHelpers.GetUninitializedObject(number);
+            else if (Nullable.GetUnderlyingType(number) is null) given[i] = Before(number);
         }
         for (int i = 0; i < types.Length; i++)
         {
@@ -222,6 +222,22 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
         _before.Clear();
         foreach (Slot slot in SlotsOf(given, types))
             if (slot.Get() is { } there) _before.Add((slot.Owner, slot.Member, there));
+    }
+
+    /// <summary>What a variable has before a method writes it that may not read it. These are no zeros, so a model that takes it for zeros gives something else than the method.</summary>
+    private static object Before(Type type)
+    {
+        if (type == typeof(bool)) return true;
+        if (type == typeof(nint)) return (nint)90;
+        if (type == typeof(nuint)) return (nuint)90;
+        if (type.IsEnum) return Enum.ToObject(type, 1);
+        if (type.IsPrimitive) return Convert.ChangeType(90, type, CultureInfo.InvariantCulture);
+        object made = RuntimeHelpers.GetUninitializedObject(type);
+        // Not every number is one that a decimal or a date can have in a field.
+        if (type.Assembly == typeof(object).Assembly) return made;
+        foreach (FieldInfo field in FieldsOf(type))
+            if (field.FieldType is { IsValueType: true, IsByRefLike: false } inside && Nullable.GetUnderlyingType(inside) is null) field.SetValue(made, Before(inside));
+        return made;
     }
 
     private IEnumerable<Place> PlacesFor(int parameter, Type element, object?[] given, Type[] types)
