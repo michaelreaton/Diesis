@@ -35,7 +35,11 @@ internal sealed partial class ClaimSearch
         var numbers = new HashSet<UInt128>();
         foreach (ModelValue value in claim.Models.Methods.Select(static m => m.Model).Append(claim.First).Concat(claim.Test?.Steps is { } steps ? [steps.Round] : []).Distinct().SelectMany(static m => ValuesIn(m.Root)))
         {
-            if (value.IsLiteral) numbers.Add(value.Literal);
+            if (value.IsLiteral)
+            {
+                numbers.Add(value.Literal);
+                if (value.Type.IsBits && value.Type.Width == 16 && !_letters.Contains((char)value.Literal)) _letters.Add((char)value.Literal);
+            }
             else if (value.Operation == ModelOperation.Real && value.Type == ModelType.Double) _reals.Add(BitConverter.UInt64BitsToDouble((ulong)value.Arguments[0].Literal));
             else if (value.Operation == ModelOperation.Real && value.Type == ModelType.Single) _reals.Add(BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal));
             else if (value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal] is var asked && (asked == RealFunction.IsWhiteSpace || asked == RealFunction.UnicodeCategory)) numbers.UnionWith(OfEachKind);
