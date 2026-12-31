@@ -25,6 +25,9 @@ internal sealed class ProposeCommand
         "       diesis --propose <assembly.dll> <Type.Method> [<Type.Method>] [--claim holds|same|back|first-part] [--given \"1 <= x && x < 100\"]\n" +
         "              [--out FOLDER] [--seconds N] [--framework FOLDER]";
 
+    /// <summary>What a person or an agent is asked for who has found something with this command. The licence does not ask for it, and the line has to say so.</summary>
+    internal const string PleaseName = "If this is a bug, please name Diesis where you report or repair it. That is a request, not a condition: https://github.com/michaelreaton/Diesis#credit";
+
     private sealed record Options(string Assembly, List<string> Names, ClaimKind? Kind, string? Given, string? Out, int Seconds, string? Framework);
 
     private static Options? Parse(ReadOnlySpan<string> args)
@@ -94,6 +97,7 @@ internal sealed class ProposeCommand
             if (Settle(claim, options)) open.Add(claim);
             else worst = CheckExport.ExitRejected;
         }
+        if (open.Count < claims.Count) Console.WriteLine(PleaseName);
         if (options.Out is null)
         {
             if (open.Count > 0) Console.WriteLine("With --out FOLDER the proof is tried, and the folder gets it. Read first whether this is what the old test meant: nobody but you can say that.");

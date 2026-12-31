@@ -152,6 +152,14 @@ internal static class Proposed
 
     public static void OldWrongRoundtrip() => ForMany(static x => UnzigzagWrong(Zigzag(x)) == x);
 
+    /// <summary>Two of the three are wrong.</summary>
+    public static void OldWrongTwice()
+    {
+        ForMany(static x => UnzigzagWrong(Zigzag(x)) == x);
+        ForMany(static x => Unzigzag(Zigzag(x)) == x);
+        ForMany(static x => Up8ButOne(x) == Up8(x));
+    }
+
     // ---- old tests with questions to a test framework ----
 
     public static void OldEveryNumber()
@@ -569,6 +577,20 @@ public sealed class ProposeTests
         Assert.Equal(CheckExport.ExitRejected, wrong);
         Assert.Contains($"NO: {nameof(ProposedQueries)}.{name}(", example, StringComparison.Ordinal);
         Assert.DoesNotContain("theorem", example, StringComparison.Ordinal);
+    }
+
+    /// <summary>Whoever has found something is asked once to name Diesis, however many examples there are, and is told that nobody has to. Without an example nobody is asked.</summary>
+    [Theory]
+    [InlineData(".OldRoundtrip", 0)]
+    [InlineData(".OldWrongRoundtrip", 1)]
+    [InlineData(".OldWrongTwice", 2)]
+    public void Only_an_example_comes_with_the_request_to_be_named(string test, int examples)
+    {
+        (int exit, string text) = Propose(test);
+        Assert.Equal(examples == 0 ? CheckExport.ExitAccepted : CheckExport.ExitRejected, exit);
+        Assert.Equal(examples, text.Split("  NO: ").Length - 1);
+        Assert.Equal(Math.Min(examples, 1), text.Split(ProposeCommand.PleaseName).Length - 1);
+        Assert.Contains("a request, not a condition", ProposeCommand.PleaseName, StringComparison.Ordinal);
     }
 
     /// <summary>A limit that a person has given stands in the sentence and in the statement, and no example lies outside of it.</summary>
