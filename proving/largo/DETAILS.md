@@ -73,7 +73,7 @@ It speaks of the declarations that are handed over, not of the file they were re
 - **The reader.** [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs) turns a file into trees. If it misreads a file, the machine checks something that is not in the file.
 - **A few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs).** They hand the list of the reader to `Acceptance.Of` as it is, say `accepted` if there is an `Acceptance` for as many declarations as were read, and print it.
 
-The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,584 runs over 294 files, 234 of them wrong, it told 7,595 lies and offered 110 million facts for wrong declarations. No wrong declaration was accepted.
+The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,584 runs over 294 files, 234 of them wrong, it told 13,827 lies and offered 111 million facts for wrong declarations. No wrong declaration was accepted.
 The order of the declarations needs no trust. If it leaves out a declaration, or gives the machine one that says something else, there is no `Acceptance`. With another proof of the same statement there would be one: that statement has been proved all the same.
 
 ### One condition without a proof
@@ -134,14 +134,14 @@ Libraries that it accepts:
 
 | library | declarations | time | limit | memory |
 |---|---|---|---|---|
-| init | 68,493 | 89 s | 370 s | 1.2 GB |
-| std | 120,898 | 152 s | 600 s | 1.7 GB |
-| con-leche | 46,386 | 309 s | 920 s | 7.1 GB |
-| cslib | 476,170 | 866 s | 1,600 s | 4.6 GB |
-| navier-stokes-euler | 126,468 | 1,250 s | 1,840 s | 4.9 GB |
-| mathlib | 820,355 | 2,580 s | 4,120 s | 11.9 GB |
+| init | 68,493 | 81 s | 370 s | 1.0 GB |
+| std | 120,898 | 126 s | 600 s | 1.6 GB |
+| con-leche | 46,386 | 132 s | 920 s | 1.9 GB |
+| cslib | 476,170 | 532 s | 1,600 s | 6.2 GB |
+| navier-stokes-euler | 126,468 | 811 s | 1,840 s | 4.5 GB |
+| mathlib | 820,355 | 1,892 s | 4,120 s | 11.7 GB |
 
-These times were taken on a busy computer.
+These times were taken on a very busy computer. The last three rows, and the search that lies, are from the version just before the rules could open the bytes of a text.
 
 The declined files are `cedar`, which con-leche declines as well, and 12 tests with a changed basic library, `bad-prelude`. For ten of those 12, Lean 4.38.0-rc1 accepts the file.
 
