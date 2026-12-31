@@ -527,6 +527,24 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
     }
 
+    /// <summary>What comes before every file is written down as trees, and it can be checked like a file.</summary>
+    [Fact]
+    public void AFileWithTreesIsReadAsItStandsThere()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "prelude.trees"));
+        string path = Path.Combine(_folder, "file.trees");
+        Checker Read(params string[] more)
+        {
+            File.WriteAllLines(path, [.. lines, .. more]);
+            var checker = new Checker(AppContext.BaseDirectory);
+            Verdict verdict = checker.Check(path, holdsTrees: true);
+            Assert.Equal((more.Length == 0 ? Verdict.Accepted : Verdict.Declined, checker.Acceptance == null), (verdict, more.Length > 0));
+            return checker;
+        }
+        Assert.Equal(lines.Count(line => line[0] == 'd'), Read().Declarations);
+        foreach (string damaged in new[] { "", " ", "n", "nabc", "n-1", "n 1 2", "n0x1", "t", "tx", "t-1", "t2 0 x", "t2 0 -1", "t2 0 999999999", "t2 0 9999999999", "p", "p 999999999", "p 1 2", "d", "d x", "d 999999999", "d 1 2", "x 1" }) Assert.Equal($"This is no line of a file with trees: {damaged}", Read(damaged).Reason);
+    }
+
     /// <summary>The rules would make a product before they look at its size.</summary>
     [Fact]
     public void AProductThatIsTooLargeIsNotEvenMade()

@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Numerics;
 
 namespace Diesis.Largo;
@@ -18,17 +20,19 @@ public static class TreeFile
         int? pins = null;
         foreach (string line in File.ReadLines(path))
         {
-            string rest = line[1..];
-            if (line[0] == 'n')
-            {
-                values.Add(trees.Number(BigInteger.Parse(rest)));
-                continue;
-            }
-            int[] numbers = Array.ConvertAll(rest.Split(' ', StringSplitOptions.RemoveEmptyEntries), int.Parse);
-            if (line[0] == 't') values.Add(trees.Tree(numbers[0], [.. Array.ConvertAll(numbers[1..], n => values[n])]));
-            else if (line[0] == 'p') pins = values[numbers[0]];
-            else if (line[0] == 'd') declarations.Add(values[numbers[0]]);
-            else throw new InvalidDataException($"This is no line of a file with trees: {line}");
+            char kind = line.Length > 0 ? line[0] : ' ';
+            string[] rest = kind == ' ' ? [] : line[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (kind == 'n' && rest.Length == 1 && BigInteger.TryParse(rest[0], NumberStyles.None, CultureInfo.InvariantCulture, out BigInteger number)) values.Add(trees.Number(number));
+            else if (kind == 't' && rest.Length > 0) values.Add(trees.Tree(Number(rest[0], int.MaxValue), [.. rest[1..].Select(Value)]));
+            else if (kind == 'p' && rest.Length == 1) pins = Value(rest[0]);
+            else if (kind == 'd' && rest.Length == 1) declarations.Add(Value(rest[0]));
+            else throw Damaged();
+
+            int Value(string digits) => values[Number(digits, values.Count)];
+
+            int Number(string digits, int end) => int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number < end ? number : throw Damaged();
+
+            DeclinedException Damaged() => new($"This is no line of a file with trees: {(line.Length > 100 ? line[..100] : line)}");
         }
         return (pins, declarations);
     }
