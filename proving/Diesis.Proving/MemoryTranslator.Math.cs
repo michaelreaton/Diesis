@@ -70,8 +70,9 @@ internal sealed partial class MemoryTranslator
         ModelValue result = t.Real("pow", number, power);
         if (isOpen != t._values.False)
         {
-            ModelValue some = t.Answer("the power of a value that is no number", state);
-            result = t._values.Select(isOpen, t.RealOfBits(number.Type, number.Type == ModelType.Double ? some : t._values.Resize(some, 32, signed: false)), result);
+            // The sum is no number either.
+            ModelValue some = t._values.Select(t.Says("whether the power of a value that is no number is 1", state), t.RealNumber(number.Type, 1), t.Real("add", number, power));
+            result = t._values.Select(isOpen, some, result);
         }
         Push(state, StackKind.Real, result);
     }
