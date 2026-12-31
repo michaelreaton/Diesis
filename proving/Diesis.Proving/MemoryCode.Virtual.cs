@@ -128,7 +128,7 @@ internal sealed partial class MemoryCode
         void Try(CilType one)
         {
             // Of a class whose method nobody knows, there is no more to say than of any other.
-            if (!seen.Add(one.Text) || RunBy(called, one) is not { } runs || IsUnknown(runs)) return;
+            if (!seen.Add(one.Text) || RunBy(called, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
             if (found.Count > MostClasses) return;
             found.Add(new KnownClass(one, runs));
         }

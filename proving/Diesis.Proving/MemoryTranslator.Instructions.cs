@@ -422,8 +422,7 @@ internal sealed partial class MemoryTranslator
             MemoryLayout layout = LayoutOf(owner, instruction);
             MemoryField field = FieldIn(layout, assembly, handle, instruction);
             if (!of.Layout!.BeginsWith(layout, 0)) throw Refuse("a field of another struct", instruction);
-            if (layout.IsRaw) throw Refuse("a field of a struct with fields over each other", instruction);
-            Push(state, OnStack(field.Layout, of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
+            Push(state, OnStack(field.Layout, layout.IsRaw ? PartsOf(of, layout, field, instruction) : of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
             return;
         }
         if (of.Kind == StackKind.Object && FieldAt(instruction) is var (text, home, _, length) && text.Is(PrimitiveTypeCode.String) && home.Metadata.StringComparer.Equals(length.Name, "_stringLength"))

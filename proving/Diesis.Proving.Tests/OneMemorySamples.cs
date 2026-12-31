@@ -186,6 +186,55 @@ internal static unsafe class OneMemorySamples
 
     public static long FloatToLongChecked(float value) => checked((long)value);
 
+    // ---- fields where the program puts them -----------------------------------------------
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Either
+    {
+        [FieldOffset(0)] public string? Name;
+        [FieldOffset(8)] public long Long;
+        [FieldOffset(8)] public double Double;
+        [FieldOffset(12)] public ushort High;
+        [FieldOffset(16)] public object? Tag;
+        [FieldOffset(24)] public byte Kind;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Bits
+    {
+        [FieldOffset(0)] public float Real;
+        [FieldOffset(0)] public uint Whole;
+        [FieldOffset(3)] public byte Last;
+    }
+
+    public sealed class Holder
+    {
+        public Either One;
+        public Bits Two;
+    }
+
+    public static Either EitherOf(string? name, double value) => new() { Name = name, Double = value, Tag = name, Kind = 3 };
+
+    public static long LongOf(Either one) => one.Long + one.High + one.Kind;
+
+    public static void PutInto(Holder at, long value, string? name)
+    {
+        at.One.Long = value;
+        at.One.High = 7;
+        at.One.Tag = name;
+        at.Two.Whole = (uint)value;
+        at.Two.Last = 0x40;
+    }
+
+    public static double DoubleIn(Holder at) => at.One.Double + at.Two.Real;
+
+    public static uint WholeOf(float value) => BitsOfReal(value).Whole;
+
+    public static int LastOf(float value) => BitsOfReal(value).Last;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Bits BitsOfReal(float value) => new() { Real = value };
+
     // ---- blocks of memory -----------------------------------------------------------------
 
     [StructLayout(LayoutKind.Sequential)]

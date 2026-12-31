@@ -117,6 +117,8 @@ public sealed class OneMemoryTests : IDisposable
             return type != typeof(object) ? animals : [.. animals, static () => "a text", static () => 7, static () => new int[2], static () => OneMemorySamples.Color.Blue, static () => typeof(int)];
         }
         if (type == typeof(OneMemorySamples.Measure)) return [static () => null, static () => new OneMemorySamples.Measure { Value = 1.5, Small = -2, Maybe = 3 }];
+        if (type == typeof(OneMemorySamples.Either)) return [static () => default(OneMemorySamples.Either), static () => new OneMemorySamples.Either { Name = "a", Double = -1.25, Tag = s_dog, Kind = 9 }];
+        if (type == typeof(OneMemorySamples.Holder)) return [static () => null, static () => new OneMemorySamples.Holder(), static () => new OneMemorySamples.Holder { One = { Name = "b", Double = 1e300, Tag = "c" }, Two = { Real = 0.5f } }];
         if (type == typeof(OneMemorySamples.Point[])) return [static () => null, static () => Array.Empty<OneMemorySamples.Point>(), static () => s_doubles.Select(static d => new OneMemorySamples.Point { X = d, Y = -d, Z = (float)d }).ToArray()];
         if (type == typeof(OneMemorySamples.Large[])) return [static () => null, static () => Larges(1), static () => Larges(3)];
         if (type == typeof(object[])) return [static () => null, static () => Array.Empty<object>(), static () => new object?[] { "a", null, s_dog }];

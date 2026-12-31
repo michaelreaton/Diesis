@@ -402,6 +402,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
             // The only field of a buffer is there many times.
             int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            // Fields over each other have one cell together.
+            if (field.Offset != 0 || layout.Cells[field.Cell] != field.Layout.Cells[0])
+            {
+                cells[first + field.Cell] = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref place, OffsetOf(fields[handle]) - field.Offset), layout.Cells[field.Cell]).ToArray();
+                continue;
+            }
             for (int i = 0; i < times; i++) Fill(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
         }
     }
@@ -440,8 +446,8 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private nint Within(MemoryLayout layout, Type type, int cell)
     {
         if (layout.Fields.Count == 0) return 0;
-        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).Single();
-        return OffsetOf(field) + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).First();
+        return OffsetOf(field) - found.Value.Offset + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
     }
 
     /// <summary>The same for a place of .NET.</summary>

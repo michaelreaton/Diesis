@@ -219,7 +219,7 @@ internal sealed partial class MemoryTranslator
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", ReturnsText: true, IsStatic: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return SomeText;
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", Name: "Format", ReturnsText: true, IsStatic: true, TypeArguments.Count: 0 } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String) || p.Is(PrimitiveTypeCode.Object))) return TextOfMessage;
         // A number as a text depends on the culture, which may be asked for here for the first time. As in a text with holes, it is a text of which nobody says what is in it.
-        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true }) return SomeText;
+        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return TextOfBigInteger;
         if (called.Assembly.Name != "System.Private.CoreLib") return null;
         int count = called.Signature.ParameterTypes.Length;
         CilType? first = count > 0 ? called.Signature.ParameterTypes[0] : null;
@@ -536,13 +536,36 @@ internal sealed partial class MemoryTranslator
     /// <summary>A text of which nobody says what is in it, or whether it is a new one.</summary>
     private static void SomeText(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at) => t.PushText(state);
 
+    /// <summary>Writes a call of a method that has a meaning only for some of what it can be given, as if it had none.</summary>
+    private void CallAsItIs(MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        CodeLibrary library = _method.Assembly.Library;
+        if (library.IsOfProgram(_method.Assembly) && !library.IsOfProgram(call.Method.Assembly) && !ProgramBorder.IsKnown(call.Method))
+            CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
+        else CallMethod(call.Method, call.Given, call.Instruction, state, ref at);
+    }
+
+    /// <summary>The text of a <c>BigInteger</c>. It has null or some numbers in its field, and .NET looks at the last one of them. An unknown format is an exception.</summary>
+    private static void TextOfBigInteger(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout layout = t.LayoutOf(MemoryCode.TypeOf(call.Method), call.Instruction);
+        if (call.Given.Length > 1 && !(call.Given[1].Single is { Operation: ModelOperation.Calculate, Arguments: [_, { Name: "X" or "x" or "D" or "R" or "G" }] } format && RealFunction.All[(int)format.Literal].Name == "Dotnet.literal"))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
+        ModelValue?[] parts = t.Read(state, t.PlaceIn(call, 0), layout, ref at);
+        if (at is null || parts[^1] is not { } numbers) return;
+        if (t.Require(t._values.Or(t.IsNull(numbers), t._values.Not(t._values.Equal(t.LengthOf(state, numbers), t._values.Literal(32, 0)))), ref at, Lost, state)) t.PushText(state);
+    }
+
     /// <summary>The text of a message. It is made of the texts of some objects, and those of .NET itself do nothing else when they are asked for one.</summary>
     private static void TextOfMessage(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         foreach (MemorySlot part in call.Given)
         {
             if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (t._exactTypes.TryGetValue(part.Single, out CilType? exact) && (exact.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(exact))))))) continue;
-            t.CallMethod(call.Method, call.Given, call.Instruction, state, ref at);
+            t.CallAsItIs(call, state, ref at);
             return;
         }
         t.PushText(state);

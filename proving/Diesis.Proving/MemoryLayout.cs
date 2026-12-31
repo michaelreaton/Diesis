@@ -230,7 +230,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             return Repeated(type, assembly, only.Name, only.Handle, only.Layout, count);
         }
         bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
-        if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) throw new NotModeledException("a type with a layout of its own that has a reference");
+        if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) return WithOffsets(type, assembly, fields);
         // Where .NET chooses the order, and where there is a reference, each field has cells of its own.
         if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields);
 
@@ -287,6 +287,42 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         if (cells.Count > MostCells) throw new NotModeledException("a struct with more than 4096 fields");
         return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true };
+    }
+
+    /// <summary>
+    /// A struct that says where each of its fields stands, and has references in it. Fields over each other have one cell together, which is so many bytes. .NET loads no struct with a reference over a number.
+    /// </summary>
+    private static MemoryLayout WithOffsets(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields)
+    {
+        const int Reference = 8;
+        var leaves = new List<MemoryLeaf>();
+        var cells = new List<int>();
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] order = [.. fields.OrderBy(static f => f.Offset)];
+        bool hasLeaves = true, isRaw = false;
+        for (int i = 0, next; i < order.Length; i = next)
+        {
+            int begins = order[i].Offset, end = EndOf(i);
+            for (next = i + 1; next < order.Length && order[next].Offset < end; next++) end = Math.Max(end, EndOf(next));
+            bool isShared = next > i + 1;
+            if (isShared && !order[i..next].All(static f => f.Layout.IsBytes)) throw new NotModeledException("a struct with references over each other");
+            for (int k = i; k < next; k++) found.Add((assembly, order[k].Handle), new MemoryField(order[k].Name, leaves.Count, cells.Count, order[k].Offset - begins, order[k].Layout));
+            IReadOnlyList<MemoryLeaf> own = isShared ? end - begins <= Reference * MostLeaves ? [.. Words(end - begins)] : [] : order[i].Layout.Leaves;
+            hasLeaves &= (isShared ? own.Count > 0 : order[i].Layout.HasLeaves) && leaves.Count + own.Count <= MostLeaves;
+            foreach (MemoryLeaf leaf in hasLeaves ? own : []) leaves.Add(leaf with { Cell = cells.Count + leaf.Cell, Name = NameOf(order[i].Name, leaf.Name) });
+            if (isShared) cells.Add(end - begins);
+            else cells.AddRange(order[i].Layout.Cells);
+            isRaw |= isShared;
+        }
+        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, IsRaw = isRaw };
+
+        // How long a struct with references is, .NET decides. Behind the last field it does not matter.
+        int EndOf(int at)
+        {
+            (_, _, int offset, MemoryLayout layout) = order[at];
+            if (layout.IsBytes) return offset + layout.Size;
+            return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : throw new NotModeledException("a type with a layout of its own that has a reference");
+        }
     }
 
     /// <summary>A struct that has its only field many times.</summary>

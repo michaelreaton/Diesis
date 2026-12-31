@@ -74,13 +74,36 @@ internal sealed partial class MemoryTranslator
         var parts = new ModelValue?[to.Leaves.Length];
         for (int i = 0; i < parts.Length; i++)
         {
-            MemoryLeaf leaf = to.Leaves[i];
-            ModelValue bits = leaf.Offset == 0 ? all! : t._values.Shift(ModelOperation.UnsignedShiftRight, all!, t._values.Literal(32, (ulong)(8 * leaf.Offset)));
-            if (leaf.Width < width) bits = t._values.Resize(bits, leaf.Width, signed: false);
-            parts[i] = leaf.Kind == LeafKind.Real ? t.RealOfBits(leaf.Type, bits) : bits;
+            parts[i] = t.PartOf(all!, to.Leaves[i], to.Leaves[i].Offset);
         }
         Push(state, t.OnStack(to, parts, call.Instruction));
     }
+
+    /// <summary>Some bytes of a number as a part of a value.</summary>
+    /// <param name="all">The number.</param>
+    /// <param name="leaf">What the part is.</param>
+    /// <param name="offset">How many bytes of the number stand below it.</param>
+    private ModelValue PartOf(ModelValue all, MemoryLeaf leaf, int offset)
+    {
+        ModelValue bits = offset == 0 ? all : _values.Shift(ModelOperation.UnsignedShiftRight, all, _values.Literal(32, (ulong)(8 * offset)));
+        if (leaf.Width < all.Type.Width) bits = _values.Resize(bits, leaf.Width, signed: false);
+        return leaf.Kind == LeafKind.Real ? RealOfBits(leaf.Type, bits) : bits;
+    }
+
+    /// <summary>The parts of a field of a struct whose fields lie over each other. The struct is some numbers, and the field is made of their bits.</summary>
+    private ModelValue?[] PartsOf(MemorySlot value, MemoryLayout layout, MemoryField field, CilInstruction instruction)
+        => [.. field.Layout.Leaves.Select(leaf =>
+        {
+            (int cell, int begins) = (field.Cell + leaf.Cell, field.Offset + leaf.Offset);
+            for (int i = 0; i < layout.Leaves.Length; i++)
+            {
+                MemoryLeaf own = layout.Leaves[i];
+                if (own.Cell != cell) continue;
+                if (own.Kind is not (LeafKind.Number or LeafKind.Real) || own == leaf with { Cell = cell, Offset = begins, Name = own.Name }) return value.Leaves[i];
+                if (own.Kind == LeafKind.Number && own.Offset <= begins && begins + leaf.Bytes <= own.Offset + own.Bytes) return value.Leaves[i] is { } number ? PartOf(number, leaf, begins - own.Offset) : null;
+            }
+            throw Refuse("a field of a struct with fields over each other", instruction);
+        })];
 
     // ---- as whole numbers -----------------------------------------------------------------
 
