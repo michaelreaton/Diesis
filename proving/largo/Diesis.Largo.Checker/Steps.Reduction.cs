@@ -97,10 +97,11 @@ public sealed partial class Steps
         int same;
         if (made.Second == 0)
         {
-            same = Find(Kinds.Number, made.First, 0, 0);
+            uint mark = TermTable.Mark(Kinds.Number, made.First, 0, 0);
+            same = Find(mark, 0, Kinds.Number, made.First, 0, 0);
             if (same == 0)
             {
-                Enter(Kinds.Number, made.First, 0, 0, result);
+                Enter(mark, result);
                 return fact;
             }
         }
@@ -109,13 +110,10 @@ public sealed partial class Steps
             BigInteger value = _rules.NumberOf(result);
             if (!_largeNumberTerms.TryGetValue(value, out same))
             {
-                Enter(Kinds.Number, made.First, 1, 0, result);
                 AddLargeNumber(value, result);
                 return fact;
             }
         }
-        MakeRoom(result);
-        _next[result] = Alone;
         return Must(_rules.SameNumber(fact, same));
     }
 
@@ -124,7 +122,7 @@ public sealed partial class Steps
     // No enum: as a part of a key it would be boxed each time, and in a deep search each collection of garbage takes long.
     private const int RecursorShape = 0, ConstructorShape = 1, RuleShape = 2, ProjectionsShape = 3, FieldShape = 4, ProofShape = 5;
 
-    private readonly Dictionary<(int Shape, int Name, int Of), int> _shapes = [];
+    private Dictionary<(int Shape, int Name, int Of), int> _shapes = [];
 
     private int RecursorFact(int name)
     {

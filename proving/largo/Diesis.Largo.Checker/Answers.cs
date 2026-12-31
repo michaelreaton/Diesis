@@ -54,7 +54,7 @@ public sealed class Answers
     /// <summary>What was made for one declaration is no longer needed. This comes before the rules drop it.</summary>
     private void Drop()
     {
-        _search.Forget(_keptTerms, _keptLargeNumbers);
+        _search.Forget(_keptLargeNumbers);
         DropPairs();
     }
 
@@ -68,7 +68,7 @@ public sealed class Answers
 
     private void Keep()
     {
-        _core.Keep();
+        _steps.Keep();
         (_keptTerms, _keptLargeNumbers) = (_steps.TermCount, _steps.LargeNumberCount);
         _newExpressions.Clear();
         _new.Clear();

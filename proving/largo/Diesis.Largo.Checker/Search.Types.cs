@@ -13,10 +13,10 @@ public sealed partial class Search
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int Infer(int term, bool all)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
-        int known = Known(Checked, term);
+        int known = _known.Get(TermFacts.Checked, term);
         if (known != 0) return known;
-        if (!all && (known = Known(Typed, term)) != 0) return known;
+        if (!all && (known = _known.Get(TermFacts.Typed, term)) != 0) return known;
+        GoDeeper();
         Node node = _steps.Term(term);
         int fact;
         switch (node.Kind)
@@ -39,7 +39,8 @@ public sealed partial class Search
                 fact = _steps.Leaf(term, all);
                 break;
         }
-        return Remember(all ? Checked : Typed, term, fact);
+        _known.Set(all ? TermFacts.Checked : TermFacts.Typed, term, fact);
+        return GoBack(fact);
     }
 
     /// <summary>The same without a complete check, also if the term has been checked.</summary>

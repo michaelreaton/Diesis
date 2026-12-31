@@ -11,13 +11,11 @@ namespace Diesis.Largo;
 /// <summary>Walks through terms that change: values for variables, variables for values, and levels for parameters. The rules check a line for each term on the way.</summary>
 public sealed partial class Steps
 {
-    // The terms that this walk has been at, each with its place under binders: the result, and the line that says it. A walk has its own number, so nothing needs to be cleared.
-    private long[] _walkedKeys = new long[1 << 12];
-    private int[] _walkedIn = new int[1 << 12];
-    private int[] _walkedResults = new int[1 << 12];
-    private int[] _walkedLines = new int[1 << 12];
-    private int _walkedCount;
-    private int _walk = 1;
+    /// <summary>The terms that this walk has been at, each with its place under binders: the result, and the line that says it.</summary>
+    private readonly PairMemory _walked = new();
+
+    // How deep the walk is.
+    private int _depth;
 
     // The values of this walk, the last one first.
     private int[] _values = new int[64];
@@ -30,58 +28,21 @@ public sealed partial class Steps
     private int[] _parameters = [];
     private int _levelsForParameters;
 
-    // Substitutions that were made before. A place holds the last one that came to it.
-    private readonly (int Body, int Values, int Count, int Fact)[] _substitutions = new (int, int, int, int)[1 << 16];
-    private readonly Dictionary<long, int> _withLevels = [];
-
-    private void ForgetSubstitutions()
-    {
-        Array.Clear(_substitutions);
-        _withLevels.Clear();
-    }
-
-    private static int PlaceOf(long key, int last) => (int)((ulong)(key * unchecked((long)0x9E3779B97F4A7C15UL)) >> 40) & last;
-
-    private int FindWalked(long key, out int line)
-    {
-        int last = _walkedKeys.Length - 1;
-        for (int at = PlaceOf(key, last); _walkedIn[at] == _walk; at = (at + 1) & last)
-        {
-            if (_walkedKeys[at] != key) continue;
-            line = _walkedLines[at];
-            return _walkedResults[at];
-        }
-        line = 0;
-        return 0;
-    }
-
-    private void AddWalked(long key, int result, int line)
-    {
-        if (++_walkedCount * 2 > _walkedKeys.Length)
-        {
-            (long[] keys, int[] walks, int[] results, int[] lines) = (_walkedKeys, _walkedIn, _walkedResults, _walkedLines);
-            int length = keys.Length * 2;
-            (_walkedKeys, _walkedIn, _walkedResults, _walkedLines) = (new long[length], new int[length], new int[length], new int[length]);
-            for (int i = 0; i < keys.Length; i++)
-            {
-                if (walks[i] == _walk) PutWalked(keys[i], results[i], lines[i]);
-            }
-        }
-        PutWalked(key, result, line);
-    }
-
-    private void PutWalked(long key, int result, int line)
-    {
-        int last = _walkedKeys.Length - 1;
-        int at = PlaceOf(key, last);
-        while (_walkedIn[at] == _walk) at = (at + 1) & last;
-        (_walkedKeys[at], _walkedIn[at], _walkedResults[at], _walkedLines[at]) = (key, _walk, result, line);
-    }
+    /// <summary>The facts of substitutions that were made before. A place holds the last one that came to it. The fact itself says whether it is the right one, also after the facts of a declaration have been dropped.</summary>
+    private readonly int[] _substitutions = new int[1 << 14];
+    private readonly PairMemory _withLevels = new();
 
     private void BeginWalk()
     {
-        _walk++;
-        _walkedCount = 0;
+        _walked.Clear();
+        _depth = 0;
+    }
+
+    /// <summary>One call deeper. There is always room for the next ones, so it is enough to look at the stack now and then.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void GoDeeper()
+    {
+        if ((++_depth & 15) == 0) RuntimeHelpers.EnsureSufficientExecutionStack();
     }
 
     /// <summary>A walk with the last so many values of the list.</summary>
@@ -106,23 +67,22 @@ public sealed partial class Steps
     private int Substitute(int body, int values, int count, bool remember = true)
     {
         if (_rules.Term(body).Loose == 0) return 0;
-        int place = (int)((uint)((body * 0x9E3779B1) ^ (values * 0x85EBCA77) ^ (count * 0x27D4EB2F)) >> 16);
+        int place = (int)((uint)((body * 0x9E3779B1) ^ (values * 0x85EBCA77) ^ (count * 0x27D4EB2F)) >> 18);
         if (remember)
         {
-            ref var known = ref _substitutions[place];
-            if (known.Body == body && known.Values == values && known.Count == count) return known.Fact;
+            Fact known = _rules.Fact(_substitutions[place]);
+            if (known.Left == body && known.Subject == values && known.Number == count && known.Kind == Says.WithValues) return _substitutions[place];
         }
         BeginValues(values, count);
         PutValues(body, 0, out int line);
         int fact = Must(_rules.End(line));
-        if (remember) _substitutions[place] = (body, values, count, fact);
+        if (remember) _substitutions[place] = fact;
         return fact;
     }
 
     /// <summary>What a term under so many binders becomes with the values, and the line that says it.</summary>
     private int PutValues(int term, int binders, out int line)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         Node node = _rules.Term(term);
         line = 0;
         if (node.Loose <= binders) return term;
@@ -133,9 +93,9 @@ public sealed partial class Steps
             if (binders == 0) line = _rules.Row(term, 0, 0, 0, 0, _values[number]);
             return _values[number];
         }
-        long key = ((long)term << 32) | (uint)binders;
-        int result = FindWalked(key, out line);
+        int result = _walked.Find(term, binders, out line);
         if (result != 0) return result;
+        GoDeeper();
         int one = 0, two = 0, three = 0;
         switch (node.Kind)
         {
@@ -155,7 +115,8 @@ public sealed partial class Steps
                 throw new NoAnswerException("no substitution for this term");
         }
         line = Must(_rules.Row(term, binders, one, two, three, result));
-        AddWalked(key, result, line);
+        _walked.Set(term, binders, result, line);
+        _depth--;
         return result;
     }
 
@@ -179,7 +140,6 @@ public sealed partial class Steps
 
     private int TakeValues(int term, int binders, out int line)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         Node node = _rules.Term(term);
         line = 0;
         if (node.Fresh <= _firstVariable) return term;
@@ -189,9 +149,9 @@ public sealed partial class Steps
             if (binders == 0) line = _rules.Row(bound, 0, 0, 0, 0, term);
             return bound;
         }
-        long key = ((long)term << 32) | (uint)binders;
-        int result = FindWalked(key, out line);
+        int result = _walked.Find(term, binders, out line);
         if (result != 0) return result;
+        GoDeeper();
         int one = 0, two = 0, three = 0;
         switch (node.Kind)
         {
@@ -212,7 +172,8 @@ public sealed partial class Steps
         }
         // The line is about the new term: with the values it becomes the old one.
         line = Must(_rules.Row(result, binders, one, two, three, term));
-        AddWalked(key, result, line);
+        _walked.Set(term, binders, result, line);
+        _depth--;
         return result;
     }
 
@@ -222,14 +183,16 @@ public sealed partial class Steps
     private int SubstituteLevels(int term, int constant)
     {
         if (_rules.Term(term).Parameters == 0) return 0;
-        long key = ((long)term << 32) | (uint)constant;
-        if (_withLevels.TryGetValue(key, out int fact)) return fact;
+        int fact = _withLevels.Find(term, constant, out _);
+        if (fact != 0) return fact;
         Node node = _rules.Term(constant);
         if (!_rules.BeginLevels(constant)) Must(0);
         (_parameters, _levelsForParameters) = (Constants.Known(node.First).Parameters, node.Second);
         BeginWalk();
         PutLevels(term, out int line);
-        return _withLevels[key] = Must(_rules.End(line));
+        fact = Must(_rules.End(line));
+        _withLevels.Set(term, constant, fact);
+        return fact;
     }
 
     private int LevelFor(int parameter)
@@ -245,13 +208,13 @@ public sealed partial class Steps
 
     private int PutLevels(int term, out int line)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         Node node = _rules.Term(term);
         line = 0;
         if (node.Parameters == 0) return term;
         if (node.Kind == Kinds.Parameter) return LevelFor(node.First);
-        int result = FindWalked(term, out line);
+        int result = _walked.Find(term, 0, out line);
         if (result != 0) return result;
+        GoDeeper();
         int one = 0, two = 0, three = 0;
         switch (node.Kind)
         {
@@ -286,7 +249,8 @@ public sealed partial class Steps
                 throw new NoAnswerException("no substitution for this term");
         }
         line = Must(_rules.LevelRow(term, one, two, three, result));
-        AddWalked(term, result, line);
+        _walked.Set(term, 0, result, line);
+        _depth--;
         return result;
     }
 }

@@ -18,15 +18,15 @@ public sealed partial class Search
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private int Reduce(int term, bool cheaply)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         if (Kind(term) is not (Kinds.Apply or Kinds.Let or Kinds.Projection)) return 0;
-        int what = cheaply ? ReducedCheaply : Reduced, known = Known(what, term);
+        int what = cheaply ? TermFacts.ReducedCheaply : TermFacts.Reduced, known = _known.Get(what, term);
         if (known != 0) return known == None ? 0 : known;
-        if (cheaply && Known(Reduced, term) == None) return 0;
+        if (cheaply && _known.Get(TermFacts.Reduced, term) == None) return 0;
+        GoDeeper();
         int fact = 0;
         for (int now = term, next; (next = Step(fact, term, now, cheaply)) != 0; now = _steps.Right(fact)) fact = next;
-        Remember(what, term, fact == 0 ? None : fact);
-        return fact;
+        _known.Set(what, term, fact == 0 ? None : fact);
+        return GoBack(fact);
     }
 
     /// <summary>One more step, or zero if there is none.</summary>
@@ -207,10 +207,10 @@ public sealed partial class Search
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int ReduceFully(int term)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         if (Kind(term) is Kinds.Sort or Kinds.ForAll or Kinds.Lambda or Kinds.Number or Kinds.Text or Kinds.Free) return 0;
-        int known = Known(ReducedFully, term);
+        int known = _known.Get(TermFacts.ReducedFully, term);
         if (known != 0) return known == None ? 0 : known;
+        GoDeeper();
         int fact = 0;
         while (true)
         {
@@ -224,7 +224,7 @@ public sealed partial class Search
             if (Definition(now) is null) break;
             fact = _steps.Unfold(fact, term);
         }
-        Remember(ReducedFully, term, fact == 0 ? None : fact);
-        return fact;
+        _known.Set(TermFacts.ReducedFully, term, fact == 0 ? None : fact);
+        return GoBack(fact);
     }
 }
