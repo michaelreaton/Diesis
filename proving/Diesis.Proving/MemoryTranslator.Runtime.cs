@@ -135,12 +135,18 @@ internal sealed partial class MemoryTranslator
         FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
         if ((field.Attributes & FieldAttributes.HasFieldRVA) == 0 || (field.Attributes & FieldAttributes.Static) == 0) throw Refuse("a field without bytes in the file", instruction);
         size = SizeOfData(assembly, field.DecodeSignature(assembly.Types, CilContext.None), instruction);
-        ImmutableArray<byte> bytes = assembly.DataAt(field.GetRelativeVirtualAddress(), size);
-        if (bytes.Length != size) throw Refuse("a table that is not in the file", instruction);
+        bool isSaid = size <= MostBytesOfData;
+        // To write so long a number takes a while, and a table with all letters is read in many methods.
+        if (!assembly.Library.TablesInMemory.TryGetValue((assembly, handle), out string? content))
+        {
+            ImmutableArray<byte> bytes = assembly.DataAt(field.GetRelativeVirtualAddress(), size);
+            if (bytes.Length != size) throw Refuse("a table that is not in the file", instruction);
+            content = string.Create(CultureInfo.InvariantCulture, $"{size}={(isSaid ? new BigInteger(bytes.AsSpan(), isUnsigned: true) : BigInteger.Zero)}");
+            assembly.Library.TablesInMemory.Add((assembly, handle), content);
+        }
         ModelValue name = _values.Text(ModelType.Text, $"{assembly.Name} {assembly.NameOf(field.GetDeclaringType())}.{assembly.Metadata.GetString(field.Name)}"), number = _values.Calculate(RealFunction.Named("Dotnet.dataOf"), name);
         _new.Add(number);
-        bool isSaid = size <= MostBytesOfData;
-        state.Memory = Of("withData", state.Memory, name, _values.Cells(string.Create(CultureInfo.InvariantCulture, $"{size}={(isSaid ? new BigInteger(bytes.AsSpan(), isUnsigned: true) : BigInteger.Zero)}")));
+        state.Memory = Of("withData", state.Memory, name, _values.Cells(content));
         if (!isSaid) state.Memory = Of("forget", state.Memory, number, Number(0), Number(0), Number((ulong)size));
         return PlaceAt(number, Number(0), Number(0), BytesOf(size)) with { IsPinned = true };
     }

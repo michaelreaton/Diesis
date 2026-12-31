@@ -572,6 +572,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What was made of each method for one memory so far, or why there is nothing.</summary>
     public Dictionary<CilMethod, (MethodModel? Model, NotModeledException? Refusal)> ModelsInMemory { get; } = [];
 
+    /// <summary>What stands in the tables of the files, as models with one memory write it.</summary>
+    public Dictionary<(CodeAssembly Assembly, FieldDefinitionHandle Field), string> TablesInMemory { get; } = [];
+
     /// <summary>What the callers of a method have to know about its model with one memory. There is nothing here for methods that call each other.</summary>
     public Dictionary<CilMethod, UntouchedObjects.Manners> MannersInMemory { get; } = [];
 
