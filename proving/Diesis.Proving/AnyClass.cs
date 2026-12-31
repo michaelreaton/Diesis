@@ -45,9 +45,13 @@ internal static class AnyClass
     /// <summary>The parameters of a method for which any class can stand, each once and in the order of the declaration.</summary>
     public static IReadOnlyList<CilType> ParametersOf(CilMethod method)
     {
-        if (!IsIn(method)) return [];
+        return IsIn(method) ? ParametersOf([.. method.Context.OfType, .. method.Context.OfMethod]) : [];
+    }
+
+    private static List<CilType> ParametersOf(CilType[] types)
+    {
         var found = new List<CilType>();
-        foreach (CilType type in method.Context.OfType.Concat(method.Context.OfMethod)) Add(type);
+        foreach (CilType type in types) Add(type);
         return found;
 
         void Add(CilType type)
@@ -62,30 +66,49 @@ internal static class AnyClass
 
     /// <summary>The model that a call uses when there are such parameters in its types: that for all classes where it has a class, with the types that stand there.</summary>
     /// <remarks>
-    /// In <c>Box&lt;List&lt;T&gt;&gt;</c> a class stands for the parameter of <c>Box</c>, and it is given as such. A struct stays what it is, and only a class in it becomes a parameter. So a method that calls itself with a longer type each time
-    /// still has one model, and what is known of a model does not depend on who calls the method.
+    /// <para>
+    /// In <c>Box&lt;List&lt;T&gt;&gt;</c> a class stands for the parameter of <c>Box</c>, and it is given as such. So a method that calls itself with a longer type each time still has one model, and what is known of a model does not depend on
+    /// who calls the method.
+    /// </para>
+    /// <para>
+    /// A struct stays what it is, and only a class in it becomes a parameter. Then the types can belong together: in <c>Cache&lt;K, Item&lt;K&gt;, Policy&lt;K&gt;&gt;</c> the struct has the interface that is asked of it only for this <c>K</c>
+    /// and this <c>Item</c>. So where there is such a struct, one class is one parameter wherever it stands, and a class with a parameter in it that also stands elsewhere is left as it is.
+    /// </para>
     /// </remarks>
     /// <exception cref="NotModeledException">A pointer stands for a type parameter.</exception>
     public static (CilMethod Method, IReadOnlyList<CilType> Types) Shared(CilMethod called)
     {
         if (!IsIn(called)) return (called, []);
+        CilType[] all = [.. called.Context.OfType, .. called.Context.OfMethod];
+        bool belongTogether = all.Any(static t => IsIn(t) && !IsClass(t));
+        CilType[] classes = belongTogether ? [.. all.SelectMany(ClassesIn).DistinctBy(static t => t.Text)] : [];
         var names = new Names(called);
         var types = new List<CilType>();
+        var given = new Dictionary<string, CilType>();
         var context = new CilContext([.. called.Context.OfType.Select((t, i) => Open(t, names.OfType[i]))], [.. called.Context.OfMethod.Select((t, i) => Open(t, names.OfMethod[i]))]);
         return (new CilMethod(called.Assembly, called.Handle, context, called.Functions, called.Initializer, called.KnownTypes) { On = called.On }, types);
 
         CilType Open(CilType type, string name)
         {
             if (!IsIn(type)) return type;
-            if (IsClass(type))
+            if (IsClass(type) && !IsShared(type))
             {
+                if (belongTogether && given.TryGetValue(type.Text, out CilType? there)) return there;
                 types.Add(type);
-                return names.New(name);
+                return given[type.Text] = names.New(name);
             }
+            if (type.Kind == CilTypeKind.Array) return called.Assembly.Types.GetSZArrayType(Open(type.Element!, name));
             if (type is not { Kind: CilTypeKind.Generic, Assembly: null, Element: { } declared }) throw new NotModeledException($"{type.Text} for a type parameter", called.Display);
             return called.Assembly.Types.GetGenericInstantiation(declared, [.. type.Arguments.Select(a => Open(a, name))]);
         }
+
+        // Whether a class has a parameter in it that also stands in another one.
+        bool IsShared(CilType type)
+            => type.Kind is CilTypeKind.Generic or CilTypeKind.Array && belongTogether && classes.Any(c => c.Text != type.Text && ParametersOf([c]).Any(p => IsPartOf(p, type)));
     }
+
+    /// <summary>The largest parts of a type that are classes with a parameter in them.</summary>
+    private static IEnumerable<CilType> ClassesIn(CilType type) => !IsIn(type) ? [] : IsClass(type) ? [type] : type.Arguments.SelectMany(ClassesIn);
 
     /// <summary>Whether a variable of a type that has such a parameter in it holds an object.</summary>
     private static bool IsClass(CilType type) => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']')) || (type.Kind == CilTypeKind.Generic && !CodeTypes.IsStruct(type));
@@ -98,7 +121,7 @@ internal static class AnyClass
     {
         (GenericParameter Parameter, bool IsOfType)[] parameters = [.. ParametersIn(declared)];
         if (chosen.Count != parameters.Length) throw new ArgumentException($"{declared.Display} has {parameters.Length} type parameters.", nameof(chosen));
-        var names = new Names(declared);
+        var names = new Names(declared, ParametersOf([.. chosen.OfType<CilType>()]));
         var all = new List<CilType>();
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -139,8 +162,11 @@ internal static class AnyClass
 
         public string[] OfMethod { get; }
 
-        public Names(CilMethod method)
+        /// <param name="method">The method.</param>
+        /// <param name="taken">Parameters whose names no other one may have.</param>
+        public Names(CilMethod method, IEnumerable<CilType>? taken = null)
         {
+            foreach (CilType one in taken ?? []) _used.Add(NameOf(one));
             MetadataReader metadata = method.Assembly.Metadata;
             OfType = [.. ParametersIn(method).Where(static p => p.IsOfType).Select(p => metadata.GetString(p.Parameter.Name))];
             OfMethod = [.. ParametersIn(method).Where(static p => !p.IsOfType).Select(p => metadata.GetString(p.Parameter.Name))];

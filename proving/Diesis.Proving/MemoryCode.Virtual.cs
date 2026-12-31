@@ -122,12 +122,7 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-        {
-            foreach (CilType one in ClassesOf(assembly))
-                if (MemoryTranslator.IsBelow(one, on) || (AnyClass.IsIn(on) && MemoryTranslator.MayBeBelow(one, on))) Try(one);
-            if (AnyClass.IsIn(on))
-                foreach (CilType one in ClassesFor(assembly, on)) Try(one);
-        }
+            foreach (CilType one in ClassesBelow(assembly, on)) Try(one);
         return found.Count > MostClasses ? [] : found;
 
         void Try(CilType one)
@@ -145,6 +140,16 @@ internal sealed partial class MemoryCode
             CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).DistinctBy(static t => t.Text)];
             return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
         }
+    }
+
+    /// <summary>The classes and structs of an assembly of which there can be objects behind a type.</summary>
+    private static CilType[] ClassesBelow(CodeAssembly assembly, CilType on)
+    {
+        Dictionary<(CodeAssembly, string), CilType[]> all = assembly.Library.ClassesBelow;
+        if (all.TryGetValue((assembly, on.Text), out CilType[]? known)) return known;
+        bool isOpen = AnyClass.IsIn(on);
+        IEnumerable<CilType> found = ClassesOf(assembly).Where(one => MemoryTranslator.IsBelow(one, on) || (isOpen && MemoryTranslator.MayBeBelow(one, on)));
+        return all[(assembly, on.Text)] = [.. found, .. isOpen ? ClassesFor(assembly, on) : []];
     }
 
     /// <summary>The generic classes and structs of an assembly that are below a type with type parameters in it, for that type.</summary>
@@ -197,6 +202,13 @@ internal sealed partial class MemoryCode
 
     /// <summary>The method that an object of exactly this type runs. Null when that is not known.</summary>
     private static CilMethod? RunBy(CilMethod called, CilType type)
+    {
+        Dictionary<(CilMethod, string), CilMethod?> all = called.Assembly.Library.RunBy;
+        if (!all.TryGetValue((called, type.Text), out CilMethod? known)) all.Add((called, type.Text), known = FindRunBy(called, type));
+        return known;
+    }
+
+    private static CilMethod? FindRunBy(CilMethod called, CilType type)
     {
         try
         {
@@ -327,7 +339,7 @@ internal sealed partial class MemoryCode
     {
         CilType on = TypeOf(invoke);
         int count = invoke.Signature.ParameterTypes.Length, self = _variables.Count, first = self + 1;
-        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
+        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && !GrowingTypes.Grows(Method, m) && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
         if (known.Length > MostClasses) known = [];
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));

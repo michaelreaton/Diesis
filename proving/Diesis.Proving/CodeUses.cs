@@ -18,17 +18,24 @@ internal sealed class CodeUses
     private const int MostMethods = 50_000, LongestType = 400;
 
     private readonly CodeAssembly _assembly;
+    private readonly bool _isForAnyClass;
     private readonly Dictionary<string, CilType> _made = [];
     private readonly Dictionary<string, List<CilMethod>> _delegates = [];
     private readonly HashSet<CilMethod> _seen = [];
     private readonly Stack<CilMethod> _open = [];
 
-    public CodeUses(CodeAssembly assembly)
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="forAnyClass">Whether to follow the generic methods themselves, with parameters for which any class can stand, and not those without type parameters. See <see cref="AnyClass"/>.</param>
+    public CodeUses(CodeAssembly assembly, bool forAnyClass)
     {
         _assembly = assembly;
+        _isForAnyClass = forAnyClass;
         foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
             foreach (CilMethod method in CilMethod.OfType(assembly, type))
-                if (!method.IsOpen) Reach(method);
+            {
+                if (!forAnyClass && !method.IsOpen) Reach(method);
+                if (forAnyClass && method.IsOpen && AnyClass.ParametersIn(method).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) Reach(AnyClass.Of(method, [.. AnyClass.ParametersIn(method).Select(static _ => (CilType?)null)]));
+            }
         while (_open.TryPop(out CilMethod? next)) Follow(next);
     }
 
@@ -50,6 +57,11 @@ internal sealed class CodeUses
 
     private void Reach(CilMethod method)
     {
+        if (_isForAnyClass)
+        {
+            if (method.Assembly != _assembly || method.IsOpen || GrowingTypes.IsTooLong(method)) return;
+            method = AnyClass.Shared(method).Method;
+        }
         if (method.Assembly == _assembly && !method.IsOpen && _seen.Count < MostMethods && _seen.Add(method) && method.Address != 0) _open.Push(method);
     }
 

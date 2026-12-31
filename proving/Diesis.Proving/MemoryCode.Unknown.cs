@@ -24,9 +24,10 @@ internal sealed partial class MemoryCode
     /// <summary>The type parameter that decides which static method such a call runs.</summary>
     public CilType? DecidesUnknown(CilInstruction call) => _unknown[call.Offset].On;
 
-    /// <summary>Whether nobody knows what a call of exactly this method does. Only for a method of the program: how much of .NET is known is asked at its border.</summary>
+    /// <summary>Whether nobody knows what a call of exactly this method does. How much of .NET is known, only a method of the program asks, at its border.</summary>
     private bool IsUnknown(CilMethod called)
     {
+        if (!called.IsOpen && !_hasMeaning(called) && GrowingTypes.Grows(Method, called)) return true;
         CodeLibrary library = Method.Assembly.Library;
         if (!library.IsOfProgram(Method.Assembly) || called.IsOpen || called.IsAbstract || _hasMeaning(called)) return false;
         return library.IsOfProgram(called.Assembly) ? HasNoCode(called) : !ProgramBorder.IsKnown(called);

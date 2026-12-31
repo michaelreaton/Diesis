@@ -399,7 +399,10 @@ internal sealed partial class CodeAssembly : IDisposable
     }
 
     /// <summary>With which types the assembly itself uses what is generic in it.</summary>
-    public CodeUses Uses => field ??= new CodeUses(this);
+    public CodeUses Uses => field ??= new CodeUses(this, forAnyClass: false);
+
+    /// <summary>The same for its generic code itself, with parameters for which any class can stand.</summary>
+    public CodeUses OpenUses => field ??= new CodeUses(this, forAnyClass: true);
 
     public bool HasAttribute(CustomAttributeHandleCollection attributes, string name)
         => attributes.Any(a => AttributeName(a) == name);
@@ -590,6 +593,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>The same with the structs, and with the generic types that the assembly makes objects of.</summary>
     public Dictionary<CodeAssembly, CilType[]> AllClassesOf { get; } = [];
+
+    /// <summary>The classes of an assembly of which there can be objects behind a type, by the text of that.</summary>
+    public Dictionary<(CodeAssembly Assembly, string Type), CilType[]> ClassesBelow { get; } = [];
+
+    /// <summary>The method that an object of a class runs for one that a call names, by the text of the class.</summary>
+    public Dictionary<(CilMethod Called, string Class), CilMethod?> RunBy { get; } = [];
 
     /// <summary>The first type that had a name. A memory knows the type of an object by its name.</summary>
     private readonly Dictionary<string, string> _typeNames = [];
