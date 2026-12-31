@@ -300,7 +300,9 @@ public sealed class ExportReader
 
         if (bulkLoad) _exprs.CompactLoadedBlocks();
         if (bulkLoad) _exprs.NumberLoadedTerms();
-        return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
+        var file = new ExportFile(_metadata, _names, _levels, _exprs, _decls);
+        if (_options.RequireMatchingToolchain) NativeEvaluation.Decline(file, _metadata.LeanVersion);
+        return file;
     }
 
     /// <summary>

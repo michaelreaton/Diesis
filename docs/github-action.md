@@ -29,7 +29,8 @@ your README, use GitHub's own badge, with your names in place of the capitals:
 
 The action runs on Linux, on x64 and arm64. The project's `lean-toolchain` must name Lean 4.35.0,
 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. With any other version the action stops before it downloads
-anything and says so. It never checks with the rules of another version, because the answer could
+anything and says so. That goes for 4.33.1 to 4.34.1 too, which the command `diesis` can check: these
+do not bring the exporter that the action uses. It never checks with the rules of another version, because the answer could
 be another one. See [Lean versions](lean-versions.md).
 
 ## How a run ends

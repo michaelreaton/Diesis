@@ -81,6 +81,11 @@ public static class SecondKernel
             Reader.Header header = Reader.ReadHeader(lines.MoveNext() ? lines.Current : []);
             run = new Run(header.Rules, cancel.ThrowIfCancellationRequested);
             Reader read = Reader.Read(Rest(lines), run.Terms, header, run.Pause);
+            if (header.MayRunCompiledCode)
+            {
+                CompiledCode.CannotBeNeeded(read.Constants.Values, run.Terms, header.Lean, run.Pause);
+            }
+
             replay = new Replay(run, read.Constants, termsToo, read.Stricter);
             run.Terms.Keeping = false;
             replay.All();

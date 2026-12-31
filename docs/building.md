@@ -11,8 +11,8 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
-The default build targets **Lean 4.36.0** and also checks exports of 4.35.0, which has the
-same kernel rules. For **Lean 4.37.1**, use
+The default build targets **Lean 4.36.0** and also checks exports of 4.33.1, 4.34.0, 4.34.1
+and 4.35.0 ([why](lean-versions.md#lean-4331-to-4350)). For **Lean 4.37.1**, use
 `dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
 Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.

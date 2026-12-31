@@ -503,8 +503,9 @@ public static class CheckExport
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
-    /// proof. So is a file with more distinct terms than the term table can hold, and one with an
-    /// annotation inside an inductive type or a quotient constant. Everything
+    /// proof. So is a file with more distinct terms than the term table can hold, one with an
+    /// annotation inside an inductive type or a quotient constant, and one for which its version of
+    /// Lean may run compiled code. Everything
     /// else is a file that states something no valid export states, including a declaration
     /// marked unsafe or partial, and that is a rejection.
     /// </remarks>
@@ -523,6 +524,8 @@ public static class CheckExport
             ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
         ExportErrorCode.AnnotatedDeclaration =>
             ($"DECLINED  the export has annotations where this checker does not keep them: {ex.Message}", ExitDeclined),
+        ExportErrorCode.NeedsCompiledCode =>
+            ($"DECLINED  the export may need compiled code to be run, which this checker never does: {ex.Message}", ExitDeclined),
         _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
     };
 

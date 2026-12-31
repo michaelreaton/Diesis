@@ -16,7 +16,7 @@ diesis                                # in the folder of a built Lean project
 diesis --check-export proof.ndjson    # a file that leanexport wrote
 ```
 
-It has the kernels for Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, and takes the one that the project or the file
+It has the kernels for Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, and takes the one that the project or the file
 asks for. With `--lean 4.37.1` you say which one, whatever the file says. Do this for files from others, so
 that a file does not choose the rules it is checked by. A file of another version is then declined.
 

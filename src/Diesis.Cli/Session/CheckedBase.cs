@@ -174,6 +174,8 @@ internal sealed class CheckedBase
         try
         {
             file = question();
+            // What stands on a base goes by the rules of the Lean that the base is from, whatever its own first line says.
+            NativeEvaluation.Decline(file, Metadata.LeanVersion);
         }
         catch (ExportFormatException ex)
         {

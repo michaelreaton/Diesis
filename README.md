@@ -7,7 +7,7 @@
 
 [![NuGet](docs/images/badge-nuget.svg)](https://www.nuget.org/packages/Diesis)
 [![CI](https://github.com/michaelreaton/Diesis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/michaelreaton/Diesis/actions/workflows/ci.yml)
-[![Lean 4.35 to 4.38](docs/images/badge-lean.svg)](docs/lean-versions.md)
+[![Lean 4.33.1 to 4.38](docs/images/badge-lean.svg)](docs/lean-versions.md)
 [![Licence: Apache-2.0](docs/images/badge-licence.svg)](LICENSE)
 [![AI and agents welcome](docs/images/badge-agents.svg)](#ai-is-welcome-here)
 [![Sponsor Diesis](docs/images/badge-sponsor.svg)](https://github.com/sponsors/michaelreaton)
@@ -199,8 +199,8 @@ PASS  4 theorems in Demo, Demo.Basic and Demo.Thms: two kernels checked them and
 rest on, 2,296 declarations. Only Lean's own axioms: Classical.choice, Quot.sound, propext.
 ```
 
-It refuses to say PASS when a file was edited after the build or a proof is unfinished. It has a kernel for
-each of Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1 and takes the one your project uses.
+It refuses to say PASS when a file was edited after the build or a proof is unfinished. It checks
+projects of Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, each by the rules of its version.
 
 <a id="check-every-pull-request"></a>**On every pull request**, with the [GitHub Action](docs/github-action.md), also on the
 [Marketplace](https://github.com/marketplace/actions/check-lean-proofs-with-diesis).

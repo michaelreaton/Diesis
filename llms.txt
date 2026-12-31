@@ -24,7 +24,7 @@ A proof covers the claim as it is written. Keep a cheap test of the lines around
 
 ## Check a Lean project
 
-For projects built with Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. Build first; there is nothing to export:
+For projects built with Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. Build first; there is nothing to export:
 
     lake build
     diesis                     # all theorems; the first word is the verdict, the last line the next step

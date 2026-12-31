@@ -2267,7 +2267,8 @@ reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason.
 - **2, declined.** No verdict. The [second kernel](second.md) contradicted the first one. Or a
   declaration raised `BudgetExceededException` (a limit the caller set, the stack, a numeral rule of Lean's, or a full term table, section 8), or it failed after
   an earlier declaration was left undecided, or the file has no header, a format version the
-  reader does not know, or more distinct terms than the term table holds.
+  reader does not know, or more distinct terms than the term table holds. Or it is from a version of Lean
+  that [may run compiled code](lean-versions.md#lean-4331-to-4350) for one of its declarations.
 
 With gate options (section 9) one more verdict exists: **3, refused**, for a file the kernel
 accepted and the gate's policy did not.
@@ -3902,7 +3903,7 @@ Lake's record beside each compiled module (`.trace`) has the hash of the source 
 ### 16.3 The reader of compiled modules
 
 A compiled module is an image of Lean's memory: objects that point to each other by address. `src/Diesis.Load/Compiled` reads
-the forms of Lean 4.35 to 4.38 and refuses any other by its number. It takes nothing in the file for granted:
+the forms of Lean 4.33.1 to 4.38 and refuses any other by its number. It takes nothing in the file for granted:
 
 - Every place, length and count is compared with the size of the file, or of the object it is in, before it is used.
 - An object must stand before the one that points to it, which is how Lean writes them. So no walk along pointers can go round, and none needs
@@ -3925,8 +3926,8 @@ in the place of the original, and nothing ill-typed. In a project and its packag
 Lean's rules for what an import means are followed where they matter. Modules are loaded in Lean's order, and of two proofs of one theorem the
 last one loaded counts. Two declarations of one name that are not the same theorem are never chosen between.
 
-`CompiledExportTests` compares the text with that of `leanexport` byte for byte, for a fixture compiled by each of the five
-Lean versions. Outside the suite the same was done for every declaration with a plain name in `Std` with the `Init` it imports: the same bytes in all five versions, between 100,372 and 105,122 declarations and up to 598 MB of text.
+`CompiledExportTests` compares the text with that of `leanexport` byte for byte, for a fixture compiled by each of the eight
+Lean versions. Outside the suite the same was done for every declaration with a plain name in `Std` with the `Init` it imports: the same bytes in the five versions from 4.35.0 on, between 100,372 and 105,122 declarations and up to 598 MB of text.
 
 ### 16.4 The answer
 

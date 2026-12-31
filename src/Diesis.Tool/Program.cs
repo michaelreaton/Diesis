@@ -21,6 +21,12 @@ public static class Program
     /// <summary>The kernel for a command that is about no Lean at all, and for a version nobody here knows: it says so.</summary>
     private const string Usual = "4.36.0";
 
+    /// <summary>
+    /// The versions that the kernel of 4.36.0 covers. It has their rules, and declines by itself what they could judge
+    /// otherwise (docs/lean-versions.md).
+    /// </summary>
+    private static readonly string[] Covered = ["4.33.1", "4.34.0", "4.34.1", "4.35.0"];
+
     private const int ExitUsage = 64, ExitInternalError = 70;
 
     public static int Main(string[] args)
@@ -47,7 +53,7 @@ public static class Program
             version = at + 1 < args.Length ? KernelFor(args[at + 1]) : null;
             if (version is null || !versions.Contains(version))
             {
-                Console.Error.WriteLine($"diesis: --lean needs one of 4.35.0, {string.Join(", ", versions)}");
+                Console.Error.WriteLine($"diesis: --lean needs one of {string.Join(", ", Covered.Concat(versions))}");
                 return ExitUsage;
             }
             args = [.. args[..at], .. args[(at + 2)..]];
@@ -66,9 +72,8 @@ public static class Program
         string version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "of an unknown version";
         // The commit follows a plus sign.
         int commit = version.IndexOf('+', StringComparison.Ordinal);
-        return $"diesis {(commit < 0 ? version : version[..commit])}, for Lean 4.35.0, {string.Join(", ", kernels)}";
+        return $"diesis {(commit < 0 ? version : version[..commit])}, for Lean {string.Join(", ", Covered.Concat(kernels))}";
     }
 
-    // Lean 4.35.0 and 4.36.0 have the same rules, and one kernel.
-    private static string KernelFor(string lean) => lean == "4.35.0" ? "4.36.0" : lean;
+    private static string KernelFor(string lean) => Covered.Contains(lean) ? "4.36.0" : lean;
 }

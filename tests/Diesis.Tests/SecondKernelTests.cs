@@ -645,8 +645,8 @@ public sealed class SecondKernelTests
                 if (!Second.Fingerprint.IsLeans(environment, name, run.Terms.Names))
                     missing.Add($"// {header.Lean}\n\"{name} {Second.Fingerprint.Of(environment, run.Terms.Names.Of(name))}\",");
         }
-        Assert.Empty(missing);
-        Assert.Equal(3, exports.Length);
+        Assert.True(missing.Count == 0, string.Join('\n', missing));
+        Assert.Equal(5, exports.Length);
 
         static IEnumerable<byte[]> Rest(IEnumerator<byte[]> lines)
         {

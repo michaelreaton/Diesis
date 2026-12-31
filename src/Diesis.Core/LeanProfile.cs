@@ -32,11 +32,29 @@ public static class LeanProfile
     public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
 
     /// <summary>
-    /// Whether an earlier release has exactly these rules, so that this build checks its exports
-    /// too. From Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called.
+    /// Whether an earlier release has these rules, so that this build checks its exports too. From
+    /// Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called. The kernels of
+    /// 4.33.1, 4.34.0 and 4.34.1 are one and the same, and have one rule more:
+    /// <see cref="MayRunCompiledCode"/>. Before them other rules differ.
     /// </summary>
     internal static bool HasTheRulesOf(string? version, string? gitHash)
-        => Version == "4.36.0" && version == "4.35.0" && gitHash == "eb6cafb7290e8bd5f2937522d8d804f58f02bafc";
+        => Version == "4.36.0" && gitHash is not null && gitHash == version switch
+        {
+            "4.33.1" => "819816b2e0a3bf405af45ae5c7af2491d8f5bee6",
+            "4.34.0" => "293d5d0c0c3f3dded4688b3ccd6a33939ac5102b",
+            "4.34.1" => "5045d0056413266e57c625dcd7c365b10e377c52",
+            "4.35.0" => "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            _ => null,
+        };
+
+    /// <summary>
+    /// Whether the kernel of a version may run compiled code to find the value of a term with
+    /// <c>Lean.reduceBool</c> or <c>Lean.reduceNat</c>. Lean 4.35.0 gave that up. Diesis never does
+    /// it. A version that is not known here counts as one that may.
+    /// </summary>
+    internal static bool MayRunCompiledCode(string version)
+        => version is not ("4.35.0" or "4.36.0" or "4.37.0" or "4.37.1" or "4.38.0-rc1"
+            or "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd");
 
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
