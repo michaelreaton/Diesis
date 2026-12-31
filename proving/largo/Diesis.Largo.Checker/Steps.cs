@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Diesis.Rules;
@@ -86,12 +87,23 @@ public sealed partial class Steps
     public int After(int fact, int term) => fact == 0 ? term : _rules.Fact(fact).Right;
 
     /// <summary>The rules have taken a step.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Must(int step)
     {
-        if (step == 0) throw new NoAnswerException("a step is wrong");
-        if (_rules.FactCount >= MostFacts) throw new NoAnswerException("too many facts");
+        if (_rules.FactCount >= MostFacts) Refuse("too many facts");
+        return Taken(step);
+    }
+
+    /// <summary>The same for a term, or for a line of a substitution, which make no fact.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Taken(int step)
+    {
+        if (step == 0) Refuse("a step is wrong");
         return step;
     }
+
+    [DoesNotReturn]
+    private static void Refuse(string reason) => throw new NoAnswerException(reason);
 
     /// <summary>The rules keep all terms that there are now.</summary>
     public void Keep()
@@ -108,6 +120,8 @@ public sealed partial class Steps
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Find(uint mark, int newest, int kind, int first, int second, int third)
     {
+        // The newest term is in no other one yet.
+        if (newest == _rules.NodeCount - 1) return 0;
         int found = _new.Find(mark, kind, first, second, third);
         return found != 0 || newest >= _kept ? found : _old.Find(mark, kind, first, second, third);
     }
@@ -115,9 +129,8 @@ public sealed partial class Steps
     /// <summary>The term is found from now on.</summary>
     private int Enter(uint mark, int term)
     {
-        Must(term);
-        if (term >= MostTerms) throw new NoAnswerException("too many terms");
-        _new.Add(mark, term);
+        if (term >= MostTerms) Refuse("too many terms");
+        _new.Add(mark, Taken(term));
         return term;
     }
 

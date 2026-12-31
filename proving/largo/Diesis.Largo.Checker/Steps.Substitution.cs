@@ -12,7 +12,7 @@ namespace Diesis.Largo;
 public sealed partial class Steps
 {
     /// <summary>The terms that this walk has been at, each with its place under binders: the result, and the line that says it.</summary>
-    private readonly PairMemory _walked = new();
+    private readonly WalkMemory _walked = new();
 
     // How deep the walk is.
     private int _depth;
@@ -114,8 +114,8 @@ public sealed partial class Steps
             default:
                 throw new NoAnswerException("no substitution for this term");
         }
-        line = Must(_rules.Row(term, binders, one, two, three, result));
-        _walked.Set(term, binders, result, line);
+        line = Taken(_rules.Row(term, binders, one, two, three, result));
+        _walked.Add(term, binders, result, line);
         _depth--;
         return result;
     }
@@ -171,8 +171,8 @@ public sealed partial class Steps
                 throw new NoAnswerException("no substitution for this term");
         }
         // The line is about the new term: with the values it becomes the old one.
-        line = Must(_rules.Row(result, binders, one, two, three, term));
-        _walked.Set(term, binders, result, line);
+        line = Taken(_rules.Row(result, binders, one, two, three, term));
+        _walked.Add(term, binders, result, line);
         _depth--;
         return result;
     }
@@ -248,8 +248,8 @@ public sealed partial class Steps
             default:
                 throw new NoAnswerException("no substitution for this term");
         }
-        line = Must(_rules.LevelRow(term, one, two, three, result));
-        _walked.Set(term, 0, result, line);
+        line = Taken(_rules.LevelRow(term, one, two, three, result));
+        _walked.Add(term, 0, result, line);
         _depth--;
         return result;
     }
