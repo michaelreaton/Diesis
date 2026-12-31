@@ -521,9 +521,10 @@ internal sealed class ModelRunner(CodeModels models)
                 ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.identityHash"
                     => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
                 ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.bytesOf"
-                    => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
+                    => (UInt128)(uint)world.BytesOf((string)Of(value.Arguments[0])),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name == "Dotnet.Memory.isBelow" => world.IsBelow((string)Of(value.Arguments[0]), (string)Of(value.Arguments[1])),
                 ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.staticsOf" or "Dotnet.literal" or "Dotnet.dataOf"
-                    => (UInt128)(name == "Dotnet.staticsOf" ? world.StaticsOf(value.Arguments[0].Name!) : name == "Dotnet.dataOf" ? world.DataOf(value.Arguments[0].Name!) : world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!)),
+                    => (UInt128)(name == "Dotnet.staticsOf" ? world.StaticsOf((string)Of(value.Arguments[0])) : name == "Dotnet.dataOf" ? world.DataOf(value.Arguments[0].Name!) : world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!)),
                 ModelOperation.CellNumber => (UInt128)(ulong)value.Literal,
                 ModelOperation.Cells => value.Name!,
                 ModelOperation.Names => value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries),
@@ -585,6 +586,7 @@ internal sealed class ModelRunner(CodeModels models)
             {
                 case ModelOperation.Literal: return value.Literal;
                 case ModelOperation.Text: return value.Name ?? NoText;
+                case ModelOperation.JoinedText: return (string)a[0] + (string)a[1];
                 case ModelOperation.IsNull: return a[0] == NoText;
                 case ModelOperation.Units: return a[0] is string letters ? letters.Select(static c => (object)(UInt128)c).ToArray() : [];
                 case ModelOperation.TextOf: return new string([.. ((object[])a[0]).Select(static c => (char)(UInt128)c)]);

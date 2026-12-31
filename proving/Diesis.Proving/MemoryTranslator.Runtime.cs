@@ -30,19 +30,13 @@ internal sealed partial class MemoryTranslator
         ModelValue made = New(state);
         _exactTypes.TryAdd(made, type);
         _calls.TryAdd(made, runs);
-        state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), target.Single, _values.Text(ModelType.Text, NameOf(runs, call.Instruction)));
+        state.Memory = Of("addDelegate", state.Memory, NameIn(type, call.Instruction), target.Single, NameIn(runs, call.Instruction));
         Push(state, OnObject(type, made));
-    }
-
-    private string NameOf(CilMethod method, CilInstruction instruction)
-    {
-        NameOf(MemoryCode.TypeOf(method), instruction);
-        return method.NameInCode;
     }
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
-        => _calls.TryGetValue(@delegate, out CilMethod? known) ? _values.Bool(known.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+        => _calls.TryGetValue(@delegate, out CilMethod? known) ? AreOne(known, method) : Of("isCode", WithoutWrites(state.Memory), @delegate, NameIn(method, instruction));
 
     // ---- locks ----------------------------------------------------------------------------
 

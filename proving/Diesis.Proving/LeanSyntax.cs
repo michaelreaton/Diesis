@@ -16,6 +16,7 @@ internal static class LeanSyntax
     private static readonly LeanTerm NatType = LeanTerm.Const("Nat");
     private static readonly LeanTerm BoolType = LeanTerm.Const("Bool");
     private static readonly LeanTerm UnitType = LeanTerm.Const("Unit");
+    private static readonly LeanTerm TextType = LeanTerm.Const("String");
     internal static readonly LeanTerm Nothing = LeanTerm.Written(LeanTerm.Const("Unit.unit"), "()", LeanTightness.Atom);
     private static readonly LeanTerm TrueValue = LeanTerm.Written(LeanTerm.Const("Bool.true"), "true", LeanTightness.Name);
     private static readonly LeanTerm FalseValue = LeanTerm.Written(LeanTerm.Const("Bool.false"), "false", LeanTightness.Name);
@@ -144,7 +145,7 @@ internal static class LeanSyntax
     {
         const string memory = "Dotnet.Memory.";
         LeanTerm made = LeanTerm.Apply(LeanTerm.Const(function.Name), a);
-        if (!function.Name.StartsWith(memory, StringComparison.Ordinal)) return made;
+        if (!function.Name.StartsWith(memory, StringComparison.Ordinal) || function.Arguments[0].Kind != ModelTypeKind.Memory) return made;
         string arguments = string.Concat(Enumerable.Range(1, a.Length - 1).Select(static i => " {" + i.ToString(CultureInfo.InvariantCulture) + "}"));
         return LeanTerm.Written(made, $"{{0}}.{function.Name[memory.Length..]}{arguments}", a.Length == 1 ? LeanTightness.Name : LeanTightness.Application,
             [.. a.Select(static (v, i) => (v, i == 0 ? LeanTightness.Name : LeanTightness.Atom))]);
@@ -377,6 +378,7 @@ internal static class LeanSyntax
 
     private static LeanTerm DecidableEquation(ModelType of, LeanTerm a, LeanTerm b)
         => of == ModelType.Bool ? LeanTerm.Apply(LeanTerm.Const("instDecidableEqBool"), a, b)
+            : of == ModelType.Text ? LeanTerm.Apply(LeanTerm.Const("instDecidableEqString"), a, b)
             : of == ModelType.Characters ? LeanTerm.Apply(LeanTerm.Const("Dotnet.instDecidableEqText"), a, b)
             : LeanTerm.Apply(LeanTerm.Const("instDecidableEqBitVec"), Nat(of.Width), a, b);
 
@@ -537,6 +539,10 @@ internal static class LeanSyntax
                 var texts = new ModelValues();
                 return ListOf(LeanTerm.Const("String"), [.. value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(n => Of(texts.Text(ModelType.Text, n), []))]);
             }
+            case ModelOperation.JoinedText:
+                return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("HAppend.hAppend", 0, 0, 0), TextType, TextType, TextType, LeanTerm.Apply(LeanTerm.Const("instHAppendOfAppend", 0), TextType, LeanTerm.Const("instAppendString")), a[0], a[1]),
+                    // Lean reads several of them from the left, as they are.
+                    "{0} ++ {1}", LeanTightness.Operator, (a[0], value.Arguments[0].Operation == ModelOperation.JoinedText ? LeanTightness.Operator : LeanTightness.Application), (a[1], LeanTightness.Application));
             case ModelOperation.EndValue or ModelOperation.EndThrows or ModelOperation.EndLost:
                 return EndOf(value, a);
             case ModelOperation.EmptyArray:
@@ -922,7 +928,7 @@ internal static class LeanNames
 
     private static string PlainText(string type)
     {
-        string text = type.Replace("[]", "Array", StringComparison.Ordinal);
+        string text = AnyClass.Shown(type, "any_").Replace("[]", "Array", StringComparison.Ordinal);
         return new string([.. text.Select(static c => char.IsAsciiLetterOrDigit(c) ? c : '_')]);
     }
 

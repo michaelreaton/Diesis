@@ -179,7 +179,7 @@ internal sealed partial class MemoryTranslator
         (a, b) = (sureA, sureB);
         if (a.Kind == StackKind.Known || b.Kind == StackKind.Known)
         {
-            if (question == ILOpCode.Ceq && a.Known is CilType x && b.Known is CilType y) return _values.Bool(IsSameType(x, y, instruction));
+            if (question == ILOpCode.Ceq && a.Known is CilType x && b.Known is CilType y) return AreOne(x, y, instruction);
             throw Refuse(KnownText(a.Kind == StackKind.Known ? a : b), instruction);
         }
         if (a.Kind == StackKind.Object && b.Kind == StackKind.Object)
@@ -331,17 +331,6 @@ internal sealed partial class MemoryTranslator
     private MemoryField FieldIn(MemoryLayout layout, CodeAssembly assembly, FieldDefinitionHandle handle, CilInstruction instruction)
         => layout.Fields.TryGetValue((assembly, handle), out MemoryField? field) ? field : throw Refuse($"the field {assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(handle).Name)} of another type", instruction);
 
-    /// <summary>What a type is called in a memory.</summary>
-    private string NameOf(CilType type, CilInstruction instruction)
-    {
-        type = MemoryLayouts.Unmarked(type);
-        if (!_method.Assembly.Library.HasOneName(type)) throw Refuse("two types with one name", instruction);
-        return type.Text;
-    }
-
-    /// <summary>Whether two types are one. Of two with different names it is known that they are not.</summary>
-    private bool IsSameType(CilType a, CilType b, CilInstruction instruction) => NameOf(CodeTypes.AsInSignature(a), instruction) == NameOf(CodeTypes.AsInSignature(b), instruction);
-
     /// <summary>The place of a field.</summary>
     /// <returns>Null when the way ends here.</returns>
     private MemorySlot? PlaceOfField(MemorySlot of, CilInstruction instruction, MemoryState state, ref StepPlace? at)
@@ -411,8 +400,8 @@ internal sealed partial class MemoryTranslator
         MemoryField field = FieldIn(statics, assembly, handle, instruction);
         // A field of a thread is another one in each. The model is about one thread, and that has one.
         bool isOfThread = assembly.HasAttribute(assembly.Metadata.GetFieldDefinition(handle).GetCustomAttributes(), "System.ThreadStaticAttribute");
-        string name = NameOf(owner, instruction) + (isOfThread ? " (of a thread)" : "");
-        return PlaceAt(_values.Calculate(RealFunction.Named("Dotnet.staticsOf"), _values.Text(ModelType.Text, name)), _values.CellNumber((ulong)field.Cell, field.Name), Number(0), field.Layout);
+        ModelValue name = isOfThread ? _values.Joined(NameIn(owner, instruction), Constant(" (of a thread)")) : NameIn(owner, instruction);
+        return PlaceAt(_values.Calculate(RealFunction.Named("Dotnet.staticsOf"), name), _values.CellNumber((ulong)field.Cell, field.Name), Number(0), field.Layout);
     }
 
     private void LoadField(CilInstruction instruction, MemoryState state, ref StepPlace? at)
@@ -492,8 +481,7 @@ internal sealed partial class MemoryTranslator
     private bool AskForExactArray(ModelValue array, CilType element, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         if (!_layouts.Of(element).IsObject || IsSealed(element)) return true;
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(element), instruction);
-        ModelValue isExact = Of("isOf", WithoutWrites(state.Memory), array, _values.Text(ModelType.Text, name));
+        ModelValue isExact = Of("isOf", WithoutWrites(state.Memory), array, NameIn(_method.Assembly.Types.GetSZArrayType(element), instruction));
         return Require(isExact, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state);
     }
 
@@ -531,7 +519,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue AddArray(CilType element, ModelValue length, CilInstruction instruction, MemoryState state)
     {
         MemoryLayout layout = LayoutOf(element, instruction);
-        ModelValue name = _values.Text(ModelType.Text, NameOf(_method.Assembly.Types.GetSZArrayType(element), instruction));
+        ModelValue name = NameIn(_method.Assembly.Types.GetSZArrayType(element), instruction);
         ModelValue made = New(state);
         state.Memory = layout.IsBytes ? Of("addNumbers", state.Memory, name, Number((ulong)layout.Size), length)
             : Of("addArray", state.Memory, name, _values.Cells(MemoryLayout.TextOf(layout.Cells)), length);
@@ -721,7 +709,7 @@ internal sealed partial class MemoryTranslator
                 {
                     Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
-                    if (at is not null && ClassIn(owner, assembly, handle) is { } exact) IsExactlyNow(state.Stack[^1].Single, exact);
+                    if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1]);
                 }
                 else Store(place, FieldLayout(instruction), Pop(state, instruction), instruction, state, ref at);
                 return;
@@ -879,7 +867,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The same as a value. How .NET puts the fields of a struct with objects one behind the other is not said anywhere, only that it is the same each time.</summary>
     private ModelValue BytesOf(CilType type, CilInstruction instruction)
-        => LayoutOf(type, instruction) is { IsObject: false, IsPlace: false, IsBytes: false } ? _values.Calculate(RealFunction.Named("Dotnet.bytesOf"), _values.Text(ModelType.Text, NameOf(type, instruction))) : _values.Literal(32, SizeOf(type, instruction));
+        => LayoutOf(type, instruction) is { IsObject: false, IsPlace: false, IsBytes: false } ? _values.Calculate(RealFunction.Named("Dotnet.bytesOf"), NameIn(type, instruction)) : _values.Literal(32, SizeOf(type, instruction));
 
     // ---- arithmetic -----------------------------------------------------------------------
 

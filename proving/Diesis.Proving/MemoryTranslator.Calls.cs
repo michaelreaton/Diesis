@@ -63,24 +63,26 @@ internal sealed partial class MemoryTranslator
     {
         if (ThrownBy(called) is { } thrown)
         {
-            Raise(NameOf(thrown, instruction), state, at!);
+            NameIn(thrown, instruction);
+            Raise(thrown.Text, state, at!);
             at = null;
             return;
         }
+        (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         MemoryLayout[] parameters = [.. MemoryCode.ParametersOf(called).Select(p => LayoutOf(p.Type, instruction))];
         for (int i = 0; i < given.Length; i++)
         {
             if (For(parameters[i], given[i], state, ref at) is not { } sure) return;
             given[i] = sure;
         }
-        var arguments = new List<ModelValue> { state.Memory };
+        var arguments = new List<ModelValue>(types.Select(t => NameIn(t, instruction))) { state.Memory };
         for (int i = 0; i < given.Length; i++) arguments.AddRange(Written(Narrow(given[i], parameters[i], instruction), instruction));
         MemoryLayout returns = LayoutOf(called.Signature.ReturnType, instruction);
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
         _exceptions.Add(exception);
         StepPlace next = at!.Below(), failed = at.Below();
-        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) };
+        at.Step = new MemoryCallStep(model, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -109,7 +111,7 @@ internal sealed partial class MemoryTranslator
         if (assembly.HasFinalizer(handle)) _conditions.Add(ConditionKind.OneThread);
         ModelValue made = New(state);
         _exactTypes.TryAdd(made, type);
-        state.Memory = Of("addObject", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
+        state.Memory = Of("addObject", state.Memory, NameIn(type, call.Instruction), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
         if (!(call.Method.Assembly.Name == "System.Private.CoreLib" && call.Method.TypeName == "System.Object")) CallMethod(call.Method, [number, .. call.Given], call.Instruction, state, ref at);
@@ -123,7 +125,7 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue made = New(state);
         _exactTypes.TryAdd(made, type);
-        state.Memory = Of("addThrown", state.Memory, _values.Text(ModelType.Text, NameOf(type, instruction)));
+        state.Memory = Of("addThrown", state.Memory, NameIn(type, instruction));
         return made;
     }
 
@@ -256,6 +258,8 @@ internal sealed partial class MemoryTranslator
             },
             "System.Runtime.CompilerServices.RuntimeHelpers" => called.Name switch
             {
+                // Two objects are one or not, and what their bytes are says nothing about them.
+                "IsBitwiseEquatable" when !CodeTypes.IsStruct(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
                 "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
                 // A type that says itself when two values are equal is asked.
                 "IsBitwiseEquatable" when SaysWhatIsEqual(called.TypeArguments[0], called.Assembly) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
@@ -370,7 +374,7 @@ internal sealed partial class MemoryTranslator
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
                     ModelValue number = c.Given[0].Kind == StackKind.Object ? c.Given[0].Single : throw t.Refuse("a value that is no object where one has to be", c.Instruction);
-                    ModelValue isOne = t.Of("isOf", WithoutWrites(s.Memory), number, t._values.Text(ModelType.Text, t.NameOf(c.TypeArgument, c.Instruction)));
+                    ModelValue isOne = t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction));
                     // .NET does not look. An object of another class would be taken for what it is not.
                     if (t.Require(t._values.Or(t._values.Equal(number, t.Number(0)), isOne), ref at, static (x, _, there) => there.Step = new ReturnStep(x._values.EndLost(x._result)), s)) Push(s, t.OnObject(c.TypeArgument, number));
                 };
@@ -444,8 +448,8 @@ internal sealed partial class MemoryTranslator
         bool isShort = by.IsLiteral ? by.Literal + (1UL << 31) << 64 >> 64 < 1UL << 32 : by.Operation is ModelOperation.SignExtend or ModelOperation.ZeroExtend && by.Arguments[0].Type.Width <= 32;
         if (!isShort && !Require(UnsignedLess(Plus(by, Number(1UL << 31)), Number(1UL << 32)), ref at, Lost, state)) return;
         // The cells of an array stand as its elements do. Of the fields of an object, nobody knows which one follows.
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(call.TypeArgument), call.Instruction);
-        ModelValue isArray = Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, _values.Text(ModelType.Text, name));
+        ModelValue name = NameIn(_method.Assembly.Types.GetSZArrayType(call.TypeArgument), call.Instruction);
+        ModelValue isArray = Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, name);
         if (!Require(isArray, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
         ModelValue cells = Times(by, (ulong)element.Cells.Length), cell = place.Leaves[1]!;
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
@@ -482,9 +486,9 @@ internal sealed partial class MemoryTranslator
 
     private ModelValue IsOneType(MemoryCall call) => (call.Given[0].Known, call.Given[1].Known) switch
     {
-        (CilType a, CilType b) => _values.Bool(IsSameType(a, b, call.Instruction)),
-        (TypeOfOne a, CilType b) => Of("isOf", a.Memory, a.Object, _values.Text(ModelType.Text, NameOf(CodeTypes.AsInSignature(b), call.Instruction))),
-        (CilType a, TypeOfOne b) => Of("isOf", b.Memory, b.Object, _values.Text(ModelType.Text, NameOf(CodeTypes.AsInSignature(a), call.Instruction))),
+        (CilType a, CilType b) => AreOne(a, b, call.Instruction),
+        (TypeOfOne a, CilType b) => Of("isOf", a.Memory, a.Object, NameIn(CodeTypes.AsInSignature(b), call.Instruction)),
+        (CilType a, TypeOfOne b) => Of("isOf", b.Memory, b.Object, NameIn(CodeTypes.AsInSignature(a), call.Instruction)),
         _ => throw Refuse("a type that is not known", call.Instruction),
     };
 
@@ -561,7 +565,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a struct has <c>IEquatable</c> for itself, and is none of those of which .NET knows that their bytes decide.</summary>
     private static bool SaysWhatIsEqual(CilType type, CodeAssembly core)
-        => type.Kind != CilTypeKind.Primitive && CodeTypes.IsStruct(type) && type.Text is not "System.Text.Rune" && MemoryCode.UsualComparerOf(type, core, isForOrder: false).Element?.Text == "System.Collections.Generic.GenericEqualityComparer`1";
+        => type.Kind != CilTypeKind.Primitive && CodeTypes.IsStruct(type) && type.Text is not "System.Text.Rune" && MemoryCode.UsualComparersOf(type, core, isForOrder: false) is [{ Class.Element.Text: "System.Collections.Generic.GenericEqualityComparer`1" }];
 
     /// <summary>Whether two values of a type are equal when their bytes are, and the runtime says so.</summary>
     private static bool IsWholeNumber(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is PrimitiveTypeCode.Char or (>= PrimitiveTypeCode.SByte and <= PrimitiveTypeCode.UInt64) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;

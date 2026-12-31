@@ -611,6 +611,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             case CilTypeKind.Generic:
                 string?[] parts = [.. type.Arguments.Prepend(type.Element!).Select(IdentityOf)];
                 return parts.Contains(null) ? null : $"<{string.Join(' ', parts)}>";
+            case CilTypeKind.AnyClass:
+                return type.Text;
             default:
                 return null;
         }

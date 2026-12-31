@@ -129,6 +129,8 @@ internal sealed partial class CilMethod
     /// <returns>Null when no class fills it, and at most the interface itself has code for it.</returns>
     private static (int At, CilMethod Method)? FillerOf(CilMethod wanted, List<Level> levels, int from, NotModeledException doubt)
     {
+        // `C<T> : A<T>, I<string>` where `A<T>` has `I<T>`: when `string` stands for `T`, the two are one interface, and else they are not.
+        if (from == 0 && levels.SelectMany(l => ListedFor(l, wanted)).Any(l => l.Arguments != CilContext.TextOf(wanted.Context.OfType) && l.Of.Zip(wanted.Context.OfType).All(static p => AnyClass.MayBeOne(p.First, p.Second)))) throw doubt;
         for (int i = from; i < levels.Count; i++)
         {
             CilMethod[] named = [.. NamedFor(wanted, levels[i], doubt).Distinct()];
@@ -194,7 +196,7 @@ internal sealed partial class CilMethod
     }
 
     /// <summary>The types with which a class lists the interface of a method, itself or by another interface, and the same as the class writes them, with its own type parameters.</summary>
-    private static IEnumerable<(string Arguments, CilContext Declared)> ListedFor(Level level, CilMethod wanted)
+    private static IEnumerable<(string Arguments, IReadOnlyList<CilType> Of, CilContext Declared)> ListedFor(Level level, CilMethod wanted)
     {
         var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string, string)>();
         var open = new Stack<(Level Level, Level Declared)>([(level, level.Declared)]);
@@ -207,7 +209,7 @@ internal sealed partial class CilMethod
                 (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(listed, last.Level.Assembly);
                 CilContext declared = new(written.Arguments, []);
                 string arguments = CilContext.TextOf(listed.Arguments);
-                if (assembly == wanted.Assembly && type == wanted.DeclaringType) yield return (arguments, declared);
+                if (assembly == wanted.Assembly && type == wanted.DeclaringType) yield return (arguments, listed.Arguments, declared);
                 if (seen.Add((assembly, type, arguments, CilContext.TextOf(written.Arguments)))) open.Push((new Level(assembly, type, new CilContext(listed.Arguments, [])), new Level(assembly, type, declared)));
             }
         }

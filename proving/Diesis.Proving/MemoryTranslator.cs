@@ -40,7 +40,7 @@ internal sealed record VariablePlace(int Variable, int First, MemoryLayout Layou
 /// <param name="From">Where it was after that: an offset in bytes, or the number of a cell of an array.</param>
 /// <param name="Beyond">How many bytes or cells it is behind that, in a field of what stands there.</param>
 /// <param name="Array">For an array with cells, its type and how many cells an element has.</param>
-internal sealed record PlaceMove(ModelValue From, int Beyond, (string Name, int Each)? Array);
+internal sealed record PlaceMove(ModelValue From, int Beyond, (ModelValue Name, int Each)? Array);
 
 /// <summary>A value in a variable or on the evaluation stack.</summary>
 /// <param name="Kind">What it is.</param>
@@ -236,7 +236,8 @@ internal sealed partial class MemoryTranslator
     private MethodModel Run()
     {
         ModelValue memory = _values.Variable(ModelType.Memory, "m");
-        var parameters = new List<ModelValue> { memory };
+        ModelValue[] types = ParametersForTypes();
+        List<ModelValue> parameters = [.. types, memory];
         var given = new MemorySlot[_code.Parameters];
         for (int i = 0; i < given.Length; i++)
         {
@@ -251,7 +252,7 @@ internal sealed partial class MemoryTranslator
         ModelValue? frame = null;
         if (_homes.Count > 0 || _reserves) frame = Of("top", memory);
         if (_homes.Count > 0) memory = Of("push", memory, _values.Cells(MemoryLayout.TextOf(_cells)));
-        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Begin = _knowsBegin ? parameters[0] : null };
+        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Begin = _knowsBegin ? parameters[types.Length] : null };
         for (int i = 0; i < _code.Variables.Count; i++)
         {
             if (i < given.Length)
@@ -279,6 +280,7 @@ internal sealed partial class MemoryTranslator
         if (_silentAbout.Count > 0 && !MethodTranslator.EveryPlace(_root).Any(static p => p.Step is ReturnStep { Result.Operation: ModelOperation.EndValue or ModelOperation.EndThrows })) throw new NotModeledException($"a method of which no way is known to the end, because of {_silentAbout.First()}", _method.Display);
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
+        HandNamesOn();
         var model = new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays) };
         model.SilentAbout.UnionWith(_silentAbout);
         return model;
@@ -504,7 +506,7 @@ internal sealed partial class MemoryTranslator
         if (value.Moved is not { } moved) return value;
         (ModelValue on, ModelValue cell) = (value.Leaves[0]!, value.Leaves[1]!);
         ModelValue inside = moved.Array is { } array
-            ? Of("holdsCells", WithoutWrites(state.Memory), on, _values.Text(ModelType.Text, array.Name), moved.From, value.Leaves[2]!, Number((ulong)moved.Beyond), Number((ulong)array.Each))
+            ? Of("holdsCells", WithoutWrites(state.Memory), on, array.Name, moved.From, value.Leaves[2]!, Number((ulong)moved.Beyond), Number((ulong)array.Each))
             : Of("holds", WithoutNumbers(state.Memory), on, cell, moved.From, Number((ulong)moved.Beyond));
         return Require(inside, ref at, Lost, state) ? value with { Moved = null } : null;
     }
@@ -626,7 +628,7 @@ internal sealed partial class MemoryTranslator
         foreach ((CilType? caught, int start) in _code.HandlersAt(_now.Offset))
         {
             var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)]) { Pins = state.Pins };
-            ModelValue takes = caught is null ? _values.True : type is not null ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(memory, exception, caught, _now), at);
+            ModelValue takes = caught is null ? _values.True : type is not null && (IsBelow(type, caught) || !MayBeBelow(type, caught)) ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(memory, exception, caught, _now), at);
             if (takes == _values.False) continue;
             if (takes == _values.True)
             {
@@ -957,11 +959,11 @@ internal sealed partial class MemoryTranslator
 
     private readonly Dictionary<ModelValue, bool> _closed = [];
 
-    /// <summary>Whether a value has no variable in it.</summary>
+    /// <summary>Whether a value has no variable in it. The names of types do not count: every part of the method gets them.</summary>
     private bool IsClosed(ModelValue value)
     {
         if (_closed.TryGetValue(value, out bool known)) return known;
-        return _closed[value] = value.Operation != ModelOperation.Variable && value.Arguments.All(IsClosed);
+        return _closed[value] = (value.Operation != ModelOperation.Variable || value.Type == ModelType.Text) && value.Arguments.All(IsClosed);
     }
 
     // ---- loops ----------------------------------------------------------------------------

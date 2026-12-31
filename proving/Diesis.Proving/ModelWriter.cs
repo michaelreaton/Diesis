@@ -203,7 +203,9 @@ internal sealed class ModelWriter
         if (method.KnownTypes.Count > 0)
             text += " where " + string.Join(" and ", method.KnownTypes.Select(t => $"{method.ParameterNames()[t.Parameter] ?? $"argument {t.Parameter + 1}"} is `typeof({t.Type.Display})`"));
         if (method.On is { } below) text += $" on an object of `{below.Text}`";
-        return model.IsInMemory ? text + " in a memory" : text;
+        if (!model.IsInMemory) return text;
+        string[] types = [.. AnyClass.ParametersOf(method).Select(static p => $"`{AnyClass.NameOf(p)}`")];
+        return AnyClass.Shown(text) + (types.Length == 0 ? " in a memory" : $" in a memory, for any {(types.Length == 1 ? "class" : "classes")} {string.Join(" and ", types)}");
     }
 
     /// <summary>What <c>none</c> stands for in a parameter that is an <c>object</c> in the code.</summary>

@@ -131,6 +131,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("addBlankText", memory, ModelType.Bits32);
         yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
         yield return Make("fill", memory, number, number, number, number, number, number);
+        yield return new("Dotnet.Memory.isBelow", [name, name], ModelType.Bool, false);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }

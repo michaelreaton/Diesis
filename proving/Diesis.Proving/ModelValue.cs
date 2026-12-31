@@ -155,6 +155,9 @@ internal enum ModelOperation
     /// <summary>The names of some types. The literal text has one in each line.</summary>
     Names,
 
+    /// <summary>Two texts one behind the other, as in the name of <c>List&lt;T&gt;</c> where <c>T</c> can be any class.</summary>
+    JoinedText,
+
     /// <summary>A call that works in a memory has ended with a value: the value, unless there is none, and the memory.</summary>
     EndValue,
 
@@ -303,9 +306,10 @@ internal sealed partial class ModelValues
 
     public ModelValue Equal(ModelValue a, ModelValue b)
     {
-        Require(a.Type == b.Type && a.Type.Kind is ModelTypeKind.Bits or ModelTypeKind.Bool or ModelTypeKind.Characters);
+        Require(a.Type == b.Type && a.Type.Kind is ModelTypeKind.Bits or ModelTypeKind.Bool or ModelTypeKind.Characters or ModelTypeKind.Text);
         if (a == b) return True;
         if (a.IsLiteral && b.IsLiteral) return False;
+        if (a.Type == ModelType.Text && a.Operation == ModelOperation.Text && b.Operation == ModelOperation.Text) return False;
         if (a.Type == ModelType.Characters) return EqualTexts(a, b);
         if (a == True || a == False) (a, b) = (b, a);
         if (b == True) return a;
@@ -572,6 +576,25 @@ internal sealed partial class ModelValues
         return known;
     }
 
+    /// <summary>Several texts one behind the other. Those that are known and stand beside each other are one text.</summary>
+    public ModelValue Joined(params IEnumerable<ModelValue> parts)
+    {
+        ModelValue? made = null, last = null;
+        foreach (ModelValue part in parts)
+        {
+            Require(part.Type == ModelType.Text);
+            if (last is not { Operation: ModelOperation.Text } || part.Operation != ModelOperation.Text)
+            {
+                if (last is not null) made = Behind(made, last);
+                last = part;
+            }
+            else last = Text(ModelType.Text, last.Name + part.Name);
+        }
+        return last is null ? Text(ModelType.Text, "") : Behind(made, last);
+
+        ModelValue Behind(ModelValue? before, ModelValue part) => before is null ? part : Make(ModelOperation.JoinedText, ModelType.Text, 0, before, part);
+    }
+
     /// <summary>A delegate for a method, or the address of the code that one is made of, which has the type <see cref="ModelType.Opaque"/>.</summary>
     /// <param name="type">Which of the two.</param>
     /// <param name="method">The method.</param>
@@ -613,6 +636,7 @@ internal sealed partial class ModelValues
             ModelOperation.Negate => Unary(value.Operation, arguments[0]),
             ModelOperation.SignExtend or ModelOperation.ZeroExtend or ModelOperation.Truncate => Resize(arguments[0], value.Type.Width, value.Operation == ModelOperation.SignExtend),
             ModelOperation.Equal => Equal(arguments[0], arguments[1]),
+            ModelOperation.JoinedText => Joined(arguments),
             ModelOperation.BoolNot => Not(arguments[0]),
             ModelOperation.BoolAnd => And(arguments[0], arguments[1]),
             ModelOperation.BoolOr => Or(arguments[0], arguments[1]),

@@ -182,6 +182,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }
 
+    /// <summary>For a model that is for any class, what the classes are called that it runs for.</summary>
+    public IReadOnlyList<string> Types { get; init; } = [];
+
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;
 
@@ -200,7 +203,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object[] values = [.. given.SelectMany((g, i) => ValuesOf(world, g, call.Given[i]))];
         var memory = new RunMemory(world);
         LookAt(memory, values);
-        object[] all = [memory, .. values.Select(v => v is RealReference to ? (UInt128)world.NumberOf(to.Object) : v)];
+        object[] all = [.. Types, memory, .. values.Select(v => v is RealReference to ? (UInt128)world.NumberOf(to.Object) : v)];
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world }.Follow(model, all, MaxSteps);
         why = ended.Ended ? "" : "the model does not end within the steps";
         return ended.Ended ? new ModelRun(world, (RunEnd)ended.Result!) : null;

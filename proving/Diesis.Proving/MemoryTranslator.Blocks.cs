@@ -20,8 +20,7 @@ internal sealed partial class MemoryTranslator
     {
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
         if (layout.IsBytes) return Of("holds", WithoutNumbers(memory), on, cell, offset, count);
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction);
-        return Of("holdsCells", WithoutWrites(memory), on, _values.Text(ModelType.Text, name), cell, offset, count, Number((ulong)layout.Cells.Length));
+        return Of("holdsCells", WithoutWrites(memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Copies elements, as if all were read before one is written.</summary>

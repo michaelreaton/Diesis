@@ -122,7 +122,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
     {
         type = Unmarked(type);
         if (type.Kind == CilTypeKind.Primitive) return OfPrimitive(type);
-        if (type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']'))) return ObjectOf(type);
+        if (type.Kind is CilTypeKind.Array or CilTypeKind.AnyClass || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']'))) return ObjectOf(type);
         if (type.IsPlace || type.Text.EndsWith('*')) return PlaceOf(type);
         if (type.Kind == CilTypeKind.Other) throw new NotModeledException(type.Text.StartsWith('!') ? "a type parameter" : type.Text == CilTypeReader.FunctionPointer ? "a function pointer" : $"the type {type.Text}");
         CilType declared = type.Kind == CilTypeKind.Generic ? type.Element! : type;

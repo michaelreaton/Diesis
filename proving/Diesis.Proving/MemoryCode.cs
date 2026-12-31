@@ -591,6 +591,8 @@ internal sealed partial class MemoryCode
     private static bool IsSmall(CilMethod method, List<CilMethod> around)
     {
         if (method.IsOpen || method.Address == 0 || method.IsAbstract || around.Count > MostDepth || around.Contains(method)) return false;
+        // A method that calls itself with a longer type each time has one model for all of these.
+        if (AnyClass.IsIn(method) && around.Exists(m => m.Handle == method.Handle && m.Assembly == method.Assembly)) return false;
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged | MethodImplAttributes.Synchronized)) != 0) return false;
         if (method.IsIntrinsic && !KnownIntrinsics.HasOwnCode(method)) return false;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
