@@ -42,6 +42,7 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
     {
         CheckExport.BeforeRoundForTesting = null;
         CheckExport.ValueRoomForTesting = null;
+        CheckExport.FirstThreadMsForTesting = null;
         Environment.SetEnvironmentVariable(Steps, null);
         Directory.Delete(_dir, recursive: true);
     }
@@ -151,6 +152,7 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
     public void Only_the_arena_mode_starts_on_one_thread()
     {
         string path = WriteDefinitions(bad: -1);
+        CheckExport.FirstThreadMsForTesting = long.MaxValue;
 
         int before = CheckExport.RoundThreadsStarted;
         Assert.Equal(0, Run(null, "--check-export", path, "--jobs", "4").Exit);

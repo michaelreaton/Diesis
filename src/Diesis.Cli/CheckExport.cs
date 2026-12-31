@@ -85,6 +85,11 @@ public static class CheckExport
     internal static int? ValueRoomForTesting { get; set; }
 
     /// <summary>
+    /// Set by a test in place of <see cref="FirstThreadMs"/>, so that its answer does not depend on how busy the computer is.
+    /// </summary>
+    internal static long? FirstThreadMsForTesting { get; set; }
+
+    /// <summary>
     /// The largest the reader's term table may grow, when set. Tests use a small table to reach
     /// what a file with more distinct terms than the real one holds does.
     /// </summary>
@@ -1811,7 +1816,7 @@ public static class CheckExport
             tc.UseValueChecker ? RoundFirstSteps : RoundFirstStepsOfTermKernel);
         long roundFirstMs = tc.UseValueChecker ? RoundFirstMs : RoundFirstMsOfTermKernel;
         bool timed = limits.FirstThreadSteps is null;
-        long firstThreadMs = FirstThreadMs;
+        long firstThreadMs = FirstThreadMsForTesting ?? FirstThreadMs;
         bool threadsStarted = firstThreadSteps == 0;
 
         // Where the threads are needed anyway, what is admitted in full is admitted before all
