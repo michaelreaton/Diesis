@@ -48,7 +48,22 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 ## What nobody knows
 
 Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread. The model asks an opaque function for them. Nothing can be proved
-about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers.
+about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the
+characters, and the model does not say that they are one text. For this it writes the question into the memory first, as in `(m.tellNumber n).giveText`.
+
+## Where a model stops
+
+Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, a type in an assembly that is not there. The model follows the method up to such an instruction, and says of the
+rest only that nobody knows it:
+
+```lean
+let v1 : BitVec 32 := m.length all
+if v1.slt 100#32 then .value (.value v1 m)
+else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because of a vector that is as long as the processor has it" all none
+```
+
+Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
+object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
 
 ## What the model assumes
 
@@ -71,9 +86,7 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 
 - The order in which the collector moves objects. A comparison of two references into different objects is lost, except whether they are the same.
 - How long anything takes, and what other programs see.
-- What the name of a type hides: two types with one full name in two assemblies are refused.
-
-What has no exact meaning is refused, as with the other kind, and the message says what it was and where.
+- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.
 
 ## How it is tested
 

@@ -337,7 +337,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object? within = null;
         if (isPlace)
         {
-            object?[] places = [.. runs.Where(static r => !r.End.IsThrown).Select(r => (own ?? r.World).TryFind((ulong)(UInt128)((object[])r.End.Result!)[0], out object? one) ? one : null).Distinct()];
+            object?[] places = [.. runs.Where(static r => !r.End.IsThrown).Select(r => (own ?? r.World).TryFind((ulong)(UInt128)((object[])r.End.Result!)[0], out object? one) ? one : null).Distinct(ReferenceEqualityComparer.Instance)];
             if (places.Length > 1) return (MemoryRunOutcome.NotRun, "it depends on what the system says in which object the place is");
             within = places.FirstOrDefault();
         }
