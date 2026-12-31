@@ -166,7 +166,11 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
         => Named(handle, assembly.NameOf(handle), rawTypeKind);
 
     private CilType Named(EntityHandle handle, string name, byte rawTypeKind)
-        => new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
+    {
+        // .NET takes both for one type. A signature has to use the short form, and every compiler does.
+        if (rawTypeKind != 0 && CodeTypes.HasShortForm(assembly, handle, name)) throw new NotModeledException($"a signature with {name} in place of its short form");
+        return new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
+    }
 
     /// <summary>
     /// A type that a signature names by the place of another signature in the file, as a mark with type arguments would do. C# has no word for such a mark, and a damaged file can have a circle of them.

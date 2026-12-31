@@ -152,6 +152,14 @@ internal static partial class CodeTypes
         => assembly.Name == "System.Private.CoreLib" && type.StartsWith("System.", StringComparison.Ordinal)
             && Enum.TryParse(type["System.".Length..], out PrimitiveTypeCode code) && code.ToString() == type["System.".Length..] ? code : null;
 
+    /// <summary>Whether a signature writes a type of .NET in a single byte, as <c>int</c> for <c>System.Int32</c>.</summary>
+    /// <param name="from">The assembly with the signature.</param>
+    /// <param name="type">What it names there.</param>
+    /// <param name="name">The name of that.</param>
+    /// <exception cref="NotModeledException">Its library is missing.</exception>
+    public static bool HasShortForm(CodeAssembly from, EntityHandle type, string name)
+        => name.StartsWith("System.", StringComparison.Ordinal) && Enum.TryParse(name["System.".Length..], out PrimitiveTypeCode code) && code.ToString() == name["System.".Length..] && PrimitiveOf(from.Resolve(type).Assembly, name) is not null;
+
     /// <summary>The type that an instruction names, as a signature would have it. An instruction does not say whether it is a struct, and <c>int</c> is <c>System.Int32</c> there.</summary>
     public static CilType AsInSignature(CilType type)
     {

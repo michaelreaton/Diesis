@@ -17,7 +17,7 @@ namespace Diesis.Proving;
 /// <param name="Owner">The type it belongs to, with its assembly before a comma and a blank.</param>
 internal sealed record CodeUse(string Text, string? Model, string Owner)
 {
-    /// <summary>For a field and for a type that is named as such: the structure in which a theorem speaks about it.</summary>
+    /// <summary>For a field and for a type that is named as such: the structure in which a theorem speaks about it. Null for a field that the structure does not have.</summary>
     public string? Structure { get; init; }
 
     /// <summary>For a method, the token of its declaration.</summary>
@@ -288,7 +288,7 @@ internal sealed class ReplacedTest
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
         if (!isMethod)
         {
-            Add(new CodeUse($"the field {assembly.NameOf(owner)}.{name}", null, OwnerOf(assembly, owner)) { Structure = LeanNames.OfType(assembly.NameOf(owner)) });
+            Add(new CodeUse($"the field {assembly.NameOf(owner)}.{name}", null, OwnerOf(assembly, owner)) { Structure = StructureWith(assembly, owner, name) });
             return;
         }
         CilMethod called;
@@ -308,6 +308,20 @@ internal sealed class ReplacedTest
             return;
         }
         NoteCall(called);
+    }
+
+    /// <summary>The structure of a type, if it has a certain field. No theorem speaks about a static field in this way, or about one that its structure leaves out.</summary>
+    private static string? StructureWith(CodeAssembly assembly, TypeDefinitionHandle type, string field)
+    {
+        try
+        {
+            ModelRecord record = CodeTypes.RecordOf(assembly, type, []);
+            return record.Fields.Any(f => f.Home == assembly && assembly.Metadata.GetFieldDefinition(f.Handle) is var definition && definition.GetDeclaringType() == type && assembly.Metadata.StringComparer.Equals(definition.Name, field)) ? record.Name : null;
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
     }
 
     public static CodeUse UseOf(CilMethod method)
@@ -362,8 +376,8 @@ internal sealed class ReplacedTest
             }
             catch (NotModeledException problem)
             {
-                // It cannot be named, and a person may have written it. So the test uses this one, about which no theorem says anything.
-                Add(use with { Refusal = problem.Construct });
+                // It cannot be named, and a person may have written it. The test needs it, whatever a claim says of the method here and its type.
+                Add(new CodeUse($"what {use.Text} calls", null, "") { Refusal = problem.Construct, Key = $"what {use.Key} calls" });
                 continue;
             }
             NoteCall(called);

@@ -24,6 +24,9 @@ public class CodeProofsTests
 
     internal static readonly CodeProofs Proofs = CodeProofs.Open(ProofPath);
 
+    /// <summary>The same file, of which nothing was asked before.</summary>
+    internal static CodeProofs OpenAgain() => CodeProofs.Open(ProofPath);
+
     private static readonly Lazy<Assembly> Samples = new(static () => Assembly.LoadFrom(CompiledCodeSupport.Samples(true)));
 
     // These tests let old tests run, also where they run themselves on a build server.
@@ -430,6 +433,15 @@ public class CodeProofsTests
         Assert.Equal(ClaimStatus.Proved, Proofs.Verify(Claim(null)).Status);
         Assert.Equal(ClaimStatus.Proved, Proofs.Verify(Claim(Old("Sign"))).Status);
         Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], LeftOut(Proofs.Check(Claim(Old("SignAndMidpoint")))));
+    }
+
+    /// <summary>The theorem speaks about a second method of the same class, which the claim does not name.</summary>
+    [Fact]
+    public void A_claim_that_names_methods_by_texts_alone_finds_the_others_beside_them()
+    {
+        (string states, string print) = Agreed("Claims.guarded_throws", "Guarded");
+        ClaimResult result = Proofs.Check(new CodeClaim { Theorem = "Claims.guarded_throws", States = states, Fingerprint = print, AboutNames = ["Diesis.Samples.Integers.Require, Diesis.Samples"] });
+        Assert.True(result.Status == ClaimStatus.Proved, result.Message);
     }
 
     /// <summary>The class is internal in .NET, so no test can name it in C#. That the theorem is about another method shows that the right one was found.</summary>

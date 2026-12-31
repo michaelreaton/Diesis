@@ -164,20 +164,17 @@ internal sealed class LoadedCode : IDisposable
         return read.FollowsFromOtherCode ? null : ReplacedTest.UseOf(read) with { IsOpen = read.IsOpen };
     }
 
-    /// <summary>The method that a model is named after, in one of some assemblies or in one that was read for them.</summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    public CilMethod? Find(string model, IEnumerable<Assembly> assemblies)
+    /// <summary>The method that a model is named after, in one of some assemblies or in one that they refer to.</summary>
+    public CilMethod? Find(string model, IEnumerable<CodeAssembly> assemblies)
         => OneIn(assemblies, a => LeanNames.MethodsOf(a, model), model, "two methods with one name in Lean");
 
     /// <summary>
-    /// What some assemblies have of a name, or else those that they refer to, as far as these were read. The others that were read are there for other claims, and can have the same name for something else.
+    /// What some assemblies have of a name, or else those that they refer to, and so on. It does not matter which ones were read before: those are there for other claims, and can have the same name for something else.
     /// </summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private T? OneIn<T>(IEnumerable<Assembly> assemblies, Func<CodeAssembly, IEnumerable<T>> find, string name, string problem) where T : class
+    private T? OneIn<T>(IEnumerable<CodeAssembly> assemblies, Func<CodeAssembly, IEnumerable<T>> find, string name, string problem) where T : class
     {
-        CodeAssembly[] asked = [.. assemblies.Select(Read).Distinct()], read = [.. _library.All];
-        var seen = new HashSet<CodeAssembly>(asked);
-        for (CodeAssembly[] level = asked; level.Length > 0; level = [.. level.SelectMany(a => read.Where(r => a.RefersTo(r.Name))).Where(seen.Add)])
+        var seen = new HashSet<CodeAssembly>();
+        for (CodeAssembly[] level = [.. assemblies.Where(seen.Add)]; level.Length > 0; level = [.. level.SelectMany(static a => a.References).Select(LoadIfThere).OfType<CodeAssembly>().Where(seen.Add)])
         {
             T[] found = [.. level.SelectMany(find)];
             if (found.Length > 1) throw new NotModeledException(problem, name);
@@ -186,15 +183,27 @@ internal sealed class LoadedCode : IDisposable
         return null;
     }
 
-    /// <summary>The fields that a structure is named after, or null when there is no such type.</summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    public ModelRecord? FindRecord(string structure, IEnumerable<Assembly> assemblies)
+    /// <summary>A program can run without a library that it refers to.</summary>
+    private CodeAssembly? LoadIfThere(string name)
     {
-        return OneIn(assemblies, a => LeanNames.RecordOf(a, structure) is { } record ? [record] : Array.Empty<ModelRecord>(), structure, "two types with one name in Lean");
+        try
+        {
+            return _library.Load(name);
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
     }
 
+    /// <summary>The fields that a structure is named after, or null when there is no such type.</summary>
+    public ModelRecord? FindRecord(string structure, IEnumerable<CodeAssembly> assemblies)
+        => OneIn(assemblies, a => LeanNames.RecordOf(a, structure) is { } record ? [record] : Array.Empty<ModelRecord>(), structure, "two types with one name in Lean");
+
+    /// <summary>The code of an assembly that is loaded.</summary>
+    /// <exception cref="CodeNotReadException">Its file is not there, or is another one now.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private CodeAssembly Read(Assembly assembly)
+    public CodeAssembly Read(Assembly assembly)
     {
         string name = assembly.GetName().Name ?? "";
         _context = AssemblyLoadContext.GetLoadContext(assembly);

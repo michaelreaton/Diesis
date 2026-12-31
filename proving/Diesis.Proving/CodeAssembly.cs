@@ -159,10 +159,8 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public string Name { get; }
 
-    private HashSet<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name))];
-
-    /// <summary>Whether this assembly names another one. Its types may have moved on from there.</summary>
-    public bool RefersTo(string assembly) => References.Contains(assembly);
+    /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
+    public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
     /// <summary>The assemblies in the same folder that this one refers to. One that cannot be read as such is left out.</summary>
     public IEnumerable<CodeAssembly> ReferencesBeside()
@@ -366,9 +364,16 @@ internal sealed partial class CodeAssembly : IDisposable
         if (scope.Kind != HandleKind.AssemblyReference) throw new NotModeledException("a type of another module");
         string assembly = LibraryOf(type);
         // .NET takes one of the two for both, unless a program loads each on its own.
-        if (LibrariesInTwoVersions.Contains(assembly)) throw new NotModeledException($"a type of one of two libraries with the name {assembly}");
+        RequireOneVersion(assembly);
         return Library.Load(assembly).FindOrFollow(path, []);
     }
+
+    private void RequireOneVersion(string library)
+    {
+        if (LibrariesInTwoVersions.Contains(library)) throw new NotModeledException($"{OneOf}libraries with the name {library}");
+    }
+
+    private const string OneOf = "a type of one of two ";
 
     private EntityHandle ScopeOf(EntityHandle type)
     {
@@ -411,7 +416,25 @@ internal sealed partial class CodeAssembly : IDisposable
     private static string Written(string path) => path.TrimStart('\0').Replace('\0', '.');
 
     /// <summary>The own type that a token would name if the library in which it says to look had sent the question on to here.</summary>
-    public TypeDefinitionHandle? OwnTypeLike(EntityHandle type) => type.Kind == HandleKind.TypeReference ? FindAt(PathOf(type)) : null;
+    public TypeDefinitionHandle? OwnTypeLike(EntityHandle type) => OwnTypeLike(this, type);
+
+    /// <summary>The same for a token of another assembly.</summary>
+    public TypeDefinitionHandle? OwnTypeLike(CodeAssembly from, EntityHandle type)
+    {
+        if (type.Kind == HandleKind.TypeSpecification)
+        {
+            try
+            {
+                CilType named = CilMethod.TypeAt(from, type, CilContext.None);
+                type = (named.Kind == CilTypeKind.Generic ? named.Element! : named).Handle;
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+        return type.Kind == HandleKind.TypeReference ? FindAt(from.PathOf(type)) : null;
+    }
 
     /// <summary>The names under which this assembly refers to two different libraries, other than those of .NET.</summary>
     private HashSet<string> LibrariesInTwoVersions => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetAssemblyReference(r).GetAssemblyName()).Where(static r => !IsKeyOfDotnet(r))
@@ -430,7 +453,7 @@ internal sealed partial class CodeAssembly : IDisposable
         {
             (home, found) = Locate(type);
         }
-        catch (NotModeledException)
+        catch (NotModeledException problem) when (!problem.Construct.StartsWith(OneOf, StringComparison.Ordinal))
         {
             throw new NotModeledException($"a type with the name {NameOf(type)} that is not found");
         }
@@ -451,6 +474,7 @@ internal sealed partial class CodeAssembly : IDisposable
         string outermost = path.IndexOf('\0', path.IndexOf('\0', StringComparison.Ordinal) + 1) is > 0 and int end ? path[..end] : path;
         foreach (string assembly in MovedTypes[outermost])
         {
+            RequireOneVersion(assembly);
             CodeAssembly target = Library.Load(assembly);
             if (!asked.Contains(target)) return target.FindOrFollow(path, asked);
         }
@@ -559,7 +583,8 @@ internal sealed partial class CodeAssembly : IDisposable
             }
             catch (NotModeledException)
             {
-                // Without its base class .NET does not load a class.
+                // Without its base class .NET does not load a class. The library that is missing here can say that the class has moved to this assembly.
+                if (OwnTypeLike(of) is { } own) bases.Add(own);
             }
         }
         return bases;

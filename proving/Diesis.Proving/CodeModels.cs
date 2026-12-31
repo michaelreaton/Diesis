@@ -35,6 +35,11 @@ internal sealed class CodeModels
     /// <summary>The types that have these structures.</summary>
     public IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type)> Types => _structures.Keys.Select(static r => r.Definition).OfType<(CodeAssembly, TypeDefinitionHandle)>();
 
+    /// <summary>The assembly with the code that a name of a model stands for, or null when there is none.</summary>
+    public CodeAssembly? SourceOf(string name)
+        => _names.TryGetValue(name, out CilMethod? method) ? method.Assembly
+            : _structures.Keys.FirstOrDefault(r => r.Name == name)?.Definition?.Assembly ?? _methods.FirstOrDefault(m => LeanNames.IsPartOf(name, m.Name)).Model?.Method.Assembly;
+
     /// <summary>The methods in the order of their definitions, each with the name of its model.</summary>
     public IReadOnlyList<(MethodModel Model, string Name)> Methods => _methods;
 

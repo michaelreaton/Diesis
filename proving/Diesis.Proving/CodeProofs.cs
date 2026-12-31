@@ -236,6 +236,7 @@ public sealed class CodeProofs
                 if (code.Named(text, assemblies, out string problem) is not { } method) return new ClaimResult(ClaimStatus.NotProved, problem);
                 found.Named.Add(method);
             }
+            CodeAssembly[] places = [.. assemblies.Select(code.Read).Concat(found.Named.Select(static m => m.Assembly)).Distinct()];
             foreach (CilMethod method in claim.About.Select(m => code.MethodOf(m.Method)).Concat(found.Named))
             {
                 string name = models.AddWithCondition(method);
@@ -245,7 +246,7 @@ public sealed class CodeProofs
             foreach (Type type in claim.AboutTypes)
             {
                 string name = code.NameOf(type);
-                if (!statement.Models.Any(m => m == name || m.StartsWith(name + ".", StringComparison.Ordinal)))
+                if (!statement.Models.Any(m => IsOf(m, name)))
                     return new ClaimResult(ClaimStatus.NotProved, $"{claim.Theorem} says nothing about {name}.");
             }
             // The statement may speak about more methods than the test names. Their models have to be right too. Each brings those it calls, and may bring an assembly in which another is.
@@ -256,8 +257,16 @@ public sealed class CodeProofs
                 rounds = [.. others.Where(name => models.Methods.Any(m => LeanNames.IsPartOf(name, m.Name)))];
                 string[] open = [.. others.Except(rounds)];
                 if (open.Length == 0) break;
-                if (!open.Any(name => AddOther(name, models, code, assemblies)))
+                if (!open.Any(name => AddOther(name, models, code, places)))
                     return new ClaimResult(ClaimStatus.CodeChanged, $"{claim.Theorem} speaks about {open[0]}, and there is no such method or type.");
+            }
+            // The type can lack a method that another library has in a type with the same name.
+            foreach (Type type in claim.AboutTypes)
+            {
+                string name = code.NameOf(type);
+                CodeAssembly own = code.Read(type.Assembly);
+                if (statement.Models.FirstOrDefault(m => IsOf(m, name) && models.SourceOf(m) != own) is { } other)
+                    return new ClaimResult(ClaimStatus.CodeChanged, $"{claim.Theorem} speaks about {other}. That one is in {models.SourceOf(other)?.Name}, and the test names the type {LoadedCode.NameInCode(type)} of {own.Name}.");
             }
         }
         catch (NotModeledException problem)
@@ -289,6 +298,8 @@ public sealed class CodeProofs
             ? new ClaimResult(ClaimStatus.DoesNotReplace, left)
             : new ClaimResult(ClaimStatus.Proved, $"{claim.Theorem} is proved for the code that is loaded. {proof.CheckedBy}");
 
+        static bool IsOf(string model, string type) => model == type || model.StartsWith(type + ".", StringComparison.Ordinal);
+
         bool IsNamed((MethodModel Model, string Name) method) => statement.Named.Contains(method.Name) || (method.Model.HasConditions && statement.Named.Contains(method.Name + LeanNames.When));
     }
 
@@ -304,8 +315,7 @@ public sealed class CodeProofs
     /// <summary>
     /// Adds the model with a name, if there is a method or a type for it. A model that is right for some calls only may be among them, because the methods with these calls need it.
     /// </summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static bool AddOther(string name, CodeModels models, LoadedCode code, Assembly[] assemblies)
+    private static bool AddOther(string name, CodeModels models, LoadedCode code, CodeAssembly[] assemblies)
     {
         if (code.Find(name, assemblies) is { } method) models.AddWithCallees(method);
         // When it needs no condition any more, there is no such name, and the statement is about other code.

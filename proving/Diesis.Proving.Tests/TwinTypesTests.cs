@@ -359,7 +359,81 @@ public sealed class TwinTypesTests
             CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
             EntityHandle[] tokens = [.. Named(read, "Kind")];
             Assert.Equal(2, tokens.Length);
-            foreach (EntityHandle token in tokens) Assert.Equal("a type of one of two libraries with the name Library", Assert.Throws<NotModeledException>(() => read.Resolve(token)).Construct);
+            foreach (EntityHandle token in tokens)
+            {
+                Assert.Equal("a type of one of two libraries with the name Library", Assert.Throws<NotModeledException>(() => read.Resolve(token)).Construct);
+                Assert.Equal("a type of one of two libraries with the name Library", Assert.Throws<NotModeledException>(() => read.IdentityOf(token)).Construct);
+            }
+        });
+
+    /// <summary>A library that sends the question on can refer to two versions of the one with the type. Then nobody knows which of them it means.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_type_that_moved_into_one_of_two_versions_of_a_library_is_not_known(int versions)
+        => InAFolder(folder =>
+        {
+            Type[] asked = [];
+            foreach (string name in (string[])["Far", "Library"]) Save(folder, name, module => asked = [module.DefineType("Moved", TypeAttributes.Public).CreateType()]);
+            Save(folder, "Written", module => WriteUser(module, asked));
+            SaveMoving(folder, "Library", "Far", "Moved", versions);
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            EntityHandle token = Assert.Single(Named(read, "Moved"));
+            if (versions == 1) Assert.Equal("Far", read.Resolve(token).Assembly.Name);
+            else Assert.Equal("a type of one of two libraries with the name Far", Assert.Throws<NotModeledException>(() => read.Resolve(token)).Construct);
+        });
+
+    /// <summary>A class is derived from another one of its own assembly, and names that as one of a library, which sends .NET back to here. When its file is missing, the class counts as one with others below it all the same.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_class_that_is_derived_from_by_way_of_another_library_is_not_the_last(bool isThere)
+        => InAFolder(folder =>
+        {
+            Type? below = null;
+            Save(folder, "Library", module => below = module.DefineType("Base", TypeAttributes.Public).CreateType());
+            Save(folder, "Written", module =>
+            {
+                module.DefineType("Base", TypeAttributes.NotPublic).CreateType();
+                module.DefineType("Alone", TypeAttributes.NotPublic).CreateType();
+                module.DefineType("Derived", TypeAttributes.NotPublic, below).CreateType();
+            });
+            if (isThere) SaveMoving(folder, "Library", "Written", "Base");
+            else File.Delete(Path.Combine(folder, "Library.dll"));
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            foreach ((string name, bool isLast) in new[] { ("Base", false), ("Alone", true), ("Derived", true) })
+            {
+                Assert.True(read.TryFindType(name, out TypeDefinitionHandle type));
+                Assert.Equal(isLast, read.IsLast(type));
+            }
+        });
+
+    /// <summary>
+    /// A signature has a short form for <c>int</c>, and .NET also reads the long one, <c>valuetype System.Int32</c>. Both are one type, so <c>List&lt;int&gt;</c> can be written in two ways. No compiler writes the long form.
+    /// A type of the program with this name is another one.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(int), 0x11)]
+    [InlineData(typeof(string), 0x12)]
+    [InlineData(typeof(object), 0x12)]
+    [InlineData(typeof(nint), 0x11)]
+    [InlineData(typeof(decimal), 0x11)]
+    public void A_signature_with_the_long_form_of_a_type_is_refused(Type type, byte kind)
+        => InAFolder(folder =>
+        {
+            Save(folder, "Library", module => module.DefineType(type.FullName!, TypeAttributes.Public).CreateType());
+            Save(folder, "Written", module => WriteUser(module, [type]));
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll")), other = library.Open(Path.Combine(folder, "Library.dll"));
+            var token = (TypeReferenceHandle)Named(read, type.FullName!).First();
+            // An instruction has no other name for it.
+            Assert.Equal(type.FullName, read.Types.GetTypeFromReference(read.Metadata, token, 0).Text);
+            if (type == typeof(decimal)) Assert.Equal(type.FullName, read.Types.GetTypeFromReference(read.Metadata, token, kind).Text);
+            else Assert.Equal($"a signature with {type.FullName} in place of its short form", Assert.Throws<NotModeledException>(() => read.Types.GetTypeFromReference(read.Metadata, token, kind)).Construct);
+            Assert.True(other.TryFindType(type.FullName!, out TypeDefinitionHandle own));
+            Assert.Equal(type.FullName, other.Types.GetTypeFromDefinition(other.Metadata, own, kind).Text);
         });
 
     /// <summary>
@@ -431,6 +505,91 @@ public sealed class TwinTypesTests
             {
                 context.Unload();
             }
+        });
+
+    private const string SignTheorem = "Claims.sign_is_one_of_three";
+
+    /// <summary>
+    /// A type has two methods <c>Sign</c>, so that no model has that name alone, and it refers to a library that has one. What is proved about that one says nothing about this type. And with two such libraries nobody knows which
+    /// one is meant. That must not depend on which of them was read for an earlier claim.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_claim_about_a_type_is_not_proved_by_another_library(bool isThereTwice)
+        => InAFolder(folder =>
+        {
+            var signs = new List<MethodInfo> { CodeProofsTests.Sample("Integers").GetMethod("Sign")! };
+            Save(folder, "Second", module => signs.Add(WriteSigns(module, [typeof(int)], [])));
+            Save(folder, "Written", module => WriteSigns(module, [typeof(int), typeof(long)], isThereTwice ? signs : signs[..1]));
+            InDotnet(folder, "Written", assembly =>
+            {
+                (string states, string print) = CodeProofsTests.Agreed(SignTheorem);
+                Type wrong = assembly.GetType("Diesis.Samples.Integers")!, second = AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Second.dll")).GetType("Diesis.Samples.Integers")!;
+                CodeProofs proofs = CodeProofsTests.OpenAgain();
+                // The types that were asked about before this one.
+                foreach (Type about in (Type[])[wrong, CodeProofsTests.Sample("Integers"), wrong, second, wrong])
+                {
+                    ClaimResult result = proofs.Check(new CodeClaim { Theorem = SignTheorem, States = states, Fingerprint = print, AboutTypes = [about] });
+                    Assert.True(result.Status == (about == CodeProofsTests.Sample("Integers") ? ClaimStatus.Proved : ClaimStatus.CodeChanged), result.Message);
+                    if (about == wrong) Assert.Contains(isThereTwice ? "two methods with one name in Lean" : "That one is in Diesis.Samples, and the test names the type Diesis.Samples.Integers of Written.", result.Message, StringComparison.Ordinal);
+                }
+                Assert.Equal(9, wrong.GetMethod("Sign", [typeof(int)])!.Invoke(null, [1]));
+            }, isFromFile: true);
+        });
+
+    // Integers.Sign(x) => 9 for some types of x, in an assembly that refers to some methods.
+    private static MethodBuilder WriteSigns(ModuleBuilder module, Type[] types, IReadOnlyList<MethodInfo> uses)
+    {
+        TypeBuilder integers = module.DefineType("Diesis.Samples.Integers", OnlyShared);
+        MethodBuilder? sign = null;
+        foreach (Type type in types)
+        {
+            ILGenerator code = (sign = integers.DefineMethod("Sign", Shared, typeof(int), [type])).GetILGenerator();
+            code.Emit(OpCodes.Ldc_I4_S, (sbyte)9);
+            code.Emit(OpCodes.Ret);
+        }
+        ILGenerator user = integers.DefineMethod("Use", Shared, typeof(void), []).GetILGenerator();
+        foreach (MethodInfo use in uses)
+        {
+            user.Emit(OpCodes.Ldc_I4_1);
+            user.Emit(OpCodes.Call, use);
+            user.Emit(OpCodes.Pop);
+        }
+        user.Emit(OpCodes.Ret);
+        integers.CreateType();
+        return sign!;
+    }
+
+    /// <summary>A theorem about an object says nothing about a field that its structure leaves out, or about a static one. An old test that reads such a field has something of its own to say.</summary>
+    [Theory]
+    [InlineData("Owner", false)]
+    [InlineData("Total", true)]
+    public void An_old_test_that_reads_a_field_without_a_model_stays(string name, bool isCovered)
+        => InAFolder(folder =>
+        {
+            const string Theorem = "Claims.register_begins_with_nothing";
+            Type register = CodeProofsTests.Sample("Register");
+            Save(folder, "OldOf" + name, module =>
+            {
+                TypeBuilder old = module.DefineType("Old", OnlyShared);
+                ILGenerator code = old.DefineMethod("Test", Shared, typeof(void), [typeof(string)]).GetILGenerator();
+                code.Emit(OpCodes.Ldnull);
+                code.Emit(OpCodes.Ldfld, register.GetField(isCovered ? "_total" : name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Ret);
+                old.CreateType();
+            });
+            InDotnet(folder, "OldOf" + name, assembly =>
+            {
+                (string states, string print) = CodeProofsTests.Agreed(Theorem, register);
+                ClaimResult result = CodeProofsTests.Proofs.Check(new CodeClaim
+                {
+                    Theorem = Theorem, States = states, Fingerprint = print, AboutTypes = [register], Otherwise = assembly.GetType("Old")!.GetMethod("Test")!.CreateDelegate<Action<string>>(),
+                });
+                if (isCovered) Assert.True(result.Status == ClaimStatus.Proved, result.Message);
+                else Assert.Equal([$"the field Diesis.Samples.Register.{name}"], CodeProofsTests.LeftOut(result));
+            }, isFromFile: true);
         });
 
     /// <summary>The theorem speaks about the fields of a struct, and the old test reads one of a struct with this name in another library.</summary>
@@ -511,7 +670,9 @@ public sealed class TwinTypesTests
                 CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
                 CilMethod test = Assert.Single(CodeModels.Find(own, "User.Use"));
                 CodeUse use = Assert.Single(ReplacedTest.Read(own, [test.Handle], [], static name => name is "Project" or "Other", []));
-                Assert.Equal(isThere ? "Other.Of(Kind)" : "Project.<Of>made()", use.Text);
+                Assert.Equal(isThere ? "Other.Of(Kind)" : "what Project.<Of>made() calls", use.Text);
+                // Whoever sets the type `Project` apart does not speak of this one.
+                Assert.NotEqual("Project, Project", use.Owner);
             }
         });
 
@@ -535,12 +696,13 @@ public sealed class TwinTypesTests
     private static IEnumerable<EntityHandle> Named(CodeAssembly assembly, string name) => assembly.Metadata.TypeReferences.Select(static t => (EntityHandle)t).Where(t => assembly.NameOf(t) == name);
 
     /// <summary>A library that says of a type that it stands in another one now.</summary>
-    private static void SaveMoving(string folder, string name, string to, string type)
+    private static void SaveMoving(string folder, string name, string to, string type, int versions = 1)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString(name + ".dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
         metadata.AddAssembly(metadata.GetOrAddString(name), new Version(0, 0, 0, 0), default, default, default, AssemblyHashAlgorithm.None);
         AssemblyReferenceHandle target = metadata.AddAssemblyReference(metadata.GetOrAddString(to), new Version(0, 0, 0, 0), default, default, default, default);
+        for (int version = 1; version < versions; version++) metadata.AddAssemblyReference(metadata.GetOrAddString(to), new Version(version, 0, 0, 0), default, default, default, default);
         metadata.AddTypeDefinition(default, default, metadata.GetOrAddString("<Module>"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         metadata.AddExportedType((TypeAttributes)0x200000, default, metadata.GetOrAddString(type), target, 0);
         var file = new BlobBuilder();
