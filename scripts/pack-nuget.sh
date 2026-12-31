@@ -120,6 +120,11 @@ if (( joint )); then
         # The same kernel reads both files, and still takes only the version that was asked for.
         expect 2 "$tmp/bin/diesis" --check-export "$tmp/$v.ndjson" --lean 4.36.0
         expect 2 "$tmp/bin/diesis" --check-export "$tmp/4.36.0.ndjson" --lean "$v"
+        # A record of a run without --lean does not vouch for the version either.
+        cp "$tmp/4.36.0.ndjson" "$tmp/again-$v.ndjson"
+        expect 0 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson"
+        expect 0 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson" --lean 4.36.0
+        expect 2 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson" --lean "$v"
     done
     # A kernel in the joint tool is the one of the tool for one version, byte for byte.
     for v in "${single[@]}"; do

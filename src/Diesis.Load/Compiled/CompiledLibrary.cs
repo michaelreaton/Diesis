@@ -33,6 +33,9 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
 
     public IReadOnlyList<CompiledModule> Modules => _modules;
 
+    /// <summary>The Lean of the project, when there is one. No module of another Lean is then opened.</summary>
+    public (string Version, string Commit)? ProjectLean { get; set; }
+
     /// <summary>The Lean that compiled the modules. All of them come from the same one.</summary>
     public string LeanVersion => First.LeanVersion;
 
@@ -84,6 +87,8 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
     {
         CompiledModule module = CompiledModule.Open(name, Find(name, from), _openFiles);
         _byName.Add(name, module);
+        if (ProjectLean is var (version, commit) && (module.LeanVersion != version || module.LeanGitHash != commit))
+            throw module.Damaged($"it was compiled by Lean {module.LeanVersion} ({module.LeanGitHash}), and the project has Lean {version} ({commit})");
         _first ??= module;
         return module.LeanVersion == LeanVersion && module.LeanGitHash == LeanGitHash
             ? module

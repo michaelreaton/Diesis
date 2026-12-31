@@ -10,9 +10,14 @@ for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in
 
 **`--lean` holds a file to the version it names.** The tool `diesis` has one kernel for Lean 4.35.0 and 4.36.0, and now for 4.33.1 to 4.34.1 too. With `--lean 4.35.0`
 it still took a file that said 4.36.0, and the other way round, although the documents say that a file of another version is declined. The two have
-the same rules, so no verdict was wrong. For 4.33.1 to 4.34.1 it would matter, and now the kernel knows which version was asked for and declines every other one.
+the same rules, so no verdict was wrong. For 4.33.1 to 4.34.1 it would matter, and now the kernel knows which version was asked for and declines every other one. That holds for `--changed` too,
+which has a record of an earlier run. Only `--arena-export` and `--show` still [read other versions](design.md#17-one-tool-for-all-lean-versions).
 
-**Old headers of the Arena.** The kernel of 4.36.0 took some exports with a header of 4.29.1 and of three releases without their commit, because the Lean Kernel
+**In a project, every module has to come from the project's own Lean.** `diesis` compared the compiled modules with each other, and Lean's own `Init.olean` only with the versions that it knows.
+
+**`diesis --why` and `diesis --seal`** find the version of an export by themselves now, as the other commands do. Before, they declined an export of Lean 4.37 or 4.38 unless `--lean` named the version.
+
+**Old headers of the Arena.** The kernel of 4.36.0 took some exports of 4.29.1 and 4.34.0-rc2, and of 4.34.1 and 4.35.0 without their commit, because the Lean Kernel
 Arena has such files. Now only `--arena-export` does. Make an export of 4.29.1 again with Lean 4.33.1 or later.
 
 **A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more

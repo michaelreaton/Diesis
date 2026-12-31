@@ -33,12 +33,16 @@ public static class Program
     {
         ArgumentNullException.ThrowIfNull(args);
         string kernels = Path.Combine(AppContext.BaseDirectory, "kernels");
-        if (!Directory.Exists(kernels))
+        List<string> versions = Directory.Exists(kernels)
+            ? [.. Directory.EnumerateDirectories(kernels).Select(folder => Path.GetFileName(folder)).Order(StringComparer.Ordinal)]
+            : [];
+        if (versions.Count == 0)
         {
             Console.Error.WriteLine($"diesis: this installation has no kernels in {kernels}");
             return ExitInternalError;
         }
-        List<string> versions = [.. Directory.EnumerateDirectories(kernels).Select(folder => Path.GetFileName(folder)).Order(StringComparer.Ordinal)];
+        // Another package can be made with fewer kernels (KernelProgram in Diesis.Tool.csproj).
+        string usual = versions.Contains(Usual) ? Usual : versions[^1];
 
         if (args is ["--version"])
         {
@@ -53,7 +57,7 @@ public static class Program
             version = at + 1 < args.Length ? KernelFor(args[at + 1]) : null;
             if (version is null || !versions.Contains(version))
             {
-                Console.Error.WriteLine($"diesis: --lean needs one of {string.Join(", ", Covered.Concat(versions))}");
+                Console.Error.WriteLine($"diesis: --lean needs one of {string.Join(", ", ReadBy(versions))}");
                 return ExitUsage;
             }
             // One kernel serves several versions, and has a rule more for some of them. So it has to know which one is meant.
@@ -62,8 +66,8 @@ public static class Program
         }
         else
         {
-            version = LeanInUse.Of(args, Environment.CurrentDirectory, Environment.GetEnvironmentVariable) is { } used ? KernelFor(used) : Usual;
-            if (!versions.Contains(version)) version = Usual;
+            version = LeanInUse.Of(args, Environment.CurrentDirectory, Environment.GetEnvironmentVariable) is { } used ? KernelFor(used) : usual;
+            if (!versions.Contains(version)) version = usual;
         }
         return KernelContext.Run(Path.Combine(kernels, version), args);
     }
@@ -74,8 +78,11 @@ public static class Program
         string version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "of an unknown version";
         // The commit follows a plus sign.
         int commit = version.IndexOf('+', StringComparison.Ordinal);
-        return $"diesis {(commit < 0 ? version : version[..commit])}, for Lean {string.Join(", ", Covered.Concat(kernels))}";
+        return $"diesis {(commit < 0 ? version : version[..commit])}, for Lean {string.Join(", ", ReadBy(kernels))}";
     }
 
-    private static string KernelFor(string lean) => Covered.Contains(lean) ? "4.36.0" : lean;
+    private static string KernelFor(string lean) => Covered.Contains(lean) ? Usual : lean;
+
+    /// <summary>The versions of Lean whose files these kernels read.</summary>
+    private static IEnumerable<string> ReadBy(IReadOnlyList<string> kernels) => kernels.Contains(Usual) ? Covered.Concat(kernels) : kernels;
 }

@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Diesis.Cli.Compare;
+using Diesis.Cli.Session;
 using Diesis.Load;
 using Microsoft.Win32.SafeHandles;
 
@@ -108,6 +109,7 @@ internal sealed class ChangedRun(ChangedOptions options)
         long started = Stopwatch.GetTimestamp();
         long length = RandomAccess.GetLength(export);
         byte[] header = HeaderOf(export, length, out Fingerprint firstLeaf);
+        if (!IsRead(header)) throw new NotCoveredException("the first line of the export says that it is not for this check");
         if (!header.AsSpan().SequenceEqual(record.Header))
             throw new NotCoveredException("the record is of an export with another first line, from another Lean or another exporter");
 
@@ -192,6 +194,22 @@ internal sealed class ChangedRun(ChangedOptions options)
             else high = middle;
         }
         return checked((int)low);
+    }
+
+    /// <summary>
+    /// Whether a whole check would take an export with this first line. The run that a record is from can have been one for another version of Lean.
+    /// </summary>
+    private static bool IsRead(byte[] header)
+    {
+        try
+        {
+            _ = new ExportReader(CheckedBase.ReaderOptions).Read(new MemoryStream(header));
+            return true;
+        }
+        catch (ExportFormatException)
+        {
+            return false;
+        }
     }
 
     private int CheckPart(Selection selection)

@@ -195,7 +195,7 @@ internal sealed class ProjectSession(int jobs, double secondLimit)
             try
             {
                 // What earlier questions asked for can be in modules that this one does not import.
-                using var together = new CompiledLibrary(library.Folders);
+                using var together = new CompiledLibrary(library.Folders) { ProjectLean = library.ProjectLean };
                 _kept = Make(together, stop);
                 return;
             }

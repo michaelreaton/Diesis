@@ -179,6 +179,42 @@ public sealed class EarlierLeanTests : IDisposable
         (int Exit, string Out) Asked(string lean, params string[] args) => OwnProcess.RunAskingFor(lean, _dir, null, args)!.Value;
     }
 
+    /// <summary>What an earlier run accepted, it accepted as a file of the version that the file names.</summary>
+    [Theory]
+    [InlineData("4.36.0", "4.33.1", "bool_by_axiom")]
+    [InlineData("4.35.0", "4.34.1", "bool_by_axiom")]
+    [InlineData("4.33.1", "4.36.0", "own")]
+    public void A_record_of_an_earlier_run_does_not_vouch_for_the_version_asked_for(string written, string asked, string content)
+    {
+        if (!IsCoveringBuild) return;
+        string export = Write(As(written, Native(content)));
+        Assert.Equal(CheckExport.ExitAccepted, Cli.Run("--changed", export).Exit);
+        Assert.Contains("now or in the run that the record is from", Asked(written).Out, StringComparison.Ordinal);
+        (int exit, string output) = Asked(asked);
+        Assert.Equal(CheckExport.ExitDeclined, exit);
+        Assert.Contains($"Expected Lean {asked}", output, StringComparison.Ordinal);
+        // The same when the file is another one by now, but none of its declarations.
+        File.WriteAllText(export, File.ReadAllText(export) + "{\"ie\":100000,\"sort\":0}\n");
+        Assert.Equal(CheckExport.ExitDeclined, Asked(asked).Exit);
+
+        (int Exit, string Out) Asked(string lean) => OwnProcess.RunAskingFor(lean, _dir, null, "--changed", export)!.Value;
+    }
+
+    /// <summary>Lean's own library says which Lean a project has. A module of another one has no place there, even if it imports nothing.</summary>
+    [Theory]
+    [MemberData(nameof(Covered))]
+    public void A_module_of_another_version_than_the_project_is_refused(string version)
+    {
+        if (!IsCoveringBuild) return;
+        using var fixture = new CompiledFixture();
+        using var other = new CompiledFixture(version);
+        Assert.Equal(CheckExport.ExitAccepted, fixture.Ask(CompiledFixture.Good).ExitCode);
+        File.Copy(Path.Combine(other.Lean, "lib", "lean", "Init.olean"), Path.Combine(fixture.Lean, "lib", "lean", "Init.olean"), overwrite: true);
+        Answer answer = fixture.Ask(CompiledFixture.Good);
+        Assert.Equal(CheckExport.ExitRefused, answer.ExitCode);
+        Assert.Contains($"it was compiled by Lean 4.36.0 ({LeanProfile.GitHash}), and the project has Lean {version}", string.Join('\n', answer.Findings.Select(static finding => finding.Text)), StringComparison.Ordinal);
+    }
+
     [Theory]
     [MemberData(nameof(Covered))]
     public void A_project_of_another_version_than_the_one_asked_for_is_declined(string version)
