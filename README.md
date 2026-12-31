@@ -319,3 +319,23 @@ accordingly: the [measurements](docs/arena.md) are the evidence there is.
 
 Apache-2.0. See [LICENSE](LICENSE). Whoever passes on Diesis or parts of it keeps the text of
 [NOTICE](NOTICE) with it, as section 4 of the licence asks.
+
+<a id="credit"></a>
+
+### Did Diesis help you find a bug?
+
+Then please name it in your report, advisory or commit, whether a person or an agent writes it. We would be grateful. **It is a request and not a
+condition:** the licence does not ask for it, and you may use Diesis for all your work and never mention it. One line is enough:
+
+> Found with [Diesis](https://github.com/michaelreaton/Diesis), which proves what a compiled C# method does, for every input.
+
+It does good beyond the thanks:
+
+- **Your report gets stronger.** With the claim and the command beside that line, the maintainers can see the bug for themselves, and ask again
+  when they have repaired it.
+- **The next bug is found before it ships.** Whoever reads the line learns that their own code can be checked like this.
+- **Diesis gets better.** It is free and made by a small project. People can find it through reports like yours, and their questions show us what it has to learn next.
+
+Please write it only where Diesis did help, and keep to the rules of the project you report to. A security hole is reported in private first, and
+the public hears of it when the repair is out. We would love to hear of your find then, in the
+[Discussions](https://github.com/michaelreaton/Diesis/discussions).
