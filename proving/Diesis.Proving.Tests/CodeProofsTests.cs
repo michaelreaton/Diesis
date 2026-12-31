@@ -826,7 +826,7 @@ public class CodeProofsTests
 
     [Theory]
     [InlineData("SignAndMidpoint", "Diesis.Samples.Integers.Midpoint(int, int)")]
-    [InlineData("ThroughInterface", Shelf + ".Put(int)", Shelf + ".get_Free()", Shelf + ".new(int)")]
+    [InlineData("ThroughInterface", Shelf + ".Put(int)", Shelf + ".get_Free()", Shelf + ".new(int)", Shelf + ".set_Label(int)")]
     [InlineData("ThroughUnknownObject", "Diesis.Samples.IShelf.Put(int)")]
     [InlineData("ThroughBaseType", Shelf + ".ToString()", Shelf + ".new(int)")]
     [InlineData("Fields", "Diesis.Samples.Counter.new()", "the field Diesis.Samples.Counter.Count", "the field Diesis.Samples.Shelf.Largest")]
@@ -847,6 +847,9 @@ public class CodeProofsTests
     [InlineData("SignAndTwoRecordsOfAType", ForAType + ".ParityOf<string>.Equals(Diesis.Samples.ForATypeParameter.ParityOf<string>)", ForAType + ".ParityOf<string>.new(string, int)")]
     [InlineData("SignAndAWrittenProperty", ForAType + ".Middle.set_Last(int)")]
     [InlineData("SignAndTwoRecords", ForAType + ".Parity.Equals(Diesis.Samples.ForATypeParameter.Parity)", ForAType + ".Parity.new(int)")]
+    // It has written all of these. The theorem speaks about another type, and not about what became of the fields of this one.
+    [InlineData("SignAndAPropertyOfAnotherType", "Diesis.Samples.Cell.get_Row()")]
+    [InlineData("SignAndTwoValuesOfAnotherType", "Diesis.Samples.Cell.Equals(Diesis.Samples.Cell)")]
     public void A_method_that_the_old_test_calls_and_the_theorem_leaves_out_is_named(string oldTest, params string[] left)
         => Assert.Equal(left, LeftOut(Replace(oldTest)));
 

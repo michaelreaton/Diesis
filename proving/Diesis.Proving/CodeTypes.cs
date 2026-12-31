@@ -475,7 +475,7 @@ internal static partial class CodeTypes
     /// <summary>Whether other code than that of the assembly itself could make a reference to a field, or the assembly does so anywhere.</summary>
     public static bool MayBeReferredTo(CodeAssembly assembly, FieldDefinitionHandle field)
     {
-        return !IsHidden(assembly, field) || assembly.ReferredFields.Contains(field);
+        return !IsHidden(assembly, field) || assembly.ReferredFields.Contains(field) || assembly.Library.ReachesField(assembly, field);
     }
 
     /// <summary>Whether only the code of its own assembly can name a field.</summary>

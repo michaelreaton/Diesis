@@ -111,6 +111,8 @@ internal sealed partial class StaticFields
                 case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
                 {
                     CilMethod called = CilMethod.Resolve(home, CilStack.TokenOf(instruction), CilContext.None);
+                    // Only damaged code makes an object with something else than a constructor. And here no object is made in two steps.
+                    if (called.IsConstructor != (instruction.Operation == ILOpCode.Newobj)) return false;
                     var given = new object?[called.Signature.ParameterTypes.Length + (called.IsStatic || called.IsConstructor ? 0 : 1)];
                     for (int k = given.Length - 1; k >= 0; k--) given[k] = stack.Pop();
                     if (!NeverFails(home, called, given)) return false;
@@ -190,6 +192,6 @@ internal sealed partial class StaticFields
         // With a comparer or without one: none is asked for anything yet. A capacity could be too large.
         if (called.IsConstructor) return given.Length == 0 || (given.Length == 1 && called.Signature.ParameterTypes[0].Text.StartsWith("System.Collections.Generic.IEqualityComparer", StringComparison.Ordinal));
         // A set asks its comparer.
-        return type is "System.Collections.Generic.List" or "System.Collections.Generic.HashSet" && called.Name == "Add" && given[0] is { } to && !ReferenceEquals(to, Comparing.AsAnybody) && given[1] is string or int;
+        return type is "System.Collections.Generic.List" or "System.Collections.Generic.HashSet" && called.Name == "Add" && given is [{ } to, string or int] && !ReferenceEquals(to, Comparing.AsAnybody);
     }
 }

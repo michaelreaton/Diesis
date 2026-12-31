@@ -106,6 +106,37 @@ internal sealed class OldTests
         ForATypeParameter.Middle.Last = 7;
     }
 
+    /// <summary>It has written all of this, for a type of which the theorem says nothing.</summary>
+    public static void SignAndAPropertyOfAnotherType()
+    {
+        Sign();
+        Require(default(Cell).Row == 0);
+    }
+
+    public static void SignAndTwoValuesOfAnotherType()
+    {
+        Sign();
+        Cell[] two = new Cell[2];
+        Require(two[0] == two[1]);
+    }
+
+    /// <summary>The code names no property.</summary>
+    public static void SignAndHiddenProperties()
+    {
+        Sign();
+        Type middle = Type.GetType("Diesis.Samples.ForATypeParameter+Middle, Diesis.Samples", throwOnError: true)!, cell = Type.GetType("Diesis.Samples.Cell, Diesis.Samples", throwOnError: true)!;
+        PropertyInfo last = middle.GetProperty("Last")!;
+        last.SetValue(null, 7);
+        Require(last.GetValue(null) is 7);
+        Require(cell.GetProperty("Row")!.GetValue(Activator.CreateInstance(cell)) is 0);
+    }
+
+    public static void PaymentsAdd()
+    {
+        Payment one = new(3, "euro"), other = new(5, "euro");
+        Require(one.Plus(other) == other.Plus(one) && one.Plus(other).Cents == 8 && one.Currency == other.Currency);
+    }
+
     private static int Gone<T>(int x) where T : ForATypeParameter.IGoes => T.Go(x);
 
     private static int First<T>() where T : ForATypeParameter.IStarts => T.First;

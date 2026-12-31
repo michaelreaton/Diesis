@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -58,8 +59,11 @@ internal sealed partial class CodeAssembly
 
     private (bool, bool)? _makesAgain;
 
-    /// <summary><c>jmp</c>, <c>call</c> and <c>callvirt</c>, and the second bytes of <c>ldftn</c> and <c>ldvirtftn</c>, each with the name of a method behind it.</summary>
-    private static readonly SearchValues<byte> Calls = SearchValues.Create([(byte)ILOpCode.Jmp, (byte)ILOpCode.Call, (byte)ILOpCode.Callvirt, (byte)((int)ILOpCode.Ldftn & 0xFF), (byte)((int)ILOpCode.Ldvirtftn & 0xFF)]);
+    /// <summary>
+    /// <c>jmp</c>, <c>call</c>, <c>callvirt</c> and <c>ldtoken</c>, and the second bytes of <c>ldftn</c> and <c>ldvirtftn</c>, each with the name of a method behind it. From the token of a static constructor .NET makes an
+    /// address to call. An expression tree has the token of a constructor for its <c>new</c>.
+    /// </summary>
+    private static readonly SearchValues<byte> Calls = SearchValues.Create([(byte)ILOpCode.Jmp, (byte)ILOpCode.Call, (byte)ILOpCode.Callvirt, (byte)ILOpCode.Ldtoken, (byte)((int)ILOpCode.Ldftn & 0xFF), (byte)((int)ILOpCode.Ldvirtftn & 0xFF)]);
 
     private (bool OfObjects, bool OfTypes) FindMadeAgain()
     {
@@ -70,7 +74,7 @@ internal sealed partial class CodeAssembly
             if (Metadata.GetMemberReference(handle) is var reference && IsStaticOne(reference.Name) is { } isStatic) constructors.Add(MetadataTokens.GetToken(handle), (reference.Parent, isStatic));
         // The constructor of `object` does nothing, and for a struct the question is where the call writes, as with any other value.
         var counts = new Dictionary<EntityHandle, bool>();
-        bool ofObjects = false, ofTypes = false;
+        bool ofObjects = Accessors.Any(static a => a.Kind != UnsafeAccessorKind.Constructor && a.Name is null or ".ctor" or ".cctor"), ofTypes = ofObjects;
         foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
         {
             // Under the name of a method of an interface.
@@ -79,15 +83,8 @@ internal sealed partial class CodeAssembly
         }
         foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
         {
-            MethodDefinition method = Metadata.GetMethodDefinition(handle);
-            if (method.RelativeVirtualAddress == 0)
-            {
-                if (IsAccessorOfOne(method)) ofObjects = ofTypes = true;
-            }
-            else if (MayCallOne(CodeAt(method.RelativeVirtualAddress)))
-            {
-                FindIn(handle, method.RelativeVirtualAddress);
-            }
+            int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
+            if (address != 0 && MayCallOne(CodeAt(address))) FindIn(handle, address);
         }
         return (ofObjects, ofTypes);
 
@@ -130,47 +127,72 @@ internal sealed partial class CodeAssembly
                 return;
             }
             var calls = new List<(int At, bool IsStatic)>();
+            HashSet<EntityHandle>? structs = null;
             for (int i = 0; i < code.Count; i++)
-                if (code[i].Operation is ILOpCode.Jmp or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn or ILOpCode.Ldvirtftn && Counts((int)code[i].Operand, out bool isStatic)) calls.Add((i, isStatic));
-            // After an exception a method goes on where it handles that, and from there it can come back.
-            if (calls is [{ IsStatic: false, At: var only }] && Declared(handle).IsConstructor && StaticFields.BeginsItsObject(this, code, only)
-                && body.ExceptionRegions.All(r => r.HandlerOffset > code[only].Offset && (r.Kind != ExceptionRegionKind.Filter || r.FilterOffset > code[only].Offset))) return;
+            {
+                if (code[i].Operation is not (ILOpCode.Jmp or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Ldtoken) || !Counts((int)code[i].Operand, out bool isStatic)) continue;
+                if (code[i].Operation == ILOpCode.Ldtoken ? isStatic : isStatic || !(structs ??= StructsIn(handle, body)).Contains(constructors[(int)code[i].Operand].Type)) calls.Add((i, isStatic));
+            }
+            if (calls.Count > 0 && !calls.Exists(static c => c.IsStatic) && Declared(handle).IsConstructor && StaticFields.BeginsItsObject(this, code, body.ExceptionRegions, [.. calls.Select(static c => c.At)])) return;
             foreach ((int _, bool isStatic) in calls) Note(isStatic);
         }
     }
 
-    /// <summary>Whether <c>[UnsafeAccessor]</c> makes a method out of a constructor, with which it can be called for an object that is finished. To make a new object with it is another thing.</summary>
-    private bool IsAccessorOfOne(MethodDefinition method)
+    /// <summary>
+    /// What the methods with <c>[UnsafeAccessor]</c> reach: a constructor with which a new object is made, a method, or a field. Without a name or a kind, nobody can read which one.
+    /// </summary>
+    private List<(UnsafeAccessorKind? Kind, string? Name)> Accessors => field ??= FindAccessors();
+
+    /// <summary>Whether <c>[UnsafeAccessor]</c> gives somebody here a reference to a field with a certain name, of whatever type.</summary>
+    public bool ReachesField(string name) => Accessors.Any(a => a.Kind is null or UnsafeAccessorKind.Field or UnsafeAccessorKind.StaticField && (a.Name is null || a.Name == name));
+
+    private List<(UnsafeAccessorKind?, string?)> FindAccessors()
     {
-        foreach (CustomAttributeHandle handle in method.GetCustomAttributes())
+        var found = new List<(UnsafeAccessorKind?, string?)>();
+        foreach (MethodDefinition method in Metadata.MethodDefinitions.Select(Metadata.GetMethodDefinition).Where(static m => m.RelativeVirtualAddress == 0))
         {
-            if (AttributeName(handle) != "System.Runtime.CompilerServices.UnsafeAccessorAttribute") continue;
-            // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
-            BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(handle).Value);
-            try
+            foreach (CustomAttributeHandle handle in method.GetCustomAttributes())
             {
-                _ = value.ReadUInt16();
-                if (value.ReadInt32() == (int)UnsafeAccessorKind.Constructor) continue;
-                string? name = Metadata.GetString(method.Name);
-                if (value.ReadUInt16() > 0)
+                if (AttributeName(handle) != "System.Runtime.CompilerServices.UnsafeAccessorAttribute") continue;
+                // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
+                BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(handle).Value);
+                try
                 {
                     _ = value.ReadUInt16();
-                    _ = value.ReadSerializedString();
-                    name = value.ReadSerializedString();
+                    var kind = (UnsafeAccessorKind)value.ReadInt32();
+                    string? name = Metadata.GetString(method.Name);
+                    if (value.ReadUInt16() > 0)
+                    {
+                        _ = value.ReadUInt16();
+                        _ = value.ReadSerializedString();
+                        name = value.ReadSerializedString();
+                    }
+                    found.Add((kind, name));
                 }
-                if (name is null or ".ctor" or ".cctor") return true;
-            }
-            catch (BadImageFormatException)
-            {
-                return true;
+                catch (BadImageFormatException)
+                {
+                    found.Add((null, null));
+                }
             }
         }
-        return false;
+        return found;
     }
 
-    /// <summary>Whether the type in the name of a constructor is a struct, or <c>object</c> itself. When its library is missing, nobody knows.</summary>
+    /// <summary>
+    /// The types of other libraries that must be structs, or .NET does not run a method: it has a variable or a parameter of each, which is marked as one. The libraries do not have to be there. C# makes a struct in a
+    /// variable with a call of its constructor.
+    /// </summary>
+    private HashSet<EntityHandle> StructsIn(MethodDefinitionHandle handle, MethodBodyBlock body)
+    {
+        IEnumerable<EntityHandle> types = Metadata.GetMethodDefinition(handle).DecodeSignature(MarkedStructs.Provider, null).ParameterTypes;
+        if (!body.LocalSignature.IsNil) types = types.Concat(Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(MarkedStructs.Provider, null));
+        return [.. types.Where(static t => !t.IsNil)];
+    }
+
+    /// <summary>Whether the type in the name of a constructor is a struct, or <c>object</c> itself. When its library is missing, only the mark of a generic struct says so, without which .NET does not take the type.</summary>
     private bool IsStructOrObject(EntityHandle type)
     {
+        bool isMarked = false;
         try
         {
             if (type.Kind == HandleKind.TypeSpecification)
@@ -178,13 +200,17 @@ internal sealed partial class CodeAssembly
                 // Which types stand for its type parameters does not matter.
                 BlobReader signature = Metadata.GetBlobReader(Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
                 if (signature.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) return false;
-                _ = signature.ReadCompressedInteger();
+                isMarked = signature.ReadCompressedInteger() == (int)SignatureTypeKind.ValueType;
                 type = signature.ReadTypeHandle();
             }
             (CodeAssembly assembly, TypeDefinitionHandle found) = Resolve(type);
             return CodeTypes.IsStruct(assembly, found) || (assembly.Name == "System.Private.CoreLib" && assembly.NameOf(found) == "System.Object");
         }
-        catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+        catch (NotModeledException)
+        {
+            return isMarked;
+        }
+        catch (BadImageFormatException)
         {
             return false;
         }
@@ -201,5 +227,39 @@ internal sealed partial class CodeAssembly
             // .NET does not run a method whose code has no beginning or end.
             return [];
         }
+    }
+
+    /// <summary>For a type in a signature: which one it is, if it stands there as a struct without type arguments.</summary>
+    private sealed class MarkedStructs : ISignatureTypeProvider<EntityHandle, object?>
+    {
+        public static readonly MarkedStructs Provider = new();
+
+        public EntityHandle GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => rawTypeKind == (byte)SignatureTypeKind.ValueType ? handle : default;
+
+        public EntityHandle GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => default;
+
+        public EntityHandle GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) => default;
+
+        public EntityHandle GetPrimitiveType(PrimitiveTypeCode typeCode) => default;
+
+        public EntityHandle GetGenericInstantiation(EntityHandle genericType, ImmutableArray<EntityHandle> typeArguments) => default;
+
+        public EntityHandle GetFunctionPointerType(MethodSignature<EntityHandle> signature) => default;
+
+        public EntityHandle GetSZArrayType(EntityHandle elementType) => default;
+
+        public EntityHandle GetArrayType(EntityHandle elementType, ArrayShape shape) => default;
+
+        public EntityHandle GetByReferenceType(EntityHandle elementType) => default;
+
+        public EntityHandle GetPointerType(EntityHandle elementType) => default;
+
+        public EntityHandle GetPinnedType(EntityHandle elementType) => default;
+
+        public EntityHandle GetModifiedType(EntityHandle modifier, EntityHandle unmodifiedType, bool isRequired) => default;
+
+        public EntityHandle GetGenericMethodParameter(object? genericContext, int index) => default;
+
+        public EntityHandle GetGenericTypeParameter(object? genericContext, int index) => default;
     }
 }

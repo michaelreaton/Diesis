@@ -174,8 +174,8 @@ public sealed class CodeProofs
         /// <summary>Each method that the statement speaks about, by the name of its model.</summary>
         public Dictionary<string, CodeUse> Modeled { get; } = [];
 
-        /// <summary>The types whose fields the models speak about, as <see cref="CodeUse.Owner"/> names them.</summary>
-        public HashSet<string> Types { get; } = [];
+        /// <summary>The structures whose fields the models speak about.</summary>
+        public ModelRecord[] Types { get; set; } = [];
 
         public IReadOnlyList<ProvedMethod> Methods { get; set; } = [];
 
@@ -290,7 +290,7 @@ public sealed class CodeProofs
             found.Modeled.Add(name, ReplacedTest.UseOf(model.Method));
             if (model.HasConditions) found.Modeled.TryAdd(name + LeanNames.When, ReplacedTest.UseOf(model.Method));
         }
-        found.Types.UnionWith(models.Types.Select(static t => ReplacedTest.OwnerOf(t.Assembly, t.Type)));
+        found.Types = [.. models.Types];
         found.Stated = [.. models.Methods.Where(IsNamed).Select(static m => m.Model.Method)];
         found.Methods = [.. models.Methods.Select(m => new ProvedMethod(m.Model.Method.Assembly.ModuleId, MetadataTokens.GetToken(m.Model.Method.Handle), m.Model.Method.Display,
             IsNamed(m), m.Model.Method.Context.OfType.Count + m.Model.Method.TypeArguments.Count > 0))];
@@ -386,10 +386,11 @@ public sealed class CodeProofs
     private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Found found, LoadedCode code)
     {
         CodeUse[] proved = [.. models.Where(found.Modeled.ContainsKey).Select(m => found.Modeled[m])];
+        ModelRecord[] structures = [.. found.Types.Where(t => models.Contains(t.Name))];
         HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields) && found.Types.Contains(u.Use.Owner)) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
+        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !structures.Any(u.Use.IsIn) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));

@@ -17,8 +17,17 @@ namespace Diesis.Proving;
 /// <param name="Owner">The type it belongs to, with its assembly before a comma and a blank.</param>
 internal sealed record CodeUse(string Text, string? Model, string Owner)
 {
-    /// <summary>For a field and for a type that is named as such: the structure in which a theorem speaks about it. Null for a field that the structure does not have.</summary>
+    /// <summary>
+    /// For a field, for a type that is named as such, and for a method of the compiler that works with fields: which ones. A theorem speaks about them when it speaks about the structure of the type, and that has them. Null for
+    /// a method that a person has written.
+    /// </summary>
+    public IReadOnlyList<FieldDefinitionHandle>? Fields { get; init; }
+
+    /// <summary>With <see cref="Fields"/>: the name of the structure. Null when nobody can tell what stands for the type parameters. What the fields are follows from their declarations then, too.</summary>
     public string? Structure { get; init; }
+
+    /// <summary>With <see cref="Fields"/>: whether there can be no such theorem, since one of them is static or has no model.</summary>
+    public bool HasNoStructure { get; init; }
 
     /// <summary>For a method, the token of its declaration.</summary>
     public int Token { get; init; }
@@ -37,6 +46,19 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
 
     /// <summary>Whether this is what a model was made of. Two names in the code can be one in Lean, so the name of the model is not enough.</summary>
     public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Key == modeled.Key);
+
+    /// <summary>Whether a theorem that speaks about a structure speaks about these fields. It says nothing about a static one, or about one that the structure leaves out.</summary>
+    public bool IsIn(ModelRecord structure)
+    {
+        if (Fields is null) return false;
+        // An object has the fields of its base class, too.
+        for (ModelRecord? at = structure; at is not null; at = Fields.Count > 0 ? at.Base : null)
+        {
+            if (at.Definition is var (assembly, type) && Owner == ReplacedTest.OwnerOf(assembly, type) && (Structure is null || Structure == at.Name)
+                && Fields.All(f => at.Fields.Any(m => m.Home == assembly && m.Handle == f))) return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>
@@ -288,7 +310,18 @@ internal sealed class ReplacedTest
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
         if (!isMethod)
         {
-            Add(new CodeUse($"the field {assembly.NameOf(owner)}.{name}", null, OwnerOf(assembly, owner)) { Structure = StructureWith(assembly, owner, [], name) });
+            FieldDefinitionHandle field = default;
+            IReadOnlyList<CilType> arguments = [];
+            try
+            {
+                field = CodeTypes.FieldOf(_own, token).Field;
+                arguments = CodeTypes.ArgumentsAround(_own, token);
+            }
+            catch (NotModeledException)
+            {
+                // Nobody can tell which one it is. So no theorem speaks about it.
+            }
+            Add(UseOf($"the field {assembly.NameOf(owner)}.{name}", assembly, owner, arguments, [field]));
             return;
         }
         CilMethod called;
@@ -310,18 +343,53 @@ internal sealed class ReplacedTest
         NoteCall(called);
     }
 
-    /// <summary>The structure of a type, if it has a certain field. No theorem speaks about a static field in this way, or about one that its structure leaves out.</summary>
-    private static string? StructureWith(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, string field)
+    /// <summary>For fields of a type. Without fields it is the type itself.</summary>
+    private static CodeUse UseOf(string text, CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, FieldDefinitionHandle[] fields)
     {
-        try
+        // In code for every type the type parameters stand for themselves.
+        bool isKnown = arguments.Count == assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count && !arguments.Any(static a => a.Text.Contains('!'));
+        string owner = OwnerOf(assembly, type), key = $"{text} of {owner}";
+        var use = new CodeUse(text, null, owner) { Fields = fields };
+        return isKnown ? use with { Structure = LeanNames.OfType(assembly, type, arguments), HasNoStructure = fields.Length > 0 && !HasStructure(), Key = arguments.Count > 0 ? $"{key} with {CilContext.KeyOf(arguments)}" : key } : use;
+
+        bool HasStructure()
         {
-            ModelRecord record = CodeTypes.RecordOf(assembly, type, arguments);
-            return record.Fields.Any(f => f.Home == assembly && assembly.Metadata.GetFieldDefinition(f.Handle) is var definition && definition.GetDeclaringType() == type && assembly.Metadata.StringComparer.Equals(definition.Name, field)) ? record.Name : null;
+            try
+            {
+                return use.IsIn(CodeTypes.RecordOf(assembly, type, arguments));
+            }
+            catch (NotModeledException)
+            {
+                return false;
+            }
         }
-        catch (NotModeledException)
+    }
+
+    /// <summary>
+    /// For a method that the compiler has written for a declaration, such as that of a property without a body: the fields with which it works. What it does to them follows from the declaration, but only a theorem about them says
+    /// what became of them. Null when it works with none.
+    /// </summary>
+    public static CodeUse? UseOfFields(CilMethod method)
+    {
+        if (method.Address == 0) return null;
+        var fields = new List<FieldDefinitionHandle>();
+        foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
         {
-            return null;
+            if (instruction.Operation is not (ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld)) continue;
+            FieldDefinitionHandle field = default;
+            try
+            {
+                if (CodeTypes.OwnFieldOf(method.Assembly, CilStack.TokenOf(instruction)) is { } own && method.Assembly.Metadata.GetFieldDefinition(own).GetDeclaringType() == method.DeclaringType) field = own;
+            }
+            catch (NotModeledException)
+            {
+                // No theorem speaks about a field that nobody can name.
+            }
+            if (!fields.Contains(field)) fields.Add(field);
         }
+        if (fields.Count == 0) return null;
+        CodeUse use = UseOf(method), ofFields = UseOf(use.Text, method.Assembly, method.DeclaringType, method.Context.OfType, [.. fields]);
+        return use with { Fields = ofFields.Fields, Structure = ofFields.Structure, HasNoStructure = ofFields.HasNoStructure };
     }
 
     public static CodeUse UseOf(CilMethod method)
@@ -353,22 +421,24 @@ internal sealed class ReplacedTest
     {
         CodeUse use = UseOf(method);
         // The methods of a property without a body, for example, follow from the declaration.
-        if (!(method.IsMadeByCompiler && method.FollowsFromOtherCode)) Add(use);
-        else if (_madeByCompiler.Add(use.Key)) LookThrough(method, use);
+        if (!(method.IsMadeByCompiler && method.FollowsFromOtherCode))
+        {
+            Add(use);
+        }
+        else if (_madeByCompiler.Add(use.Key))
+        {
+            if (UseOfFields(method) is { } ofFields) Add(ofFields);
+            LookThrough(method, use);
+        }
         return use;
     }
 
-    /// <summary>
-    /// What the compiler writes itself, such as the methods of a property without a body, follows from the declaration. It can still call what a person has written: <c>==</c> of a record calls its
-    /// <c>Equals</c>. The value of a <c>static</c> property comes from the code behind its <c>=</c>, which also runs before somebody else writes to it. And when the structure of an object leaves a field out, no theorem says
-    /// what a method did to it.
-    /// </summary>
+    /// <summary>What the compiler writes itself, such as the methods of a property without a body, follows from the declaration. It can still call what a person has written: <c>==</c> of a record calls its <c>Equals</c>.</summary>
     private void LookThrough(CilMethod method, CodeUse use)
     {
         if (method.Address == 0) return;
         foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
         {
-            if (instruction.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld && !IsOfStructure(method, instruction)) Add(use);
             if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Jmp) || !IsOfProject(method.Assembly, CilStack.TokenOf(instruction))) continue;
             CilMethod called;
             try
@@ -382,22 +452,6 @@ internal sealed class ReplacedTest
                 continue;
             }
             NoteCall(called);
-        }
-    }
-
-    /// <summary>Whether a theorem can speak about a field with which a method of the compiler works.</summary>
-    private static bool IsOfStructure(CilMethod method, CilInstruction instruction)
-    {
-        try
-        {
-            (CodeAssembly assembly, FieldDefinitionHandle field) = CodeTypes.FieldOf(method.Assembly, CilStack.TokenOf(instruction));
-            FieldDefinition definition = assembly.Metadata.GetFieldDefinition(field);
-            TypeDefinitionHandle type = definition.GetDeclaringType();
-            return StructureWith(assembly, type, assembly == method.Assembly && type == method.DeclaringType ? method.Context.OfType : [], assembly.Metadata.GetString(definition.Name)) is not null;
-        }
-        catch (NotModeledException)
-        {
-            return false;
         }
     }
 
@@ -422,7 +476,16 @@ internal sealed class ReplacedTest
         EntityHandle type = GenericOf(_own, token);
         if (type.Kind != HandleKind.TypeReference || !IsOfProject(type)) return;
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
-        Add(new CodeUse($"typeof({assembly.NameOf(owner)})", null, OwnerOf(assembly, owner)) { Structure = LeanNames.OfType(assembly.NameOf(owner)) });
+        IReadOnlyList<CilType> arguments = [];
+        try
+        {
+            arguments = CilMethod.TypeAt(_own, token, CilContext.None).Arguments;
+        }
+        catch (NotModeledException)
+        {
+            // A type argument that no model has. Then nobody can tell which type it is.
+        }
+        Add(UseOf($"typeof({assembly.NameOf(owner)})", assembly, owner, arguments, []));
     }
 
     private void Add(CodeUse use) => _uses.TryAdd(use.Key, use);

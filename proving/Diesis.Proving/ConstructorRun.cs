@@ -174,6 +174,8 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                     case ILOpCode.Newobj:
                     {
                         CilMethod called = CilMethod.Resolve(_assembly, CilStack.TokenOf(now), _context);
+                        // Damaged code: .NET does not run it.
+                        if (!called.IsConstructor) throw Refuse("an object that is made without a constructor");
                         Push(_run.New(_assembly, called, Taken(called.Signature.ParameterTypes.Length)));
                         break;
                     }

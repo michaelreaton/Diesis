@@ -677,16 +677,16 @@ public sealed class TwinTypesTests
         });
 
     /// <summary>
-    /// Properties without a body need no mention in a claim. But no theorem says what a method did to one whose field has no place in the structure of its object, or to a <c>static</c> one. And what the compiler writes can
-    /// hand on a method of a person, or leave with a jump into it.
+    /// Properties without a body need no mention in a claim that speaks about their object. But no theorem says what a method did to one whose field has no place in the structure of its object, or to a <c>static</c> one. And
+    /// what the compiler writes can hand on a method of a person, or leave with a jump into it.
     /// </summary>
     [Theory]
-    [InlineData("a property", null)]
-    [InlineData("a property with an object", "Project.get_Kept()")]
-    [InlineData("a static property", "Project.get_Kept()")]
-    [InlineData("a delegate", "Project.Written()")]
-    [InlineData("a jump", "Project.Written()")]
-    public void An_old_test_that_uses_what_no_theorem_speaks_about_stays(string kind, string? named)
+    [InlineData("a property", "Project.get_Kept()", true)]
+    [InlineData("a property with an object", "Project.get_Kept()", false)]
+    [InlineData("a static property", "Project.get_Kept()", false)]
+    [InlineData("a delegate", "Project.Written()", false)]
+    [InlineData("a jump", "Project.Written()", false)]
+    public void An_old_test_that_uses_what_no_theorem_speaks_about_stays(string kind, string named, bool isInStructure)
         => InAFolder(folder =>
         {
             MethodInfo? used = null;
@@ -735,7 +735,81 @@ public sealed class TwinTypesTests
             using CodeLibrary library = Open(folder, "Written");
             CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
             CilMethod test = Assert.Single(CodeModels.Find(own, "User.Use"));
-            Assert.Equal(named is null ? [] : [named], ReplacedTest.Read(own, [test.Handle], [], static name => name == "Project", []).Select(static u => u.Text));
+            CodeUse use = Assert.Single(ReplacedTest.Read(own, [test.Handle], [], static name => name == "Project", []));
+            Assert.Equal(named, use.Text);
+            CodeAssembly project = library.Open(Path.Combine(folder, "Project.dll"));
+            Assert.True(project.TryFindType("Project", out TypeDefinitionHandle found));
+            Assert.Equal((isInStructure, isProperty && !isInStructure), (use.IsIn(CodeTypes.RecordOf(project, found, [])), use.HasNoStructure));
+        });
+
+    /// <summary>
+    /// A generic type has a structure for each type argument, and a theorem about one of them says nothing about another one. In code for every type nobody can tell which one it is. What a property without a body does, or a
+    /// field, is the same for all of them.
+    /// </summary>
+    [Theory]
+    [InlineData("int", true, false)]
+    [InlineData("string", false, true)]
+    [InlineData("every type", true, true)]
+    public void An_old_test_can_use_a_property_of_a_generic_type(string of, bool isAboutNumbers, bool isAboutTexts)
+        => InAFolder(folder =>
+        {
+            string samples = Path.Combine(folder, "Diesis.Samples.dll");
+            File.Copy(CompiledCodeSupport.Samples(true), samples);
+            Type kept = Nested("Kept`1"), wrap = Nested("Wrap`1");
+            string[] tests = ["Property", "Equal", "Field", "Type"];
+            Save(folder, "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", OnlyShared);
+                foreach (string name in tests)
+                {
+                    MethodBuilder test = user.DefineMethod(name, Shared);
+                    Type argument = of == "int" ? typeof(int) : of == "string" ? typeof(string) : test.DefineGenericParameters("U")[0], keptOf = kept.MakeGenericType(argument), wrapOf = wrap.MakeGenericType(argument);
+                    test.SetReturnType(typeof(void));
+                    ILGenerator code = test.GetILGenerator();
+                    switch (name)
+                    {
+                        case "Property":
+                            code.Emit(OpCodes.Ldnull);
+                            code.Emit(OpCodes.Call, MethodOf(keptOf, kept, "get_Value"));
+                            break;
+                        case "Equal":
+                            code.Emit(OpCodes.Ldnull);
+                            code.Emit(OpCodes.Ldnull);
+                            code.Emit(OpCodes.Call, MethodOf(keptOf, kept, "op_Equality"));
+                            break;
+                        case "Field":
+                            code.Emit(OpCodes.Ldloc, code.DeclareLocal(wrapOf));
+                            code.Emit(OpCodes.Ldfld, of == "every type" ? TypeBuilder.GetField(wrapOf, wrap.GetField("Field")!) : wrapOf.GetField("Field")!);
+                            break;
+                        default:
+                            code.Emit(OpCodes.Ldtoken, keptOf);
+                            break;
+                    }
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Ret);
+                }
+                user.CreateType();
+            });
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll")), read = library.Open(samples);
+            foreach (string name in tests)
+            {
+                MethodDefinitionHandle test = own.Metadata.MethodDefinitions.Single(m => own.Metadata.StringComparer.Equals(own.Metadata.GetMethodDefinition(m).Name, name));
+                CodeUse[] uses = [.. ReplacedTest.Read(own, [test], [], static name => name == "Diesis.Samples", [])];
+                Assert.NotEmpty(uses);
+                Assert.All(uses, static u => Assert.False(u.HasNoStructure));
+                Assert.Equal((name, isAboutNumbers, isAboutTexts), (name, uses.All(IsAbout(name, PrimitiveTypeCode.Int32)), uses.All(IsAbout(name, PrimitiveTypeCode.String))));
+            }
+
+            Func<CodeUse, bool> IsAbout(string name, PrimitiveTypeCode argument)
+            {
+                Assert.True(read.TryFindType("Diesis.Samples.NullWays." + (name == "Field" ? "Wrap`1" : "Kept`1"), out TypeDefinitionHandle type));
+                return CodeTypes.RecordOf(read, type, [read.Types.GetPrimitiveType(argument)]) is var structure ? u => u.IsIn(structure) : throw new InvalidOperationException();
+            }
+
+            MethodInfo MethodOf(Type type, Type generic, string name) => of == "every type" ? TypeBuilder.GetMethod(type, generic.GetMethod(name)!) : type.GetMethod(name)!;
+
+            static Type Nested(string name) => CodeProofsTests.Sample("NullWays").GetNestedType(name, BindingFlags.NonPublic)!;
         });
 
     // Is0(o) is `o is T`, for the first of some types, and so on.
@@ -1010,9 +1084,14 @@ public sealed class TwinTypesTests
 
     internal static void Save(string folder, string name, Action<ModuleBuilder> write) => Save(folder, new AssemblyName(name), write);
 
-    private static void Save(string folder, AssemblyName name, Action<ModuleBuilder> write)
+    /// <param name="folder">Where the file gets.</param>
+    /// <param name="name">Its name, and its key when it has one.</param>
+    /// <param name="write">Writes the types.</param>
+    /// <param name="version">The long version, which a build writes down with the state of its sources.</param>
+    internal static void Save(string folder, AssemblyName name, Action<ModuleBuilder> write, string? version = null)
     {
-        var assembly = new PersistedAssemblyBuilder(name, typeof(object).Assembly);
+        CustomAttributeBuilder[] marks = version is null ? [] : [new CustomAttributeBuilder(typeof(AssemblyInformationalVersionAttribute).GetConstructor([typeof(string)])!, [version])];
+        var assembly = new PersistedAssemblyBuilder(name, typeof(object).Assembly, marks);
         write(assembly.DefineDynamicModule(name.Name!));
         assembly.Save(Path.Combine(folder, name.Name + ".dll"));
     }
@@ -1036,7 +1115,7 @@ public sealed class TwinTypesTests
     /// <param name="name">Which one to load.</param>
     /// <param name="then">What to do with it.</param>
     /// <param name="isFromFile">Whether somebody asks the assemblies for their files.</param>
-    private static void InDotnet(string folder, string name, Action<Assembly> then, bool isFromFile = false)
+    internal static void InDotnet(string folder, string name, Action<Assembly> then, bool isFromFile = false)
     {
         var context = new AssemblyLoadContext("twins", isCollectible: true);
         context.Resolving += (own, wanted) => File.Exists(Path.Combine(folder, wanted.Name + ".dll")) ? Load(own, wanted.Name!) : null;

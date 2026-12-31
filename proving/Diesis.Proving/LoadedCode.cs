@@ -156,12 +156,14 @@ internal sealed class LoadedCode : IDisposable
         return uses;
     }
 
-    /// <summary>The same for a method that ran. Null when it follows from other code.</summary>
+    /// <summary>The same for a method that ran. Null when it follows from other code, and that is all.</summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public CodeUse? UseOf(MethodBase method)
     {
         var read = new CilMethod(Read(method.Module.Assembly), (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken));
-        return read.FollowsFromOtherCode ? null : ReplacedTest.UseOf(read) with { IsOpen = read.IsOpen };
+        // A lambda is a part of the method around it, and that ran, too.
+        CodeUse? use = !read.FollowsFromOtherCode ? ReplacedTest.UseOf(read) : read.StandsInAnother ? null : ReplacedTest.UseOfFields(read);
+        return use is null ? null : use with { IsOpen = read.IsOpen };
     }
 
     /// <summary>The method that a model is named after, in one of some assemblies or in one that they refer to.</summary>

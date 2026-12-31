@@ -50,7 +50,8 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
 
 So a proof about an example that somebody copied from the product is not taken for one about the product, and nobody can leave a method out without a trace. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
-What the compiler writes by itself, for a property without a body, an event or a record, needs no mention, unless it works with a `static` field or with one that the structure of the object leaves out: then no theorem says what became of that field. So a test that subscribes to an event stays a test. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
+What the compiler writes by itself, for a property without a body, an event or a record, needs no mention when the theorem speaks about the object: then it speaks about the fields behind that, too. It says nothing about a `static` field, about one that the structure of the object leaves out,
+or about an object of another type. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
@@ -572,14 +573,14 @@ Also assumed:
 - Every `BigInteger` parameter (and any `BigInteger` in a field, array, list or span handed in) has at most 2147483584 bits. This is a limit of what a proof says about parameters: in .NET 10 and 11 a caller can construct a larger one from more than 268435448 bytes, and in .NET 11.0.0 by shifting, and a theorem speaks about no such call.
 - Texts of exception messages are made with cultures as .NET ships them; a class of one's own derived from `CultureInfo` is not looked at.
 - No other thread changes them during the call.
-- Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan` or an expression tree, and does not rely on the field if there is one.
+- Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan`, an expression tree or `[UnsafeAccessor]`, and does not rely on the field if there is one.
   It looks in the assembly with the field and, where others can name the field, in all that belong to the program: the one that you give to `diesis` or that has the method of your claim, and those beside it that these refer to.
   An assembly that uses yours and that Diesis does not hear of, such as a program of one of your customers, is not asked.
-- Nobody works out where a `readonly` field lies from its distance to another place, which `Unsafe.ByteOffset` gives. .NET can move the object at any moment, and the distance is wrong then.
+- Nobody works out where a `readonly` field lies from its distance to another place, which `Unsafe.ByteOffset` gives, and writes there.
 - Nobody calls an `init` setter of an object that is finished, or a constructor by reflection. C# does not allow the first, and reflection and other languages do. Diesis looks for constructors that are called in such a way,
-  also through `[UnsafeAccessor]`, and not for setters.
+  also through `[UnsafeAccessor]` or with the token of a static constructor, and not for setters.
 - Nobody writes into a `string`. .NET forbids it, and a program can do it all the same, with a reference that `MemoryMarshal` gives or with `unsafe` code.
-- Nobody makes a `ref` to a private field of your program by reflection or `[UnsafeAccessor]`. Diesis looks for every ordinary `ref` to it in the assembly.
+- Nobody makes a `ref` to a private field of your program by reflection. Diesis looks for every ordinary `ref` to it in the assembly, and in the whole program for an `[UnsafeAccessor]` with the name of the field.
 
 **4. The checker.** It is the kernel of Diesis with its known limits, as for every other proof: see [the design](https://github.com/michaelreaton/Diesis/blob/main/docs/design.md). The proof may rest on
 Lean's three axioms `propext`, `Quot.sound` and `Classical.choice`, and on nothing else. A proof with `sorry` or another axiom is not

@@ -32,8 +32,8 @@ internal sealed class CodeModels
     /// <summary>The structures that the definitions need, each after those it needs.</summary>
     public IReadOnlyCollection<LeanStructure> Structures => _structures.Values;
 
-    /// <summary>The types that have these structures.</summary>
-    public IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type)> Types => _structures.Keys.Select(static r => r.Definition).OfType<(CodeAssembly, TypeDefinitionHandle)>();
+    /// <summary>What these structures were made of.</summary>
+    public IEnumerable<ModelRecord> Types => _structures.Keys;
 
     /// <summary>The assembly with the code that a name of a model stands for, or null when there is none.</summary>
     public CodeAssembly? SourceOf(string name)

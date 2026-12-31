@@ -46,11 +46,36 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public CilTypeReader Types { get; }
 
-    /// <summary>Whether the assembly has one of the keys with which .NET signs its own. Nobody gets such a name by accident; a program that forges one is not what a model protects from.</summary>
-    public bool IsPartOfDotnet => _isPartOfDotnet ??= IsKeyOfDotnet(Metadata.GetAssemblyDefinition().GetAssemblyName());
+    /// <summary>
+    /// Whether the assembly is a part of the .NET that runs the program: it has one of the keys with which .NET signs, and was made from the same state of the sources as the core library. The key is not enough. Anybody can sign
+    /// with one of them, whose secret half is public, and libraries such as NumSharp do. A program that forges both is not what a model protects from.
+    /// </summary>
+    public bool IsPartOfDotnet => _isPartOfDotnet ??= IsKeyOfDotnet(Metadata.GetAssemblyDefinition().GetAssemblyName()) && MadeFrom is { } sources && sources == Library.SourcesOfDotnet;
 
-    /// <summary>Whether the name of an assembly has such a key.</summary>
-    public static bool IsKeyOfDotnet(AssemblyName name) => name.GetPublicKeyToken() is { Length: 8 } token
+    /// <summary>The state of the sources that the assembly was made from, as its build has written it down: what stands behind the <c>+</c> of its long version, or all of it. Null when it says nothing.</summary>
+    public string? MadeFrom
+    {
+        get
+        {
+            foreach (CustomAttributeHandle handle in Metadata.GetAssemblyDefinition().GetCustomAttributes())
+            {
+                CustomAttribute attribute = Metadata.GetCustomAttribute(handle);
+                if (AttributeName(attribute.Constructor) != "System.Reflection.AssemblyInformationalVersionAttribute") continue;
+                try
+                {
+                    BlobReader value = Metadata.GetBlobReader(attribute.Value);
+                    return value.ReadUInt16() == 1 && value.ReadSerializedString() is { Length: > 0 } version ? version[(version.IndexOf('+', StringComparison.Ordinal) + 1)..] : null;
+                }
+                catch (BadImageFormatException)
+                {
+                    return null;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static bool IsKeyOfDotnet(AssemblyName name) => name.GetPublicKeyToken() is { Length: 8 } token
         && Convert.ToHexStringLower(token) is "7cec85d7bea7798e" or "b03f5f7f11d50a3a" or "b77a5c561934e089" or "cc7b13ffcd2ddd51" or "adb9793829ddae60" or "31bf3856ad364e35";
 
     private bool? _isPartOfDotnet;
@@ -235,7 +260,8 @@ internal sealed partial class CodeAssembly : IDisposable
         _file.Dispose();
     }
 
-    private HashSet<FieldDefinitionHandle> FindReferredFields() => [.. FieldsNamedBy(static o => o is ILOpCode.Ldflda or ILOpCode.Ldsflda).Keys];
+    private HashSet<FieldDefinitionHandle> FindReferredFields()
+        => [.. FieldsNamedBy(static o => o is ILOpCode.Ldflda or ILOpCode.Ldsflda).Keys, .. Metadata.FieldDefinitions.Where(f => ReachesField(Metadata.GetString(Metadata.GetFieldDefinition(f).Name)))];
 
     private HashSet<FieldDefinitionHandle> FindFieldsWrittenOnce()
         => [.. FieldsNamedBy(static o => o is ILOpCode.Stsfld or ILOpCode.Stfld).Where(f => f.Value == 1 && !ReferredFields.Contains(f.Key)).Select(static f => f.Key)];
@@ -434,8 +460,8 @@ internal sealed partial class CodeAssembly : IDisposable
     }
 
     /// <summary>The names under which this assembly refers to two different libraries, other than those of .NET.</summary>
-    private HashSet<string> LibrariesInTwoVersions => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetAssemblyReference(r).GetAssemblyName()).Where(static r => !IsKeyOfDotnet(r))
-        .DistinctBy(static r => r.FullName).GroupBy(static r => r.Name ?? "").Where(static g => g.Count() > 1).Select(static g => g.Key)];
+    private HashSet<string> LibrariesInTwoVersions => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetAssemblyReference(r).GetAssemblyName())
+        .DistinctBy(static r => r.FullName).GroupBy(static r => r.Name ?? "").Where(g => g.Count() > 1 && !Library.IsPartOfDotnet(g.Key)).Select(static g => g.Key)];
 
     private readonly Dictionary<EntityHandle, string> _identities = [];
 
@@ -661,7 +687,59 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>
     /// The program, as far as it is known: the assemblies that were opened, those that they refer to and that lie beside them, and every other one that was loaded. The ones of .NET are left out.
     /// </summary>
-    public IEnumerable<CodeAssembly> Program => (_program ??= FindProgram()).Concat(_loaded.Values.Where(a => !a.IsPartOfDotnet && !_program!.Contains(a))).ToArray();
+    public IEnumerable<CodeAssembly> Program
+    {
+        get
+        {
+            // To answer this can load the core library, which must not happen while the loaded ones are gone through.
+            _ = SourcesOfDotnet;
+            _program ??= FindProgram();
+            return [.. _program, .. _loaded.Values.Where(a => !a.IsPartOfDotnet && !_program.Contains(a))];
+        }
+    }
+
+    /// <summary>The state of the sources that the core library was made from. Every other library of the same .NET is from the same one. Null when nobody can tell, and then none counts as a part of .NET.</summary>
+    public string? SourcesOfDotnet
+    {
+        get
+        {
+            if (_hasSourcesOfDotnet) return field;
+            _hasSourcesOfDotnet = true;
+            try
+            {
+                field = Load("System.Private.CoreLib").MadeFrom;
+            }
+            catch (NotModeledException)
+            {
+                field = null;
+            }
+            return field;
+        }
+    }
+
+    private bool _hasSourcesOfDotnet;
+
+    /// <summary>Whether the library with a name is there, and is a part of .NET.</summary>
+    public bool IsPartOfDotnet(string name)
+    {
+        try
+        {
+            return Load(name).IsPartOfDotnet;
+        }
+        catch (NotModeledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether some assembly of the program gets a reference to a field by its name, with <c>[UnsafeAccessor]</c>. It does not matter who can name the field in C#. The type is not looked at.</summary>
+    /// <param name="home">The assembly with the field.</param>
+    /// <param name="field">The field.</param>
+    public bool ReachesField(CodeAssembly home, FieldDefinitionHandle field)
+    {
+        string name = home.Metadata.GetString(home.Metadata.GetFieldDefinition(field).Name);
+        return home.ReachesField(name) || Program.Any(from => from.ReachesField(name));
+    }
 
     /// <summary>Whether ways out of different loops meet in every method that is asked for from now on. Otherwise they do where the model would have many copies without that.</summary>
     public bool RoundsMeet { get; set; }
@@ -726,7 +804,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             foreach (AssemblyReference reference in metadata.AssemblyReferences.Select(metadata.GetAssemblyReference))
             {
                 string name = metadata.GetString(reference.Name);
-                if (seen.Add(name) && !CodeAssembly.IsKeyOfDotnet(reference.GetAssemblyName()) && (_loaded.GetValueOrDefault(name) ?? ReadBeside(Path.Combine(folder, name + ".dll"))) is { IsPartOfDotnet: false } other) found.Add(other);
+                if (seen.Add(name) && (_loaded.GetValueOrDefault(name) ?? ReadBeside(Path.Combine(folder, name + ".dll"))) is { IsPartOfDotnet: false } other) found.Add(other);
             }
         }
         return found;
@@ -962,8 +1040,10 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// Whether the compiler has written the method for something that stands in the code in another way: a lambda, a property without a body, an event, a record. Then no list of methods has to name it.
     /// The mark of the compiler alone does not say so, since anybody can write it, and generators of code do. In a record, a method that has the mark and the name of one that the compiler writes there counts as such.
     /// </summary>
-    public bool FollowsFromOtherCode
-        => (IsMadeByCompiler || Assembly.IsMadeByCompiler(DeclaringType)) && (Name.StartsWith('<') || Assembly.HasHiddenName(DeclaringType) || (IsMadeByCompiler && (IsPlainAccessor() || IsOfRecord() || IsOfEvent())));
+    public bool FollowsFromOtherCode => StandsInAnother || (IsMadeByCompiler && (IsPlainAccessor() || IsOfRecord() || IsOfEvent()));
+
+    /// <summary>Whether it is a lambda, a local function, or what the compiler makes of an iterator or an async method: a part of the method around it.</summary>
+    public bool StandsInAnother => (IsMadeByCompiler || Assembly.IsMadeByCompiler(DeclaringType)) && (Name.StartsWith('<') || Assembly.HasHiddenName(DeclaringType));
 
     /// <summary>Whether it does nothing but read or write a field whose name nobody can write in C#.</summary>
     private bool IsPlainAccessor()

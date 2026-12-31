@@ -17,16 +17,19 @@ known. We and our reviewers found the others beside them, and no user has report
   other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again. The same goes for a constructor that keeps its object
   somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not. And if
   a program calls a constructor of a class for an object that is finished, or that somebody has already, no `readonly` field in the whole program counts as fixed. CIL can do that with a plain call, and C# only with
-  `[UnsafeAccessor]`.
+  `[UnsafeAccessor]`. With that attribute a program can also get a `ref` to a field. No field with the name that it gives counts as fixed any more.
 - **A `static readonly` field that a method reads too early.** While a static constructor runs, a method that it calls can find a field without its value. The model of the method had the last
   value. Diesis refuses it now, if the field changed after it was read.
 - **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now what a theorem says about a type in `AboutTypes` has to be about that
   type in its own library. Other methods in the statement are looked for in the libraries that the claim names, then in those that these refer to, and a claim is refused when two fit.
-- **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, and nothing about `static` ones. An old test that reads such a field, by its name or
-  through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name. Both have to stay now.
+- **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, nothing about `static` ones, and nothing about objects of another type. An old test that
+  reads such a field, by its name or through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name.
+  `CheckByRunning` did not name these properties either. Such a test has to stay now, or the claim names the type in `ApartTypes`.
 - **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
   proved to be the same. Models of both have no place in one file any more.
 - **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
+- **A library that is signed with a key of .NET and is not from there.** The secret half of one of these keys is public, and NumSharp, for example, uses it. Diesis took such a library for a part of .NET and did not
+  look at what its code does to its own `readonly` fields. Now a library is a part of .NET only when it was also built from the same state of the sources as the core library.
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
 

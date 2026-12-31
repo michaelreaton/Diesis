@@ -138,6 +138,22 @@ public class WatchedTestTests
         Assert.DoesNotContain("Another test", Run("SignAndHidden", Sample("Shelf")).Message, StringComparison.Ordinal);
     }
 
+    /// <summary>The compiler has written the methods of these properties. The theorem says nothing about the fields behind them, and the code of the old test does not name them.</summary>
+    [Fact]
+    public void A_property_that_only_reflection_uses_is_found_when_the_old_test_runs()
+        => Assert.Equal(["Diesis.Samples.Cell.get_Row()", "Diesis.Samples.ForATypeParameter.Middle..cctor()", "Diesis.Samples.ForATypeParameter.Middle.get_Last()", "Diesis.Samples.ForATypeParameter.Middle.set_Last(int)", "Diesis.Samples.Integers.Midpoint(int, int)"], LeftOut(Run("SignAndHiddenProperties")));
+
+    /// <summary>The theorem speaks about payments, and so about the two properties of one.</summary>
+    [Fact]
+    public void A_property_of_what_the_theorem_speaks_about_needs_no_mention_when_the_old_test_runs()
+    {
+        const string Theorem = "Claims.payments_add_in_any_order";
+        Type payment = Sample("Payment");
+        (string states, string print) = Agreed(Theorem, payment);
+        ClaimResult result = CodeProofsTests.Proofs.CheckByRunning(new CodeClaim { Theorem = Theorem, States = states, Fingerprint = print, AboutTypes = [payment], Otherwise = Old("PaymentsAdd") });
+        Assert.Equal(["Diesis.Samples.Payment.new(long, string)"], LeftOut(result));
+    }
+
     [Fact]
     public void What_the_old_test_throws_is_not_hidden_when_it_runs()
         => Assert.Equal("The old test failed.", Assert.Throws<InvalidOperationException>(static () => Run("SignAndFail")).Message);

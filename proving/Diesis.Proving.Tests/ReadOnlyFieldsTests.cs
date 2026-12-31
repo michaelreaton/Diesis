@@ -215,15 +215,20 @@ public class ReadOnlyFieldsTests
     /// </summary>
     [Theory]
     [InlineData("as C# does it", 5)]
+    [InlineData("as F# does it", 5)]
+    [InlineData("one of two", 5)]
+    [InlineData("and handles an exception afterwards", 5)]
     [InlineData("again", 99)]
     [InlineData("again, by another library", 99)]
     [InlineData("again, by an accessor", 99)]
     [InlineData("twice", 5)]
+    [InlineData("once or twice", 5)]
     [InlineData("with a delegate", 5)]
     [InlineData("with a jump", 5)]
     [InlineData("after the object is known", 5)]
     [InlineData("after a loop", 5)]
     [InlineData("after an exception", 5)]
+    [InlineData("after an exception that has the object", 5)]
     public void A_readonly_field_can_change_when_its_constructor_is_called_as_no_csharp_does(string way, int last)
         => TwinTypesTests.InAFolder(folder =>
         {
@@ -283,11 +288,29 @@ public class ReadOnlyFieldsTests
                     code.BeginCatchBlock(typeof(object));
                     code.MarkLabel(again);
                 }
-                for (int times = way == "twice" ? 2 : 1; times > 0; times--)
+                if (way == "after an exception that has the object")
                 {
+                    code.BeginExceptionBlock();
+                    code.Emit(OpCodes.Ldnull);
+                    code.Emit(OpCodes.Throw);
+                    code.BeginCatchBlock(typeof(object));
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Stsfld, known);
+                    code.EndExceptionBlock();
+                }
+                if (way is "one of two" or "once or twice")
+                {
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Brfalse, again);
+                }
+                for (int times = way is "twice" or "one of two" or "once or twice" ? 2 : 1; times > 0; times--)
+                {
+                    if (times == 1 && way == "one of two") code.Emit(OpCodes.Ret);
+                    if (times == 1 && way is ("one of two" or "once or twice")) code.MarkLabel(again);
                     code.Emit(OpCodes.Ldarg_0);
                     code.Emit(OpCodes.Ldarg_1);
-                    code.Emit(OpCodes.Call, constructor);
+                    code.Emit(way == "as F# does it" ? OpCodes.Callvirt : OpCodes.Call, constructor);
                 }
                 if (way == "after an exception")
                 {
@@ -298,6 +321,17 @@ public class ReadOnlyFieldsTests
                     code.Emit(OpCodes.Ldnull);
                     code.Emit(OpCodes.Throw);
                     code.MarkLabel(done);
+                    code.EndExceptionBlock();
+                }
+                if (way == "and handles an exception afterwards")
+                {
+                    code.BeginExceptionBlock();
+                    code.Emit(OpCodes.Ldnull);
+                    code.Emit(OpCodes.Throw);
+                    code.BeginCatchBlock(typeof(object));
+                    code.Emit(OpCodes.Stsfld, known);
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Stsfld, known);
                     code.EndExceptionBlock();
                 }
                 if (way == "after a loop")
@@ -320,7 +354,7 @@ public class ReadOnlyFieldsTests
                 CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
                 if (isOther) library.Open(Path.Combine(folder, "Other.dll"));
                 Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle type));
-                Assert.Equal(way != "as C# does it", library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
+                Assert.Equal(way is not ("as C# does it" or "as F# does it" or "one of two" or "and handles an exception afterwards"), library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
             }
             InDotnet(Path.Combine(folder, "Written.dll"), assembly =>
             {
@@ -328,7 +362,7 @@ public class ReadOnlyFieldsTests
                 Assembly caller = isOther ? AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Other.dll")) : assembly;
                 caller.GetType("User")?.GetMethod("Again")!.Invoke(null, [it]);
                 Assert.Equal(last, assembly.GetType("Kept")!.GetField("N")!.GetValue(it));
-                if (way == "after an exception") Assert.Same(it, assembly.GetType("Below")!.GetField("Known")!.GetValue(null));
+                if (way.Contains("exception", StringComparison.Ordinal)) Assert.Same(it, assembly.GetType("Below")!.GetField("Known")!.GetValue(null));
             });
 
             // `nop; call` for `ldftn` or `nop; jmp`.
@@ -414,6 +448,7 @@ public class ReadOnlyFieldsTests
     [Theory]
     [InlineData("not at all", 1)]
     [InlineData("with a call", 2)]
+    [InlineData("at the address that its token gives", 2)]
     [InlineData("under the name of a method of an interface", 2)]
     [InlineData("by an accessor", 2)]
     public void A_readonly_static_field_can_change_when_its_constructor_is_called(string way, int last)
@@ -448,6 +483,14 @@ public class ReadOnlyFieldsTests
                     case "with a call":
                         code.Emit(OpCodes.Call, constructor);
                         break;
+                    case "at the address that its token gives":
+                        LocalBuilder token = code.DeclareLocal(typeof(RuntimeMethodHandle));
+                        code.Emit(OpCodes.Ldtoken, constructor);
+                        code.Emit(OpCodes.Stloc, token);
+                        code.Emit(OpCodes.Ldloca, token);
+                        code.Emit(OpCodes.Call, typeof(RuntimeMethodHandle).GetMethod(nameof(RuntimeMethodHandle.GetFunctionPointer))!);
+                        code.EmitCalli(OpCodes.Calli, CallingConventions.Standard, typeof(void), [], null);
+                        break;
                     case "under the name of a method of an interface":
                         code.Emit(OpCodes.Constrained, type);
                         code.Emit(OpCodes.Call, renew);
@@ -478,7 +521,8 @@ public class ReadOnlyFieldsTests
 
     /// <summary>
     /// A method calls the constructor of a class for an object that is finished, and the class is in a library that is not there. It can be derived from any other class, so no <c>readonly</c> field of the program is fixed,
-    /// also not one of a class that has nothing to do with it. A struct is made in that way every day, also one of which the type parameters are those of the method.
+    /// also not one of a class that has nothing to do with it. A struct is made in that way every day, also one of which the type parameters are those of the method. Without its library, a variable of the method says that it is
+    /// one, or for a generic struct its name does. A reference to it does not: .NET never asks what is behind that.
     /// </summary>
     [Theory]
     [InlineData("a class", true, false)]
@@ -487,7 +531,12 @@ public class ReadOnlyFieldsTests
     [InlineData("a generic class", false, true)]
     [InlineData("a class that is named as a generic one is", false, true)]
     [InlineData("a struct", true, false)]
+    [InlineData("a struct", false, true)]
+    [InlineData("a struct in a variable", true, false)]
+    [InlineData("a struct in a variable", false, false)]
+    [InlineData("a struct in a parameter", false, false)]
     [InlineData("a generic struct", true, false)]
+    [InlineData("a generic struct", false, false)]
     public void A_constructor_of_a_type_that_is_not_there_can_be_that_of_any_class(string kind, bool isThere, bool changes)
         => TwinTypesTests.InAFolder(folder =>
         {
@@ -495,7 +544,7 @@ public class ReadOnlyFieldsTests
             bool isGeneric = kind.Contains("generic", StringComparison.Ordinal);
             TwinTypesTests.Save(folder, "Library", module =>
             {
-                TypeBuilder type = module.DefineType("Made", TypeAttributes.Public, kind.EndsWith("struct", StringComparison.Ordinal) ? typeof(ValueType) : typeof(object));
+                TypeBuilder type = module.DefineType("Made", TypeAttributes.Public, kind.Contains("struct", StringComparison.Ordinal) ? typeof(ValueType) : typeof(object));
                 if (isGeneric) type.DefineGenericParameters("T");
                 ILGenerator code = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, []).GetILGenerator();
                 code.Emit(OpCodes.Ret);
@@ -516,10 +565,12 @@ public class ReadOnlyFieldsTests
                     constructor = TypeBuilder.GetConstructor(type, constructor);
                 }
                 method.SetReturnType(typeof(void));
-                method.SetParameters(type.IsValueType ? type.MakeByRefType() : type);
+                method.SetParameters(type.IsValueType && kind != "a struct in a parameter" ? type.MakeByRefType() : type);
                 ILGenerator code = method.GetILGenerator();
                 // C# makes an object of a class with `newobj`, or in the constructor of a derived class.
-                code.Emit(OpCodes.Ldarg_0);
+                if (kind == "a struct in a variable") code.Emit(OpCodes.Ldloca, code.DeclareLocal(type));
+                else if (kind == "a struct in a parameter") code.Emit(OpCodes.Ldarga, 0);
+                else code.Emit(OpCodes.Ldarg_0);
                 if (kind == "a class" && !changes) code.Emit(OpCodes.Pop);
                 if (kind == "a class" && !changes) code.Emit(OpCodes.Newobj, constructor);
                 if (kind == "a class" && !changes) code.Emit(OpCodes.Pop);
@@ -535,6 +586,195 @@ public class ReadOnlyFieldsTests
             Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle other));
             Assert.Equal(changes, library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(other).GetFields())));
         });
+
+    /// <summary>
+    /// A library had a struct when the program was made, and now has a class with this name. The program still says that it is a struct. .NET does not run a method with such a variable or parameter, or one that names a generic
+    /// type in this way. So what the program says is right whenever the method runs.
+    /// </summary>
+    [Theory]
+    [InlineData("a variable")]
+    [InlineData("a parameter")]
+    [InlineData("a generic type")]
+    public void DotNet_runs_no_method_that_takes_a_class_for_a_struct(string kind)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            Type? made = null;
+            Type below = typeof(ValueType);
+            void WriteLibrary(ModuleBuilder module)
+            {
+                TypeBuilder type = module.DefineType("Made", TypeAttributes.Public, below);
+                if (kind == "a generic type") type.DefineGenericParameters("T");
+                type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, []).GetILGenerator().Emit(OpCodes.Ret);
+                made = type.CreateType();
+            }
+            TwinTypesTests.Save(folder, "Library", WriteLibrary);
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                Type type = made!;
+                ConstructorInfo constructor = type.GetConstructor([])!;
+                if (kind == "a generic type")
+                {
+                    type = type.MakeGenericType(typeof(int));
+                    constructor = TypeBuilder.GetConstructor(type, constructor);
+                }
+                MethodBuilder make = user.DefineMethod("Make", MethodAttributes.Public | MethodAttributes.Static, typeof(void), kind == "a parameter" ? [type] : [typeof(object)]);
+                ILGenerator code = make.GetILGenerator();
+                if (kind == "a variable") code.Emit(OpCodes.Ldloca, code.DeclareLocal(type));
+                else if (kind == "a parameter") code.Emit(OpCodes.Ldarga, 0);
+                else code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, constructor);
+                code.Emit(OpCodes.Ret);
+                // Reflection looks at the parameters itself. Here .NET does.
+                code = user.DefineMethod("Run", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []).GetILGenerator();
+                if (kind == "a parameter") code.Emit(OpCodes.Ldloc, code.DeclareLocal(type));
+                else code.Emit(OpCodes.Ldnull);
+                code.Emit(OpCodes.Call, make);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            if (kind != "a generic type") TwinTypesTests.InDotnet(folder, "Written", static assembly => assembly.GetType("User")!.GetMethod("Run")!.Invoke(null, null));
+            File.Delete(Path.Combine(folder, "Library.dll"));
+            below = typeof(object);
+            TwinTypesTests.Save(folder, "Library", WriteLibrary);
+            TwinTypesTests.InDotnet(folder, "Written", static assembly => Assert.IsType<TypeLoadException>(Assert.Throws<TargetInvocationException>(() => assembly.GetType("User")!.GetMethod("Run")!.Invoke(null, null)).InnerException));
+        });
+
+    /// <summary>
+    /// <c>[UnsafeAccessor]</c> gives a reference to a field of any class, through which anybody can write. No instruction names the field, and C# does not ask whether it is <c>readonly</c> or <c>private</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("N", false, 99)]
+    [InlineData("N", true, 99)]
+    [InlineData("M", false, 5)]
+    public void A_readonly_field_can_change_when_an_accessor_reaches_it(string reached, bool isStatic, int last)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            FieldAttributes access = FieldAttributes.Private | (isStatic ? FieldAttributes.Static : 0);
+            Type? made = null;
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
+                FieldBuilder field = type.DefineField("N", typeof(int), access | FieldAttributes.InitOnly);
+                type.DefineField("M", typeof(int), access);
+                ILGenerator code = (isStatic ? type.DefineTypeInitializer() : type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [])).GetILGenerator();
+                if (!isStatic) code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_5);
+                code.Emit(isStatic ? OpCodes.Stsfld : OpCodes.Stfld, field);
+                code.Emit(OpCodes.Ret);
+                if (isStatic) type.DefineDefaultConstructor(MethodAttributes.Public);
+                made = type.CreateType();
+            });
+            // Another library does it, which could not name the field.
+            TwinTypesTests.Save(folder, "Other", module =>
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                MethodBuilder place = Accessor(user, isStatic ? UnsafeAccessorKind.StaticField : UnsafeAccessorKind.Field, reached, [made!], typeof(int).MakeByRefType());
+                ILGenerator code = user.DefineMethod("Write", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [made!]).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, place);
+                code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                code.Emit(OpCodes.Stind_I4);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            string path = Path.Combine(folder, "Other.dll");
+            TakeCode(path, "Renew");
+            foreach (bool isThere in new[] { false, true })
+            {
+                using CodeLibrary library = TwinTypesTests.Open(folder, isThere ? "Other" : "Written");
+                if (isThere) library.Open(path);
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle type));
+                FieldDefinitionHandle[] fields = [.. read.Metadata.GetTypeDefinition(type).GetFields()];
+                Assert.Equal(isThere && last != 5, library.StaticFields.MayBeWritten(read, fields[0]));
+                Assert.Equal(isThere && last != 5, CodeTypes.MayBeReferredTo(read, fields[0]));
+                Assert.Equal(isThere && last == 5, CodeTypes.MayBeReferredTo(read, fields[1]));
+            }
+            InDotnet(path, assembly =>
+            {
+                Type type = AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("Kept")!;
+                object it = Activator.CreateInstance(type)!;
+                assembly.GetType("User")!.GetMethod("Write")!.Invoke(null, [it]);
+                Assert.Equal(last, type.GetField("N", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)!.GetValue(it));
+            });
+        });
+
+    /// <summary>
+    /// Anybody can sign with the key of <c>System.Text.Json</c>: its secret half is public, and libraries such as NumSharp do. Such a library is no part of .NET, and what it does to its own fields counts, whether it is the one
+    /// that was opened or one that this refers to.
+    /// </summary>
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "1.2.3")]
+    [InlineData(true, "1.2.3+65ef305600d2a21d759ce726e4111e98c2c2ad37")]
+    [InlineData(false, "as .NET")]
+    public void A_library_with_the_key_of_DotNet_is_a_part_of_the_program(bool hasKey, string? version)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            var name = new AssemblyName("Written");
+            if (hasKey) name.SetPublicKey(typeof(System.Text.Json.JsonSerializer).Assembly.GetName().GetPublicKey());
+            Type? made = null;
+            MethodBuilder? write = null;
+            TwinTypesTests.Save(folder, name, module =>
+            {
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
+                FieldBuilder field = type.DefineField("N", typeof(int), FieldAttributes.Private | FieldAttributes.InitOnly);
+                write = type.DefineMethod("Write", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [type]);
+                ILGenerator code = write.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldflda, field);
+                code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                code.Emit(OpCodes.Stind_I4);
+                code.Emit(OpCodes.Ret);
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                made = type.CreateType();
+            }, version == "as .NET" ? typeof(object).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion : version);
+            TwinTypesTests.Save(folder, "Other", module =>
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                ILGenerator code = user.DefineMethod("Write", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [made!]).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, write!);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Written"))
+            {
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                Assert.False(read.IsPartOfDotnet);
+                Assert.True(library.StaticFields.MayBeWritten(read, read.Metadata.FieldDefinitions.Single()));
+            }
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Other"))
+            {
+                library.Open(Path.Combine(folder, "Other.dll"));
+                Assert.Equal(["Other", "Written"], library.Program.Select(static a => a.Name).Order());
+            }
+            InDotnet(Path.Combine(folder, "Written.dll"), static assembly =>
+            {
+                Type type = assembly.GetType("Kept")!;
+                object it = Activator.CreateInstance(type)!;
+                type.GetMethod("Write")!.Invoke(null, [it]);
+                Assert.Equal(99, type.GetField("N", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(it));
+            });
+        });
+
+    [Fact]
+    public void Every_library_of_the_running_DotNet_is_a_part_of_it()
+    {
+        string folder = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        using var library = new CodeLibrary(name => Path.Combine(folder, name + ".dll"));
+        // Not every file there has code of .NET in it.
+        string[] names = [.. Directory.EnumerateFiles(folder, "System.*.dll").Where(IsManaged).Select(static f => Path.GetFileNameWithoutExtension(f))];
+        Assert.InRange(names.Length, 100, 1000);
+        Assert.DoesNotContain(names, name => !library.IsPartOfDotnet(name));
+
+        static bool IsManaged(string path)
+        {
+            using var read = new PEReader(File.OpenRead(path));
+            return read.HasMetadata;
+        }
+    }
 
     /// <summary>A constructor of <c>Made&lt;U&gt;</c> becomes one of <c>Made</c>. The name stays in the table for types with arguments, where no compiler writes it.</summary>
     private static void NameWithoutArguments(string path)
@@ -566,9 +806,9 @@ public class ReadOnlyFieldsTests
     }
 
     /// <summary>A method that <c>[UnsafeAccessor]</c> makes. The writer of the file asks for code, which <see cref="TakeCode"/> takes away.</summary>
-    private static MethodBuilder Accessor(TypeBuilder type, UnsafeAccessorKind kind, string name, Type[] parameters)
+    private static MethodBuilder Accessor(TypeBuilder type, UnsafeAccessorKind kind, string name, Type[] parameters, Type? gives = null)
     {
-        MethodBuilder method = type.DefineMethod("Renew", MethodAttributes.Public | MethodAttributes.Static, typeof(void), parameters);
+        MethodBuilder method = type.DefineMethod("Renew", MethodAttributes.Public | MethodAttributes.Static, gives ?? typeof(void), parameters);
         method.SetCustomAttribute(new CustomAttributeBuilder(typeof(UnsafeAccessorAttribute).GetConstructor([typeof(UnsafeAccessorKind)])!, [kind], [typeof(UnsafeAccessorAttribute).GetProperty("Name")!], [name]));
         method.GetILGenerator().Emit(OpCodes.Ret);
         return method;

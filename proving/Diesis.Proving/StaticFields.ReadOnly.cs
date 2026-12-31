@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -21,31 +22,33 @@ internal sealed partial class StaticFields
 
     /// <summary>
     /// Whether somebody may write a <c>readonly</c> field all the same, when its constructor has ended: a method writes it in another way than C# allows, or hands on a reference to it, as <c>in</c> does, to where it could be
-    /// written through. Every assembly of the program that can name the field is asked. The code of .NET is not: it writes to none of them.
+    /// written through. The assembly of the field is asked, and every one of the program that can name the field. The others of .NET are not: they write to no field of a program.
     /// </summary>
     /// <param name="home">The assembly with the field.</param>
     /// <param name="field">The field.</param>
     public bool MayBeWritten(CodeAssembly home, FieldDefinitionHandle field)
-        => (!home.IsPartOfDotnet && MayWrite(home, home, field)) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field))) || MayBeMadeAgain(home, field);
+        => MayWrite(home, home, field) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field)))
+            || MayBeMadeAgain(home, field) || home.Library.ReachesField(home, field);
 
     /// <summary>Whether a constructor that gives a field its value may run while others have the object, or for a static field once more. One such call in the program is enough: it can come here by way of a derived class.</summary>
     private static bool MayBeMadeAgain(CodeAssembly home, FieldDefinitionHandle field)
     {
         bool isStatic = (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0;
-        return (!home.IsPartOfDotnet && Makes(home)) || home.Library.Program.Any(from => from != home && Makes(from));
+        return Makes(home) || home.Library.Program.Any(from => from != home && Makes(from));
 
         bool Makes(CodeAssembly from) => isStatic ? from.MakesAgain.OfTypes : from.MakesAgain.OfObjects;
     }
 
-    /// <summary>Whether a constructor of a class calls another one only as C# does: for its own object, and before anybody else can have that.</summary>
+    /// <summary>Whether a constructor of a class calls others only as compilers do: for its own object, before anybody else can have that, and one of them on each way.</summary>
     /// <param name="from">The assembly with the constructor.</param>
     /// <param name="code">Its code.</param>
-    /// <param name="at">Where it calls the other one.</param>
-    public static bool BeginsItsObject(CodeAssembly from, List<CilInstruction> code, int at)
+    /// <param name="regions">Where it handles exceptions.</param>
+    /// <param name="calls">Where it calls the others.</param>
+    public static bool BeginsItsObject(CodeAssembly from, List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
     {
         try
         {
-            return new ArrayUses(from, null, isDeep: false).BeginsItsObject(code, at, CilStack.Of(from, code[at]).Takes - 1);
+            return new ArrayUses(from, null, isDeep: false).BeginsItsObject(code, regions, calls);
         }
         catch (BadImageFormatException)
         {

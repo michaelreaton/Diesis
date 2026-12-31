@@ -824,28 +824,74 @@ internal sealed partial class StaticFields
         }
 
         /// <summary>
-        /// Whether a constructor of a class calls another one only as C# does: once, for its own object, before it has done anything with that but to write to its fields. Then nobody has the object yet when the other
-        /// constructor begins.
+        /// Whether a constructor of a class calls others only as compilers do: one of them on each way, for its own object, before it has done anything with that but to write to its fields. Then nobody has the object yet when
+        /// the other constructor begins.
         /// </summary>
         /// <param name="code">The code of the constructor.</param>
-        /// <param name="at">Where it calls the other one.</param>
-        /// <param name="parameters">How many the other one has.</param>
-        public bool BeginsItsObject(List<CilInstruction> code, int at, int parameters)
+        /// <param name="regions">Where it handles exceptions.</param>
+        /// <param name="calls">Where it calls the others. C# has one such place, and F# can have one for each way.</param>
+        public bool BeginsItsObject(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
         {
-            if (!HasOneThis(code) || code[at].Operation != ILOpCode.Call || code.Skip(at + 1).Any(i => (i.IsBranch && i.Operand <= code[at].Offset) || i.Targets.Any(t => t <= code[at].Offset))) return false;
-            bool isGiven = false;
-            for (int i = 0; i < at; i++)
+            // F# writes `callvirt`, which first asks whether the object is there.
+            if (!HasOneThis(code) || calls.Any(c => code[c].Operation is not (ILOpCode.Call or ILOpCode.Callvirt))) return false;
+            if (ReachedUntil(code, regions, calls) is not { } before || ReachedAfter(code, regions, calls) is not { } after || calls.Any(after.Contains)) return false;
+            var given = new HashSet<int>();
+            for (int i = 0; i < code.Count; i++)
             {
-                if (CilStack.ArgumentOf(code[i]) != 0) continue;
-                if (TakersOf(code, i, 0) is not { } takers || !takers.All(t => t.Key == at ? t.Value == parameters : code[t.Key].Operation switch
+                if (CilStack.ArgumentOf(code[i]) != 0 || (after.Contains(i) && !before.Contains(i))) continue;
+                if (TakersOf(code, i, 0) is not { } takers || !takers.All(t => calls.Contains(t.Key) ? t.Value == CilStack.Of(home, code[t.Key]).Takes - 1 : code[t.Key].Operation switch
                 {
                     ILOpCode.Ldfld or ILOpCode.Ldflda => true,
                     ILOpCode.Stfld => t.Value == 1,
                     _ => false,
                 })) return false;
-                isGiven |= takers.ContainsKey(at) && takers.Count == 1 && !IsEnteredWithin(code, i, at);
+                if (takers.Count == 1 && takers.Keys.Single() is var call && calls.Contains(call) && !IsEnteredWithin(code, i, call)) given.Add(call);
             }
-            return isGiven;
+            return given.Count == calls.Length;
+        }
+
+        /// <summary>What can run before one of some calls has ended, the handlers of an exception in between with it. Null for damaged code.</summary>
+        private static HashSet<int>? ReachedUntil(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls) => Reached(code, regions, [0], [], calls);
+
+        /// <summary>What can run after one of some calls has begun.</summary>
+        private static HashSet<int>? ReachedAfter(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls) => Reached(code, regions, [], calls, []);
+
+        /// <param name="code">The code.</param>
+        /// <param name="regions">Where it handles exceptions.</param>
+        /// <param name="open">What runs first.</param>
+        /// <param name="ended">What has run already. It counts only when it runs once more.</param>
+        /// <param name="last">Behind these only what handles their exceptions is looked at.</param>
+        private static HashSet<int>? Reached(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] open, int[] ended, int[] last)
+        {
+            var places = new Dictionary<int, int>();
+            for (int i = 0; i < code.Count; i++) places.Add(code[i].Offset, i);
+            var reached = new HashSet<int>();
+            var next = new Stack<int>(open);
+            foreach (int at in ended) GoOn(at);
+            while (next.TryPop(out int at))
+            {
+                // Only damaged code runs past its end, or jumps to where nothing begins.
+                if (at < 0 || at == code.Count) return null;
+                if (reached.Add(at)) GoOn(at);
+            }
+            return reached;
+
+            void GoOn(int at)
+            {
+                CilInstruction instruction = code[at];
+                foreach (ExceptionRegion region in regions)
+                {
+                    if (instruction.Offset < region.TryOffset || instruction.Offset >= region.TryOffset + region.TryLength) continue;
+                    GoTo(region.HandlerOffset);
+                    if (region.Kind == ExceptionRegionKind.Filter) GoTo(region.FilterOffset);
+                }
+                if (last.Contains(at)) return;
+                if (instruction.FallsThrough) next.Push(at + 1);
+                if (instruction.IsBranch) GoTo((int)instruction.Operand);
+                foreach (int target in instruction.Targets) GoTo(target);
+            }
+
+            void GoTo(int offset) => next.Push(places.GetValueOrDefault(offset, -1));
         }
 
         /// <summary>
