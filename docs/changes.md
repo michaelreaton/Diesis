@@ -2,21 +2,24 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
-## Changes in 2.2.1
+## Changes in 2.3.0
 
-This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. The kernel is the one of 2.2.0. If you only check proofs, you do
-not need it.
-
-**Please update if you prove C# methods.** 2.2.0 named the first two of these as known. We found the others beside them, and no user has reported one:
+**Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as
+known. We and our reviewers found the others beside them, and no user has reported one:
 
 - **Types that are written in one way and are not the same** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
   `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. A type can have the name `@int`, and `A<int>.B` is not `A.B<int>`. Diesis
   compared types by their text in many places: where a type stands for a type parameter, in casts and `is`, where it looks for the method that an interface or a `virtual`
-  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there, so that two types
-  could be one, the method is refused.
+  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there or is there in two
+  versions, so that nobody can tell two types apart, the method is refused.
 - **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)). With
   `Fill(this, ref _count)` in a constructor or an `init` setter, the method that is called sees the field change. Its theorem now asks that both are different places, as for
-  other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again.
+  other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again. The same goes for a constructor that keeps its object
+  somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not.
+- **A `static readonly` field that a method reads too early.** While a static constructor runs, a method that it calls can find a field without its value. The model of the method had the last
+  value. Diesis refuses it now, if the field changed after it was read.
+- **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now it goes by the library that the claim names, then by those
+  that this one refers to, and refuses the claim when two of them fit. And if it cannot name a method that an old test calls, it says that the test has to stay.
 - **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
   proved to be the same. Models of both have no place in one file any more.
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
