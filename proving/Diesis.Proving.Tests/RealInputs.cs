@@ -40,7 +40,11 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsByRef)
         {
             Type of = type.GetElementType()!;
-            Array places = Elements(of, random.Next(1, 4), isExactly: true);
+            // Two parameters may lead to one place. No reference leads into an array of a derived class.
+            Type exact = of.MakeArrayType();
+            Array places = random.Next(3) == 0 && _there.TryGetValue(exact, out List<object>? known) && known.Find(a => a.GetType() == exact && ((Array)a).Length > 0) is Array old ? old : Elements(of, random.Next(1, 4), isExactly: true);
+            List<object> all = _there.TryGetValue(exact, out List<object>? before) ? before : _there[exact] = [];
+            if (!all.Contains(places)) all.Add(places);
             return new RealPlace(places, random.Next(places.Length));
         }
         if (RealCall.IsSpan(type))
@@ -55,6 +59,16 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         }
         return Value(type, 0);
     }
+
+    /// <summary>An object of which no constructor has run. If its class has a finalizer, that one never runs: it would be the first to find out.</summary>
+    public static object Unfinished(Type type)
+    {
+        object made = Unwritten(type);
+        if (type.GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic, [])?.DeclaringType is { } own && own != typeof(object)) lock (s_kept) s_kept.Add(made);
+        return made;
+    }
+
+    private static readonly List<object> s_kept = [];
 
     private object? Value(Type type, int depth)
     {
@@ -118,8 +132,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
                 _below.Add(type, below = [.. Types.Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
             return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
         }
-        object made = Unwritten(type);
-        GC.SuppressFinalize(made);
+        object made = Unfinished(type);
         there.Add(made);
         Fill(made, depth);
         return made;
