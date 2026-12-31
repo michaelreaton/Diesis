@@ -33,7 +33,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsExactly(ModelValue memory, ModelValue number, CilType type, CilInstruction instruction)
     {
         string name = NameOf(type, instruction);
-        return _exactTypes.TryGetValue(number, out CilType? exact) ? _values.Bool(exact.Text == type.Text) : Of("isOf", WithoutWrites(memory), number, _values.Text(ModelType.Text, name));
+        return _exactTypes.TryGetValue(number, out CilType? exact) ? _values.Bool(NameOf(exact, instruction) == name) : Of("isOf", WithoutWrites(memory), number, _values.Text(ModelType.Text, name));
     }
 
     /// <summary>From here on it is known that a number is that of an object of a class.</summary>
@@ -67,9 +67,9 @@ internal sealed partial class MemoryTranslator
         var no = new SortedSet<string>(StringComparer.Ordinal);
         foreach (CilType one in Candidates(isException ? exception : null))
         {
-            if (one.Text == type.Text || !_method.Assembly.Library.HasOneName(one)) continue;
-            if (IsBelow(one, type)) yes.Add(one.Text);
-            else if (isException) no.Add(one.Text);
+            if (_method.Assembly.Library.NameOf(one) is not { } known || known == name.Name) continue;
+            if (IsBelow(one, type)) yes.Add(known);
+            else if (isException) no.Add(known);
         }
         return Of("isKind", memory, number, name, _values.Names(yes), _values.Names(no));
     }
@@ -78,7 +78,7 @@ internal sealed partial class MemoryTranslator
     private readonly HashSet<ModelValue> _exceptions = [];
 
     /// <summary>The classes that objects can have, as far as the assembly of the method says: all of them, or those of exceptions with the usual ones of .NET.</summary>
-    private IEnumerable<CilType> Candidates(CilType? exception)
+    private CilType[] Candidates(CilType? exception)
     {
         CodeAssembly assembly = _method.Assembly;
         if (assembly.Library.ClassesOf.TryGetValue((assembly, exception is not null), out CilType[]? known)) return known;
@@ -104,15 +104,14 @@ internal sealed partial class MemoryTranslator
     public static bool IsBelow(CilType type, CilType above)
     {
         if (above.Is(PrimitiveTypeCode.Object)) return true;
-        if (type.Kind == CilTypeKind.Array) return type.Text == above.Text;
-        if (above.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return type.Text == above.Text;
+        if (type.Kind == CilTypeKind.Array || above.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return type.SameAs(above);
         (CodeAssembly wantedAssembly, TypeDefinitionHandle wanted) = CilMethod.DefinitionOf(above, above.Assembly ?? above.Element!.Assembly!);
         var open = new Stack<CilType>([type]);
         for (int steps = 0; steps < 1000 && open.TryPop(out CilType? next); steps++)
         {
             if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive)) continue;
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? wantedAssembly);
-            if (assembly == wantedAssembly && handle == wanted && CilContext.TextOf(next.Arguments) == CilContext.TextOf(above.Arguments)) return true;
+            if (assembly == wantedAssembly && handle == wanted && assembly.Library.KeyOf(next.Arguments) == assembly.Library.KeyOf(above.Arguments)) return true;
             TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
             var context = new CilContext(next.Arguments, []);
             if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(assembly, definition.BaseType, context));

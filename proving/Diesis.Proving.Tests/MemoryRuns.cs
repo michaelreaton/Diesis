@@ -49,7 +49,7 @@ internal sealed class RealCall
         Returns = isNew ? method.DeclaringType! : method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
         Given = method.IsStatic || isNew ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
-        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType()!.IsByRefLike) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
+        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
         for (int i = 0; i < Given.Length; i++)
@@ -152,8 +152,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <param name="given">What both are given: values, objects, <see cref="RealPlace"/> and <see cref="RealSpan"/>.</param>
     public (MemoryRunOutcome Outcome, string About) Compare(MethodModel model, RealCall call, object?[] given)
     {
-        if (RunsOf(model, call, () => given, out (MemoryRunOutcome, string) without) is not { } runs) return without;
-        return CompareWith(runs, null, call, given);
+        if (RunsOf(model, call, () => given, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
+        return CompareWith(runs, lost, null, call, given);
     }
 
     /// <summary>
@@ -169,8 +169,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object?[] given = make();
         var world = new RealMemory(library, loaded);
         LookAt(new RunMemory(world), PartsOf(world, call, given));
-        if (RunsOf(model, call, make, out (MemoryRunOutcome, string) without) is not { } runs) return without;
-        (MemoryRunOutcome outcome, string about) = CompareWith(runs, world, call, given);
+        if (RunsOf(model, call, make, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
+        (MemoryRunOutcome outcome, string about) = CompareWith(runs, lost, world, call, given);
         if (outcome != MemoryRunOutcome.Different) return (outcome, about);
         if (runs.Any(static r => r.World.HasGivenUnknown)) return (MemoryRunOutcome.NotRun, "a call was given what the model does not know");
         // A method that itself does something else the next time says nothing about its model.
@@ -182,17 +182,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var memory = new RunMemory(other);
         LookAt(memory, values);
         RunEnd end = other.Do(call, memory, NumbersOf(other, values));
-        (outcome, string changed) = CompareWith([new ModelRun(other, end)], world, call, again);
+        (outcome, string changed) = CompareWith([new ModelRun(other, end)], 0, world, call, again);
         return outcome == MemoryRunOutcome.Same ? (MemoryRunOutcome.Different, about) : (MemoryRunOutcome.NotRun, $"the method does not do the same each time: {changed}");
     }
 
-    private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out (MemoryRunOutcome Outcome, string About) without)
+    private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
     {
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
         var runs = new List<ModelRun>();
         var open = new Queue<bool[]>([[]]);
         string why = "";
-        while (runs.Count < MostAnswers && open.TryDequeue(out bool[]? answers))
+        lost = 0;
+        while (runs.Count + lost < MostAnswers && open.TryDequeue(out bool[]? answers))
         {
             ModelRun? run;
             try
@@ -204,8 +205,14 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 without = (MemoryRunOutcome.NotRun, problem.Message);
                 return null;
             }
-            without = run is null ? (MemoryRunOutcome.NotRun, why) : (MemoryRunOutcome.Lost, "");
-            if (run?.End.Memory is null) return null;
+            without = (MemoryRunOutcome.NotRun, why);
+            if (run is null) return null;
+            for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
+            if (run.End.Memory is null)
+            {
+                lost++;
+                continue;
+            }
             if (run.End.Memory.Asked > 0)
             {
                 // What differs between runs with other bytes in unwritten memory, nobody can compare. In two runs one byte can be the same by chance.
@@ -220,19 +227,20 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 run = run with { Others = others };
             }
             runs.Add(run);
-            for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
         }
-        without = default;
-        return runs;
+        without = (MemoryRunOutcome.Lost, "");
+        return runs.Count == 0 ? null : runs;
     }
 
     /// <summary>Runs the method, and looks whether one of the runs of the model has done the same.</summary>
     /// <param name="runs">The runs.</param>
+    /// <param name="lost">With how many other answers of the system the model says nothing.</param>
     /// <param name="own">The objects of the method, when it is not given the same ones as the model.</param>
     /// <param name="call">The method.</param>
     /// <param name="given">What it is given.</param>
-    private (MemoryRunOutcome Outcome, string About) CompareWith(List<ModelRun> runs, RealMemory? own, RealCall call, object?[] given)
+    private (MemoryRunOutcome Outcome, string About) CompareWith(List<ModelRun> runs, int lost, RealMemory? own, RealCall call, object?[] given)
     {
+
         Tells?.Invoke(runs[0].End.IsThrown ? "throws" : "returns");
         if (runs[0].World.Ran.Count > 0) Asked?.Invoke(runs[0].World.Ran);
         bool isPlace = call.Returns.IsByRef || RealCall.IsSpan(call.Returns);
@@ -250,6 +258,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             if (Different(run, own ?? run.World, call, result, thrown, within is not null) is not { } different) return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
             first ??= different;
+        }
+        // The system may have given the answer with which the model says nothing.
+        if (lost > 0)
+        {
+            Tells?.Invoke($"lost, and otherwise {first}");
+            return (MemoryRunOutcome.Lost, "");
         }
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }

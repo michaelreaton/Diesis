@@ -133,6 +133,17 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("addBlankText", memory, ModelType.Bits32);
         yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
         yield return Make("fill", memory, number, number, number, number, number, number);
+        yield return new("Dotnet.typeOf", [name], number, false);
+        yield return new("Dotnet.typeSays", [number, name, number], ModelType.Bool, false);
+        yield return new("Dotnet.typeGives", [number, name], number, false);
+        yield return Make("typeOf", number, number);
+        yield return Make("isSameType", ModelType.Bool, number, number);
+        yield return Make("placeAt", place, number);
+        yield return Make("forgetKept", memory, number);
+        yield return Make("writeDouble", memory, number, number, number, ModelType.Double);
+        yield return Make("writeSingle", memory, number, number, number, ModelType.Single);
+        yield return Make("bitsOfDouble", number, ModelType.Double);
+        yield return Make("bitsOfSingle", ModelType.Bits32, ModelType.Single);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }

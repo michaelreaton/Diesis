@@ -2026,4 +2026,65 @@ def Outcome.keeping {α : Type} (call : Outcome (End α)) (kept : Memory → Mem
     | .throws exception m => .value (.throws exception (kept m))
     | .lost => .value .lost
 
+/-! Types as values. -/
+
+/-- The object that .NET has for a type: what `typeof` gives, and `GetType` for an object of the type. It is always the same one. -/
+opaque typeOf (type : String) : BitVec 64
+
+/-- What .NET says of a type, such as `IsEnum`. The first number is the object of the type. The second one is that of another type, when the question is about two, and 0 when not. The answer is always the same one. -/
+opaque typeSays (type : BitVec 64) (question : String) (other : BitVec 64) : Bool
+
+/-- What belongs to a type, such as its `BaseType` or its `Assembly`: an object, null, or a number. It is always the same one. -/
+opaque typeGives (type : BitVec 64) (question : String) : BitVec 64
+
+/-- What `GetType` gives for an object. -/
+def Memory.typeOf (m : Memory) (object : BitVec 64) : BitVec 64 := Dotnet.typeOf (m.objects object).type
+
+/-- Whether two objects have the same type. -/
+def Memory.isSameType (m : Memory) (first second : BitVec 64) : Bool := decide ((m.objects first).type = (m.objects second).type)
+
+/-! Numbers with a rounding of their own, as bits. -/
+
+/-- The bits of a `double` that is no number. There are many such patterns. Which one it is depends on the processor and on the code that .NET makes, so nobody knows it, and at another time it can be another one. -/
+opaque Memory.noNumber64 (m : Memory) : { n : BitVec 64 // 0x7ff0000000000000#64 < n &&& 0x7fffffffffffffff#64 } := ⟨0xfff8000000000000#64, by decide⟩
+
+/-- The same for a `float`. -/
+opaque Memory.noNumber32 (m : Memory) : { n : BitVec 32 // 0x7f800000#32 < n &&& 0x7fffffff#32 } := ⟨0xffc00000#32, by decide⟩
+
+/-- The bits of a `double`, as `BitConverter.DoubleToInt64Bits` gives them. -/
+def Memory.bitsOfDouble (m : Memory) (a : Double) : BitVec 64 := if 0x7ff0000000000000#64 < a.bits &&& 0x7fffffffffffffff#64 then m.noNumber64.val else a.bits
+
+/-- The bits of a `float`. -/
+def Memory.bitsOfSingle (m : Memory) (a : Single) : BitVec 32 := if 0x7f800000#32 < a.bits &&& 0x7fffffff#32 then m.noNumber32.val else a.bits
+
+/-- The memory with a `double` there. -/
+def Memory.writeDouble (m : Memory) (object cell offset : BitVec 64) (value : Double) : Memory :=
+  if 0x7ff0000000000000#64 < value.bits &&& 0x7fffffffffffffff#64 then m.ask.write64 object cell offset m.noNumber64.val else m.write64 object cell offset value.bits
+
+/-- The memory with a `float` there. -/
+def Memory.writeSingle (m : Memory) (object cell offset : BitVec 64) (value : Single) : Memory :=
+  if 0x7f800000#32 < value.bits &&& 0x7fffffff#32 then m.ask.write32 object cell offset m.noNumber32.val else m.write32 object cell offset value.bits
+
+/-! Arrays from a pool. -/
+
+/-- The object that an array from a pool still has in a cell, from whoever had it before. -/
+opaque Memory.leftObject (m : Memory) (object cell : BitVec 64) : BitVec 64
+
+/-- The memory when nobody knows what an array from a pool has in it. Each cell still has something of its kind. -/
+def Memory.forgetKept (m : Memory) (object : BitVec 64) : Memory :=
+  { m.ask with objects := fun o => if o = object then { m.objects o with cells := fun c =>
+      match (m.objects o).cells c with
+      | .bytes size _ => .bytes size (BitVec.ofNat (8 * size) (m.leftover o c 0#64)).toNat
+      | .object _ => .object (m.leftObject o c)
+      | other => other } else m.objects o }
+
+/-! Numbers as addresses. -/
+
+/-- Where an address leads: an object, a cell and an offset. The collector may move an object, and a program can have memory that .NET knows nothing of, so nobody knows it from one time to the next. -/
+opaque Memory.leadsTo (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64
+
+/-- A number as a pointer. -/
+def Memory.placeAt (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64 := if address = 0#64 then (0#64, 0#64, 0#64) else m.leadsTo address
+
+
 end Dotnet

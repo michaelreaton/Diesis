@@ -84,7 +84,7 @@ internal sealed partial class MemoryTranslator
             case 4:
             {
                 // Which object it is about is known when its address was taken here, and it is sure to be there still when it is held.
-                if (t.ObjectOf(from) is not { } begin || !state.Pins.ContainsValue(begin.Arguments[1])) throw t.Refuse("memory that is given back, of which nobody knows which object it is", call.Instruction);
+                if (ObjectOf(from) is not { } begin || !state.Pins.ContainsValue(begin.Arguments[1])) throw t.Refuse("memory that is given back, of which nobody knows which object it is", call.Instruction);
                 (ModelValue on, ModelValue cell) = (begin.Arguments[1], begin.Arguments[2]);
                 // The system goes on to the end of the last page.
                 ModelValue page = t._values.Resize(t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize")), 64, signed: false), last = t.Plus(page, t._values.Literal(64, ulong.MaxValue));
@@ -100,7 +100,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>The one address of an object that a number was calculated from, or null.</summary>
-    private ModelValue? ObjectOf(ModelValue number)
+    private static ModelValue? ObjectOf(ModelValue number)
     {
         ModelValue? found = null;
         var seen = new HashSet<ModelValue>();

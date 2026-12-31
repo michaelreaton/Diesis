@@ -112,7 +112,7 @@ internal sealed partial class MemoryTranslator
 
     private void PushBool(MemoryState state, ModelValue condition) => Push(state, StackKind.Int32, _values.FromBool(condition));
 
-    private void PushObject(MemoryState state, ModelValue number) => Push(state, StackKind.Object, number);
+    private static void PushObject(MemoryState state, ModelValue number) => Push(state, StackKind.Object, number);
 
     private ModelValue PopObject(MemoryState state, CilInstruction instruction)
         => Pop(state, instruction) is { Kind: StackKind.Object } value ? value.Single : throw Refuse("a value that is no object where one has to be", instruction);
@@ -120,7 +120,7 @@ internal sealed partial class MemoryTranslator
     private MemorySlot PopPlace(MemoryState state, CilInstruction instruction)
     {
         MemorySlot value = Pop(state, instruction);
-        return value.Kind == StackKind.Place ? value : throw Refuse(value.Kind == StackKind.Native ? "an address as a number" : "a value that is no reference where one has to be", instruction);
+        return value.Kind == StackKind.Place ? value : value.Kind == StackKind.Native ? PointerTo(value.Single, state) : throw Refuse("a value that is no reference where one has to be", instruction);
     }
 
     private static bool IsWhole(StackKind kind) => kind is StackKind.Int32 or StackKind.Int64 or StackKind.Native;
@@ -151,6 +151,8 @@ internal sealed partial class MemoryTranslator
             _ => throw Refuse($"the instruction {instruction.Name}", instruction),
         };
         MemorySlot b = Pop(state, instruction), a = Pop(state, instruction);
+        // "Not less, or not a number" is the opposite of "less" for a real number, while for whole numbers the opposite of each question is one of the same kind.
+        if (negated && a.Kind == StackKind.Real) question = question switch { ILOpCode.Clt => ILOpCode.Clt_un, ILOpCode.Clt_un => ILOpCode.Clt, ILOpCode.Cgt => ILOpCode.Cgt_un, ILOpCode.Cgt_un => ILOpCode.Cgt, _ => question };
         return Compare(question, a, b, instruction, state, ref at) is not { } answer ? null : negated ? _values.Not(answer) : answer;
     }
 
@@ -179,7 +181,6 @@ internal sealed partial class MemoryTranslator
         (a, b) = (sureA, sureB);
         if (a.Kind == StackKind.Known || b.Kind == StackKind.Known)
         {
-            if (question == ILOpCode.Ceq && a.Known is CilType x && b.Known is CilType y) return _values.Bool(IsSameType(x, y, instruction));
             throw Refuse(KnownText(a.Kind == StackKind.Known ? a : b), instruction);
         }
         if (a.Kind == StackKind.Object && b.Kind == StackKind.Object)
@@ -187,8 +188,7 @@ internal sealed partial class MemoryTranslator
             // "Greater than null" is how the compiler asks whether there is an object.
             if (question == ILOpCode.Cgt_un && b.Single.IsLiteral && b.Single.Literal == 0) return IsNotZero(a, instruction);
             if (question != ILOpCode.Ceq) throw Refuse("a comparison of objects", instruction);
-            if (IsNew(a.Single) && b.Single.IsLiteral || IsNew(b.Single) && a.Single.IsLiteral) return _values.False;
-            return _values.Equal(a.Single, b.Single);
+            return IsOneObject(a.Single, b.Single);
         }
         if (a.Kind == StackKind.Place && b.Kind == StackKind.Place) return ComparePlaces(question, a, b, instruction, state, ref at);
         if (a.Kind == StackKind.Place && b.Kind != StackKind.Place && IsWhole(b.Kind) && b.Single.IsLiteral && b.Single.Literal == 0)
@@ -333,14 +333,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>What a type is called in a memory.</summary>
     private string NameOf(CilType type, CilInstruction instruction)
-    {
-        type = MemoryLayouts.Unmarked(type);
-        if (!_method.Assembly.Library.HasOneName(type)) throw Refuse("two types with one name", instruction);
-        return type.Text;
-    }
-
-    /// <summary>Whether two types are one. Of two with different names it is known that they are not.</summary>
-    private bool IsSameType(CilType a, CilType b, CilInstruction instruction) => NameOf(CodeTypes.AsInSignature(a), instruction) == NameOf(CodeTypes.AsInSignature(b), instruction);
+        => _method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction);
 
     /// <summary>The place of a field.</summary>
     /// <returns>Null when the way ends here.</returns>
@@ -348,10 +341,9 @@ internal sealed partial class MemoryTranslator
     {
         (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, FieldDefinition definition) = FieldAt(instruction);
         if ((definition.Attributes & FieldAttributes.Static) != 0) return PlaceOfStatic(owner, assembly, handle, instruction, state);
-        if (of.Kind == StackKind.Object && owner.Is(PrimitiveTypeCode.String))
+        if (of.Kind == StackKind.Object && owner.Is(PrimitiveTypeCode.String) && assembly.Metadata.StringComparer.Equals(definition.Name, "_firstChar"))
         {
-            // In a memory a text has nothing but its characters, with a zero behind the last one.
-            if (assembly.Metadata.GetString(definition.Name) != "_firstChar") throw Refuse("a place in a text that is no character", instruction);
+            // Behind the last character stands a zero, so there is always one to read.
             return AskForObject(of.Single, state, ref at) ? PlaceAt(of.Single, Number(0), Number(0), FieldLayout(instruction)) : null;
         }
         if (of.Kind == StackKind.Object)
@@ -430,11 +422,10 @@ internal sealed partial class MemoryTranslator
             MemoryLayout layout = LayoutOf(owner, instruction);
             MemoryField field = FieldIn(layout, assembly, handle, instruction);
             if (!of.Layout!.BeginsWith(layout, 0)) throw Refuse("a field of another struct", instruction);
-            if (layout.IsRaw) throw Refuse("a field of a struct with fields over each other", instruction);
-            Push(state, OnStack(field.Layout, of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
+            Push(state, OnStack(field.Layout, layout.IsRaw ? PartsOf(of, layout, field, instruction) : of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
             return;
         }
-        if (of.Kind == StackKind.Object && FieldAt(instruction) is ({ } of1, { } home, var length, _) && of1.Is(PrimitiveTypeCode.String) && home.Metadata.GetString(home.Metadata.GetFieldDefinition(length).Name) == "_stringLength")
+        if (of.Kind == StackKind.Object && FieldAt(instruction) is var (text, home, _, length) && text.Is(PrimitiveTypeCode.String) && home.Metadata.StringComparer.Equals(length.Name, "_stringLength"))
         {
             if (AskForObject(of.Single, state, ref at)) Push(state, StackKind.Int32, LengthOf(state, of.Single));
             return;
@@ -679,7 +670,7 @@ internal sealed partial class MemoryTranslator
                 return;
             }
             case ILOpCode.Ldtoken:
-                Push(state, new MemorySlot(StackKind.Known, []) { Known = CilStack.TokenOf(instruction).Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification ? TypeAt(instruction) : FieldToken(instruction) });
+                Push(state, CilStack.TokenOf(instruction).Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification ? HandleOfType(ObjectOfType(TypeAt(instruction), instruction)) : new MemorySlot(StackKind.Known, []) { Known = FieldToken(instruction) });
                 return;
             case ILOpCode.Sizeof:
                 Push(state, StackKind.Int32, _values.Literal(32, SizeOf(TypeAt(instruction), instruction)));
@@ -740,7 +731,7 @@ internal sealed partial class MemoryTranslator
             {
                 MemorySlot place = PopPlace(state, instruction);
                 // The instruction names no class, but the variable with the reference does.
-                bool isKnown = place.Layout?.Type is { IsPlace: true, Element: { } to } && ((operation == ILOpCode.Ldind_ref && _layouts.Of(to).IsObject) || (operation == ILOpCode.Ldind_i && IsPointer(to)));
+                bool isKnown = place.Layout?.Type is { Element: { } to } from && (from.IsPlace || IsPointer(from)) && ((operation == ILOpCode.Ldind_ref && _layouts.Of(to).IsObject) || (operation == ILOpCode.Ldind_i && IsPointer(to)));
                 Load(place, isKnown ? _layouts.Of(place.Layout!.Type.Element!) : ElementOf(instruction), instruction, state, ref at);
                 return;
             }
@@ -757,6 +748,14 @@ internal sealed partial class MemoryTranslator
                 Store(PopPlace(state, instruction), operation == ILOpCode.Stind_i && IsPointer(value) ? _layouts.Of(_method.Assembly.Types.GetPointerType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Void))) : ElementOf(instruction), value, instruction, state, ref at);
                 return;
             }
+            case ILOpCode.Cpblk or ILOpCode.Initblk:
+            {
+                MemorySlot bytes = Pop(state, instruction), second = Pop(state, instruction), into = PopPlace(state, instruction);
+                if (bytes.Kind != StackKind.Int32) throw Refuse("a number of another type than its parameter", instruction);
+                if (operation == ILOpCode.Initblk) FillBlock(into, second.Single, bytes.Single, instruction, state, ref at);
+                else CopyBlock(into, second.Kind == StackKind.Native ? PointerTo(second.Single, state) : second, bytes.Single, instruction, state, ref at);
+                return;
+            }
             case ILOpCode.Cpobj:
             {
                 MemorySlot from = PopPlace(state, instruction), into = PopPlace(state, instruction);
@@ -769,7 +768,10 @@ internal sealed partial class MemoryTranslator
             {
                 MemorySlot into = PopPlace(state, instruction);
                 MemoryLayout layout = LayoutOf(TypeAt(instruction), instruction);
-                Write(state, into, layout, Zeros(layout), instruction, ref at);
+                if (layout.HasLeaves) Write(state, into, layout, Zeros(layout), instruction, ref at);
+                else if (Ask(state, into, layout, ref at))
+                    state.Memory = layout.IsBytes ? Of("clear", state.Memory, into.Leaves[0]!, into.Leaves[1]!, into.Leaves[2]!, Number((ulong)layout.Size))
+                        : Of("clearCells", state.Memory, into.Leaves[0]!, into.Leaves[1]!, Number((ulong)layout.Cells.Length), _values.Cells(MemoryLayout.TextOf(layout.Cells)));
                 return;
             }
 
@@ -1001,12 +1003,7 @@ internal sealed partial class MemoryTranslator
         }
         if (a.Kind == StackKind.Real)
         {
-            // A number outside of the type gives the nearest one, and no number gives zero.
-            if (operation is not (ILOpCode.Conv_i4 or ILOpCode.Conv_i8 or ILOpCode.Conv_i)) throw Refuse($"the instruction {instruction.Name} with a double", instruction);
-            bool isInt = operation == ILOpCode.Conv_i4;
-            ModelValue whole = _values.Calculate(RealFunction.Of(a.Single.Type, isInt ? "toInt32" : "toInt64"), a.Single);
-            if (IsClosed(whole)) whole = _values.Literal(whole.Type.Width, (UInt128)ModelRunner.OfConstant(whole));
-            Push(state, isInt ? StackKind.Int32 : operation == ILOpCode.Conv_i ? StackKind.Native : StackKind.Int64, whole);
+            FromReal(a.Single, instruction, state, ref at);
             return;
         }
         if (!IsWhole(a.Kind)) throw Refuse(a.Kind == StackKind.Place ? "an address as a number" : "a conversion of something that is no number", instruction);

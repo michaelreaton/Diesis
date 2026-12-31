@@ -194,6 +194,19 @@ internal sealed partial class MemoryTranslator
     /// <exception cref="NotModeledException">Something in the method has no exact model.</exception>
     public static MethodModel Translate(CilMethod method)
     {
+        try
+        {
+            return Followed(method);
+        }
+        catch (Exception fault) when (fault is ArgumentException or InvalidOperationException or IndexOutOfRangeException or NullReferenceException or InvalidCastException or KeyNotFoundException)
+        {
+            // A fault of the translator is no reason to say nothing about the other methods. It has its own name, so that somebody looks for it.
+            throw new NotModeledException($"a fault of the translator ({fault.GetType().Name})", method.Display);
+        }
+    }
+
+    private static MethodModel Followed(CilMethod method)
+    {
         MemoryCode code = MemoryCode.Read(method, HasMeaning);
         CodeBlocks blocks = Read();
         if (blocks.JumpIntoLoop is not null)
@@ -204,7 +217,8 @@ internal sealed partial class MemoryTranslator
             blocks = Read();
             if (blocks.JumpIntoLoop is not null) throw new NotModeledException("a jump into the middle of a loop", method.Display);
         }
-        var homes = new SortedSet<int>();
+        // Of what has very many parts there is only the place.
+        var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => IsOnlyPlace(code.Variables[v].Type)));
         var turns = new HashSet<Turn>();
         bool knowsBegin = false;
         while (true)
@@ -225,6 +239,19 @@ internal sealed partial class MemoryTranslator
             catch (NeedsChange need)
             {
                 if (!turns.Add(need.Turn)) throw new InvalidOperationException("A reference that changes is handed on.");
+            }
+        }
+
+        bool IsOnlyPlace(CilType type)
+        {
+            try
+            {
+                return !method.Assembly.Library.MemoryLayouts.Of(type).HasLeaves;
+            }
+            catch (NotModeledException)
+            {
+                // The method may not need the variable.
+                return false;
             }
         }
 
@@ -395,7 +422,11 @@ internal sealed partial class MemoryTranslator
         if (place.Variable is { } variable)
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
-            return state.Variables[variable.Variable]!.Leaves[variable.First..(variable.First + layout.Leaves.Length)];
+            MemorySlot there = state.Variables[variable.Variable]!;
+            // A variable can have what a model has no word for, or a reference to another variable.
+            if (there.Kind == StackKind.Known) throw new NotModeledException(KnownText(there), _method.Display);
+            if (there.Variable is { } other) throw new NeedsPlace(other.Variable);
+            return there.Leaves[variable.First..(variable.First + layout.Leaves.Length)];
         }
         if (!Ask(state, place, layout, ref at)) return Zeros(layout);
         return ReadAt(state.Memory, place, layout);
@@ -443,6 +474,13 @@ internal sealed partial class MemoryTranslator
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
             MemorySlot before = state.Variables[variable.Variable]!;
+            MemoryLayout whole = LayoutOf(variable.Variable);
+            if (before.Kind == StackKind.Known || before.Variable is not null)
+            {
+                if (leaves.Length != whole.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
+                state.Variables[variable.Variable] = InVariable(whole, leaves);
+                return true;
+            }
             ModelValue?[] after = [.. before.Leaves];
             leaves.CopyTo(after, variable.First);
             state.Variables[variable.Variable] = before with { Leaves = after };
@@ -470,7 +508,8 @@ internal sealed partial class MemoryTranslator
                     i += 2;
                     break;
                 case LeafKind.Real:
-                    throw instruction is { } there ? Refuse($"a {(leaf.Width == 32 ? "float" : "double")} that is written to memory", there) : new NotModeledException("a double that is written to memory", _method.Display);
+                    WriteReal(state, on, own, Plus(offset, Number((ulong)leaf.Offset)), leaves[i]!);
+                    break;
                 default:
                     state.Memory = Of("write" + leaf.Width.ToString(System.Globalization.CultureInfo.InvariantCulture), state.Memory, on, own, Plus(offset, Number((ulong)leaf.Offset)), leaves[i]!);
                     break;
@@ -532,7 +571,7 @@ internal sealed partial class MemoryTranslator
         ModelValue inside = _values.True;
         for (int i = 0; i < layout.Cells.Length; i++)
         {
-            ModelValue own = CellAfter(cell, i, i == 0 ? null : layout.Leaves.FirstOrDefault(l => l.Cell == i).Name);
+            ModelValue own = CellAfter(cell, i, i == 0 || !layout.HasLeaves ? null : layout.Leaves.FirstOrDefault(l => l.Cell == i).Name);
             inside = _values.And(inside, layout.Cells[i] switch
             {
                 MemoryLayout.ObjectCell => Of("holdsObject", memory, on, own, offset),
@@ -546,7 +585,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The memory before numbers were written to it. That changes no cell but for the numbers in it.</summary>
     private static ModelValue WithoutNumbers(ModelValue memory)
     {
-        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is "Dotnet.Memory.ask" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128")
+        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is "Dotnet.Memory.ask" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeDouble" or "Dotnet.Memory.writeSingle")
             memory = memory.Arguments[0];
         return memory;
     }
@@ -608,7 +647,7 @@ internal sealed partial class MemoryTranslator
     private bool Fails(ModelValue condition, string exception, MemoryState state, ref StepPlace? at)
         => Require(_values.Not(condition), ref at, (t, s, there) => t.Raise(exception, s, there), state);
 
-    private void Raise(string exception, MemoryState state, StepPlace at) => Throw(Of("next", state.Memory), Of("addThrown", state.Memory, _values.Text(ModelType.Text, exception)), state, at, CoreType(exception));
+    private void Raise(string exception, MemoryState state, StepPlace at) => Throw(Of("next", state.Memory), Of("addThrown", state.Memory, _values.Text(ModelType.Text, _method.Assembly.Library.NameOf(CoreType(exception))!)), state, at, CoreType(exception));
 
     /// <summary>Goes on where a <c>catch</c> or <c>finally</c> takes an exception, or ends the method with it.</summary>
     /// <param name="exception">Its number.</param>
@@ -827,7 +866,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one.</summary>
     private static MemoryLayout? OneLayout(MemorySlot a, MemorySlot b)
-        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.Text == y.Type.Text) ? a.Layout : null;
+        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.SameAs(y.Type)) ? a.Layout : null;
 
     /// <summary>Whether a block does nothing but return a value that it has.</summary>
     private bool IsPlainEnd(int block)
@@ -945,7 +984,7 @@ internal sealed partial class MemoryTranslator
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (ways.All(w => _exactTypes.TryGetValue(w, out CilType? exact) && exact.Text == _exactTypes.GetValueOrDefault(ways[0])?.Text)) _exactTypes[parameter] = _exactTypes[ways[0]];
+            if (ways.All(w => _exactTypes.TryGetValue(w, out CilType? exact) && _exactTypes.TryGetValue(ways[0], out CilType? first) && exact.SameAs(first))) _exactTypes[parameter] = _exactTypes[ways[0]];
             return isBool ? _values.FromBool(parameter) : parameter;
         }
     }

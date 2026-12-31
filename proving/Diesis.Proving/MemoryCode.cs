@@ -130,12 +130,15 @@ internal sealed partial class MemoryCode
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0 || method.Address == 0)
             throw new NotModeledException("a method without code of its own", method.Display);
         if ((method.Implementation & MethodImplAttributes.Synchronized) != 0) throw new NotModeledException("a method that takes a lock", method.Display);
-        if ((method.IsIntrinsic || IsOfReplacedType(method)) && !KnownIntrinsics.HasOwnCode(method)) throw new NotModeledException("a method that the runtime replaces", method.Display);
+        if (IsReplaced(method)) throw new NotModeledException("a method that the runtime replaces", method.Display);
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         // Methods that the runtime replaces are often written as a call of themselves.
         if (method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, body)) throw new NotModeledException("a method that the runtime replaces", method.Display);
         return body;
     }
+
+    /// <summary>Whether the runtime may put something else in the place of a method, of which its code says nothing.</summary>
+    public static bool IsReplaced(CilMethod method) => (method.IsIntrinsic || IsOfReplacedType(method)) && !KnownIntrinsics.HasOwnCode(method);
 
     /// <summary>Whether the runtime may replace every method of the type that a method stands in, or of one around it.</summary>
     private static bool IsOfReplacedType(CilMethod method)
@@ -199,7 +202,7 @@ internal sealed partial class MemoryCode
     private readonly Dictionary<int, (Copy Copy, int Offset, int From)> _places = [];
 
     private (Copy Copy, int Offset, int From)? _place;
-    private IReadOnlyList<(CilType? Type, int From, int To)> _caught = [];
+    private List<(CilType? Type, int From, int To)> _caught = [];
 
     /// <summary>What takes an exception of an instruction, the nearest first: the type that it takes, or null for everything, and where its code begins.</summary>
     public IEnumerable<(CilType? Type, int Start)> HandlersAt(int offset)
@@ -369,6 +372,7 @@ internal sealed partial class MemoryCode
                 ThrowAgain(instruction, body.Exceptions[region]);
             }
             else if (instruction.Operation == ILOpCode.Rethrow) ThrowAgain(instruction, body.Exceptions[HandlerAround(body, instruction.Offset, isCatch: true)]);
+            else if (NullableAt(method, instruction) is { } maybe) WriteNullable(maybe, instruction.Operation, new CodeOrigin(method, instruction.Offset), body.Around);
             else if (instruction.Operation == ILOpCode.Box && k + 1 < body.Code.Count && body.Code[k + 1].Operation is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s && IsNeverNull(method, instruction))
             {
                 // C# asks whether a value of a type parameter is null, and a number or struct never is.
@@ -509,7 +513,11 @@ internal sealed partial class MemoryCode
             Write(origin, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, instruction.Operand);
             return;
         }
+        NewStruct(called, isPutIn, origin, around);
+    }
 
+    private void NewStruct(CilMethod called, bool isPutIn, CodeOrigin origin, List<CilMethod> around)
+    {
         // The new struct stands in a variable, and the constructor is given its place.
         int first = TakeArguments(called, 1, origin), made = _variables.Count;
         CilType type = TypeOf(called);
@@ -524,7 +532,7 @@ internal sealed partial class MemoryCode
         {
             for (int i = 0; i <= called.Signature.ParameterTypes.Length; i++) Write(origin, ILOpCode.Ldloc, first + i);
             _methodsAt.Add(_next, called);
-            Write(origin, ILOpCode.Call, instruction.Operand);
+            Write(origin, ILOpCode.Call, 0);
         }
         Write(origin, ILOpCode.Ldloc, made);
     }
@@ -606,7 +614,7 @@ internal sealed partial class MemoryCode
     {
         if (method.IsOpen || method.Address == 0 || method.IsAbstract || around.Count > MostDepth || around.Contains(method)) return false;
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged | MethodImplAttributes.Synchronized)) != 0) return false;
-        if (method.IsIntrinsic && !KnownIntrinsics.HasOwnCode(method)) return false;
+        if (IsReplaced(method)) return false;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0 || body.GetILBytes() is not { } bytes || bytes.Length > (method.Assembly.IsPartOfDotnet ? MostBytesOfNet : MostOwnBytes)) return false;
         // A loop has a definition of its own, and is better proved once.
