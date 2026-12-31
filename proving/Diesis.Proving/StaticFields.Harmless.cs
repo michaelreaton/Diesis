@@ -45,6 +45,8 @@ internal sealed partial class StaticFields
         for (int i = 0; i < part.Length; i++)
         {
             CilInstruction instruction = part[i];
+            // Only damaged code takes more than there is.
+            if (CilStack.Of(home, instruction).Takes > stack.Count) return false;
             switch (instruction.Operation)
             {
                 case ILOpCode.Nop:
