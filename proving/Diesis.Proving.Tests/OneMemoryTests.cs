@@ -61,7 +61,7 @@ public sealed class OneMemoryTests : IDisposable
 
     public static TheoryData<string> Names => [.. Methods().Select(static m => m.Name)];
 
-    private static IEnumerable<MethodInfo> Methods() => typeof(OneMemorySamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+    private static MethodInfo[] Methods() => typeof(OneMemorySamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
     [Theory, MemberData(nameof(Names))]
     public void A_model_with_one_memory_does_what_the_method_does(string name)

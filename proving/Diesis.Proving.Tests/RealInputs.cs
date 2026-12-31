@@ -111,7 +111,20 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     {
         for (Type? type = made.GetType(); type is not null; type = type.BaseType)
             foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) field.SetValue(made, Value(field.FieldType, depth + 1));
+                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) Set(field, made, Value(field.FieldType, depth + 1));
+    }
+
+    /// <summary>The first field that is written lets .NET run the static constructor of its type.</summary>
+    private static void Set(FieldInfo field, object of, object? to)
+    {
+        try
+        {
+            field.SetValue(of, to);
+        }
+        catch (TargetInvocationException problem) when (problem.InnerException is TypeInitializationException)
+        {
+            throw new NotSupportedException($"{field.DeclaringType}, whose static constructor does not come to its end");
+        }
     }
 
     private object? Object(Type type, int depth)
