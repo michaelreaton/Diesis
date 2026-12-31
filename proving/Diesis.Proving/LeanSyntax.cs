@@ -40,6 +40,11 @@ internal static class LeanSyntax
         ModelTypeKind.Array => LeanTerm.Apply(LeanTerm.Const("Array", 0), TypeOf(type.Element!)),
         ModelTypeKind.Optional => LeanTerm.Apply(LeanTerm.Const("Option", 0), TypeOf(type.Element!)),
         ModelTypeKind.Tuple => TypeOfAll([.. type.Parts.Select(static p => TypeOf(p.Type))]),
+        ModelTypeKind.Memory => LeanTerm.Const("Dotnet.Memory"),
+        ModelTypeKind.End => LeanTerm.Apply(LeanTerm.Const("Dotnet.End"), TypeOf(type.Element!)),
+        ModelTypeKind.Cells => LeanTerm.Apply(LeanTerm.Const("List", 0), LeanTerm.Const("Dotnet.Cell")),
+        ModelTypeKind.Names => LeanTerm.Apply(LeanTerm.Const("List", 0), LeanTerm.Const("String")),
+        ModelTypeKind.Method => TypeOfItself([.. type.Parts.Select(static p => TypeOf(p.Type))], TypeOf(type.Element!)),
         _ => throw new InvalidOperationException($"No Lean type for {type.Kind}."),
     };
 
@@ -76,6 +81,73 @@ internal static class LeanSyntax
         LeanTerm next = LeanTerm.Lambda([result], rest);
         return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.bind"), from, to, first, next),
             "{0}.bind {1}", LeanTightness.Open, (first, LeanTightness.Name), (next, LeanTightness.Open));
+    }
+
+    // ---- one memory -----------------------------------------------------------------------
+
+    /// <summary>Goes on after a call in a memory, with its result or with its exception.</summary>
+    /// <param name="from">The type of what the call returns.</param>
+    /// <param name="to">The type of what follows.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="next">What follows after a result: a function of it and the memory.</param>
+    /// <param name="failed">The same for the exception. Null when it is left to the caller, which only a method itself can do and no round of a loop.</param>
+    /// <param name="lost">What a lost call leads to.</param>
+    public static LeanTerm AndThen(LeanTerm from, LeanTerm to, LeanTerm call, LeanTerm next, LeanTerm? failed, LeanTerm lost)
+        => failed is null
+            ? LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.goOn"), from, ((LeanApplication)Plain(to)).Argument, call, next), "{0}.goOn {1}", LeanTightness.Open,
+                (call, LeanTightness.Name), (next, LeanTightness.Open))
+            : LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.andThen"), from, to, call, next, failed, lost), "{0}.andThen {1} {2} {3}", LeanTightness.Application,
+                (call, LeanTightness.Name), (next, LeanTightness.Atom), (failed, LeanTightness.Atom), (lost, LeanTightness.Atom));
+
+    private static LeanTerm Plain(LeanTerm term) => term is LeanNotation written ? Plain(written.Term) : term;
+
+    /// <summary>The cells of a new object as a list.</summary>
+    private static LeanTerm CellsOf(string cells)
+    {
+        LeanTerm type = LeanTerm.Const("Dotnet.Cell"), zero = Bits(64, 0);
+        LeanTerm[] all = [.. cells.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(cell => cell switch
+        {
+            "o" => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Cell.object"), zero), ".object {0}", LeanTightness.Application, (zero, LeanTightness.Atom)),
+            "p" => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Cell.place"), zero, zero, zero), ".place {0} {0} {0}", LeanTightness.Application, (zero, LeanTightness.Atom)),
+            _ when cell.IndexOf('=', StringComparison.Ordinal) is > 0 and var at => Bytes(Nat(BigInteger.Parse(cell.AsSpan(0, at), CultureInfo.InvariantCulture)), Nat(BigInteger.Parse(cell.AsSpan(at + 1), CultureInfo.InvariantCulture))),
+            _ => Bytes(Nat(BigInteger.Parse(cell, CultureInfo.InvariantCulture)), Nat(0)),
+        })];
+        return ListOf(type, all);
+
+        static LeanTerm Bytes(LeanTerm size, LeanTerm bits)
+            => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Cell.bytes"), size, bits), ".bytes {0} {1}", LeanTightness.Application, (size, LeanTightness.Atom), (bits, LeanTightness.Atom));
+    }
+
+    private static LeanTerm ListOf(LeanTerm type, LeanTerm[] all)
+    {
+        LeanTerm list = LeanTerm.Apply(LeanTerm.Const("List.nil", 0), type);
+        for (int i = all.Length - 1; i >= 0; i--) list = LeanTerm.Apply(LeanTerm.Const("List.cons", 0), type, all[i], list);
+        return LeanTerm.Written(list, $"[{string.Join(", ", all.Select(static (_, i) => "{" + i.ToString(CultureInfo.InvariantCulture) + "}"))}]", LeanTightness.Atom,
+            [.. all.Select(static c => (c, LeanTightness.Open))]);
+    }
+
+    private static LeanTerm Bits(int width, UInt128 value) => Of(new ModelValue(ModelOperation.Literal, ModelType.Bits(width), [], value, null, 0), []);
+
+    /// <summary>How a call in a memory ends.</summary>
+    private static LeanTerm EndOf(ModelValue value, LeanTerm[] a)
+    {
+        LeanTerm result = TypeOf(value.Type.Element!);
+        if (value.Operation == ModelOperation.EndLost) return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.End.lost"), result), ".lost", LeanTightness.Atom);
+        bool isValue = value.Operation == ModelOperation.EndValue;
+        LeanTerm first = a.Length == 1 ? Nothing : a[0];
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const(isValue ? "Dotnet.End.value" : "Dotnet.End.throws"), result, first, a[^1]), isValue ? ".value {0} {1}" : ".throws {0} {1}",
+            LeanTightness.Application, (first, LeanTightness.Atom), (a[^1], LeanTightness.Atom));
+    }
+
+    /// <summary>A calculation. One with a memory is written behind it: <c>m.read32 o c x</c>.</summary>
+    private static LeanTerm Calculated(RealFunction function, LeanTerm[] a)
+    {
+        const string memory = "Dotnet.Memory.";
+        LeanTerm made = LeanTerm.Apply(LeanTerm.Const(function.Name), a);
+        if (!function.Name.StartsWith(memory, StringComparison.Ordinal)) return made;
+        string arguments = string.Concat(Enumerable.Range(1, a.Length - 1).Select(static i => " {" + i.ToString(CultureInfo.InvariantCulture) + "}"));
+        return LeanTerm.Written(made, $"{{0}}.{function.Name[memory.Length..]}{arguments}", a.Length == 1 ? LeanTightness.Name : LeanTightness.Application,
+            [.. a.Select(static (v, i) => (v, i == 0 ? LeanTightness.Name : LeanTightness.Atom))]);
     }
 
     // ---- loops ----------------------------------------------------------------------------
@@ -150,6 +222,61 @@ internal static class LeanSyntax
         }
         return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.recursion"), TypeOfAll(types), result, function, start), "Dotnet.recursion {0} {1}",
             LeanTightness.Application, (function, LeanTightness.Atom), (start, LeanTightness.Atom));
+    }
+
+    // ---- methods that call each other --------------------------------------------------------
+
+    /// <summary>What such methods are when no call is left.</summary>
+    public static LeanTerm NoCalls(ModelRecord methods)
+        => MethodsOf(methods, static type =>
+        {
+            LeanTerm end = TypeOf(type.Element!), nothing = LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.unfinished"), end), ".unfinished", LeanTightness.Atom);
+            return LeanTerm.Lambda([new LeanBinder("_", GivenTo(type))], nothing);
+        });
+
+    /// <summary>One call of each of such methods.</summary>
+    /// <param name="methods">The structure with a field for each of them.</param>
+    /// <param name="calls">The definitions for one call, in the order of the fields.</param>
+    /// <param name="self">What the calls in it go to.</param>
+    public static LeanTerm OneCallOfEach(ModelRecord methods, IReadOnlyList<string> calls, LeanBinder self)
+    {
+        int next = 0;
+        return MethodsOf(methods, type =>
+        {
+            LeanTerm call = LeanTerm.Apply(LeanTerm.Const(calls[next++]), LeanTerm.Variable(self));
+            if (type.Parts.Count == 1) return call;
+            var all = new LeanBinder("s", GivenTo(type));
+            return LeanTerm.Lambda([all], WithEach([.. type.Parts.Select(static p => TypeOf(p.Type))], call, all));
+        });
+    }
+
+    private static LeanTerm GivenTo(ModelType method) => TypeOfAll([.. method.Parts.Select(static p => TypeOf(p.Type))]);
+
+    private static LeanTerm MethodsOf(ModelRecord methods, Func<ModelType, LeanTerm> each)
+    {
+        LeanTerm[] all = [.. methods.Fields.Select(f => each(f.Type))];
+        return LeanTerm.Record(LeanTerm.Apply(LeanTerm.Const(methods.Name + ".mk"), all), null, [.. methods.Fields.Zip(all, static (f, m) => (f.Name, m))]);
+    }
+
+    /// <summary>One of several methods that call each other.</summary>
+    /// <param name="methods">The structure with a field for each of them.</param>
+    /// <param name="field">Which one it is.</param>
+    /// <param name="none">The definition with <see cref="NoCalls"/>.</param>
+    /// <param name="each">The definition with <see cref="OneCallOfEach"/>.</param>
+    /// <param name="given">What it is given.</param>
+    public static LeanTerm Together(ModelRecord methods, ModelField field, string none, string each, IReadOnlyList<LeanTerm> given)
+    {
+        LeanTerm[] types = [.. field.Type.Parts.Select(static p => TypeOf(p.Type))];
+        LeanTerm never = LeanTerm.Const(none), one = LeanTerm.Const(each), which = LeanTerm.Const($"{methods.Name}.{field.Name}"), all = All(types, given);
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.together"), LeanTerm.Const(methods.Name), TypeOfAll(types), TypeOf(field.Type.Element!), never, one, which, all), "Dotnet.together {0} {1} {2} {3}",
+            LeanTightness.Application, (never, LeanTightness.Atom), (one, LeanTightness.Atom), (which, LeanTightness.Atom), (all, LeanTightness.Atom));
+    }
+
+    /// <summary>A call of one of the methods, by its field.</summary>
+    public static LeanTerm CallOf(ModelRecord methods, ModelField field, LeanTerm self, LeanTerm[] given)
+    {
+        LeanTerm all = All([.. field.Type.Parts.Select(static p => TypeOf(p.Type))], given);
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const($"{methods.Name}.{field.Name}"), self, all), $"{{0}}.{field.Name} {{1}}", LeanTightness.Application, (self, LeanTightness.Name), (all, LeanTightness.Atom));
     }
 
     /// <summary>A loop. The function for a round has a parameter for each value of the state, and gets them one by one.</summary>
@@ -400,7 +527,18 @@ internal static class LeanSyntax
             case ModelOperation.Real:
                 return NumberOf(value);
             case ModelOperation.Calculate:
-                return LeanTerm.Apply(LeanTerm.Const(RealFunction.All[(int)value.Literal].Name), a);
+                return Calculated(RealFunction.All[(int)value.Literal], a);
+            case ModelOperation.CellNumber:
+                return LeanTerm.Written(Bits(64, value.Literal), $"{{0}} /- {value.Name!.Replace("-/", "- /", StringComparison.Ordinal)} -/", LeanTightness.Application, (Bits(64, value.Literal), LeanTightness.Atom));
+            case ModelOperation.Cells:
+                return CellsOf(value.Name!);
+            case ModelOperation.Names:
+            {
+                var texts = new ModelValues();
+                return ListOf(LeanTerm.Const("String"), [.. value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(n => Of(texts.Text(ModelType.Text, n), []))]);
+            }
+            case ModelOperation.EndValue or ModelOperation.EndThrows or ModelOperation.EndLost:
+                return EndOf(value, a);
             case ModelOperation.EmptyArray:
             {
                 LeanTerm element = TypeOf(value.Type.Element!);
@@ -535,6 +673,12 @@ internal static class LeanSyntax
     /// <summary>The condition that every <c>BigInteger</c> made from bytes or by a shift stays within 2,147,483,584 bits.</summary>
     public static LeanTerm BigIntegersFit { get; } = LeanTerm.Const("Dotnet.BigIntegersFit");
 
+    /// <summary>That no other thread works with what a method reads and writes.</summary>
+    public static LeanTerm OneThread { get; } = LeanTerm.Const("Dotnet.OneThread");
+
+    /// <summary>That nobody uses an array any more that was given back to a pool.</summary>
+    public static LeanTerm ReturnedArraysRest { get; } = LeanTerm.Const("Dotnet.ReturnedArraysRest");
+
     public static LeanTerm UsualKeys { get; } = LeanTerm.Const("Dotnet.UsualKeys");
 
     /// <summary>The condition that every object of a class is of exactly that class.</summary>
@@ -596,11 +740,15 @@ internal static class LeanSyntax
         yield return DifferentPlaces("", "");
         yield return SteadyProperties("");
         yield return BigIntegersFit;
+        yield return OneThread;
+        yield return ReturnedArraysRest;
         yield return UsualKeys;
         yield return ExactClass("");
         // What the library has for statements.
         yield return LeanTerm.Const("Dotnet.Outcome.returns");
         yield return LeanTerm.Const("Dotnet.Outcome.ifReturns");
+        // How a call ends that works in a memory, and what stands in a new object.
+        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes" }) yield return LeanTerm.Const("Dotnet." + name);
     }
 
     /// <summary>The operations that Lean has as functions of two numbers.</summary>
@@ -626,6 +774,9 @@ internal static class LeanNames
     /// <summary>What every name of a model begins with. No definition written by a person may.</summary>
     public const string Models = "Compiled";
 
+    /// <summary>What the name of a method is followed by, for the model that works in one memory.</summary>
+    public const string InMemory = ".inMemory";
+
     /// <summary>What the name of a method that calls itself is followed by, for the definition of one call.</summary>
     public const string OneCall = ".itself";
 
@@ -639,6 +790,9 @@ internal static class LeanNames
     /// <param name="name">Any name.</param>
     /// <param name="method">The name of the model of the method.</param>
     public static bool IsPartOf(string name, string method) => name.StartsWith(method + ".loop", StringComparison.Ordinal) || name.StartsWith(method + ".rest", StringComparison.Ordinal) || name == method + OneCall;
+
+    /// <summary>What the name of the first one of several methods that call each other is followed by, for the structure with a function for each of them, for these functions when no call is left, and for one call of each.</summary>
+    public const string Group = ".Group", NoCalls = ".noCalls", OneCallOfEach = ".oneCallOfEach";
 
     // All words that Lean 4.35 to 4.38 has with its own library, from Lean.Parser.getTokenTable, and some that it reads in another way at some places: "given", "requires", "ensures" and "throws" cannot be the name of a parameter in a definition. A word that is missing here gives a text that Lean refuses, and never another meaning.
     private static readonly HashSet<string> Words = [.. (
@@ -723,7 +877,8 @@ internal static class LeanNames
         CilMethod[] same = [.. all.Where(m => TextsOf(m).SequenceEqual(TextsOf(declared)))];
         if (same.Length > 1)
         {
-            if (same.Count(m => PlainText(m.Signature.ReturnType.Text) == PlainText(declared.Signature.ReturnType.Text)) > 1) throw new NotModeledException("two methods with one name in Lean", method.Display);
+            // Those with another number of type parameters have other names, since what stands for these is a part of the name.
+            if (same.Count(m => m.Signature.GenericParameterCount == declared.Signature.GenericParameterCount && PlainText(m.Signature.ReturnType.Text) == PlainText(declared.Signature.ReturnType.Text)) > 1) throw new NotModeledException("two methods with one name in Lean", method.Display);
             name = $"{name}_to_{PlainText(declared.Signature.ReturnType.Text)}";
         }
         System.Reflection.Metadata.TypeDefinitionHandle type = ofLambda is null ? method.DeclaringType : method.Assembly.CompilerNames.OwnerOf(method.DeclaringType);

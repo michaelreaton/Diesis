@@ -5,10 +5,12 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Resources;
 using System.Runtime.InteropServices;
@@ -396,6 +398,9 @@ internal sealed partial class CodeAssembly : IDisposable
         return method;
     }
 
+    /// <summary>With which types the assembly itself uses what is generic in it.</summary>
+    public CodeUses Uses => field ??= new CodeUses(this);
+
     public bool HasAttribute(CustomAttributeHandleCollection attributes, string name)
         => attributes.Any(a => AttributeName(a) == name);
 
@@ -553,6 +558,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What was made of each method so far. Null while it is being translated.</summary>
     public Dictionary<CilMethod, MethodModel?> Models { get; } = [];
 
+    /// <summary>What was made of each method for one memory so far, or why there is nothing.</summary>
+    public Dictionary<CilMethod, (MethodModel? Model, NotModeledException? Refusal)> ModelsInMemory { get; } = [];
+
+    /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
+    public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
+
     /// <summary>
     /// Why methods have no model, or null when that is not kept. Whoever asks about many methods that call the same ones wants it. A method in a circle of calls may be told another place
     /// in the circle than without it.
@@ -564,6 +575,46 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>Which types .NET loads.</summary>
     public LoadedTypes LoadedTypes { get; } = new();
+
+    /// <summary>How the types stand in memory, for models with one memory.</summary>
+    public MemoryLayouts MemoryLayouts => field ??= new MemoryLayouts(this);
+
+    /// <summary>The classes of an assembly of which there can be objects, and those of them that are exceptions.</summary>
+    public Dictionary<(CodeAssembly Assembly, bool OnlyExceptions), CilType[]> ClassesOf { get; } = [];
+
+    /// <summary>The same with the structs, and with the generic types that the assembly makes objects of.</summary>
+    public Dictionary<CodeAssembly, CilType[]> AllClassesOf { get; } = [];
+
+    /// <summary>The first type that had a name. A memory knows the type of an object by its name.</summary>
+    private readonly Dictionary<string, string> _typeNames = [];
+
+    /// <summary>Whether no other type than this one had its name so far.</summary>
+    public bool HasOneName(CilType type)
+    {
+        if (IdentityOf(type) is not { } identity) return false;
+        _typeNames.TryAdd(type.Text, identity);
+        return _typeNames[type.Text] == identity;
+    }
+
+    /// <summary>Where a type is defined, and which one it is there. Null for one that is not known.</summary>
+    private static string? IdentityOf(CilType type)
+    {
+        switch (type.Kind)
+        {
+            case CilTypeKind.Primitive:
+                return type.Text;
+            case CilTypeKind.Named:
+                (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
+                return $"{assembly.ModuleId:n}:{MetadataTokens.GetRowNumber(handle).ToString(CultureInfo.InvariantCulture)}";
+            case CilTypeKind.Array:
+                return IdentityOf(type.Element!) is { } element ? element + "[]" : null;
+            case CilTypeKind.Generic:
+                string?[] parts = [.. type.Arguments.Prepend(type.Element!).Select(IdentityOf)];
+                return parts.Contains(null) ? null : $"<{string.Join(' ', parts)}>";
+            default:
+                return null;
+        }
+    }
 
     /// <summary>The methods that walk LINQ pipelines, by their names. Each has an assembly of its own, which no other refers to.</summary>
     private readonly Dictionary<string, CodeAssembly> _pipelines = [];
@@ -1017,6 +1068,20 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool IsStatic { get; }
 
+    public bool ReturnsText => Signature.ReturnType.Is(PrimitiveTypeCode.String);
+
+    /// <summary>The library and the function outside of .NET that a method stands for, or null. Null as well when its errors are kept for the caller.</summary>
+    public (string Library, string Function)? Foreign
+    {
+        get
+        {
+            if ((Definition.Attributes & MethodAttributes.PinvokeImpl) == 0) return null;
+            MethodImport from = Definition.GetImport();
+            if (from.Module.IsNil || (from.Attributes & MethodImportAttributes.SetLastError) != 0) return null;
+            return (Assembly.Metadata.GetString(Assembly.Metadata.GetModuleReference(from.Module).Name), Assembly.Metadata.GetString(from.Name));
+        }
+    }
+
     public int Address => Definition.RelativeVirtualAddress;
 
     /// <summary>What a method has beside its signature, for whoever says from its code what a call of it does, without a model of the method.</summary>
@@ -1040,12 +1105,18 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public MethodImplAttributes Implementation => Definition.ImplAttributes;
 
+    /// <summary>Whether .NET clears the locals of the method before it begins, and what it reserves on the stack.</summary>
+    public bool ClearsLocals => Address != 0 && Assembly.BodyAt(Address).LocalVariablesInitialized;
+
     public bool IsIntrinsic => Assembly.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IntrinsicAttribute");
 
     public TypeDefinitionHandle DeclaringType => Definition.GetDeclaringType();
 
     /// <summary>The method as a person writes it, with the types of its parameters. Of the conversions of a type, several can differ only in what they give.</summary>
     public string Display => _about ?? $"{TypeName}.{(IsConstructor ? "new" : Name)}{TypeArgumentText}({string.Join(", ", Signature.ParameterTypes.Select(static p => p.Text))}){(Name is "op_Implicit" or "op_Explicit" or "op_CheckedExplicit" ? " to " + Signature.ReturnType.Text : "")}";
+
+    /// <summary>A name that no other method has whose type has another name. A lambda has in it what the compiler calls it.</summary>
+    public string NameInCode => $"{MemoryCode.TypeOf(this).Text}.{Name}{TypeArgumentText}({string.Join(", ", Signature.ParameterTypes.Select(static p => p.Text))})";
 
     private string TypeArgumentText => TypeArguments.Count == 0 ? "" : $"<{CilContext.TextOf(TypeArguments)}>";
 

@@ -1,0 +1,372 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Runtime.CompilerServices;
+
+namespace Diesis.Proving;
+
+/// <summary>What the smallest parts of a value are.</summary>
+internal enum LeafKind
+{
+    /// <summary>A whole number, a <c>bool</c> or a character.</summary>
+    Number,
+
+    /// <summary>A <c>float</c> or a <c>double</c>. In memory it is a number like any other.</summary>
+    Real,
+
+    /// <summary>The number of an object, or 0 for null.</summary>
+    Object,
+
+    /// <summary>One of the three numbers of a reference to a place. They stand one after the other.</summary>
+    Place,
+}
+
+/// <summary>A smallest part of a value.</summary>
+/// <param name="Kind">What it is.</param>
+/// <param name="Width">How many bits it has.</param>
+/// <param name="Cell">In which cell it stands, counted from the first one of the value.</param>
+/// <param name="Offset">How many bytes behind the beginning of that cell.</param>
+/// <param name="Name">The fields that lead to it, for a reader. Null for a value that is only one part.</param>
+internal readonly record struct MemoryLeaf(LeafKind Kind, int Width, int Cell, int Offset, string? Name)
+{
+    public ModelType Type => Kind == LeafKind.Real ? Width == 32 ? ModelType.Single : ModelType.Double : ModelType.Bits(Width);
+
+    public int Bytes => Width / 8;
+}
+
+/// <summary>A field, and where it stands in a value or an object.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="First">The number of its first leaf.</param>
+/// <param name="Cell">Its first cell.</param>
+/// <param name="Offset">How many bytes it stands behind the beginning of that cell.</param>
+/// <param name="Layout">What it has in it.</param>
+internal sealed record MemoryField(string Name, int First, int Cell, int Offset, MemoryLayout Layout);
+
+/// <summary>How the values of a type stand in memory, as a model with one memory has it.</summary>
+/// <remarks>
+/// A type without references has bytes, and .NET says where each field stands in them. For the others, and for those of which .NET chooses the order, nobody can say that. There each field has cells of its own.
+/// </remarks>
+internal sealed class MemoryLayout
+{
+    public required CilType Type { get; init; }
+
+    public required ImmutableArray<MemoryLeaf> Leaves { get; init; }
+
+    /// <summary>The cells: how many bytes, -1 for an object, -2 for a reference to a place.</summary>
+    public required ImmutableArray<int> Cells { get; init; }
+
+    /// <summary>What the place of such a value is a multiple of. Only for a type that <see cref="IsBytes"/>.</summary>
+    public int Multiple { get; init; } = 1;
+
+    /// <summary>The fields of a struct, or of an object.</summary>
+    public Dictionary<(CodeAssembly Assembly, FieldDefinitionHandle Field), MemoryField> Fields { get; init; } = [];
+
+    /// <summary>The bytes that belong to no field.</summary>
+    public ImmutableArray<(int Offset, int Size)> Gaps { get; init; } = [];
+
+    public const int ObjectCell = -1, PlaceCell = -2;
+
+    /// <summary>Whether a value is nothing but bytes, in one cell.</summary>
+    public bool IsBytes => Cells is [>= 0] && !IsApart;
+
+    /// <summary>How many bytes it has. Only for a type that <see cref="IsBytes"/>.</summary>
+    public int Size => IsBytes ? Cells[0] : throw new NotModeledException($"the number of bytes of {Type.Text}");
+
+    /// <summary>Whether a value is an object or null. A struct that has nothing but an object in it is none.</summary>
+    public bool IsObject => !IsStruct && Cells is [ObjectCell];
+
+    /// <summary>Whether a value is a reference to a place.</summary>
+    public bool IsPlace => !IsStruct && Cells is [PlaceCell];
+
+    public bool HasPlaces => Cells.Contains(PlaceCell);
+
+    /// <summary>Whether it is a struct, so that its parts stay apart on the evaluation stack.</summary>
+    public bool IsStruct { get; init; }
+
+    /// <summary>Whether its leaves are not its fields but the bytes that these lie over.</summary>
+    public bool IsRaw { get; init; }
+
+    /// <summary>Whether each of its fields has cells of its own, so that nobody says how many bytes it has.</summary>
+    public bool IsApart { get; init; }
+
+    /// <summary>Whether a number of this type has a sign.</summary>
+    public bool IsSigned { get; init; }
+
+    /// <summary>The cells as <see cref="ModelValues.Cells"/> wants them.</summary>
+    public static string TextOf(IEnumerable<int> cells)
+        => string.Join(' ', cells.Select(static c => c switch { ObjectCell => "o", PlaceCell => "p", _ => c.ToString(CultureInfo.InvariantCulture) }));
+
+    /// <summary>Whether the leaves of another type are the first ones of this one, so that a value of this type can be read as one of the other.</summary>
+    public bool BeginsWith(MemoryLayout other, int first)
+        => other.Leaves.Length <= Leaves.Length - first && Enumerable.Range(0, other.Leaves.Length).All(i =>
+            Leaves[first + i] is var own && other.Leaves[i] is var wanted && own.Kind == wanted.Kind && own.Width == wanted.Width
+            && own.Cell - Leaves[first].Cell == wanted.Cell - other.Leaves[0].Cell && own.Offset - Leaves[first].Offset == wanted.Offset - other.Leaves[0].Offset);
+}
+
+/// <summary>Finds the layouts of types.</summary>
+internal sealed class MemoryLayouts(CodeLibrary library)
+{
+    private readonly Dictionary<(CodeAssembly?, EntityHandle, string), MemoryLayout?> _known = [];
+    private readonly Dictionary<(CodeAssembly, TypeDefinitionHandle, string, bool), MemoryLayout> _objects = [];
+
+    /// <summary>The layout of a value of a type.</summary>
+    /// <exception cref="NotModeledException">Nobody can say how it looks.</exception>
+    public MemoryLayout Of(CilType type)
+    {
+        type = Unmarked(type);
+        if (type.Kind == CilTypeKind.Primitive) return OfPrimitive(type);
+        if (type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']'))) return ObjectOf(type);
+        if (type.IsPlace || type.Text.EndsWith('*')) return PlaceOf(type);
+        if (type.Kind == CilTypeKind.Other) throw new NotModeledException(type.Text.StartsWith('!') ? "a type parameter" : type.Text == CilTypeReader.FunctionPointer ? "a function pointer" : $"the type {type.Text}");
+        CilType declared = type.Kind == CilTypeKind.Generic ? type.Element! : type;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = declared.Assembly!.Resolve(declared.Handle);
+        CilType under = CodeTypes.Underlying(type);
+        if (under != type) return OfPrimitive(under);
+        if (!CodeTypes.IsStruct(assembly, handle)) return ObjectOf(type);
+        var key = (assembly, (EntityHandle)handle, CilContext.TextOf(type.Arguments));
+        if (_known.TryGetValue(key, out MemoryLayout? known)) return known ?? throw new NotModeledException("a struct that has itself in a field");
+        _known.Add(key, null);
+        try
+        {
+            MemoryLayout made = OfStruct(type, assembly, handle);
+            _known[key] = made;
+            return made;
+        }
+        finally
+        {
+            if (_known[key] is null) _known.Remove(key);
+        }
+    }
+
+    /// <summary>A type without the marks that a signature has for a variable, a <c>volatile</c> field or a pinned local.</summary>
+    public static CilType Unmarked(CilType type)
+    {
+        while (type.Kind == CilTypeKind.Other && !type.IsPlace && type.Element is { } element && (type.Modifier is not null || type.Text.StartsWith("pinned ", StringComparison.Ordinal))) type = element;
+        return type;
+    }
+
+    private static MemoryLayout OfPrimitive(CilType type)
+    {
+        return type.Primitive switch
+        {
+            PrimitiveTypeCode.Void => new MemoryLayout { Type = type, Leaves = [], Cells = [] },
+            PrimitiveTypeCode.Boolean or PrimitiveTypeCode.Byte => Number(8),
+            PrimitiveTypeCode.SByte => Number(8, true),
+            PrimitiveTypeCode.Char or PrimitiveTypeCode.UInt16 => Number(16),
+            PrimitiveTypeCode.Int16 => Number(16, true),
+            PrimitiveTypeCode.UInt32 => Number(32),
+            PrimitiveTypeCode.Int32 => Number(32, true),
+            PrimitiveTypeCode.UInt64 or PrimitiveTypeCode.UIntPtr => Number(64),
+            PrimitiveTypeCode.Int64 or PrimitiveTypeCode.IntPtr => Number(64, true),
+            PrimitiveTypeCode.Single => Number(32, false, LeafKind.Real),
+            PrimitiveTypeCode.Double => Number(64, false, LeafKind.Real),
+            PrimitiveTypeCode.String or PrimitiveTypeCode.Object => ObjectOf(type),
+            _ => throw new NotModeledException($"the type {type.Text}"),
+        };
+
+        MemoryLayout Number(int width, bool isSigned = false, LeafKind kind = LeafKind.Number)
+            => new() { Type = type, Leaves = [new MemoryLeaf(kind, width, 0, 0, null)], Cells = [width / 8], Multiple = width / 8, IsSigned = isSigned };
+    }
+
+    private static MemoryLayout ObjectOf(CilType type) => new() { Type = type, Leaves = [new MemoryLeaf(LeafKind.Object, 64, 0, 0, null)], Cells = [MemoryLayout.ObjectCell] };
+
+    private static MemoryLayout PlaceOf(CilType type) => new()
+    {
+        Type = type,
+        Leaves = [new MemoryLeaf(LeafKind.Place, 64, 0, 0, "object"), new MemoryLeaf(LeafKind.Place, 64, 0, 0, "cell"), new MemoryLeaf(LeafKind.Place, 64, 0, 0, "offset")],
+        Cells = [MemoryLayout.PlaceCell],
+    };
+
+    // ---- structs --------------------------------------------------------------------------
+
+    /// <summary>What .NET takes when a struct does not say how closely its fields may stand.</summary>
+    private const int UsualPacking = 32;
+
+    private MemoryLayout OfStruct(CilType type, CodeAssembly assembly, TypeDefinitionHandle handle)
+    {
+        TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+        string name = assembly.NameOf(handle);
+        if (definition.GetGenericParameters().Count != type.Arguments.Length) throw new NotModeledException("a generic type without its type arguments");
+        bool isOfNet = assembly.Name == "System.Private.CoreLib";
+        if (isOfNet && name == "System.Numerics.Vector`1") throw new NotModeledException("a vector that is as long as the processor has it");
+        (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields = FieldsOf(assembly, definition, type.Arguments, isStatic: false);
+        TypeLayout own = definition.GetLayout();
+        TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
+        int? times = TimesOf(assembly, definition);
+        if (times is { } count)
+        {
+            if (fields is not [var only] || count <= 0 || own.Size != 0) throw new NotModeledException("a type that .NET may not load");
+            return Repeated(type, assembly, only.Name, only.Handle, only.Layout, count);
+        }
+        bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
+        if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) throw new NotModeledException("a type with a layout of its own that has a reference");
+        // Where .NET chooses the order, and where there is a reference, each field has cells of its own.
+        if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields);
+
+        int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, size = 0, multiple = 1;
+        var leaves = new List<MemoryLeaf>();
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        var covered = new List<(int From, int To)>();
+        foreach ((string field, FieldDefinitionHandle at, int offset, MemoryLayout layout) in fields)
+        {
+            int each = Math.Min(packing, layout.Multiple), begins = hasOffsets ? offset : Up(size, each);
+            multiple = Math.Max(multiple, each);
+            found.Add((assembly, at), new MemoryField(field, leaves.Count, 0, begins, layout));
+            foreach (MemoryLeaf leaf in layout.Leaves) leaves.Add(leaf with { Offset = begins + leaf.Offset, Name = NameOf(field, leaf.Name) });
+            covered.Add((begins, begins + layout.Size));
+            size = Math.Max(size, begins + layout.Size);
+        }
+        if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
+        int natural = Math.Max(Up(size, multiple), 1);
+        bool isLonger = own.Size > natural;
+        size = isLonger ? own.Size : natural;
+        // Fields over each other, and room without a field as in a buffer, are taken as what they are: bytes.
+        (int From, int To)[] order = [.. covered.Order()];
+        bool isRaw = isLonger || order.Zip(order.Skip(1)).Any(static p => p.First.To > p.Second.From);
+        if (isRaw) leaves = [.. Words(size)];
+        if (leaves.Count > MostLeaves) throw new NotModeledException("a struct with more than 256 parts");
+        return new MemoryLayout { Type = type, Leaves = [.. leaves], Cells = [size], Multiple = multiple, IsStruct = true, Fields = found, IsRaw = isRaw, Gaps = isRaw ? [] : GapsIn(leaves, size) };
+    }
+
+    private const int MostLeaves = 256;
+
+    private static string NameOf(string field, string? below) => below is null ? field : $"{field}.{below}";
+
+    /// <summary>A struct of which each field has cells of its own.</summary>
+    private static MemoryLayout Apart(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields)
+    {
+        var leaves = new List<MemoryLeaf>();
+        var cells = new List<int>();
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        foreach ((string field, FieldDefinitionHandle at, _, MemoryLayout layout) in fields)
+        {
+            found.Add((assembly, at), new MemoryField(field, leaves.Count, cells.Count, 0, layout));
+            foreach (MemoryLeaf leaf in layout.Leaves) leaves.Add(leaf with { Cell = cells.Count + leaf.Cell, Name = NameOf(field, leaf.Name) });
+            cells.AddRange(layout.Cells);
+        }
+        if (leaves.Count > MostLeaves) throw new NotModeledException("a struct with more than 256 parts");
+        return new MemoryLayout { Type = type, Leaves = [.. leaves], Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true };
+    }
+
+    /// <summary>A struct that has its only field many times.</summary>
+    private static MemoryLayout Repeated(CilType type, CodeAssembly assembly, string name, FieldDefinitionHandle field, MemoryLayout one, int times)
+    {
+        if ((long)one.Leaves.Length * times > MostLeaves) throw new NotModeledException("a struct with more than 256 parts");
+        var leaves = new List<MemoryLeaf>();
+        for (int i = 0; i < times; i++)
+            foreach (MemoryLeaf leaf in one.Leaves)
+                leaves.Add(leaf with
+                {
+                    Name = NameOf(i.ToString(CultureInfo.InvariantCulture), leaf.Name),
+                    Cell = one.IsBytes ? 0 : i * one.Cells.Length + leaf.Cell,
+                    Offset = one.IsBytes ? i * one.Size + leaf.Offset : leaf.Offset,
+                });
+        return new MemoryLayout
+        {
+            Type = type,
+            Leaves = [.. leaves],
+            Cells = one.IsBytes ? [one.Size * times] : [.. Enumerable.Repeat(one.Cells, times).SelectMany(static c => c)],
+            Multiple = one.Multiple,
+            IsStruct = true,
+            IsApart = !one.IsBytes,
+            Fields = { [(assembly, field)] = new MemoryField(name, 0, 0, 0, one) },
+            Gaps = one.IsBytes ? GapsIn(leaves, one.Size * times) : [],
+        };
+    }
+
+    /// <summary>So many bytes as numbers, the longest first.</summary>
+    private static IEnumerable<MemoryLeaf> Words(int size)
+    {
+        for (int at = 0; at < size;)
+        {
+            int bytes = size - at >= 8 ? 8 : size - at >= 4 ? 4 : size - at >= 2 ? 2 : 1;
+            yield return new MemoryLeaf(LeafKind.Number, 8 * bytes, 0, at, "at" + at.ToString(CultureInfo.InvariantCulture));
+            at += bytes;
+        }
+    }
+
+    private static ImmutableArray<(int Offset, int Size)> GapsIn(IEnumerable<MemoryLeaf> leaves, int size)
+    {
+        var gaps = ImmutableArray.CreateBuilder<(int, int)>();
+        int at = 0;
+        foreach (MemoryLeaf leaf in leaves.OrderBy(static l => l.Offset))
+        {
+            if (leaf.Offset > at) gaps.Add((at, leaf.Offset - at));
+            at = Math.Max(at, leaf.Offset + leaf.Bytes);
+        }
+        if (size > at) gaps.Add((at, size - at));
+        return gaps.ToImmutable();
+    }
+
+    private static int Up(int bytes, int multiple) => (bytes + multiple - 1) / multiple * multiple;
+
+    /// <summary>How often a struct has its only field: <c>[InlineArray(8)]</c>.</summary>
+    private static int? TimesOf(CodeAssembly assembly, TypeDefinition type)
+    {
+        foreach (CustomAttributeHandle attribute in type.GetCustomAttributes())
+        {
+            if (assembly.AttributeName(attribute) != "System.Runtime.CompilerServices.InlineArrayAttribute") continue;
+            BlobReader reader = assembly.Metadata.GetBlobReader(assembly.Metadata.GetCustomAttribute(attribute).Value);
+            return reader.Length >= 6 && reader.ReadUInt16() == 1 ? reader.ReadInt32() : 0;
+        }
+        return null;
+    }
+
+    private (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] FieldsOf(CodeAssembly assembly, TypeDefinition definition, IReadOnlyList<CilType> arguments, bool isStatic)
+    {
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException("types that are nested too deep");
+        var context = new CilContext(arguments, []);
+        var found = new List<(string, FieldDefinitionHandle, int, MemoryLayout)>();
+        foreach (FieldDefinitionHandle handle in definition.GetFields())
+        {
+            FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
+            if ((field.Attributes & FieldAttributes.Literal) != 0 || (field.Attributes & FieldAttributes.Static) != 0 != isStatic) continue;
+            found.Add((CodeTypes.NameOf(assembly.Metadata.GetString(field.Name)), handle, field.GetOffset(), Of(field.DecodeSignature(assembly.Types, context))));
+        }
+        return [.. found];
+    }
+
+    // ---- objects --------------------------------------------------------------------------
+
+    /// <summary>The cells of an object of a class: those of the class below first, then one after the other for its own fields, as the file has them.</summary>
+    public MemoryLayout OfObject(CilType type) => OfFields(type, isStatic: false);
+
+    /// <summary>The cells with the static fields of a type.</summary>
+    public MemoryLayout OfStatics(CilType type) => OfFields(type, isStatic: true);
+
+    private MemoryLayout OfFields(CilType type, bool isStatic)
+    {
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, library.Load("System.Private.CoreLib"));
+        var key = (assembly, handle, CilContext.TextOf(type.Arguments), isStatic);
+        if (_objects.TryGetValue(key, out MemoryLayout? known)) return known;
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException("types that are nested too deep");
+        // In a memory a delegate has its object and its method, and .NET keeps more.
+        if (!isStatic && CodeTypes.IsDelegate(assembly, handle)) throw new NotModeledException("the fields of a delegate");
+        TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+        if (definition.GetGenericParameters().Count != type.Arguments.Length) throw new NotModeledException("a generic type without its type arguments");
+        var cells = new List<int>();
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        if (!isStatic && !definition.BaseType.IsNil && assembly.NameOf(handle) != "System.Object")
+        {
+            MemoryLayout below = OfObject(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, definition.BaseType, new CilContext(type.Arguments, []))));
+            cells.AddRange(below.Cells);
+            foreach (((CodeAssembly, FieldDefinitionHandle) field, MemoryField at) in below.Fields) found.Add(field, at);
+        }
+        if ((definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout && !isStatic && !FieldPlaces.AreApart(assembly, handle)) throw new NotModeledException("a class with fields over each other");
+        foreach ((string name, FieldDefinitionHandle at, _, MemoryLayout layout) in FieldsOf(assembly, definition, type.Arguments, isStatic))
+        {
+            found.Add((assembly, at), new MemoryField(name, -1, cells.Count, 0, layout));
+            cells.AddRange(layout.Cells);
+        }
+        var made = new MemoryLayout { Type = type, Leaves = [], Cells = [.. cells], Fields = found };
+        _objects.Add(key, made);
+        return made;
+    }
+}

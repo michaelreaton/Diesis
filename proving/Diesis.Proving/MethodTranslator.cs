@@ -27,6 +27,21 @@ internal sealed record MethodModel(
     bool FollowsFields, bool GivesOwn, IReadOnlyList<PlacesApart> Apart, IReadOnlyList<string> SteadyInterfaces,
     IReadOnlyDictionary<string, (CodeAssembly Assembly, TypeDefinitionHandle Type)>? ExceptionTypes = null)
 {
+    /// <summary>Whether it is a model of the second kind, which is given all objects there are and says how they are at the end.</summary>
+    public bool IsInMemory { get; init; }
+
+    /// <summary>Whether the code says that other threads may work with the same objects, by <c>volatile</c>, <c>Interlocked</c> or a lock. A model has only the one that runs the method.</summary>
+    public bool IsForOneThread { get; init; }
+
+    /// <summary>Whether the code rents an array from an <c>ArrayPool</c> or gives one back. The pool may give the same one to the next who asks.</summary>
+    public bool RentsArrays { get; init; }
+
+    /// <summary>For a model with one memory, the methods without a model that calls of a virtual method or through an interface can run. For objects of their classes it is lost.</summary>
+    public SortedSet<string> SilentAbout { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The name of the model in Lean.</summary>
+    public string Name => LeanNames.Of(Method) + (IsInMemory ? LeanNames.InMemory : "");
+
     /// <summary>How many blocks of the method were followed, each as often as there are copies of it.</summary>
     public int Followed { get; init; }
 
@@ -79,7 +94,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -106,6 +121,8 @@ internal sealed record MethodModel(
         foreach (string iface in SteadyInterfaces) yield return new ModelCondition(ConditionKind.SteadyProperties, iface);
         if (NeedsBigIntegerLimit) yield return new ModelCondition(ConditionKind.BigIntegersFit);
         if (NeedsUsualKeys) yield return new ModelCondition(ConditionKind.UsualKeys);
+        if (IsForOneThread) yield return new ModelCondition(ConditionKind.OneThread);
+        if (RentsArrays) yield return new ModelCondition(ConditionKind.ReturnedArrays);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
 
@@ -149,11 +166,13 @@ internal enum ConditionKind
     BigIntegersFit,
     UsualKeys,
     ExactClass,
+    OneThread,
+    ReturnedArrays,
 }
 
-/// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, or that no dictionary has a comparer of its own.</summary>
+/// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, or that nobody uses an array that was given back to a pool.</summary>
 /// <param name="Kind">Which kind of condition this is.</param>
-/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/> and <see cref="ConditionKind.UsualKeys"/>.</param>
+/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/> and <see cref="ConditionKind.ReturnedArrays"/>.</param>
 /// <param name="Second">The other place. Only for <see cref="ConditionKind.DifferentPlaces"/>.</param>
 internal sealed record ModelCondition(ConditionKind Kind, string? First = null, string? Second = null)
 {
@@ -164,6 +183,8 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.SteadyProperties => "steady",
         ConditionKind.ExactClass => "exact",
         ConditionKind.UsualKeys => "keys",
+        ConditionKind.OneThread => "alone",
+        ConditionKind.ReturnedArrays => "returned",
         _ => "fit",
     };
 
@@ -173,6 +194,8 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.SteadyProperties => LeanSyntax.SteadyProperties(First!),
         ConditionKind.ExactClass => LeanSyntax.ExactClass(First!),
         ConditionKind.UsualKeys => LeanSyntax.UsualKeys,
+        ConditionKind.OneThread => LeanSyntax.OneThread,
+        ConditionKind.ReturnedArrays => LeanSyntax.ReturnedArraysRest,
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -183,6 +206,8 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.DifferentPlaces => $"{quote}{First}{quote} and {quote}{Second}{quote} are different places",
         ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote} give the same each time, throw nothing and change nothing",
         ConditionKind.ExactClass => $"every {quote}{First}{quote} is of exactly this class and not of one derived from it",
+        ConditionKind.OneThread => "no other thread writes to what the method reads, or reads what it writes, and a thread that the method waits for ends",
+        ConditionKind.ReturnedArrays => "nobody uses an array any more that was given back to an ArrayPool",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
     };
@@ -448,7 +473,7 @@ internal sealed partial class MethodTranslator
         // Before what nobody uses is dropped: .NET does that, too, but not with what an operand does.
         OperandsLeftOut? leftOut = RequireAllOperands(inputs);
         RequireOrderWhereItEnds();
-        HashSet<ModelValue> used = OrderParameters();
+        HashSet<ModelValue> used = OrderParameters(_root);
         foreach ((ModelValue missing, string construct) in _missing)
             if (used.Contains(missing)) throw Refuse(construct);
         DropUnreadTexts(inputs, used);
@@ -1524,9 +1549,9 @@ internal sealed partial class MethodTranslator
     /// use is its own next value has none.
     /// </summary>
     /// <returns>Every variable that is used.</returns>
-    private HashSet<ModelValue> OrderParameters()
+    internal static HashSet<ModelValue> OrderParameters(StepPlace root)
     {
-        List<StepPlace> all = [.. EveryPlace(_root)];
+        List<StepPlace> all = [.. EveryPlace(root)];
         Dictionary<ModelValue, List<ModelValue>> sources = SourcesOf(all);
         List<ModelValue> ends = [.. all.Where(static p => p.Step is not (GoStep or NextStep or LoopStep)).SelectMany(static p => p.Step.Values)];
 

@@ -1,0 +1,71 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Reflection.Metadata;
+
+namespace Diesis.Proving;
+
+/// <remarks>
+/// .NET asks the condition of a <c>catch (...) when (...)</c> before the <c>finally</c> blocks run that lie between it and the <c>throw</c>. A model comes to it after them. For a condition that only looks at the exception, and at
+/// variables that no such block has, that is the same. Any other one may have seen something else, so here nobody knows its answer.
+/// </remarks>
+internal sealed partial class MemoryCode
+{
+    /// <summary>Puts 1 or 0 on the stack for the condition of a <c>catch</c>, and nobody knows which.</summary>
+    public const long AnswerOfCondition = -15;
+
+    private const int MostDepthOfCondition = 4;
+
+    /// <summary>Where the part of a condition begins of which nobody knows what it answers.</summary>
+    /// <returns>The offset of its first instruction. It goes on up to the last one of the condition. -1 when all of it is known.</returns>
+    private static int UnknownFrom(CilMethod method, List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, ExceptionRegion region)
+    {
+        CilInstruction[] condition = [.. code.Where(i => i.Offset >= region.FilterOffset && i.Offset < region.HandlerOffset)];
+        if (condition is not [{ Offset: var begin }, .., { Operation: ILOpCode.Endfilter } last] || begin != region.FilterOffset || last.Next != region.HandlerOffset || condition.Count(static i => i.Operation == ILOpCode.Endfilter) != 1)
+            throw new NotModeledException("a damaged try block", method.Display, region.FilterOffset);
+        NotModeledException refusal = new("a catch with a condition", method.Display, region.FilterOffset);
+        if (condition.Any(i => i.Targets.Length > 0 || (i.IsBranch && (i.Operand <= i.Offset || i.Operand > last.Offset)))) throw refusal;
+        if (condition[..^1].All(IsKnown)) return -1;
+        // C# begins with the question for the class, and with another one the answer is no. Then the exception goes into its variable, or away.
+        int first = condition is [{ Operation: ILOpCode.Isinst }, { Operation: ILOpCode.Dup }, { Operation: ILOpCode.Brtrue or ILOpCode.Brtrue_s } yes, { Operation: ILOpCode.Pop }, { Operation: ILOpCode.Ldc_i4_0 }, { Operation: ILOpCode.Br or ILOpCode.Br_s } no, { } then, ..]
+            && yes.Operand == then.Offset && no.Operand == last.Offset ? 6 : 0;
+        if (condition[first].Operation != ILOpCode.Pop && !(IsStore(condition[first].Operation) && IsKnown(condition[first]))) throw refusal;
+        CilInstruction[] rest = condition[(first + 1)..^1];
+        return rest.Length > 0 && rest.All(i => !IsStore(i.Operation) && OnlyReads(method, i, 0)) ? rest[0].Offset : throw refusal;
+
+        // None of these can throw, and none looks at the memory.
+        bool IsKnown(CilInstruction i) => i.Operation is ILOpCode.Nop or ILOpCode.Isinst or ILOpCode.Dup or ILOpCode.Pop or ILOpCode.Ldnull or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i8) or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor
+            or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un || i.IsBranch || IsApart(i);
+
+        // A variable of which no reference is made, and that no `finally` has.
+        bool IsApart(CilInstruction i)
+        {
+            (int? argument, int? local) = (CilStack.ArgumentOf(i), CilStack.LocalOf(i));
+            return (argument is not null || local is not null)
+                && !code.Exists(j => CilStack.ArgumentOf(j) == argument && CilStack.LocalOf(j) == local && (j.Operation is ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s || regions.Any(r => IsLast(r, j.Offset))));
+        }
+
+        static bool IsLast(ExceptionRegion region, int offset) => region.Kind is ExceptionRegionKind.Finally or ExceptionRegionKind.Fault && offset >= region.HandlerOffset && offset < region.HandlerOffset + region.HandlerLength;
+    }
+
+    private static bool IsStore(ILOpCode operation) => operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Stloc or ILOpCode.Stloc_s or (>= ILOpCode.Stloc_0 and <= ILOpCode.Stloc_3);
+
+    /// <summary>Whether an instruction changes nothing that anybody else can see. It may throw: a condition that throws says no.</summary>
+    private static bool OnlyReads(CilMethod method, CilInstruction i, int depth)
+    {
+        if (i.Operation is ILOpCode.Call or ILOpCode.Callvirt)
+        {
+            CilMethod called = Named(method, i);
+            if (depth == MostDepthOfCondition || called.IsOpen || called.IsIntrinsic || called.IsAbstract || called.Address == 0 || (called.IsVirtual && called.IsOverridable)) return false;
+            MethodBodyBlock body = BodyOf(called);
+            return body.ExceptionRegions.Length == 0 && CilCode.Read(body.GetILReader(), called.Display).TrueForAll(j => !(j.IsBranch && j.Operand <= j.Offset) && OnlyReads(called, j, depth + 1));
+        }
+        return i.IsBranch || IsStore(i.Operation) || i.Operation is ILOpCode.Nop or ILOpCode.Ret or ILOpCode.Isinst or ILOpCode.Castclass or ILOpCode.Dup or ILOpCode.Pop or ILOpCode.Ldnull or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8)
+            or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldloc_3) or ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Ldloc_s or ILOpCode.Ldloc or ILOpCode.Ldfld or ILOpCode.Ldlen or (>= ILOpCode.Ldelem_i1 and <= ILOpCode.Ldelem_ref) or ILOpCode.Ldelem
+            or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un or (>= ILOpCode.Add and <= ILOpCode.Not) or (>= ILOpCode.Conv_i1 and <= ILOpCode.Conv_u8);
+    }
+}

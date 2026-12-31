@@ -1458,4 +1458,493 @@ def isWhiteSpace (c : BitVec 16) : Bool :=
     c == 0x2028#16 || c == 0x2029#16 || c == 0x202f#16 || c == 0x205f#16 || c == 0x3000#16
 end Unicode
 
+/-! ### One memory
+
+A model of the second kind has a memory. An object is a number there, and null is 0. Two variables with one object have the same number, so what is written through one is read through the other, and nobody has to
+know who else has it. Such a model is called `NAME.inMemory`. It is given the memory at the beginning of the call, and gives it back as it is at the end, also when the call throws.
+-/
+
+/-- What stands in one cell of an object. A field is a cell, and so are all elements of an array of numbers together. -/
+inductive Cell where
+  /-- There is no such cell, or nothing is known about it. -/
+  | nothing
+  /-- So many bytes. They are one number, the first byte the lowest, as x64 and Arm64 have it. -/
+  | bytes (size : Nat) (bits : Nat)
+  /-- An object, or null. -/
+  | object (number : BitVec 64)
+  /-- A `ref`: an object, one of its cells, and how many bytes behind the beginning of that. Only a variable of a method can have one. -/
+  | place (object cell offset : BitVec 64)
+  /-- The method that a delegate calls. The object that it calls it on stands in the cell before. -/
+  | code (method : String)
+
+/-- An object, an array, a text, the static fields of a type, or the variables of a method that a `ref` leads to. -/
+structure Object where
+  /-- The full name of its type. Empty where there is no object. -/
+  type : String
+  /-- How many elements an array has, or characters a text. -/
+  length : BitVec 32
+  cells : BitVec 64 → Cell
+
+instance : Inhabited Object := ⟨⟨"", 0#32, fun _ => .nothing⟩⟩
+
+structure Memory where
+  objects : BitVec 64 → Object
+  /-- The number that the next new object gets. -/
+  next : BitVec 64
+  /-- The same for the variables of methods. These numbers go down, and none is given twice: a `ref` to a variable of a method that has ended leads nowhere. -/
+  top : BitVec 64
+  /-- How often a method has met something that nobody can know. It only grows, so what is not known at one time says nothing about another time, also where everything else is as it was. -/
+  asked : Nat
+  /-- How many times this thread has entered the lock of an object and not left it yet. -/
+  locks : BitVec 64 → Nat
+  /-- For the number of each `DependentHandle` that is there, its target and its dependent object. A `ConditionalWeakTable` is made of them. -/
+  handles : BitVec 64 → Option (BitVec 64 × BitVec 64)
+
+/-- The object with the static fields of a type. It is always the same one. -/
+opaque staticsOf (type : String) : BitVec 64
+
+/-- The object that a text in the code of an assembly is. It is always the same one. -/
+opaque literal (assembly : String) (text : Text) : BitVec 64
+
+/-- The object that bytes in the file of an assembly are, such as a table of numbers. It is always the same one. -/
+opaque dataOf (name : String) : BitVec 64
+
+/-- How many bytes a struct takes that has objects among its fields. .NET puts them in an order of its own, and always the same one. -/
+opaque bytesOf (type : String) : BitVec 32
+
+/-- What `RuntimeHelpers.GetHashCode` gives for an object, and `GetHashCode` for one whose class has none of its own. It is the same each time, and two objects can have the same one. -/
+opaque identityHash (object : BitVec 64) : BitVec 32
+
+/-- How a call ends that works in a memory. -/
+inductive End (α : Type) where
+  | value (result : α) (memory : Memory)
+  /-- The exception is an object, too. Its type is in the memory. -/
+  | throws (exception : BitVec 64) (memory : Memory)
+  /-- The call has read or written outside of an array, or a reference as if it were a number. .NET does not look, and may then read anything, write over anything or end the program, at once or later. So this is no
+  answer, and every claim about an answer is false of it: who proves one has to prove that no way leads here. -/
+  | lost
+
+/-- Goes on after a call, once with its result and once with its exception. After a lost one nobody knows anything. -/
+def Outcome.andThen {α β : Type} (call : Outcome (End α)) (next : α → Memory → Outcome β) (failed : BitVec 64 → Memory → Outcome β) (lost : Outcome β) : Outcome β :=
+  call.bind fun ending =>
+    match ending with
+    | .value a m => next a m
+    | .throws e m => failed e m
+    | .lost => lost
+
+/-- Goes on after a call with its result, and leaves its exception to the caller. -/
+def Outcome.goOn {α β : Type} (call : Outcome (End α)) (next : α → Memory → Outcome (End β)) : Outcome (End β) :=
+  call.andThen next (fun e m => .value (.throws e m)) (.value .lost)
+
+/-- The call returns, and the claim holds of its result and of the memory after it. -/
+def Outcome.gives {α : Type} (call : Outcome (End α)) (claim : α → Memory → Prop) : Prop :=
+  match call with
+  | .value (.value a m) => claim a m
+  | _ => False
+
+/-- If the call returns, the claim holds of its result and of the memory after it. A call that may be lost has no such claim. -/
+def Outcome.ifGives {α : Type} (call : Outcome (End α)) (claim : α → Memory → Prop) : Prop :=
+  match call with
+  | .value (.value a m) => claim a m
+  | .value .lost => False
+  | _ => True
+
+namespace Cell
+
+/-- Whether these bytes are there. -/
+def holds : Cell → (offset size : Nat) → Bool
+  | bytes all _, offset, size => decide (offset + size ≤ all)
+  | _, _, _ => false
+
+/-- The number of `w` bits that begins at a byte. -/
+def read (w : Nat) : Cell → (offset : Nat) → BitVec w
+  | bytes _ bits, offset => BitVec.ofNat w (bits >>> (8 * offset))
+  | _, _ => 0#w
+
+/-- The cell with another number of `w` bits there. -/
+def write {w : Nat} (value : BitVec w) : Cell → (offset : Nat) → Cell
+  | bytes size bits, offset => bytes size ((bits ^^^ (bits >>> (8 * offset) % 2 ^ w) <<< (8 * offset)) ||| value.toNat <<< (8 * offset))
+  | other, _ => other
+
+def number : Cell → BitVec 64
+  | .object number => number
+  | _ => 0#64
+
+def isObject : Cell → Bool
+  | .object _ => true
+  | _ => false
+
+def isPlace : Cell → Bool
+  | .place _ _ _ => true
+  | _ => false
+
+def placeOf : Cell → BitVec 64 × BitVec 64 × BitVec 64
+  | .place o c x => (o, c, x)
+  | _ => (0#64, 0#64, 0#64)
+
+end Cell
+
+namespace Memory
+
+/-- What one cell of one object has. -/
+def cellAt (m : Memory) (object cell : BitVec 64) : Cell := (m.objects object).cells cell
+
+/-- The memory with another cell. -/
+def set (m : Memory) (object cell : BitVec 64) (content : Cell) : Memory :=
+  { m with objects := fun o => if o = object then { m.objects o with cells := fun c => if c = cell then content else (m.objects o).cells c } else m.objects o }
+
+/-- Whether an access to `size` bytes there stays inside of one cell with numbers. -/
+def holds (m : Memory) (object cell offset size : BitVec 64) : Bool := (m.cellAt object cell).holds offset.toNat size.toNat
+
+/-- Whether an object or null stands there. -/
+def holdsObject (m : Memory) (object cell offset : BitVec 64) : Bool := (m.cellAt object cell).isObject && decide (offset = 0#64)
+
+/-- Whether a `ref` stands there. -/
+def holdsPlace (m : Memory) (object cell offset : BitVec 64) : Bool := (m.cellAt object cell).isPlace && decide (offset = 0#64)
+
+def read8 (m : Memory) (object cell offset : BitVec 64) : BitVec 8 := (m.cellAt object cell).read 8 offset.toNat
+def read16 (m : Memory) (object cell offset : BitVec 64) : BitVec 16 := (m.cellAt object cell).read 16 offset.toNat
+def read32 (m : Memory) (object cell offset : BitVec 64) : BitVec 32 := (m.cellAt object cell).read 32 offset.toNat
+def read64 (m : Memory) (object cell offset : BitVec 64) : BitVec 64 := (m.cellAt object cell).read 64 offset.toNat
+def read128 (m : Memory) (object cell offset : BitVec 64) : BitVec 128 := (m.cellAt object cell).read 128 offset.toNat
+/-- The object that stands in a cell. Null is 0. -/
+def readObject (m : Memory) (object cell : BitVec 64) : BitVec 64 := (m.cellAt object cell).number
+def readPlace (m : Memory) (object cell : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64 := (m.cellAt object cell).placeOf
+
+def write8 (m : Memory) (object cell offset : BitVec 64) (value : BitVec 8) : Memory := m.set object cell ((m.cellAt object cell).write value offset.toNat)
+def write16 (m : Memory) (object cell offset : BitVec 64) (value : BitVec 16) : Memory := m.set object cell ((m.cellAt object cell).write value offset.toNat)
+def write32 (m : Memory) (object cell offset : BitVec 64) (value : BitVec 32) : Memory := m.set object cell ((m.cellAt object cell).write value offset.toNat)
+def write64 (m : Memory) (object cell offset : BitVec 64) (value : BitVec 64) : Memory := m.set object cell ((m.cellAt object cell).write value offset.toNat)
+def write128 (m : Memory) (object cell offset : BitVec 64) (value : BitVec 128) : Memory := m.set object cell ((m.cellAt object cell).write value offset.toNat)
+def writeObject (m : Memory) (object cell value : BitVec 64) : Memory := m.set object cell (.object value)
+def writePlace (m : Memory) (object cell : BitVec 64) (value : BitVec 64 × BitVec 64 × BitVec 64) : Memory := m.set object cell (.place value.1 value.2.1 value.2.2)
+
+/-- The memory after a question that nobody can answer. -/
+def ask (m : Memory) : Memory := { m with asked := m.asked + 1 }
+
+/-- Whether something is so that only the system knows, or the runtime. The text says for the reader what was asked. -/
+opaque says (m : Memory) (question : String) : Bool
+
+/-- A number that only the system knows, or the runtime. -/
+opaque answer64 (m : Memory) (question : String) : BitVec 64
+
+/-- Where a cell stands in the memory of the process. The collector may move an object, so nobody knows it from one time to the next. No processor of today gives a program more than 56 bits. -/
+opaque whereIs (m : Memory) (object cell : BitVec 64) : BitVec 56
+
+/-- The address of a cell, and 0 for null. -/
+def addressOf (m : Memory) (object cell : BitVec 64) : BitVec 64 := if object = 0#64 then 0#64 else (m.whereIs object cell).setWidth 64
+
+/-- What stands in bytes that nobody has written: between two fields of a struct, or in a variable that .NET does not clear. -/
+opaque leftover (m : Memory) (object cell offset : BitVec 64) : Nat
+
+/-- The memory when nobody knows any more what stands in `size` bytes. -/
+def forget (m : Memory) (object cell offset size : BitVec 64) : Memory :=
+  m.ask.set object cell ((m.cellAt object cell).write (BitVec.ofNat (8 * size.toNat) (m.leftover object cell offset)) offset.toNat)
+
+/-- How many elements an array has. -/
+def length (m : Memory) (object : BitVec 64) : BitVec 32 := (m.objects object).length
+
+/-- Whether an object is of exactly this type. Null is of none. -/
+def isOf (m : Memory) (object : BitVec 64) (type : String) : Bool := decide ((m.objects object).type = type)
+
+/-- The memory with a new object, which has the number `m.next`. -/
+def add (m : Memory) (type : String) (length : BitVec 32) (cells : BitVec 64 → Cell) : Memory :=
+  { m with objects := fun o => if o = m.next then ⟨type, length, cells⟩ else m.objects o, next := m.next + 1#64 }
+
+/-- `new` for a class, before its constructor runs. -/
+def addObject (m : Memory) (type : String) (cells : List Cell) : Memory := m.add type 0#32 fun c => cells.getD c.toNat .nothing
+
+/-- `new` for an array of numbers, or of structs of numbers. An element has so many bytes. -/
+def addNumbers (m : Memory) (type : String) (size : BitVec 64) (length : BitVec 32) : Memory :=
+  m.add type length fun c => if c = 0#64 then .bytes (size.toNat * length.toNat) 0 else .nothing
+
+/-- `new` for any other array. Each element has these cells. -/
+def addArray (m : Memory) (type : String) (cells : List Cell) (length : BitVec 32) : Memory :=
+  m.add type length fun c => if c.toNat < length.toNat * cells.length then cells.getD (c.toNat % cells.length) .nothing else .nothing
+
+/-- The memory with a text at `m.next`. Behind the last character stands a zero. -/
+def addText (m : Memory) (text : Text) : Memory :=
+  m.add "string" (BitVec.ofNat 32 text.units.size) fun c =>
+    if c = 0#64 then .bytes (2 * (text.units.size + 1)) (text.units.toList.foldr (fun unit rest => unit.toNat + 65536 * rest) 0) else .nothing
+
+/-- The memory with a new text of so many characters, all of them zeros. .NET writes to it before anybody else sees it. -/
+def addBlankText (m : Memory) (length : BitVec 32) : Memory :=
+  m.add "string" length fun c => if c = 0#64 then .bytes (2 * (length.toNat + 1)) 0 else .nothing
+
+/-- What a text says that .NET makes for a message or takes from its resources. -/
+opaque unknownText (m : Memory) : Text
+
+/-- Whether .NET makes a new object for such a text. It keeps some that it needs again. -/
+opaque makesText (m : Memory) : Bool
+
+/-- The object that it is if not. -/
+opaque keptText (m : Memory) : BitVec 64
+
+/-- The object that such a text is. -/
+def givenText (m : Memory) : BitVec 64 := if m.makesText then m.next else m.keptText
+
+/-- The memory after .NET has given such a text. -/
+def giveText (m : Memory) : Memory := m.ask.addText m.unknownText
+
+/-- An exception that the runtime makes. What is in it is not known. -/
+def addThrown (m : Memory) (type : String) : Memory := m.add type 0#32 fun _ => .nothing
+
+/-- The memory when nobody knows any more what these cells have in them. .NET notes in an exception where it was thrown. -/
+def forgetCells (m : Memory) (object first count : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = object then { m.objects o with cells := fun c => if (c - first).toNat < count.toNat then .nothing else (m.objects o).cells c } else m.objects o }
+
+/-- `Array.Clone`: a new array that has in it what the other one has. -/
+def addCopy (m : Memory) (source : BitVec 64) : Memory := m.add (m.objects source).type (m.objects source).length (m.objects source).cells
+
+/-- A new delegate of a method. For a static one there is no object. -/
+def addDelegate (m : Memory) (type : String) (object : BitVec 64) (method : String) : Memory :=
+  m.add type 0#32 fun c => if c = 0#64 then .object object else if c = 1#64 then .code method else .nothing
+
+/-- Whether a delegate calls exactly this method. -/
+def isCode (m : Memory) (delegate : BitVec 64) (method : String) : Bool :=
+  match m.cellAt delegate 1#64 with
+  | .code name => decide (name = method)
+  | _ => false
+
+/-- The memory with the bytes that stand in the file of an assembly. Nobody can write to them, so they are the same each time. -/
+def withData (m : Memory) (name : String) (cells : List Cell) : Memory :=
+  { m with objects := fun o => if o = dataOf name then ⟨"data", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o }
+
+/-- The memory after this thread has entered the lock of an object. -/
+def enter (m : Memory) (object : BitVec 64) : Memory := { m with locks := fun o => if o = object then m.locks o + 1 else m.locks o }
+
+/-- The memory after this thread has left it once. -/
+def exit (m : Memory) (object : BitVec 64) : Memory := { m with locks := fun o => if o = object then m.locks o - 1 else m.locks o }
+
+/-- Whether this thread has the lock of an object. -/
+def isEntered (m : Memory) (object : BitVec 64) : Bool := decide (m.locks object ≠ 0)
+
+/-- The number that .NET gives a new `DependentHandle`. It is not 0, and nobody knows it before. -/
+opaque anyHandle (m : Memory) : BitVec 56
+
+/-- The same with 64 bits. -/
+def newHandle (m : Memory) : BitVec 64 := m.anyHandle.setWidth 64 + 1#64
+
+/-- The memory with a `DependentHandle` that has this number, or with other objects in it. The number 0 stands for none. -/
+def setHandle (m : Memory) (handle target dependent : BitVec 64) : Memory :=
+  if handle = 0#64 then m else { m with handles := fun h => if h = handle then some (target, dependent) else m.handles h }
+
+/-- The memory without a `DependentHandle`. -/
+def freeHandle (m : Memory) (handle : BitVec 64) : Memory := { m with handles := fun h => if h = handle then none else m.handles h }
+
+/-- Whether there is a `DependentHandle` with this number. -/
+def isHandle (m : Memory) (handle : BitVec 64) : Bool := (m.handles handle).isSome
+
+/-- The object that a `DependentHandle` was made for. The collector may have taken it. -/
+def targetOf (m : Memory) (handle : BitVec 64) : BitVec 64 := ((m.handles handle).getD (0#64, 0#64)).1
+
+/-- The object that a `DependentHandle` keeps as long as its target is there. -/
+def dependentOf (m : Memory) (handle : BitVec 64) : BitVec 64 := ((m.handles handle).getD (0#64, 0#64)).2
+
+/-- So many bytes as one number. -/
+def readBytes (m : Memory) (object cell offset count : BitVec 64) : BitVec (8 * count.toNat) := (m.cellAt object cell).read (8 * count.toNat) offset.toNat
+
+/-- The memory after a copy of so many bytes. All are read before the first is written, so the two places may lie over each other. -/
+def copy (m : Memory) (object cell offset source cell' offset' count : BitVec 64) : Memory :=
+  m.set object cell ((m.cellAt object cell).write (m.readBytes source cell' offset' count) offset.toNat)
+
+/-- The memory with zeros in so many bytes. -/
+def clear (m : Memory) (object cell offset count : BitVec 64) : Memory := m.set object cell ((m.cellAt object cell).write (0#(8 * count.toNat)) offset.toNat)
+
+/-- A number of `size` bytes, so many times one behind the other. -/
+def repeated (value : Nat) (size : Nat) : (count : Nat) → Nat
+  | 0 => 0
+  | count + 1 => value + 2 ^ (8 * size) * repeated value size count
+
+/-- The memory with one number of `size` bytes in so many elements. -/
+def fill (m : Memory) (object cell offset value size count : BitVec 64) : Memory :=
+  m.set object cell ((m.cellAt object cell).write (BitVec.ofNat (8 * (size.toNat * count.toNat)) (repeated value.toNat size.toNat count.toNat)) offset.toNat)
+
+/-- Whether so many bytes are the same in two places. -/
+def sameBytes (m : Memory) (object cell offset other cell' offset' count : BitVec 64) : Bool :=
+  decide (m.readBytes object cell offset count = m.readBytes other cell' offset' count)
+
+/-- Whether so many cells stand there in an array of this type, of which each element has `each`. -/
+def holdsCells (m : Memory) (object : BitVec 64) (type : String) (cell offset count each : BitVec 64) : Bool :=
+  m.isOf object type && decide (offset = 0#64) && decide (cell.toNat + count.toNat ≤ (m.length object).toNat * each.toNat)
+
+/-- The memory after a copy of so many cells from one array to another, or inside of one. -/
+def copyCells (m : Memory) (object cell source cell' count : BitVec 64) : Memory :=
+  { m with objects := fun o =>
+      if o = object then { m.objects o with cells := fun c => if (c - cell).toNat < count.toNat then m.cellAt source (cell' + (c - cell)) else (m.objects o).cells c } else m.objects o }
+
+/-- The memory with elements that are as in a new array. Each has these cells. -/
+def clearCells (m : Memory) (object cell count : BitVec 64) (cells : List Cell) : Memory :=
+  { m with objects := fun o =>
+      if o = object then { m.objects o with cells := fun c => if (c - cell).toNat < count.toNat then cells.getD ((c - cell).toNat % cells.length) .nothing else (m.objects o).cells c } else m.objects o }
+
+/-- Whether two texts have the same characters, or both are null. -/
+def sameText (m : Memory) (a b : BitVec 64) : Bool :=
+  decide (a = b) || (decide (a ≠ 0#64) && decide (b ≠ 0#64) && decide (m.length a = m.length b) &&
+    m.sameBytes a 0#64 0#64 b 0#64 0#64 (2#64 * (m.length a).setWidth 64))
+
+/-- Whether objects of the first type are of the second one as well, where the model does not say so. -/
+opaque isBelow (type above : String) : Bool
+
+/-- Whether an object is of a type or of one below it: of a class that is derived from it, or has the interface. Of some types the model knows that they are below it, and of some that they are not. -/
+def isKind (m : Memory) (object : BitVec 64) (type : String) (yes no : List String) : Bool :=
+  if (m.objects object).type = type then true else if yes.contains (m.objects object).type then true else if no.contains (m.objects object).type then false
+  else isBelow (m.objects object).type type
+
+/-- Room for the variables of a method that a `ref` leads to. It has the number `m.top`. -/
+def push (m : Memory) (cells : List Cell) : Memory :=
+  { m with objects := fun o => if o = m.top then ⟨"variables", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o, top := m.top - 1#64 }
+
+/-- So many bytes on the stack, as `stackalloc` reserves them. They have the number `m.top`. -/
+def pushBytes (m : Memory) (size : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = m.top then ⟨"variables", 0#32, fun c => if c = 0#64 then .bytes size.toNat 0 else .nothing⟩ else m.objects o, top := m.top - 1#64 }
+
+/-- The memory without all that a method has reserved on the stack, when `m.top` was `top` at its beginning. -/
+def drop (m : Memory) (top : BitVec 64) : Memory := { m with objects := fun o => if m.top < o ∧ o ≤ top then default else m.objects o }
+
+/-- The memory without the variables of a method that ends. -/
+def pop (m : Memory) (variables : BitVec 64) : Memory := { m with objects := fun o => if o = variables then default else m.objects o }
+
+end Memory
+
+/-- In every call that a theorem speaks about, no other thread writes to what the method reads, or reads what it writes, and a thread that the method waits for ends. A model has this in its name `.when` where the code itself says that other threads may work with the
+same objects. Nothing can prove it. -/
+opaque OneThread : Prop
+
+/-- What has been given back to an `ArrayPool` is over: nobody who still has the array reads or writes it or gives it back again, and no claim is about it. A model has this in its name `.when` where the code rents an array or
+gives one back, since the pool may give the same array to the next who asks. Nothing can prove it. -/
+opaque ReturnedArraysRest : Prop
+
+/-! `BitOperations.Crc32C`, one bit after the other. The processor does many at once, and .NET has tables for those that do not. -/
+
+namespace BitOperations
+
+/-- One bit of the CRC with the polynomial 0x1EDC6F41, the lowest first. -/
+def crc32CBit (state : BitVec 64) : BitVec 64 := if state.getLsbD 0 then (state >>> 1) ^^^ 0x82f63b78#64 else state >>> 1
+
+def crc32C (bits : Nat) (crc : BitVec 32) (data : BitVec 64) : BitVec 32 := (Nat.repeat crc32CBit bits (crc.setWidth 64 ^^^ data)).setWidth 32
+
+def crc32C8 (crc : BitVec 32) (data : BitVec 8) : BitVec 32 := crc32C 8 crc (data.setWidth 64)
+def crc32C16 (crc : BitVec 32) (data : BitVec 16) : BitVec 32 := crc32C 16 crc (data.setWidth 64)
+def crc32C32 (crc : BitVec 32) (data : BitVec 32) : BitVec 32 := crc32C 32 crc (data.setWidth 64)
+def crc32C64 (crc : BitVec 32) (data : BitVec 64) : BitVec 32 := crc32C 64 crc data
+
+/-- The bits of `value` that stand where `mask` has ones, together at the lowest places. The first `bits` of both are looked at. -/
+def gather (value mask : Nat) : (bits : Nat) → Nat
+  | 0 => 0
+  | bits + 1 => if mask % 2 = 1 then value % 2 + 2 * gather (value / 2) (mask / 2) bits else gather (value / 2) (mask / 2) bits
+
+/-- The lowest bits of `value` at the places where `mask` has ones, and zeros elsewhere. -/
+def scatter (value mask : Nat) : (bits : Nat) → Nat
+  | 0 => 0
+  | bits + 1 => if mask % 2 = 1 then value % 2 + 2 * scatter (value / 2) (mask / 2) bits else 2 * scatter value (mask / 2) bits
+
+/-- `Bmi2.ParallelBitExtract` -/
+def gather32 (value mask : BitVec 32) : BitVec 32 := .ofNat 32 (gather value.toNat mask.toNat 32)
+def gather64 (value mask : BitVec 64) : BitVec 64 := .ofNat 64 (gather value.toNat mask.toNat 64)
+
+/-- `Bmi2.ParallelBitDeposit` -/
+def scatter32 (value mask : BitVec 32) : BitVec 32 := .ofNat 32 (scatter value.toNat mask.toNat 32)
+def scatter64 (value mask : BitVec 64) : BitVec 64 := .ofNat 64 (scatter value.toNat mask.toNat 64)
+
+end BitOperations
+
+/-- Whether the processor has a group of instructions, such as `Bmi1.X64`, or does calculations with vectors of a size by itself. The answer is always the same. -/
+opaque Processor.has (instructions : String) : Bool
+
+/-- How many bits a page of memory has more than one of 4096 bytes. -/
+opaque Processor.morePageBits : Fin 5
+
+/-- `Environment.SystemPageSize`: 4096 bytes on most computers, and up to 65536 on some. -/
+def Processor.pageSize : BitVec 32 := 4096#32 <<< Processor.morePageBits.val
+
+/-! Methods that call each other. `Methods` is a structure with a function for each of them. -/
+
+/-- The methods with at most so many calls inside each other. `never` is what they are when no call is left. -/
+def callsOfAll {Methods : Type} (most : Nat) (never : Methods) (each : Methods → Methods) : Methods :=
+  match most with
+  | 0 => never
+  | most + 1 => each (callsOfAll most never each)
+
+/-- One of the methods as a program, for `#eval`: with more and more calls until it ends. No proof rests on it. -/
+partial def runCallsOfAll {Methods α β : Type} (never : Methods) (each : Methods → Methods) (one : Methods → α → Outcome β) (a : α) (most : Nat) : Outcome β :=
+  match one (callsOfAll most never each) a with
+  | .unfinished => runCallsOfAll never each one a (2 * most)
+  | ended => ended
+
+/-- The same with a number to begin with. -/
+def runTogether {Methods α β : Type} (never : Methods) (each : Methods → Methods) (one : Methods → α → Outcome β) (a : α) : Outcome β := runCallsOfAll never each one a 64
+
+open Classical in
+/-- One of several methods that call each other: `each` is given what to call. `unfinished` if the calls never end. That the stack of a thread has an end is not in it. -/
+@[implemented_by runTogether]
+def together {Methods α β : Type} (never : Methods) (each : Methods → Methods) (one : Methods → α → Outcome β) (a : α) : Outcome β :=
+  if h : ∃ n, (one (callsOfAll n never each) a).ended then one (callsOfAll (Classical.choose h) never each) a else .unfinished
+
+/-! Vectors. A vector is its blocks of 64 bits, the lowest first, and a block has 8, 4 or 2 lanes, numbers of 8, 16 or 32 bits. What the processor does with all lanes at once, these do with one block. -/
+
+namespace Vector
+
+/-- One of the lanes of a block, the lowest is number 0. -/
+def lane (width : Nat) (block : BitVec 64) (i : Nat) : BitVec width := (block >>> (i * width)).setWidth width
+
+/-- The block with some lanes. -/
+def ofLanes (width : Nat) (each : Nat → BitVec width) : (count : Nat) → BitVec 64
+  | 0 => 0#64
+  | count + 1 => ofLanes width each count ||| ((each count).setWidth 64 <<< (count * width))
+
+/-- Each two lanes by themselves. -/
+def each (width : Nat) (f : BitVec width → BitVec width → BitVec width) (a b : BitVec 64) : BitVec 64 := ofLanes width (fun i => f (lane width a i) (lane width b i)) (64 / width)
+
+/-- Each lane shifted. Of the number of bits only as many count as are needed for the bits of a lane. -/
+def shift (width : Nat) (f : BitVec width → Nat → BitVec width) (a : BitVec 64) (bits : BitVec 32) : BitVec 64 := ofLanes width (fun i => f (lane width a i) (bits.toNat % width)) (64 / width)
+
+/-- What a comparison gives for a lane: all ones, or all zeros. -/
+def says (width : Nat) (yes : Bool) : BitVec width := if yes then BitVec.allOnes width else 0#width
+
+/-- The highest bit of each lane, together at the lowest places. -/
+def signs (width : Nat) (a : BitVec 64) : BitVec 64 := ofLanes 1 (fun i => BitVec.ofBool (lane width a i).msb) (64 / width)
+
+def add8 := each 8 (· + ·)
+def add16 := each 16 (· + ·)
+def add32 := each 32 (· + ·)
+def sub8 := each 8 (· - ·)
+def sub16 := each 16 (· - ·)
+def sub32 := each 32 (· - ·)
+def mul8 := each 8 (· * ·)
+def mul16 := each 16 (· * ·)
+def mul32 := each 32 (· * ·)
+def eq8 := each 8 fun a b => says 8 (a == b)
+def eq16 := each 16 fun a b => says 16 (a == b)
+def eq32 := each 32 fun a b => says 32 (a == b)
+def ult8 := each 8 fun a b => says 8 (a.ult b)
+def ult16 := each 16 fun a b => says 16 (a.ult b)
+def ult32 := each 32 fun a b => says 32 (a.ult b)
+def slt8 := each 8 fun a b => says 8 (a.slt b)
+def slt16 := each 16 fun a b => says 16 (a.slt b)
+def slt32 := each 32 fun a b => says 32 (a.slt b)
+def shl8 := shift 8 (· <<< ·)
+def shl16 := shift 16 (· <<< ·)
+def shl32 := shift 32 (· <<< ·)
+def ushr8 := shift 8 (· >>> ·)
+def ushr16 := shift 16 (· >>> ·)
+def ushr32 := shift 32 (· >>> ·)
+def sshr8 := shift 8 BitVec.sshiftRight
+def sshr16 := shift 16 BitVec.sshiftRight
+def sshr32 := shift 32 BitVec.sshiftRight
+def signs8 := signs 8
+def signs16 := signs 16
+def signs32 := signs 32
+
+/-- One number in all lanes. -/
+def all8 (a : BitVec 8) : BitVec 64 := ofLanes 8 (fun _ => a) 8
+def all16 (a : BitVec 16) : BitVec 64 := ofLanes 16 (fun _ => a) 4
+def all32 (a : BitVec 32) : BitVec 64 := ofLanes 32 (fun _ => a) 2
+
+/-- For each byte of `numbers`, the byte with this number in two blocks, or 0 when they have none with it. -/
+def pick8 (low high numbers : BitVec 64) : BitVec 64 :=
+  ofLanes 8 (fun i => let number := (lane 8 numbers i).toNat; if number < 8 then lane 8 low number else if number < 16 then lane 8 high (number - 8) else 0#8) 8
+
+end Vector
+
 end Dotnet

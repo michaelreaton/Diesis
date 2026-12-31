@@ -91,6 +91,18 @@ internal sealed partial class CilMethod
         return FillerOf(wanted, levels, 0, doubt) is not { } found ? null : found.Method.IsVirtual ? VirtualMethods.On(assembly, type, arguments, found.Method) : found.Method;
     }
 
+    /// <summary>The method of a type that runs when a call on a value of it names a method of an interface or of <c>object</c>.</summary>
+    /// <returns>Null when the type has none of its own.</returns>
+    internal static CilMethod? InsteadOf(CilMethod called, CilType on)
+    {
+        (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(on, called.Assembly);
+        CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
+        CilMethod? found = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? InsteadOf(assembly, type, on.Arguments, wanted) : VirtualMethods.On(assembly, type, on.Arguments, wanted);
+        // What every object has from .NET is about the object itself, and a value has none.
+        if (found is null or { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Object" or "System.ValueType" or "System.Enum" }) return null;
+        return called.TypeArguments.Count == 0 ? found : new CilMethod(found.Assembly, found.Handle, found.Context with { OfMethod = called.TypeArguments });
+    }
+
     /// <summary>The methods of the class that has a method, then those of its base class, and so on, without <c>object</c>.</summary>
     public static IEnumerable<IEnumerable<CilMethod>> OfClassAndBases(CilMethod method)
         => LevelsOf(new Level(method.Assembly, method.DeclaringType, method.Context)).SkipLast(1).Select(static level => level.Methods);

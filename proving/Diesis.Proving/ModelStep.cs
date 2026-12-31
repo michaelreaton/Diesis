@@ -137,6 +137,41 @@ internal sealed class CallStep(CilMethod? method, ModelValue[] arguments, ModelV
     public override IEnumerable<ModelValue> Values => Arguments;
 }
 
+/// <summary>Another method is called, and works in the memory. How it goes on depends on how the call ends.</summary>
+internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, ModelValue result, ModelValue memory, StepPlace next, ModelValue exception, ModelValue memoryOfFailed, StepPlace failed) : ModelStep
+{
+    public CilMethod Method { get; } = method;
+
+    /// <summary>The memory first, then the parameters.</summary>
+    public IReadOnlyList<ModelValue> Arguments { get; } = arguments;
+
+    /// <summary>The variable for what the call returns.</summary>
+    public ModelValue Result { get; } = result;
+
+    /// <summary>The variable for the memory after it has returned.</summary>
+    public ModelValue Memory { get; } = memory;
+
+    public StepPlace Next { get; } = next;
+
+    /// <summary>Whether the method runs only for objects of one class. When it has no model, nothing is said about these.</summary>
+    public bool IsForOneClass { get; init; }
+
+    /// <summary>The variable for the number of the exception that it throws.</summary>
+    public ModelValue Exception { get; } = exception;
+
+    /// <summary>The variable for the memory after it has thrown.</summary>
+    public ModelValue MemoryOfFailed { get; } = memoryOfFailed;
+
+    public StepPlace Failed { get; } = failed;
+
+    /// <summary>Whether nothing is done with the exception but to leave it to the caller.</summary>
+    public bool LeavesException => Failed.Step is ReturnStep { Result: { Operation: ModelOperation.EndThrows } end } && end.Arguments[0] == Exception && end.Arguments[1] == MemoryOfFailed;
+
+    public override IEnumerable<StepPlace> Places => [Next, Failed];
+
+    public override IEnumerable<ModelValue> Values => Arguments;
+}
+
 /// <summary>Several ways lead to the same steps, with different values.</summary>
 internal sealed class JoinStep(StepPlace joined, StepPlace rest) : ModelStep
 {

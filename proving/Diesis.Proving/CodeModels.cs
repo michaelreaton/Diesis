@@ -80,6 +80,191 @@ internal sealed class CodeModels
         return name;
     }
 
+    // ---- one memory -----------------------------------------------------------------------
+
+    /// <summary>Adds the model of a method that works in one memory with everything else, and of what it calls.</summary>
+    /// <returns>The name for a statement.</returns>
+    /// <exception cref="NotModeledException">There is something in the method, or in one that it calls, that has no exact model.</exception>
+    public string AddInMemory(CilMethod method)
+    {
+        bool isForOneThread = false, rentsArrays = false;
+        // Those that others call come first.
+        foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
+        {
+            MethodModel[] models = [.. together.Select(InMemoryOf)];
+            isForOneThread |= models.Any(static m => m.IsForOneThread);
+            rentsArrays |= models.Any(static m => m.RentsArrays);
+            // Of a group, all or none is there.
+            if (_addedInMemory.Contains(together[0])) continue;
+            if (models.FirstOrDefault(m => _names.ContainsKey(m.Name)) is { } second)
+                throw new NotModeledException("two methods with one name in Lean", second.Method.Display + (_names[second.Name] is { } first ? $" and {first.Display} of {first.Assembly.Name}" : ""));
+            foreach (MethodModel model in models)
+            {
+                _addedInMemory.Add(model.Method);
+                _names.Add(model.Name, model.Method);
+            }
+            if (models.Length == 1)
+            {
+                _definitions.AddRange(ModelWriter.Write(models[0]));
+                _methods.Add((models[0], models[0].Name));
+                continue;
+            }
+            var group = new MethodGroup(models);
+            _structures.Add(group.Record, new LeanStructure(group.Record));
+            foreach ((MethodModel? model, LeanDefinition definition) in group.Write())
+            {
+                _definitions.Add(definition);
+                if (model is not null) _methods.Add((model, model.Name));
+            }
+        }
+        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays };
+        if (!asked.HasConditions) return asked.Name;
+        string asking = asked.Name + LeanNames.When;
+        if (_names.TryAdd(asking, method)) _definitions.Add(ModelWriter.WithCondition(asked, _definitions.First(d => d.Name == asked.Name)));
+        return asking;
+    }
+
+    private readonly HashSet<CilMethod> _addedInMemory = [];
+
+    /// <summary>The model of a method with one memory, without a place for it in a file. The methods that it calls may have none.</summary>
+    /// <exception cref="NotModeledException">There is something in the method that has no exact model.</exception>
+    public static MethodModel InMemoryOf(CilMethod method)
+    {
+        Dictionary<CilMethod, (MethodModel? Model, NotModeledException? Refusal)> known = method.Assembly.Library.ModelsInMemory;
+        if (!known.TryGetValue(method, out (MethodModel? Model, NotModeledException? Refusal) found))
+        {
+            try
+            {
+                // Without a name in Lean, there is no model either.
+                _ = LeanNames.Of(method);
+                found = (MemoryTranslator.Translate(method), null);
+            }
+            catch (NotModeledException problem)
+            {
+                found = (null, problem.Method is null ? new NotModeledException(problem.Construct, method.Display) : problem);
+            }
+            catch (BadImageFormatException)
+            {
+                found = (null, new NotModeledException("code that cannot be read", method.Display));
+            }
+            known.Add(method, found);
+        }
+        return found.Model ?? throw found.Refusal!;
+    }
+
+    /// <summary>The methods that a model calls, and whether each runs only for objects of one class.</summary>
+    private static IEnumerable<MemoryCallStep> InMemoryCallsOf(MethodModel model) => MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>();
+
+    /// <summary>
+    /// Why a method has no model with one memory: the refusal in it, or in one that it calls. What it calls only for objects of one class does not count, since its own model can be silent about these.
+    /// </summary>
+    /// <returns>Null when it has one.</returns>
+    public static NotModeledException? WhyNotInMemory(CilMethod method)
+    {
+        Dictionary<CilMethod, NotModeledException?> known = method.Assembly.Library.RefusedInMemory;
+        if (known.TryGetValue(method, out NotModeledException? before)) return before;
+        var refused = new Queue<CilMethod>();
+        var why = new Dictionary<CilMethod, NotModeledException?>();
+        var callers = new Dictionary<CilMethod, List<CilMethod>>();
+        var open = new Stack<CilMethod>([method]);
+        why.Add(method, null);
+        while (open.TryPop(out CilMethod? next))
+        {
+            try
+            {
+                foreach (MemoryCallStep call in InMemoryCallsOf(InMemoryOf(next)))
+                {
+                    if (!call.IsForOneClass)
+                    {
+                        if (!callers.TryGetValue(call.Method, out List<CilMethod>? of)) callers.Add(call.Method, of = []);
+                        of.Add(next);
+                    }
+                    if (why.ContainsKey(call.Method)) continue;
+                    if (!known.TryGetValue(call.Method, out NotModeledException? its)) open.Push(call.Method);
+                    else if (its is not null) refused.Enqueue(call.Method);
+                    why.Add(call.Method, its);
+                }
+            }
+            catch (NotModeledException problem)
+            {
+                why[next] = problem;
+                refused.Enqueue(next);
+            }
+        }
+        while (refused.TryDequeue(out CilMethod? next))
+        {
+            foreach (CilMethod caller in callers.GetValueOrDefault(next) ?? [])
+            {
+                if (why[caller] is not null) continue;
+                why[caller] = why[next];
+                refused.Enqueue(caller);
+            }
+        }
+        foreach ((CilMethod one, NotModeledException? its) in why) known[one] = its;
+        return why[method];
+    }
+
+    /// <summary>Makes a model silent about the classes whose methods have no model.</summary>
+    /// <returns>The methods that it calls after that.</returns>
+    private static CilMethod[] SilencedCallsOf(MethodModel model)
+    {
+        foreach (StepPlace place in MethodTranslator.EveryPlace(model.Root).ToArray())
+        {
+            if (place.Step is not MemoryCallStep { IsForOneClass: true } call || WhyNotInMemory(call.Method) is null) continue;
+            place.Step = new ReturnStep(new ModelValue(ModelOperation.EndLost, model.Result, [], 0, null, 0));
+            model.SilentAbout.Add(call.Method.Display);
+        }
+        return [.. InMemoryCallsOf(model).Select(static c => c.Method)];
+    }
+
+    /// <summary>
+    /// A method and all that it calls, each after those that it calls. Methods that call each other come together. That one method calls itself does not make it more than one.
+    /// </summary>
+    /// <exception cref="NotModeledException">One of them has no model.</exception>
+    public static IReadOnlyList<IReadOnlyList<CilMethod>> InMemoryWithCallees(CilMethod method)
+    {
+        if (WhyNotInMemory(method) is { } refusal) throw refusal;
+        var order = new List<IReadOnlyList<CilMethod>>();
+        // The way of Tarjan: a method from which no older one on the stack can be reached closes a group, and that is all above it.
+        var numbers = new Dictionary<CilMethod, int>();
+        var oldest = new Dictionary<CilMethod, int>();
+        var waiting = new Stack<CilMethod>();
+        var done = new HashSet<CilMethod>();
+        var open = new Stack<(CilMethod Method, IEnumerator<CilMethod> Callees)>();
+        Begin(method);
+        while (open.TryPeek(out (CilMethod Method, IEnumerator<CilMethod> Callees) top))
+        {
+            if (top.Callees.MoveNext())
+            {
+                CilMethod callee = top.Callees.Current;
+                if (!numbers.TryGetValue(callee, out int its)) Begin(callee);
+                else if (!done.Contains(callee)) oldest[top.Method] = Math.Min(oldest[top.Method], its);
+                continue;
+            }
+            open.Pop();
+            int own = oldest[top.Method];
+            if (open.TryPeek(out (CilMethod Method, IEnumerator<CilMethod> Callees) caller)) oldest[caller.Method] = Math.Min(oldest[caller.Method], own);
+            if (own != numbers[top.Method]) continue;
+            var group = new List<CilMethod>();
+            do
+            {
+                group.Add(waiting.Pop());
+                done.Add(group[^1]);
+            }
+            while (!group[^1].Equals(top.Method));
+            order.Add(group);
+        }
+        return order;
+
+        void Begin(CilMethod one)
+        {
+            numbers.Add(one, numbers.Count);
+            oldest.Add(one, numbers[one]);
+            waiting.Push(one);
+            open.Push((one, SilencedCallsOf(InMemoryOf(one)).AsEnumerable().GetEnumerator()));
+        }
+    }
+
     /// <summary>Adds the structures that a method has only for itself, as in an array that it makes and does not give away.</summary>
     private void AddOwnRecords(StepPlace root, IReadOnlyList<LeanDefinition> written)
     {
@@ -242,6 +427,7 @@ internal sealed class CodeModels
         while (open.TryPop(out StepPlace? place))
         {
             if (place.Step is CallStep { Method: { } method }) yield return method;
+            if (place.Step is MemoryCallStep inMemory) yield return inMemory.Method;
             if (place.Step is LoopStep loop) open.Push(loop.Round);
             foreach (StepPlace next in place.Step.Places.Reverse()) open.Push(next);
         }

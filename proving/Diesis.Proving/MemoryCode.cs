@@ -1,0 +1,602 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata;
+
+namespace Diesis.Proving;
+
+/// <summary>A variable of the code: a parameter, a local, or one that stands for the parameter or local of a method that was put into this one.</summary>
+/// <param name="Name">Its name, if the file has one.</param>
+/// <param name="Type">Its type.</param>
+/// <param name="IsZero">Whether .NET clears it before the method begins.</param>
+internal sealed record MemoryVariable(string? Name, CilType Type, bool IsZero);
+
+/// <summary>Where an instruction comes from: the method that has it, and its place there.</summary>
+internal readonly record struct CodeOrigin(CilMethod Method, int Offset);
+
+/// <summary>
+/// The instructions of a method for a model with one memory. Small methods stand in the place of their calls, so a <c>Span</c>, a property or a struct of one number leaves no trace in a model.
+/// </summary>
+/// <remarks>
+/// What is put in does the same as the call: the arguments are put into new variables first, the last one first, as they lie on the stack. A return goes on behind the call.
+/// </remarks>
+internal sealed partial class MemoryCode
+{
+    /// <summary>A method of the program with more bytes stays a call, so that a theorem about it is of use in its callers.</summary>
+    private const int MostOwnBytes = 24;
+
+    /// <summary>The same for a method of .NET.</summary>
+    private const int MostBytesOfNet = 100;
+
+    private const int MostDepth = 16, MostInstructions = 12_000;
+
+    private readonly Func<CilMethod, bool> _hasMeaning;
+    private readonly List<CilInstruction> _code = [];
+    private readonly Dictionary<int, CodeOrigin> _origins = [];
+    private readonly List<MemoryVariable> _variables = [];
+    private readonly Dictionary<int, CilType> _typesAt = [];
+    private readonly Dictionary<int, CilMethod> _methodsAt = [];
+
+    /// <summary>The instructions behind <c>readonly.</c>.</summary>
+    private readonly HashSet<int> _readOnly = [];
+    private int _next;
+
+    private MemoryCode(CilMethod method, Func<CilMethod, bool> hasMeaning)
+    {
+        _hasMeaning = hasMeaning;
+        Method = method;
+    }
+
+    public CilMethod Method { get; }
+
+    public List<CilInstruction> Instructions => _code;
+
+    /// <summary>The parameters with <c>this</c>, then all locals.</summary>
+    public IReadOnlyList<MemoryVariable> Variables => _variables;
+
+    public int Parameters { get; private set; }
+
+    public CodeOrigin OriginOf(CilInstruction instruction) => _origins[instruction.Offset];
+
+    /// <summary>The type for an instruction that was written here and names none in a file.</summary>
+    public CilType? TypeAt(CilInstruction instruction) => _typesAt.GetValueOrDefault(instruction.Offset);
+
+    /// <summary>The method that a call runs, when it is known here.</summary>
+    public CilMethod? MethodAt(CilInstruction instruction) => _methodsAt.GetValueOrDefault(instruction.Offset);
+
+    /// <summary>Whether <c>readonly.</c> stands before an instruction that gives the place of an element.</summary>
+    public bool IsReadOnly(CilInstruction instruction) => _readOnly.Contains(instruction.Offset);
+
+    /// <summary>Is told which instructions are copies of others.</summary>
+    public void Copied(Dictionary<int, int> copiedFrom)
+    {
+        foreach ((int copy, int from) in copiedFrom)
+        {
+            _origins.Add(copy, _origins[from]);
+            if (_typesAt.TryGetValue(from, out CilType? type)) _typesAt.Add(copy, type);
+            if (_methodsAt.TryGetValue(from, out CilMethod? method)) _methodsAt.Add(copy, method);
+            if (_forOneClass.Contains(from)) _forOneClass.Add(copy);
+            if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
+            if (_readOnly.Contains(from)) _readOnly.Add(copy);
+            if (_places.TryGetValue(from, out (Copy Copy, int Offset, int From) place)) _places.Add(copy, place);
+        }
+    }
+
+    /// <param name="method">The method.</param>
+    /// <param name="hasMeaning">Whether a call of a method has a meaning of its own in a model, so that its code is of no interest.</param>
+    /// <exception cref="NotModeledException">The method has no code that could be followed.</exception>
+    public static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning)
+    {
+        var code = new MemoryCode(method, hasMeaning);
+        code._variables.AddRange(ParametersOf(method));
+        code.Parameters = code._variables.Count;
+        code.Add(method, 0, code.Parameters, null, [method]);
+        return code;
+    }
+
+    /// <summary>The parameters of a method, <c>this</c> first. That of a struct is a reference to it.</summary>
+    public static IEnumerable<MemoryVariable> ParametersOf(CilMethod method)
+    {
+        if (!method.IsStatic) yield return new MemoryVariable("this", ThisOf(method), false);
+        string?[] names = method.ParameterNames();
+        for (int i = 0; i < names.Length; i++) yield return new MemoryVariable(names[i], method.Signature.ParameterTypes[i], false);
+    }
+
+    /// <summary>The type that a method is declared in.</summary>
+    public static CilType TypeOf(CilMethod method)
+    {
+        CodeAssembly assembly = method.Assembly;
+        bool isStruct = CodeTypes.IsStruct(assembly, method.DeclaringType);
+        CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, method.DeclaringType, (byte)(isStruct ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        return method.Context.OfType.Count == 0 ? declared : assembly.Types.GetGenericInstantiation(declared, [.. method.Context.OfType]);
+    }
+
+    private static CilType ThisOf(CilMethod method)
+    {
+        CilType type = TypeOf(method);
+        return CodeTypes.IsStruct(method.Assembly, method.DeclaringType) ? method.Assembly.Types.GetByReferenceType(type) : type;
+    }
+
+    /// <summary>The body of a method that says what the method does.</summary>
+    public static MethodBodyBlock BodyOf(CilMethod method)
+    {
+        if (method.IsOpen) throw new NotModeledException("a generic method or type without its type arguments", method.Display);
+        if (method.IsAbstract) throw new NotModeledException("a call of a method without code", method.Display);
+        if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0 || method.Address == 0)
+            throw new NotModeledException("a method without code of its own", method.Display);
+        if ((method.Implementation & MethodImplAttributes.Synchronized) != 0) throw new NotModeledException("a method that takes a lock", method.Display);
+        if ((method.IsIntrinsic || IsOfReplacedType(method)) && !KnownIntrinsics.HasOwnCode(method)) throw new NotModeledException("a method that the runtime replaces", method.Display);
+        MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
+        // Methods that the runtime replaces are often written as a call of themselves.
+        if (method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, body)) throw new NotModeledException("a method that the runtime replaces", method.Display);
+        return body;
+    }
+
+    /// <summary>Whether the runtime may replace every method of the type that a method stands in, or of one around it.</summary>
+    private static bool IsOfReplacedType(CilMethod method)
+    {
+        MetadataReader metadata = method.Assembly.Metadata;
+        for (TypeDefinitionHandle type = method.DeclaringType; !type.IsNil; type = metadata.GetTypeDefinition(type).GetDeclaringType())
+            if (method.Assembly.HasAttribute(metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IntrinsicAttribute")) return true;
+        return false;
+    }
+
+    private static bool CallsOnlyItself(CilMethod method, MethodBodyBlock body)
+    {
+        foreach (CilInstruction instruction in CilCode.Read(body.GetILReader(), method.Display))
+        {
+            if (instruction.Operation is ILOpCode.Nop or ILOpCode.Ldarg_s or ILOpCode.Ldarg or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3)) continue;
+            return instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt && CilMethod.Resolve(method.Assembly, CilStack.TokenOf(instruction), method.Context).Handle == method.Handle;
+        }
+        return false;
+    }
+
+    // ---- writing --------------------------------------------------------------------------
+
+    /// <summary>A method whose code is written here, and which variables it has here.</summary>
+    /// <param name="Method">The method.</param>
+    /// <param name="Code">Its instructions.</param>
+    /// <param name="Arguments">Which variable has its first parameter.</param>
+    /// <param name="Locals">Which variable has its first local.</param>
+    /// <param name="Regions">Its <c>try</c> blocks with what catches there, an inner one before the one around it.</param>
+    /// <param name="Exceptions">For each of these, the variable that has the exception.</param>
+    /// <param name="Unknown">For each of these, where the part of its condition begins of which nobody knows the answer, or -1.</param>
+    /// <param name="Around">The methods that this one was put into, the outer one first, with itself.</param>
+    private sealed record Body(CilMethod Method, List<CilInstruction> Code, int Arguments, int Locals, IReadOnlyList<ExceptionRegion> Regions, int[] Exceptions, int[] Unknown, List<CilMethod> Around);
+
+    /// <summary>A part of a method that is written once more, with where everything stands in it. The first one is the whole method.</summary>
+    private sealed class Copy(Copy? around, int region)
+    {
+        /// <summary>The number of the <c>finally</c> that is copied, or -1.</summary>
+        public int Region { get; } = region;
+
+        /// <summary>Where each instruction stands now. A call that is replaced begins with the first instruction that stands for it.</summary>
+        public Dictionary<int, int> At { get; } = [];
+
+        /// <summary>Where the code begins that takes an exception of a <c>try</c> block.</summary>
+        public Dictionary<int, int> Takes { get; } = [];
+
+        /// <summary>The jumps to the end of the copy.</summary>
+        public List<int> Ends { get; } = [];
+
+        public int Of(int offset) => At.TryGetValue(offset, out int there) ? there : around!.Of(offset);
+
+        public int TakesOf(int one) => Takes.TryGetValue(one, out int there) ? there : around!.TakesOf(one);
+    }
+
+    /// <summary>What is still to be written of a way out of <c>try</c> blocks: their <c>finally</c> blocks, and then a jump.</summary>
+    private sealed record Way(Copy From, int[] Through, int Target)
+    {
+        public int At { get; set; }
+    }
+
+    /// <summary>For each instruction in a method with <c>try</c> blocks, the part that it is in and where it comes from. Both decide what takes its exceptions, and the number of the first block that can do so.</summary>
+    private readonly Dictionary<int, (Copy Copy, int Offset, int From)> _places = [];
+
+    private (Copy Copy, int Offset, int From)? _place;
+    private IReadOnlyList<(CilType? Type, int From, int To)> _caught = [];
+
+    /// <summary>What takes an exception of an instruction, the nearest first: the type that it takes, or null for everything, and where its code begins.</summary>
+    public IEnumerable<(CilType? Type, int Start)> HandlersAt(int offset)
+    {
+        if (!_places.TryGetValue(offset, out (Copy Copy, int Offset, int From) place)) yield break;
+        for (int i = place.From; i < _caught.Count; i++)
+            if (place.Offset >= _caught[i].From && place.Offset < _caught[i].To) yield return (_caught[i].Type, place.Copy.TakesOf(i));
+    }
+
+    public bool HasHandlers => _caught.Count > 0;
+
+    /// <summary>Writes the code of a method behind what is there.</summary>
+    /// <param name="method">The method.</param>
+    /// <param name="arguments">Which variable has its first parameter.</param>
+    /// <param name="locals">Which variable is to have its first local.</param>
+    /// <param name="end">Is told the jumps for its returns, or null for the method itself.</param>
+    /// <param name="around">The methods that this one was put into, the outer one first, with itself.</param>
+    private void Add(CilMethod method, int arguments, int locals, List<int>? end, List<CilMethod> around)
+    {
+        MethodBodyBlock body = BodyOf(method);
+        CodeAssembly assembly = method.Assembly;
+        if (locals != _variables.Count) throw new InvalidOperationException("The variables of a method stand behind those that are there.");
+        CilType[] types = body.LocalSignature.IsNil ? [] : [.. assembly.Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(assembly.Types, method.Context)];
+        IReadOnlyDictionary<int, string> names = assembly.LocalNames(method.Handle);
+        for (int i = 0; i < types.Length; i++) _variables.Add(new MemoryVariable(names.GetValueOrDefault(i), types[i], body.LocalVariablesInitialized));
+
+        List<CilInstruction> code = CilCode.Read(body.GetILReader(), method.Display);
+        assembly.Library.LoadedTypes.Require(method, body, code, types);
+        int parameters = method.Signature.ParameterTypes.Length + (method.IsStatic ? 0 : 1);
+        if (code.Exists(i => CilStack.LocalOf(i) >= types.Length || CilStack.ArgumentOf(i) >= parameters)) throw new NotModeledException("a variable that does not exist", method.Display);
+        if (end is not null)
+        {
+            // The method may be called in a loop. Its variables begin anew each time.
+            for (int i = 0; i < types.Length; i++)
+            {
+                _typesAt.Add(_next, types[i]);
+                Write(new CodeOrigin(method, 0), ILOpCode.Arglist, body.LocalVariablesInitialized ? 0 : 1);
+                Write(new CodeOrigin(method, 0), ILOpCode.Stloc, locals + i);
+            }
+        }
+
+        int[] exceptions = new int[body.ExceptionRegions.Length], unknown = new int[body.ExceptionRegions.Length];
+        if (body.ExceptionRegions.Length > 0)
+        {
+            if (end is not null) throw new InvalidOperationException("A method with a try block stays a call.");
+            var caught = new List<(CilType?, int, int)>();
+            for (int i = 0; i < exceptions.Length; i++)
+            {
+                ExceptionRegion region = body.ExceptionRegions[i];
+                unknown[i] = region.Kind == ExceptionRegionKind.Filter ? UnknownFrom(method, code, body.ExceptionRegions, region) : -1;
+                CilType? type = region.Kind == ExceptionRegionKind.Catch ? CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, region.CatchType, method.Context)) : null;
+                caught.Add((type, region.TryOffset, region.TryOffset + region.TryLength));
+                exceptions[i] = _variables.Count;
+                _variables.Add(new MemoryVariable(null, type ?? assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), true));
+            }
+            _caught = caught;
+        }
+
+        var whole = new Copy(null, -1);
+        var own = new Body(method, code, arguments, locals, body.ExceptionRegions, exceptions, unknown, around);
+        var jumps = new List<(int Index, Copy Copy)>();
+        var ways = new List<Way>();
+        var jumpsToWays = new List<(int Index, Way Way)>();
+        WritePart(own, 0, int.MaxValue, whole, end, jumps, ways, jumpsToWays);
+        for (int i = 0; i < ways.Count; i++)
+        {
+            Way way = ways[i];
+            way.At = _next;
+            foreach (int region in way.Through)
+            {
+                ExceptionRegion last = own.Regions[region];
+                var copy = new Copy(way.From, region);
+                WritePart(own, last.HandlerOffset, last.HandlerOffset + last.HandlerLength, copy, end, jumps, ways, jumpsToWays);
+                foreach (int jump in copy.Ends) _code[jump] = _code[jump] with { Operand = _next };
+            }
+            _place = null;
+            jumps.Add((_code.Count, way.From));
+            Write(new CodeOrigin(method, way.Target), ILOpCode.Br, way.Target);
+        }
+        if (exceptions.Length > 0) _place = null;
+        foreach ((int index, Copy copy) in jumps)
+        {
+            CilInstruction instruction = _code[index];
+            _code[index] = instruction with { Operand = instruction.IsBranch ? copy.Of((int)instruction.Operand) : instruction.Operand, Targets = [.. instruction.Targets.Select(copy.Of)] };
+        }
+        foreach ((int index, Way way) in jumpsToWays) _code[index] = _code[index] with { Operand = way.At };
+    }
+
+    /// <summary>Writes some instructions of a method.</summary>
+    private void WritePart(Body body, int from, int to, Copy copy, List<int>? end, List<(int Index, Copy Copy)> jumps, List<Way> ways, List<(int Index, Way Way)> jumpsToWays)
+    {
+        CilMethod method = body.Method;
+        CilType? constrained = null;
+        for (int k = 0; k < body.Code.Count; k++)
+        {
+            CilInstruction instruction = body.Code[k];
+            if (instruction.Offset < from || instruction.Offset >= to) continue;
+            if (_code.Count > MostInstructions) throw new NotModeledException("a method with too many instructions", Method.Display);
+            if (body.Regions.Count > 0) _place = (copy, instruction.Offset, 0);
+            bool isUnknown = false;
+            for (int region = 0; region < body.Regions.Count; region++)
+            {
+                ExceptionRegion of = body.Regions[region];
+                bool hasCondition = of.Kind == ExceptionRegionKind.Filter;
+                // Here an exception comes in. A `finally` that is written for a way out of its block is entered without one.
+                if ((hasCondition ? of.FilterOffset : of.HandlerOffset) == instruction.Offset && region != copy.Region)
+                {
+                    copy.Takes.Add(region, _next);
+                    Write(instruction, ILOpCode.Stloc, body.Exceptions[region]);
+                    if (of.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter) Write(instruction, ILOpCode.Ldloc, body.Exceptions[region]);
+                }
+                if (!hasCondition) continue;
+                // The block of a `catch` whose condition holds stands behind the condition.
+                if (of.HandlerOffset == instruction.Offset) Write(instruction, ILOpCode.Ldloc, body.Exceptions[region]);
+                if (body.Unknown[region] < 0 || instruction.Offset < body.Unknown[region] || instruction.Offset >= of.HandlerOffset || instruction.Operation == ILOpCode.Endfilter) continue;
+                isUnknown = true;
+                if (instruction.Offset == body.Unknown[region]) Write(instruction, ILOpCode.Ckfinite, AnswerOfCondition);
+            }
+            if (isUnknown) continue;
+            copy.At.Add(instruction.Offset, _next);
+            if (CilStack.ArgumentOf(instruction) is { } argument) Write(instruction, Renamed(instruction.Operation), body.Arguments + argument);
+            else if (CilStack.LocalOf(instruction) is { } local) Write(instruction, Renamed(instruction.Operation), body.Locals + local);
+            else if (instruction.Operation == ILOpCode.Ret && end is not null)
+            {
+                end.Add(_code.Count);
+                Write(instruction, ILOpCode.Br, 0);
+            }
+            else if (instruction.Operation == ILOpCode.Constrained)
+            {
+                constrained = CodeTypes.AsInSignature(CilMethod.TypeAt(method.Assembly, CilStack.TokenOf(instruction), method.Context));
+                continue;
+            }
+            else if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
+            {
+                Call(method, instruction, constrained, constrained is null && k > 0 ? LoadedBy(body, k - 1) : null, body.Around);
+                constrained = null;
+            }
+            else if (instruction.Operation is ILOpCode.Leave or ILOpCode.Leave_s)
+            {
+                int target = (int)instruction.Operand;
+                int[] through = [.. Enumerable.Range(0, body.Regions.Count).Where(r => body.Regions[r] is { Kind: ExceptionRegionKind.Finally } last && IsIn(instruction.Offset, last.TryOffset, last.TryLength) && !IsIn(target, last.TryOffset, last.TryLength))];
+                if (through.Length == 0) jumps.Add((_code.Count, copy));
+                else
+                {
+                    Way? way = ways.Find(w => w.From == copy && w.Target == target && w.Through.SequenceEqual(through));
+                    if (way is null) ways.Add(way = new Way(copy, through, target));
+                    jumpsToWays.Add((_code.Count, way));
+                }
+                Write(instruction, ILOpCode.Leave, target);
+            }
+            else if (instruction.Operation == ILOpCode.Endfinally)
+            {
+                int region = HandlerAround(body, instruction.Offset, isCatch: false);
+                if (region == copy.Region)
+                {
+                    copy.Ends.Add(_code.Count);
+                    Write(instruction, ILOpCode.Br, 0);
+                }
+                else ThrowAgain(instruction, body.Exceptions[region]);
+            }
+            else if (instruction.Operation == ILOpCode.Endfilter)
+            {
+                int region = Enumerable.Range(0, body.Regions.Count).First(r => body.Regions[r].Kind == ExceptionRegionKind.Filter && body.Regions[r].HandlerOffset == instruction.Next);
+                Write(instruction, ILOpCode.Brtrue, _next + 3);
+                // The next `catch` of the same block is asked, and then those around it.
+                _place = (copy, body.Regions[region].TryOffset, region + 1);
+                ThrowAgain(instruction, body.Exceptions[region]);
+            }
+            else if (instruction.Operation == ILOpCode.Rethrow) ThrowAgain(instruction, body.Exceptions[HandlerAround(body, instruction.Offset, isCatch: true)]);
+            else if (instruction.Operation == ILOpCode.Box && k + 1 < body.Code.Count && body.Code[k + 1].Operation is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s && IsNeverNull(method, instruction))
+            {
+                // C# asks whether a value of a type parameter is null, and a number or struct never is.
+                Write(instruction, ILOpCode.Pop, 0);
+                Write(instruction, ILOpCode.Ldc_i4_1, 0);
+            }
+            else
+            {
+                if (instruction.IsBranch || instruction.Targets.Length > 0) jumps.Add((_code.Count, copy));
+                if (k > 0 && body.Code[k - 1].Operation == ILOpCode.Readonly) _readOnly.Add(_next);
+                Write(instruction, instruction.Operation, instruction.Operand);
+            }
+        }
+
+        void Write(CilInstruction from, ILOpCode operation, long operand) => this.Write(new CodeOrigin(method, from.Offset), operation, operand, from.Targets);
+
+        void ThrowAgain(CilInstruction instruction, int variable)
+        {
+            Write(instruction, ILOpCode.Ldloc, variable);
+            Write(instruction, ILOpCode.Throw, IsThrownAgain);
+        }
+
+        static bool IsIn(int offset, int from, int length) => offset >= from && offset < from + length;
+
+        static int HandlerAround(Body body, int offset, bool isCatch)
+        {
+            for (int i = 0; i < body.Regions.Count; i++)
+                if (body.Regions[i].Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter == isCatch && IsIn(offset, body.Regions[i].HandlerOffset, body.Regions[i].HandlerLength)) return i;
+            throw new NotModeledException("a damaged try block", body.Method.Display, offset);
+        }
+    }
+
+    /// <summary>The type of the variable that an instruction loads for the one behind it, when no object of a class below it can be there.</summary>
+    private CilType? LoadedBy(Body body, int index)
+    {
+        CilInstruction load = body.Code[index];
+        if (load.Operation is ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s || IsStore(load.Operation)) return null;
+        int? variable = CilStack.ArgumentOf(load) is { } argument ? body.Arguments + argument : CilStack.LocalOf(load) is { } local ? body.Locals + local : null;
+        // Somebody may jump to the second instruction with another object.
+        if (variable is not { } number || body.Code.Exists(i => (i.IsBranch && i.Operand == load.Next) || i.Targets.Contains(load.Next))) return null;
+        CilType type = _variables[number].Type;
+        return !type.IsPlace && !CodeTypes.IsStruct(type) && MemoryTranslator.IsSealed(type) ? type : null;
+    }
+
+    /// <summary>The operand of a <c>throw</c> of an exception that was thrown before.</summary>
+    public const long IsThrownAgain = 1;
+
+    private static bool IsNeverNull(CilMethod method, CilInstruction box)
+    {
+        CilType type = CodeTypes.AsInSignature(CilMethod.TypeAt(method.Assembly, CilStack.TokenOf(box), method.Context));
+        return CodeTypes.IsStruct(type) && type.Element?.Text != "System.Nullable`1";
+    }
+
+    private void Write(CodeOrigin origin, ILOpCode operation, long operand, int[]? targets = null)
+    {
+        _origins.Add(_next, origin);
+        if (_place is { } place) _places.Add(_next, place);
+        _code.Add(new CilInstruction(_next, _next + 1, operation, operand, targets ?? []));
+        _next++;
+    }
+
+    /// <summary>All variables are locals to the code that is written here, but the parameters keep their numbers.</summary>
+    private static ILOpCode Renamed(ILOpCode operation) => operation switch
+    {
+        ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s => ILOpCode.Ldloca,
+        ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Stloc or ILOpCode.Stloc_s or (>= ILOpCode.Stloc_0 and <= ILOpCode.Stloc_3) => ILOpCode.Stloc,
+        _ => ILOpCode.Ldloc,
+    };
+
+    /// <summary>What stops a model at some instructions. Code that .NET never comes to does not matter.</summary>
+    private readonly Dictionary<int, NotModeledException> _refusals = [];
+
+    /// <summary>The end of a model, where it is reached.</summary>
+    public const long IsRefused = -11;
+
+    public NotModeledException RefusalAt(CilInstruction instruction) => _refusals[instruction.Offset];
+
+    private void Call(CilMethod method, CilInstruction instruction, CilType? constrained, CilType? loaded, List<CilMethod> around)
+    {
+        int before = _next, depth = around.Count;
+        try
+        {
+            CallMethod(method, instruction, constrained, loaded, around);
+        }
+        catch (NotModeledException problem) when (_next == before)
+        {
+            around.RemoveRange(depth, around.Count - depth);
+            _refusals.Add(_next, problem);
+            Write(new CodeOrigin(method, instruction.Offset), ILOpCode.Ckfinite, IsRefused);
+        }
+    }
+
+    private void CallMethod(CilMethod method, CilInstruction instruction, CilType? constrained, CilType? loaded, List<CilMethod> around)
+    {
+        var origin = new CodeOrigin(method, instruction.Offset);
+        CilMethod called = Named(method, instruction);
+        bool isNew = instruction.Operation == ILOpCode.Newobj;
+        bool isVirtual = instruction.Operation == ILOpCode.Callvirt && called.IsVirtual;
+        if (constrained is not null)
+        {
+            // The method that a type has for a call of an interface or of a virtual method. For a class it is asked for at the call.
+            if (called.IsStatic || CodeTypes.IsStruct(constrained)) (called, isVirtual) = (Constrained(called, constrained, origin), false);
+        }
+        if (!isNew && called.Name == "Invoke" && CodeTypes.IsDelegate(called.Assembly, called.DeclaringType))
+        {
+            CallDelegate(called, origin);
+            return;
+        }
+        if (isVirtual && called.IsOverridable && !_hasMeaning(called))
+        {
+            CallVirtual(called, constrained, called.Signature.ParameterTypes.Length == 0 ? loaded : null, origin, around);
+            return;
+        }
+        if (constrained is not null && !CodeTypes.IsStruct(constrained) && !called.IsStatic) throw new NotModeledException("a call on a type parameter that is a class", method.Display, instruction.Offset);
+        if (isNew && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName == "System.String") (called, isNew, instruction) = (MakerOfText(called, origin), false, instruction with { Operation = ILOpCode.Call });
+        bool isStruct = isNew && CodeTypes.IsStruct(called.Assembly, called.DeclaringType);
+        bool isPutIn = !isVirtual && (!isNew || isStruct) && !_hasMeaning(called) && IsSmall(called, around);
+        if (isPutIn && !isStruct)
+        {
+            PutIn(called, instruction.Operation, origin, around);
+            return;
+        }
+        if (!isStruct)
+        {
+            _methodsAt.Add(_next, called);
+            // The object of a struct is a reference to it.
+            Write(origin, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, instruction.Operand);
+            return;
+        }
+
+        // The new struct stands in a variable, and the constructor is given its place.
+        int first = TakeArguments(called, 1, origin), made = _variables.Count;
+        CilType type = TypeOf(called);
+        _variables.Add(new MemoryVariable(null, type, true));
+        Write(origin, ILOpCode.Ldloca, made);
+        _typesAt.Add(_next, type);
+        Write(origin, ILOpCode.Initobj, 0);
+        Write(origin, ILOpCode.Ldloca, made);
+        Write(origin, ILOpCode.Stloc, first);
+        if (isPutIn) PutBody(called, first, origin, around);
+        else
+        {
+            for (int i = 0; i <= called.Signature.ParameterTypes.Length; i++) Write(origin, ILOpCode.Ldloc, first + i);
+            _methodsAt.Add(_next, called);
+            Write(origin, ILOpCode.Call, instruction.Operand);
+        }
+        Write(origin, ILOpCode.Ldloc, made);
+    }
+
+    /// <summary>The constructors of <c>string</c> have no code. For each the runtime calls a method that gives the text.</summary>
+    private static CilMethod MakerOfText(CilMethod constructor, CodeOrigin origin)
+        => CilMethod.OfType(constructor.Assembly, constructor.DeclaringType).FirstOrDefault(m => m.Name == "Ctor" && m.IsStatic && m.Signature.ParameterTypes.Select(static p => p.Text).SequenceEqual(constructor.Signature.ParameterTypes.Select(static p => p.Text)))
+            ?? throw new NotModeledException("new string", origin.Method.Display, origin.Offset);
+
+    /// <summary>Writes a method in the place of its call.</summary>
+    private void PutIn(CilMethod called, ILOpCode call, CodeOrigin origin, List<CilMethod> around)
+    {
+        int first = TakeArguments(called, 0, origin);
+        // The call asks whether there is an object, before anything of the method runs.
+        if (call == ILOpCode.Callvirt && !called.IsStatic && !CodeTypes.IsStruct(called.Assembly, called.DeclaringType))
+        {
+            Write(origin, ILOpCode.Ldloc, first);
+            Write(origin, ILOpCode.Ckfinite, AskForObject);
+        }
+        PutBody(called, first, origin, around);
+    }
+
+    /// <summary>Puts each argument from the stack into a variable of its own, the last one first.</summary>
+    /// <param name="called">The method.</param>
+    /// <param name="given">The number of the first parameter that is on the stack.</param>
+    /// <param name="origin">Where the call is.</param>
+    /// <returns>The number of the first of these variables.</returns>
+    private int TakeArguments(CilMethod called, int given, CodeOrigin origin)
+    {
+        MemoryVariable[] parameters = [.. ParametersOf(called)];
+        int first = _variables.Count;
+        _variables.AddRange(parameters.Select(static p => p with { IsZero = false }));
+        for (int i = parameters.Length - 1; i >= given; i--) Write(origin, ILOpCode.Stloc, first + i);
+        return first;
+    }
+
+    private void PutBody(CilMethod called, int first, CodeOrigin origin, List<CilMethod> around)
+    {
+        var ends = new List<int>();
+        around.Add(called);
+        Add(called, first, _variables.Count, ends, around);
+        around.RemoveAt(around.Count - 1);
+        // A return goes on behind the last instruction. There is always one more, so that something stands there.
+        foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
+        Write(origin, ILOpCode.Nop, 0);
+    }
+
+    /// <summary>The operand with which <c>ckfinite</c>, which C# never writes, stands for the question whether the value on the stack is null.</summary>
+    public const long AskForObject = -7;
+
+    private static CilMethod Named(CilMethod method, CilInstruction instruction)
+    {
+        try
+        {
+            CilMethod called = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(instruction), method.Context);
+            // Inside of a generic type, a method of the same type can be named without its arguments.
+            return called.IsOpen && called.Assembly == method.Assembly && called.DeclaringType == method.DeclaringType && called.Context.OfType.Count == 0
+                ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = method.Context.OfType }) : called;
+        }
+        catch (NotModeledException problem)
+        {
+            throw new NotModeledException(problem.Construct, method.Display, instruction.Offset);
+        }
+        catch (BadImageFormatException)
+        {
+            throw new NotModeledException("a damaged token", method.Display, instruction.Offset);
+        }
+    }
+
+    /// <summary>The method of a struct that a call names by the method of an interface or of <c>object</c>.</summary>
+    private static CilMethod Constrained(CilMethod called, CilType on, CodeOrigin origin)
+        // An enum has the hash code of its number.
+        => CilMethod.InsteadOf(called, called.Name == "GetHashCode" && !called.IsStatic ? CodeTypes.Underlying(on) : on) ?? throw new NotModeledException("a call on a type parameter", origin.Method.Display, origin.Offset);
+
+    /// <summary>Whether a method is short and simple enough to stand in the place of its call.</summary>
+    private static bool IsSmall(CilMethod method, List<CilMethod> around)
+    {
+        if (method.IsOpen || method.Address == 0 || method.IsAbstract || around.Count > MostDepth || around.Contains(method)) return false;
+        if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged | MethodImplAttributes.Synchronized)) != 0) return false;
+        if (method.IsIntrinsic && !KnownIntrinsics.HasOwnCode(method)) return false;
+        MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
+        if (body.ExceptionRegions.Length > 0 || body.GetILBytes() is not { } bytes || bytes.Length > (method.Assembly.IsPartOfDotnet ? MostBytesOfNet : MostOwnBytes)) return false;
+        // A loop has a definition of its own, and is better proved once.
+        // What it reserves on the stack is gone when it returns.
+        return !CilCode.Read(body.GetILReader(), method.Display).Exists(static i => (i.IsBranch && i.Operand <= i.Offset) || i.Operation == ILOpCode.Localloc);
+    }
+}

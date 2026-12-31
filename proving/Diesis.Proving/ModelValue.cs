@@ -145,6 +145,24 @@ internal enum ModelOperation
 
     /// <summary>A delegate, or the address of the code of a method. No finished model has one.</summary>
     Function,
+
+    /// <summary>The number of a cell of an object, with the name of the field for a reader.</summary>
+    CellNumber,
+
+    /// <summary>The cells of a new object. The literal text says which.</summary>
+    Cells,
+
+    /// <summary>The names of some types. The literal text has one in each line.</summary>
+    Names,
+
+    /// <summary>A call that works in a memory has ended with a value: the value, unless there is none, and the memory.</summary>
+    EndValue,
+
+    /// <summary>It has ended with an exception: the number of the object, and the memory.</summary>
+    EndThrows,
+
+    /// <summary>It has read or written where nothing is.</summary>
+    EndLost,
 }
 
 /// <summary>One value. Equal values are one object, so a repeated calculation is seen as such.</summary>
@@ -209,6 +227,9 @@ internal sealed partial class ModelValues
     private readonly Dictionary<string, ModelValue> _pipelines = [];
     private readonly Dictionary<(ModelType Type, string? Text), ModelValue> _texts = [];
     private readonly Dictionary<(ModelType Type, CilMethod Method, ModelValue? On), ModelValue> _functions = [];
+
+    private readonly Dictionary<(ModelOperation Operation, UInt128 Number, string Text), ModelValue> _named = [];
+    private readonly Dictionary<(ModelOperation Operation, ModelType Type, string Arguments), ModelValue> _long = [];
 
     private readonly record struct Key(ModelOperation Operation, ModelType Type, UInt128 Literal, int A, int B, int C, int D, int E);
 
@@ -572,6 +593,9 @@ internal sealed partial class ModelValues
             ModelOperation.Literal => Literal(value.Type.Width, value.Literal),
             ModelOperation.True or ModelOperation.False => Bool(value.Operation == ModelOperation.True),
             ModelOperation.Text => Text(value.Type, value.Name),
+            ModelOperation.CellNumber => CellNumber((ulong)value.Literal, value.Name!),
+            ModelOperation.Cells => Cells(value.Name!),
+            ModelOperation.Names => Names(value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries)),
             ModelOperation.Constant => Constant(value.Function!, Copy(value.Content!, known)),
             _ => Again(value, [.. value.Arguments.Select(a => Copy(a, known))]),
         };
@@ -583,7 +607,7 @@ internal sealed partial class ModelValues
     public ModelValue Again(ModelValue value, ModelValue[] arguments)
         => value.Operation switch
         {
-            ModelOperation.Variable or ModelOperation.Address or ModelOperation.Text or ModelOperation.Constant => value,
+            ModelOperation.Variable or ModelOperation.Address or ModelOperation.Text or ModelOperation.Constant or ModelOperation.CellNumber or ModelOperation.Cells or ModelOperation.Names => value,
             ModelOperation.Function => Function(value.Type, value.Function!, arguments.Length == 0 ? null : arguments[0]),
             ModelOperation.Elements => Elements(value.Type.Element!, arguments),
             ModelOperation.Negate => Unary(value.Operation, arguments[0]),
@@ -606,6 +630,40 @@ internal sealed partial class ModelValues
             ModelOperation.Lookup => Lookup(arguments[0], arguments[1]),
             _ => Make(value.Operation, value.Type, value.Literal, arguments),
         };
+
+    // ---- one memory -----------------------------------------------------------------------
+
+    /// <summary>The number of a cell.</summary>
+    /// <param name="number">Which one it is in its object.</param>
+    /// <param name="field">The name of the field.</param>
+    public ModelValue CellNumber(ulong number, string field) => Named(ModelOperation.CellNumber, ModelType.Bits64, number, field);
+
+    /// <summary>The cells of a new object, one after the other: how many bytes, <c>o</c> for an object and <c>p</c> for a reference to a place. Behind <c>=</c> stands what the bytes are as one number.</summary>
+    public ModelValue Cells(string cells) => Named(ModelOperation.Cells, ModelType.Cells, 0, cells);
+
+    /// <summary>The names of some types.</summary>
+    public ModelValue Names(IEnumerable<string> names) => Named(ModelOperation.Names, ModelType.Names, 0, string.Join('\n', names));
+
+    private ModelValue Named(ModelOperation operation, ModelType type, UInt128 number, string text)
+    {
+        if (!_named.TryGetValue((operation, number, text), out ModelValue? known)) _named.Add((operation, number, text), known = new ModelValue(operation, type, [], number, text, NextId));
+        return known;
+    }
+
+    /// <summary>A call ends with a value, or with nothing but the memory.</summary>
+    public ModelValue EndValue(ModelType result, ModelValue? value, ModelValue memory)
+    {
+        Require(memory.Type == ModelType.Memory && (value?.Type ?? ModelType.Unit) == result);
+        return value is null ? Make(ModelOperation.EndValue, ModelType.EndOf(result), 0, memory) : Make(ModelOperation.EndValue, ModelType.EndOf(result), 0, value, memory);
+    }
+
+    public ModelValue EndThrows(ModelType result, ModelValue exception, ModelValue memory)
+    {
+        Require(memory.Type == ModelType.Memory && exception.Type == ModelType.Bits64);
+        return Make(ModelOperation.EndThrows, ModelType.EndOf(result), 0, exception, memory);
+    }
+
+    public ModelValue EndLost(ModelType result) => Make(ModelOperation.EndLost, ModelType.EndOf(result));
 
     // ---- places ---------------------------------------------------------------------------
 
@@ -667,12 +725,17 @@ internal sealed partial class ModelValues
         return known;
     }
 
-    private int NextId => _pipelines.Count + _known.Count + _variables.Count + _wholes.Count + _addresses.Count + _texts.Count + _functions.Count + _lists.Count + _constants.Count;
+    private int NextId => _pipelines.Count + _known.Count + _variables.Count + _wholes.Count + _addresses.Count + _texts.Count + _functions.Count + _lists.Count + _constants.Count + _named.Count + _long.Count;
 
     private ModelValue Make(ModelOperation operation, ModelType type, UInt128 literal = default, params ModelValue[] arguments)
     {
         // The key has room for five.
-        Require(arguments.Length <= 5);
+        if (arguments.Length > 5)
+        {
+            var many = (operation, type, $"{literal}: {string.Join(' ', arguments.Select(static a => a.Id))}");
+            if (!_long.TryGetValue(many, out ModelValue? there)) _long.Add(many, there = new ModelValue(operation, type, [.. arguments], literal, null, NextId));
+            return there;
+        }
         var key = new Key(operation, type, literal, IdAt(arguments, 0), IdAt(arguments, 1), IdAt(arguments, 2), IdAt(arguments, 3), IdAt(arguments, 4));
         if (_known.TryGetValue(key, out ModelValue? known)) return known;
         var made = new ModelValue(operation, type, [.. arguments], literal, null, NextId);

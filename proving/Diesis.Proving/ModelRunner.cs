@@ -35,6 +35,9 @@ internal sealed class ModelRunner(CodeModels models)
 
     private int _depth;
 
+    /// <summary>For models with one memory: what was there before the run.</summary>
+    public IRunWorld? World { get; init; }
+
     /// <summary>Is told each call that the model itself makes, and not those that these make, with what they are given.</summary>
     public Action<CilMethod, object[]>? Called { get; set; }
 
@@ -53,6 +56,11 @@ internal sealed class ModelRunner(CodeModels models)
         }
         catch (OutOfSteps)
         {
+            return new ModelEnd(null, null, false);
+        }
+        catch (NotSupportedException) when (World is not null)
+        {
+            // An array that is too long, or a text of which nobody knows what it says.
             return new ModelEnd(null, null, false);
         }
         finally
@@ -154,6 +162,17 @@ internal sealed class ModelRunner(CodeModels models)
                     place = call.Rest;
                     break;
                 }
+                case MemoryCallStep call:
+                {
+                    object[] given = [.. call.Arguments.Select(values.Of)];
+                    if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
+                    var end = (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)!;
+                    if (end.Memory is not { } memory) return new Left(end);
+                    values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());
+                    values.Set(end.IsThrown ? call.MemoryOfFailed : call.Memory, memory);
+                    place = end.IsThrown ? call.Failed : call.Next;
+                    break;
+                }
                 case JoinStep join:
                     place = join.Rest;
                     break;
@@ -211,7 +230,7 @@ internal sealed class ModelRunner(CodeModels models)
         }
     }
 
-    private static object Calculate(string function, object[] a) => function switch
+    private static object Calculate(string function, object[] a) => a is [RunMemory memory, ..] ? memory.Calculate(function["Dotnet.Memory.".Length..], a[1..]) : function switch
     {
         "Dotnet.Double.add" => (double)a[0] + (double)a[1],
         "Dotnet.Double.sub" => (double)a[0] - (double)a[1],
@@ -305,6 +324,10 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.BitOperations.leadingZeros64" => (UInt128)(uint)BitOperations.LeadingZeroCount(Low(a[0])),
         "Dotnet.BitOperations.trailingZeros32" => (UInt128)(uint)BitOperations.TrailingZeroCount((uint)Low(a[0])),
         "Dotnet.BitOperations.trailingZeros64" => (UInt128)(uint)BitOperations.TrailingZeroCount(Low(a[0])),
+        "Dotnet.BitOperations.crc32C8" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), (byte)Low(a[1])),
+        "Dotnet.BitOperations.crc32C16" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), (ushort)Low(a[1])),
+        "Dotnet.BitOperations.crc32C32" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), (uint)Low(a[1])),
+        "Dotnet.BitOperations.crc32C64" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), Low(a[1])),
         "Dotnet.Decimal.add" => (decimal)a[0] + (decimal)a[1],
         "Dotnet.Decimal.sub" => (decimal)a[0] - (decimal)a[1],
         "Dotnet.Decimal.mul" => (decimal)a[0] * (decimal)a[1],
@@ -365,9 +388,77 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.BigInteger.toUInt64" => (UInt128)(ulong)(BigInteger)a[0],
         "Dotnet.BigInteger.toInt128" => (UInt128)(Int128)(BigInteger)a[0],
         "Dotnet.BigInteger.toUInt128" => (UInt128)(BigInteger)a[0],
+        "Dotnet.BitOperations.gather32" => (UInt128)(uint)Gather((uint)Low(a[0]), (uint)Low(a[1])),
+        "Dotnet.BitOperations.gather64" => (UInt128)Gather(Low(a[0]), Low(a[1])),
+        "Dotnet.BitOperations.scatter32" => (UInt128)(uint)Scatter((uint)Low(a[0]), (uint)Low(a[1])),
+        "Dotnet.BitOperations.scatter64" => (UInt128)Scatter(Low(a[0]), Low(a[1])),
+        "Dotnet.Processor.pageSize" => (UInt128)(uint)Environment.SystemPageSize,
+        "Dotnet.Processor.has" => HasInstructions((string)a[0]),
+        _ when function.StartsWith(OfVectors, StringComparison.Ordinal) => (UInt128)WithLanes(function[OfVectors.Length..].TrimEnd('1', '2', '3', '6', '8'), int.Parse(function.AsSpan(function.AsSpan().IndexOfAny('1', '3', '8')), NumberStyles.None, CultureInfo.InvariantCulture), Low(a[0]), a.Length > 1 ? Low(a[1]) : 0, a.Length > 2 ? Low(a[2]) : 0),
         "Dotnet.Processor.bmi2X64" => System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported,
         _ => throw new InvalidOperationException($"No calculation {function}."),
     };
+
+    /// <summary>The bits of a number where a mask has ones, together at the lowest places.</summary>
+    private static ulong Gather(ulong value, ulong mask)
+    {
+        ulong found = 0;
+        for (int to = 0; mask != 0; mask &= mask - 1) found |= (value >> BitOperations.TrailingZeroCount(mask) & 1) << to++;
+        return found;
+    }
+
+    /// <summary>The lowest bits of a number at the places where a mask has ones.</summary>
+    private static ulong Scatter(ulong value, ulong mask)
+    {
+        ulong found = 0;
+        for (; mask != 0; mask &= mask - 1, value >>= 1) found |= (value & 1) << BitOperations.TrailingZeroCount(mask);
+        return found;
+    }
+
+    private const string OfVectors = "Dotnet.Vector.";
+
+    /// <summary>A calculation with each of the numbers in a block of 64 bits.</summary>
+    private static ulong WithLanes(string function, int width, ulong a, ulong b, ulong c)
+    {
+        ulong all = 0, ones = (1UL << width) - 1;
+        for (int at = 0, i = 0; at < 64; at += width, i++)
+        {
+            ulong x = a >> at & ones, y = b >> at & ones;
+            int by = (int)b & width - 1;
+            long signedX = (long)(x << 64 - width) >> 64 - width, signedY = (long)(y << 64 - width) >> 64 - width;
+            if (function == "signs")
+            {
+                all |= (x >> width - 1) << i;
+                continue;
+            }
+            int number = (int)(c >> at & ones);
+            ulong lane = function switch
+            {
+                "add" => x + y,
+                "sub" => x - y,
+                "mul" => x * y,
+                "eq" => x == y ? ones : 0,
+                "ult" => x < y ? ones : 0,
+                "slt" => signedX < signedY ? ones : 0,
+                "shl" => x << by,
+                "ushr" => x >> by,
+                "sshr" => (ulong)(signedX >> by),
+                "all" => a,
+                "pick" => number < 8 ? a >> 8 * number : number < 16 ? b >> 8 * (number - 8) : 0,
+                _ => throw new InvalidOperationException($"No calculation {function}."),
+            };
+            all |= (lane & ones) << at;
+        }
+        return all;
+    }
+
+    /// <summary>Whether the processor that runs here has a group of instructions.</summary>
+    private static bool HasInstructions(string group)
+    {
+        Type? type = group.StartsWith("Vector", StringComparison.Ordinal) ? typeof(System.Runtime.Intrinsics.Vector128).Assembly.GetType("System.Runtime.Intrinsics." + group)
+            : typeof(System.Runtime.Intrinsics.X86.X86Base).Assembly.GetType("System.Runtime.Intrinsics.X86." + group.Replace('.', '+'));
+        return (bool)(type?.GetProperty(group.StartsWith("Vector", StringComparison.Ordinal) ? "IsHardwareAccelerated" : "IsSupported")?.GetValue(null) ?? throw new InvalidOperationException($"No instructions {group}."));
+    }
 
     private static object[] BytesOf(byte[] bytes) => [.. bytes.Select(static b => (object)(UInt128)b)];
 
@@ -426,6 +517,19 @@ internal sealed class ModelRunner(CodeModels models)
                 ModelOperation.Real when value.Type == ModelType.BigInteger => ModelValues.BigOf(value),
                 ModelOperation.Real => value.Type == ModelType.Double ? BitConverter.UInt64BitsToDouble((ulong)value.Arguments[0].Literal) : value.Type == ModelType.Single ? BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal) : DecimalOf((ulong)value.Arguments[0].Literal, (ulong)value.Arguments[1].Literal),
                 ModelOperation.Constant => Of(value.Content!),
+                // Where the static fields and the texts of the code are, only the run knows.
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.identityHash"
+                    => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.bytesOf"
+                    => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.staticsOf" or "Dotnet.literal" or "Dotnet.dataOf"
+                    => (UInt128)(name == "Dotnet.staticsOf" ? world.StaticsOf(value.Arguments[0].Name!) : name == "Dotnet.dataOf" ? world.DataOf(value.Arguments[0].Name!) : world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!)),
+                ModelOperation.CellNumber => (UInt128)(ulong)value.Literal,
+                ModelOperation.Cells => value.Name!,
+                ModelOperation.Names => value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries),
+                ModelOperation.EndValue => new RunEnd(value.Arguments.Count == 1 ? null : Of(value.Arguments[0]), false, (RunMemory)Of(value.Arguments[^1])),
+                ModelOperation.EndThrows => new RunEnd(Of(value.Arguments[0]), true, (RunMemory)Of(value.Arguments[1])),
+                ModelOperation.EndLost => new RunEnd(null, false, null),
                 ModelOperation.Calculate => Calculate(RealFunction.All[(int)value.Literal].Name, Counted(RealFunction.All[(int)value.Literal].Name, [.. value.Arguments.Select(Of)])),
                 _ => Calculated(value, Counted(value, [.. value.Arguments.Select(Of)])),
             };

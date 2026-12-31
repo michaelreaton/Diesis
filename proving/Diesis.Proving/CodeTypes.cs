@@ -164,8 +164,10 @@ internal static partial class CodeTypes
     /// <summary>The number type under an enum, else the type itself.</summary>
     public static CilType Underlying(CilType type)
     {
-        if (type.Kind != CilTypeKind.Named || type.Assembly is not { } from) return type;
-        (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(type.Handle);
+        // An enum inside of a generic type is generic, too.
+        CilType declared = type.Kind == CilTypeKind.Generic ? type.Element! : type;
+        if (declared.Kind != CilTypeKind.Named || declared.Assembly is not { } from) return type;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (BaseOf(assembly, definition) != "System.Enum") return type;
         foreach (FieldDefinitionHandle field in definition.GetFields())
@@ -178,6 +180,16 @@ internal static partial class CodeTypes
 
     public static bool IsStruct(CodeAssembly assembly, TypeDefinitionHandle type)
         => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.ValueType";
+
+    /// <summary>Whether a type is a number, an enum or a struct, so that a variable of it has the value itself.</summary>
+    public static bool IsStruct(CilType type)
+    {
+        if (type.Kind == CilTypeKind.Primitive) return type.Primitive is not (PrimitiveTypeCode.String or PrimitiveTypeCode.Object or PrimitiveTypeCode.Void);
+        if (type.Kind == CilTypeKind.Generic) type = type.Element!;
+        if (type.Kind != CilTypeKind.Named) return false;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
+        return BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) is "System.ValueType" or "System.Enum";
+    }
 
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
     public static bool IsRefStruct(CodeAssembly assembly, TypeDefinitionHandle type)

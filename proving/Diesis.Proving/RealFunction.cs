@@ -57,8 +57,103 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. new[] { 32, 64 }.SelectMany(static w => new[] { "popCount", "leadingZeros", "trailingZeros" }.Select(n => new RealFunction($"Dotnet.BitOperations.{n}{w}", [ModelType.Bits(w)], ModelType.Bits32, false))),
         new("Dotnet.Unicode.category", [ModelType.Bits32], ModelType.Bits32, false),
         new("Dotnet.Unicode.isWhiteSpace", [ModelType.Bits16], ModelType.Bool, false),
+        .. new[] { 8, 16, 32, 64 }.Select(static w => new RealFunction($"Dotnet.BitOperations.crc32C{w}", [ModelType.Bits32, ModelType.Bits(w)], ModelType.Bits32, false)),
+        .. new[] { 32, 64 }.SelectMany(static w => new[] { "gather", "scatter" }.Select(n => new RealFunction($"Dotnet.BitOperations.{n}{w}", [ModelType.Bits(w), ModelType.Bits(w)], ModelType.Bits(w), false))),
+        .. OfMemory(),
+        .. OfVectors(),
+        new("Dotnet.Processor.has", [ModelType.Text], ModelType.Bool, false),
+        new("Dotnet.Processor.pageSize", [], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
+
+    /// <summary>What the library has for a memory. An object, a cell of it and an offset in bytes are three numbers.</summary>
+    private static IEnumerable<RealFunction> OfMemory()
+    {
+        ModelType memory = ModelType.Memory, number = ModelType.Bits64, name = ModelType.Text;
+        ModelType place = ModelType.TupleOf([number, number, number]);
+        foreach (int width in new[] { 8, 16, 32, 64, 128 })
+        {
+            yield return Make($"read{width}", ModelType.Bits(width), number, number, number);
+            yield return Make($"write{width}", memory, number, number, number, ModelType.Bits(width));
+        }
+        yield return Make("readObject", number, number, number);
+        yield return Make("writeObject", memory, number, number, number);
+        yield return Make("readPlace", place, number, number);
+        yield return Make("writePlace", memory, number, number, place);
+        yield return Make("holds", ModelType.Bool, number, number, number, number);
+        yield return Make("holdsObject", ModelType.Bool, number, number, number);
+        yield return Make("holdsPlace", ModelType.Bool, number, number, number);
+        yield return Make("ask", memory);
+        yield return Make("says", ModelType.Bool, name);
+        yield return Make("answer64", number, name);
+        yield return Make("addressOf", number, number, number);
+        yield return Make("forget", memory, number, number, number, number);
+        yield return Make("forgetCells", memory, number, number, number);
+        yield return Make("copy", memory, number, number, number, number, number, number, number);
+        yield return Make("clear", memory, number, number, number, number);
+        yield return Make("sameBytes", ModelType.Bool, number, number, number, number, number, number, number);
+        yield return Make("holdsCells", ModelType.Bool, number, name, number, number, number, number);
+        yield return Make("copyCells", memory, number, number, number, number, number);
+        yield return Make("clearCells", memory, number, number, number, ModelType.Cells);
+        yield return Make("sameText", ModelType.Bool, number, number);
+        yield return Make("isKind", ModelType.Bool, number, name, ModelType.Names, ModelType.Names);
+        yield return Make("length", ModelType.Bits32, number);
+        yield return Make("isOf", ModelType.Bool, number, name);
+        yield return Make("next", number);
+        yield return Make("top", number);
+        yield return new("Dotnet.staticsOf", [name], number, false);
+        yield return new("Dotnet.literal", [name, ModelType.Characters], number, false);
+        yield return new("Dotnet.identityHash", [number], ModelType.Bits32, false);
+        yield return Make("givenText", number);
+        yield return Make("giveText", memory);
+        yield return Make("addObject", memory, name, ModelType.Cells);
+        yield return Make("addNumbers", memory, name, number, ModelType.Bits32);
+        yield return Make("addArray", memory, name, ModelType.Cells, ModelType.Bits32);
+        yield return Make("addThrown", memory, name);
+        yield return Make("push", memory, ModelType.Cells);
+        yield return Make("pop", memory, number);
+        yield return Make("pushBytes", memory, number);
+        yield return Make("drop", memory, number);
+        yield return new("Dotnet.dataOf", [name], number, false);
+        yield return Make("withData", memory, name, ModelType.Cells);
+        yield return Make("addCopy", memory, number);
+        yield return Make("addDelegate", memory, name, number, name);
+        yield return Make("isCode", ModelType.Bool, number, name);
+        yield return Make("enter", memory, number);
+        yield return Make("exit", memory, number);
+        yield return Make("isEntered", ModelType.Bool, number);
+        yield return Make("newHandle", number);
+        yield return Make("setHandle", memory, number, number, number);
+        yield return Make("freeHandle", memory, number);
+        yield return Make("isHandle", ModelType.Bool, number);
+        yield return Make("targetOf", number, number);
+        yield return Make("dependentOf", number, number);
+        yield return Make("addBlankText", memory, ModelType.Bits32);
+        yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
+        yield return Make("fill", memory, number, number, number, number, number, number);
+
+        RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
+    }
+
+    /// <summary>What the library has for the numbers of 8, 16 or 32 bits in a block of 64 bits.</summary>
+    private static IEnumerable<RealFunction> OfVectors()
+    {
+        ModelType block = ModelType.Bits64;
+        foreach (int width in new[] { 8, 16, 32 })
+        {
+            foreach (string name in new[] { "add", "sub", "mul", "eq", "ult", "slt" }) yield return new($"Dotnet.Vector.{name}{width}", [block, block], block, false);
+            foreach (string name in new[] { "shl", "ushr", "sshr" }) yield return new($"Dotnet.Vector.{name}{width}", [block, ModelType.Bits32], block, false);
+            yield return new($"Dotnet.Vector.all{width}", [ModelType.Bits(width)], block, false);
+            yield return new($"Dotnet.Vector.signs{width}", [block], block, false);
+        }
+        yield return new("Dotnet.Vector.pick8", [block, block, block], block, false);
+    }
+
+    /// <summary>What the library has for a memory.</summary>
+    public static RealFunction OfMemory(string name) => ByName["Dotnet.Memory." + name];
+
+    /// <summary>A function by its whole name in Lean.</summary>
+    public static RealFunction Named(string name) => ByName[name];
 
     /// <summary>The number of the <c>UnicodeCategory</c> of a character, by the number that the character has.</summary>
     public static RealFunction UnicodeCategory => ByName["Dotnet.Unicode.category"];
