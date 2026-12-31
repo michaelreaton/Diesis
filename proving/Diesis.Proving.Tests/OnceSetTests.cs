@@ -237,6 +237,16 @@ public sealed class OnceSetTests : IDisposable
         Assert.DoesNotContain(ModelOf(typeof(OnceSetSamples).GetMethod(nameof(OnceSetSamples.IsStillTheSame))!).Conditions(), static c => c.Kind == ConditionKind.StartedType);
     }
 
+    /// <summary>While it runs, the field may still be empty.</summary>
+    [Fact]
+    public void The_static_constructor_itself_reads_the_field_from_the_memory()
+    {
+        CodeAssembly assembly = _library.Open(_loaded.Location);
+        var models = new CodeModels();
+        models.AddInMemory(CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(typeof(TooEarlySamples).MetadataToken), ".cctor").Single());
+        Assert.DoesNotContain("onceSet", models.Write(), StringComparison.Ordinal);
+    }
+
     private OnceSet? Once(Type type, string field)
     {
         CodeAssembly assembly = _library.Open(_loaded.Location);
