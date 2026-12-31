@@ -161,7 +161,7 @@ internal sealed partial class MemoryTranslator
     }
 
     private MemorySlot DataIn(MemoryCall call, int number, MemoryState state, out int size)
-        => call.Given[number].Known is ValueTuple<CodeAssembly, FieldDefinitionHandle> field ? PlaceOfData(field.Item1, field.Item2, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
+        => call.Given[number].Known is FieldToken field ? PlaceOfData(field.Assembly, field.Field, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
 
     /// <summary><c>RuntimeHelpers.CreateSpan</c>: a table in the file as a span.</summary>
     private static void SpanOfData(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)

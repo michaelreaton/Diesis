@@ -39,6 +39,13 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
         [nameof(OneMemorySamples.AddressOfCode)] = "the address of a method as a number",
+        [nameof(OneMemorySamples.CopiesIntoAny)] = "a copy into an array of a type that the code does not say",
+        [nameof(OneMemorySamples.CopiesAsLong)] = "a copy that makes long numbers of short ones",
+        [nameof(OneMemorySamples.ClearsAny)] = "an array of a type that the code does not say",
+        [nameof(OneMemorySamples.IsAbove)] = "an expression tree is made by many methods of .NET",
+        [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
+        [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
+        [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
         [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
@@ -108,6 +115,43 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
     }
 
+    /// <summary>An answer that nobody knows is a function of the memory. Two methods begin with the same one, so what they ask has to be in it.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsToo), true)]
+    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.SaysGoodbye), false)]
+    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsTheNext), false)]
+    [InlineData(nameof(OneMemorySamples.Joins), nameof(OneMemorySamples.JoinsTheOtherWay), false)]
+    [InlineData(nameof(OneMemorySamples.IsYes), nameof(OneMemorySamples.IsNot), false)]
+    [InlineData(nameof(OneMemorySamples.SmallOf), nameof(OneMemorySamples.SmallOfHalf), false)]
+    [InlineData(nameof(OneMemorySamples.AddressOfOne), nameof(OneMemorySamples.AddressOfAnother), false)]
+    public void Two_unknown_answers_are_one_only_when_the_same_was_asked(string first, string second, bool isOne)
+    {
+        // An answer is asked from the memory at this point. What it depends on stands before it.
+        string[][] asked = [.. ((string[])[first, second]).Select(LinesOf)];
+        Assert.Contains(asked[0], static line => line.Contains(".tell", StringComparison.Ordinal));
+        Assert.Equal(isOne, asked[0].SequenceEqual(asked[1]));
+
+        string[] LinesOf(string name)
+        {
+            var models = new CodeModels();
+            models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+            return [.. models.Write().Split('\n').Where(static line => line.Contains(".tell", StringComparison.Ordinal))];
+        }
+    }
+
+    /// <summary>.NET asks the condition before the <c>finally</c> block has run, and what it saw then is not in the memory any more.</summary>
+    [Fact]
+    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning()
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(static m => m.Name == nameof(OneMemorySamples.SeesTheLevel))));
+        string text = models.Write();
+        int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), first = text.IndexOf(".write32", StringComparison.Ordinal);
+        Assert.InRange(told, 0, first);
+        Assert.Contains(".tellNumber (level.setWidth 64)", text[told..first], StringComparison.Ordinal);
+        Assert.Contains("whether the condition of a catch holds", text[first..], StringComparison.Ordinal);
+    }
+
     private MethodModel ModelOf(MethodInfo method)
     {
         CilMethod compiled = CompiledOf(method);
@@ -151,7 +195,7 @@ public sealed class OneMemoryTests : IDisposable
     [
         0, -0.0, 1, -1, 0.5, -0.5, 1.5, 2.5, 254.9, 255, 255.5, 256, -128, -128.9, -129, 127.9, 128, 32767, 32767.9, 32768, -32768, -32768.9, -32769, 65535, 65535.9, 65536,
         2147483647, 2147483647.9, 2147483648, -2147483648, -2147483648.9, -2147483649, 4294967295, 4294967295.9, 4294967296, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854777856,
-        18446744073709549568, 18446744073709551616, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
+        18446744073709549568, 18446744073709551616.0, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
     ];
 
     private static readonly long[] s_numbers = [0, 1, 2, 3, 5, 7, -1, -2, 30, 31, 64, 97, 255, 256, 1023, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, 0x0123456789abcdef, 0x7ff0000000000001,
@@ -193,6 +237,10 @@ public sealed class OneMemoryTests : IDisposable
         if (type == typeof(double[])) return [static () => null, static () => Array.Empty<double>(), static () => new double[] { 1, 2 }, static () => (double[])s_doubles.Clone(), static () => s_doubles.Reverse().ToArray(), static () => s_doubles[..45]];
         if (type == typeof(float[])) return [static () => null, static () => new float[] { 1, 2 }];
         if (type == typeof(int[])) return [static () => null, static () => Array.Empty<int>(), static () => new[] { 1, -2, 0x01020304 }];
+        if (type == typeof(Exception)) return [static () => null, static () => new InvalidOperationException("a")];
+        if (type == typeof(Exception[])) return [static () => null, static () => Array.Empty<Exception>(), static () => new Exception?[] { new FormatException("a"), null }, static () => new Exception[] { new FormatException("a") }];
+        if (type == typeof(Array)) return [static () => null, static () => new int[4], static () => new long[] { 1, 2, 3 }, static () => new[] { "a", "b" }, static () => new[,] { { 1, 2 }, { 3, 4 } }];
+        if (type == typeof(long[])) return [static () => null, static () => Array.Empty<long>(), static () => new long[] { 1, -2, 3, 4 }];
         if (type == typeof(short[])) return [static () => null, static () => new short[] { 1, -2, 0x0102, 9, 8 }];
         if (type == typeof(byte[])) return [static () => null, static () => Array.Empty<byte>(), static () => new byte[] { 1 }, static () => Enumerable.Range(1, 40).Select(static n => (byte)n).ToArray()];
         if (type == typeof(ReadOnlySpan<char>)) return [static () => new RealSpan(null, 0, 0), static () => new RealSpan("abc".ToCharArray(), 0, 3), static () => new RealSpan("aab".ToCharArray(), 1, 2), static () => new RealSpan("a".ToCharArray(), 0, 1)];

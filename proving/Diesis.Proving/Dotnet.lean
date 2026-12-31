@@ -2046,24 +2046,24 @@ def Memory.isSameType (m : Memory) (first second : BitVec 64) : Bool := decide (
 /-! Numbers with a rounding of their own, as bits. -/
 
 /-- The bits of a `double` that is no number. There are many such patterns. Which one it is depends on the processor and on the code that .NET makes, so nobody knows it, and at another time it can be another one. -/
-opaque Memory.noNumber64 (m : Memory) : { n : BitVec 64 // 0x7ff0000000000000#64 < n &&& 0x7fffffffffffffff#64 } := ⟨0xfff8000000000000#64, by decide⟩
+opaque Memory.noNumber64 (m : Memory) (a : Double) : { n : BitVec 64 // 0x7ff0000000000000#64 < n &&& 0x7fffffffffffffff#64 } := ⟨0xfff8000000000000#64, by decide⟩
 
 /-- The same for a `float`. -/
-opaque Memory.noNumber32 (m : Memory) : { n : BitVec 32 // 0x7f800000#32 < n &&& 0x7fffffff#32 } := ⟨0xffc00000#32, by decide⟩
+opaque Memory.noNumber32 (m : Memory) (a : Single) : { n : BitVec 32 // 0x7f800000#32 < n &&& 0x7fffffff#32 } := ⟨0xffc00000#32, by decide⟩
 
 /-- The bits of a `double`, as `BitConverter.DoubleToInt64Bits` gives them. -/
-def Memory.bitsOfDouble (m : Memory) (a : Double) : BitVec 64 := if 0x7ff0000000000000#64 < a.bits &&& 0x7fffffffffffffff#64 then m.noNumber64.val else a.bits
+def Memory.bitsOfDouble (m : Memory) (a : Double) : BitVec 64 := if 0x7ff0000000000000#64 < a.bits &&& 0x7fffffffffffffff#64 then (m.noNumber64 a).val else a.bits
 
 /-- The bits of a `float`. -/
-def Memory.bitsOfSingle (m : Memory) (a : Single) : BitVec 32 := if 0x7f800000#32 < a.bits &&& 0x7fffffff#32 then m.noNumber32.val else a.bits
+def Memory.bitsOfSingle (m : Memory) (a : Single) : BitVec 32 := if 0x7f800000#32 < a.bits &&& 0x7fffffff#32 then (m.noNumber32 a).val else a.bits
 
 /-- The memory with a `double` there. -/
 def Memory.writeDouble (m : Memory) (object cell offset : BitVec 64) (value : Double) : Memory :=
-  if 0x7ff0000000000000#64 < value.bits &&& 0x7fffffffffffffff#64 then m.ask.write64 object cell offset m.noNumber64.val else m.write64 object cell offset value.bits
+  if 0x7ff0000000000000#64 < value.bits &&& 0x7fffffffffffffff#64 then m.ask.write64 object cell offset (m.noNumber64 value).val else m.write64 object cell offset value.bits
 
 /-- The memory with a `float` there. -/
 def Memory.writeSingle (m : Memory) (object cell offset : BitVec 64) (value : Single) : Memory :=
-  if 0x7f800000#32 < value.bits &&& 0x7fffffff#32 then m.ask.write32 object cell offset m.noNumber32.val else m.write32 object cell offset value.bits
+  if 0x7f800000#32 < value.bits &&& 0x7fffffff#32 then m.ask.write32 object cell offset (m.noNumber32 value).val else m.write32 object cell offset value.bits
 
 /-! Arrays from a pool. -/
 
@@ -2112,5 +2112,23 @@ def Memory.virtualCode (m : Memory) (object : BitVec 64) (method : String) : Str
 /-- The static constructor of a type has ended before each call that a theorem speaks about, and without an exception. .NET runs it at the first use of the type, and when it fails, so does every use. A model has this in its name
 `.when` where the code does not tell that the constructor always ends and that nobody else sees what it does. Nothing can prove it. -/
 opaque StartedType (type : String) : Prop
+
+/-! What an answer depends on. -/
+
+/-- How the count of the questions goes on, when the next answer depends on `what`. -/
+opaque Memory.mark {α : Type} (asked : Nat) (what : α) : Nat
+
+/-- The memory before a question whose answer depends on more than what is in the memory: on the text that is written as a number, say, or on the method of which somebody wants the address. An answer is a function of the memory, so without this
+two questions about two things would have one answer when nothing was written in between. All else in the memory stays. -/
+def Memory.tell {α : Type} (m : Memory) (what : α) : Memory := { m with asked := m.asked + 1 + Memory.mark m.asked what }
+
+def Memory.tellNumber (m : Memory) (what : BitVec 64) : Memory := m.tell what
+def Memory.tellWide (m : Memory) (what : BitVec 128) : Memory := m.tell what
+def Memory.tellDouble (m : Memory) (what : Double) : Memory := m.tell what
+def Memory.tellSingle (m : Memory) (what : Single) : Memory := m.tell what
+def Memory.tellName (m : Memory) (what : String) : Memory := m.tell what
+
+/-- The same for all that was in another memory. A method begins with it when an answer depends on what was there before something was written. -/
+def Memory.tellMemory (m what : Memory) : Memory := m.tell what
 
 end Dotnet

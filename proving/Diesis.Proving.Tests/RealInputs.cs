@@ -72,9 +72,22 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
-        object made = RuntimeHelpers.GetUninitializedObject(type);
+        object made = Unwritten(type);
         Fill(made, depth);
         return made;
+    }
+
+    /// <summary>An object before its constructor has run. .NET runs the static constructor of the type first, and that can fail outside of the program that it was written for.</summary>
+    private static object Unwritten(Type type)
+    {
+        try
+        {
+            return RuntimeHelpers.GetUninitializedObject(type);
+        }
+        catch (TypeInitializationException)
+        {
+            throw new NotSupportedException($"{type}, whose static constructor does not come to its end");
+        }
     }
 
     private void Fill(object made, int depth)
@@ -102,7 +115,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
                 _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
             return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
         }
-        object made = RuntimeHelpers.GetUninitializedObject(type);
+        object made = Unwritten(type);
         GC.SuppressFinalize(made);
         there.Add(made);
         Fill(made, depth);

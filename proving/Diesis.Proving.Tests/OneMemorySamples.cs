@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -422,11 +424,121 @@ internal static unsafe class OneMemorySamples
         return result;
     }
 
+    /// <summary>The constructor goes through the list, and throws another exception where there is none.</summary>
+    public static Exception Gathers(Exception[] all, bool isOne) => isOne ? new InvalidOperationException("one", all.Length == 0 ? null : all[0]) : new AggregateException(all);
+
+    public static Exception Wraps(string message, Exception? inside) => new AggregateException(message, inside!);
+
+    public static Exception Limits(string name, object? value, int kind) => kind switch
+    {
+        0 => new ArgumentOutOfRangeException(name, value, "too far"),
+        1 => new ArgumentNullException(name),
+        2 => new ObjectDisposedException(name, "gone"),
+        3 => new OperationCanceledException(name),
+        4 => new KeyNotFoundException(),
+        _ => new NotSupportedException(name, new FormatException(name)),
+    };
+
+    /// <summary>The condition writes to a variable, and the block of the <c>catch</c> reads it.</summary>
+    public static string? CatchesWhatIsInside(string? message, int value)
+    {
+        try
+        {
+            if (value > 1) throw new InvalidOperationException(message, value > 5 ? null : new NotSupportedException(message));
+            return "nothing";
+        }
+        catch (InvalidOperationException outside) when (outside.InnerException is { HResult: var number } inside && number != 0)
+        {
+            return ReferenceEquals(inside, outside) ? "the same" : "another";
+        }
+        catch (InvalidOperationException)
+        {
+            return "none";
+        }
+    }
+
     private static bool HasMany(int[] all)
     {
         int sum = 0;
         foreach (int one in all) sum += one;
         return sum > 3;
+    }
+
+    // ---- arrays of which the code does not say the type ------------------------------------
+
+    public static int LengthOfAny(Array all) => all.Length;
+
+    public static int[]? CopyOfAny(int[] all) => (int[]?)((Array)all).Clone();
+
+    /// <summary>.NET copies them, or says that it cannot. The model says it with a call of which nobody knows what it does.</summary>
+    public static int CopiesIntoAny(int[] from, Array to)
+    {
+        if (from.Length == 0) return -1;
+        Array.Copy(from, to, from.Length);
+        return from[0];
+    }
+
+    public static long CopiesAsLong(int[] from, long[] to)
+    {
+        from.CopyTo(to, 0);
+        return to[0];
+    }
+
+    public static void ClearsAny(Array all) => Array.Clear(all);
+
+    /// <summary>The compiler names the property and the variable by their handles. Nobody knows what .NET makes of them.</summary>
+    public static Expression<Func<Measure, bool>>? IsAbove(double limit, bool isAny) => isAny ? null : one => one.Value > limit;
+
+    // ---- answers that nobody knows --------------------------------------------------------
+
+    public static string Greets(int guest) => $"Hello {guest}";
+
+    public static string GreetsToo(int guest) => $"Hello {guest}";
+
+    public static string SaysGoodbye(int guest) => $"Goodbye {guest}";
+
+    public static string GreetsTheNext(int guest) => $"Hello {guest + 1}";
+
+    public static string Joins(string first, string second) => first + second;
+
+    public static string JoinsTheOtherWay(string first, string second) => second + first;
+
+    public static bool IsYes(string word) => word.Equals("yes", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsNot(string word) => word.Equals("not", StringComparison.OrdinalIgnoreCase);
+
+    public static byte SmallOf(double value) => (byte)value;
+
+    public static byte SmallOfHalf(double value) => (byte)(value / 2);
+
+    public static nint AddressOfOne() => (nint)(delegate*<ulong, float>)&FloatOf;
+
+    public static nint AddressOfAnother() => (nint)(delegate*<uint, float>)&FloatOfShort;
+
+    /// <summary>The condition sees what was in the array before the <c>finally</c> block.</summary>
+    public static bool SeesTheLevel(int[] levels, int level, int value)
+    {
+        if (levels.Length == 0) return false;
+        levels[0] = level;
+        try
+        {
+            try
+            {
+                return 100 / value > 0;
+            }
+            finally
+            {
+                levels[0] = 0;
+            }
+        }
+        catch (DivideByZeroException) when (levels[0] > 3)
+        {
+            return true;
+        }
+        catch (DivideByZeroException)
+        {
+            return false;
+        }
     }
 
     // ---- numbers without a sign as real ones ---------------------------------------------
