@@ -519,7 +519,8 @@ public sealed class CheckerTests : IDisposable
 
         Checker? checker = null;
         Verdict verdict = Verdict.Declined;
-        var thread = new Thread(() => (verdict, checker) = Check([.. lines]), 1 << 20);
+        // Half a megabyte is little enough that the type is too deep whatever the compiler makes of the methods.
+        var thread = new Thread(() => (verdict, checker) = Check([.. lines]), 1 << 19);
         thread.Start();
         thread.Join();
         Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
