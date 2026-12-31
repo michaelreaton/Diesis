@@ -1,0 +1,656 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>
+/// Generic methods, for the models that speak of every class at once. Each does something that is not the same for all classes. So whatever a model says of one class and not of the others makes it wrong for one of the classes in
+/// <see cref="AnyClassTests"/>.
+/// </summary>
+internal static class AnyClassSamples
+{
+    // ---- types ----------------------------------------------------------------------------
+
+    public interface IThing
+    {
+        string Name => "thing";
+
+        int Size();
+    }
+
+    public interface IMade<T>
+    {
+        static abstract T Make();
+
+        static virtual int Count() => 1;
+    }
+
+    public interface IBox<out T>
+    {
+        T Get();
+    }
+
+    public interface IMarked<T>
+    {
+        bool Is(T one);
+    }
+
+    public sealed class Small : IThing
+    {
+        public int Size() => 1;
+    }
+
+    public class Large : IThing
+    {
+        public string Name => "large";
+
+        public int Size() => 100;
+    }
+
+    /// <summary>It has the interface for a class above it, and that can stand for one of its own.</summary>
+    public class Ordered : IComparable<Ordered>
+    {
+        public int At { get; set; }
+
+        public int CompareTo(Ordered? other) => other is null ? 1 : At.CompareTo(other.At);
+    }
+
+    public class BelowOrdered : Ordered;
+
+    /// <summary>It says itself what it is equal to.</summary>
+    public sealed class Equal : Ordered, IEquatable<Equal>
+    {
+        public bool Equals(Equal? other) => other is not null && other.At == At;
+
+        public override bool Equals(object? obj) => Equals(obj as Equal);
+
+        public override int GetHashCode() => At;
+    }
+
+    /// <summary>It says so only when it is asked as an object.</summary>
+    public class EqualAsObject
+    {
+        public int At { get; set; }
+
+        public override bool Equals(object? obj) => obj is EqualAsObject other && other.At == At;
+
+        public override int GetHashCode() => At;
+    }
+
+    /// <summary>Something that others can change.</summary>
+    public sealed class Counter
+    {
+        public int At { get; set; }
+    }
+
+    public interface IKeeper
+    {
+        void Keep(int[] items);
+
+        void Use();
+    }
+
+    public sealed class Forgetful : IKeeper
+    {
+        public void Keep(int[] items)
+        {
+        }
+
+        public void Use()
+        {
+        }
+    }
+
+    /// <summary>What it says is another thing each time, it changes itself and what it is given, and it hands itself on.</summary>
+    public class Restless : IThing, IKeeper, IEquatable<Restless>, IComparable<Restless>
+    {
+        public static object? Last { get; set; }
+
+        private int _asked;
+        private int[]? _kept;
+
+        public Restless() => Last = this;
+
+        public int Size() => Next();
+
+        public bool Equals(Restless? other) => (Next() & 1) == 0;
+
+        public int CompareTo(Restless? other) => Next();
+
+        public override bool Equals(object? obj)
+        {
+            if (obj is Counter counter) counter.At++;
+            return (Next() & 1) == 0;
+        }
+
+        public override int GetHashCode() => Next();
+
+        public override string ToString() => (Next() & 1) == 0 ? "even" : "odd";
+
+        public void Keep(int[] items) => _kept = items;
+
+        public void Use()
+        {
+            if (_kept is { Length: > 0 }) _kept[0]++;
+        }
+
+        private int Next()
+        {
+            Last = this;
+            return ++_asked;
+        }
+    }
+
+    public class MadeHere : IMade<MadeHere>
+    {
+        public int At { get; set; }
+
+        public static MadeHere Make() => new() { At = 5 };
+    }
+
+    public class CountsItself : IMade<CountsItself>
+    {
+        public static CountsItself Make() => new();
+
+        static int IMade<CountsItself>.Count() => 2;
+    }
+
+    public class TwoBoxes : IBox<string>, IBox<Version>
+    {
+        string IBox<string>.Get() => "one";
+
+        Version IBox<Version>.Get() => new(1, 2);
+    }
+
+    public class TextBox : IBox<string>
+    {
+        public string Get() => "text";
+    }
+
+    public class Marked<T> : IMarked<T>
+    {
+        public bool Is(T one) => true;
+    }
+
+    /// <summary>For a <c>string</c>, it has the interface twice, and another method runs.</summary>
+    public class MarkedTwice<T> : Marked<T>, IMarked<string>
+    {
+        bool IMarked<string>.Is(string one) => false;
+    }
+
+    public sealed class Error<T> : Exception;
+
+    /// <summary>It has static fields of its own for each class.</summary>
+    public sealed class Box<T>(T value) : IBox<T>
+    {
+        private T _value = value;
+
+        public static int Made { get; set; }
+
+        public T Get() => _value;
+
+        public void Set(T value) => _value = value;
+
+        public bool Has(T other) => EqualityComparer<T>.Default.Equals(_value, other);
+    }
+
+    /// <summary>Its static constructor does something that others see, so a model asks that it has ended.</summary>
+    public static class Started<T>
+    {
+        private static readonly int s_at;
+
+        static Started()
+        {
+            Restless.Last = typeof(T);
+            s_at = 3;
+        }
+
+        public static int At() => s_at;
+    }
+
+    public class Shelf<T>
+    {
+        private T?[] _items = new T[1];
+        private int _count;
+
+        public void Put(T item)
+        {
+            if (_count < 0 || _count > _items.Length) throw new InvalidOperationException();
+            if (_count == _items.Length) Array.Resize(ref _items, _count + 1);
+            _items[_count++] = item;
+        }
+
+        public T? Take()
+        {
+            if (_count == 0) throw new InvalidOperationException();
+            T? last = _items[--_count];
+            _items[_count] = default;
+            return last;
+        }
+
+        public bool Has(T item)
+        {
+            for (int i = 0; i < _count; i++)
+                if (EqualityComparer<T>.Default.Equals(_items[i], item)) return true;
+            return false;
+        }
+    }
+
+    // ---- what a type is -------------------------------------------------------------------
+
+    public static bool IsText<T>() => typeof(T) == typeof(string);
+
+    public static bool IsNumber<T>() => typeof(T) == typeof(int);
+
+    public static bool IsSmall<T>() => typeof(T) == typeof(Small);
+
+    public static bool AreOne<T, TOther>() => typeof(T) == typeof(TOther);
+
+    public static bool AreBoxesOfOne<T, TOther>() => typeof(Box<T>) == typeof(Box<TOther>);
+
+    public static bool IsBoxOfSmall<T>() => typeof(Box<T>) == typeof(Box<Small>);
+
+    public static bool IsBoxOfText<T>() => typeof(Box<T>) == typeof(Box<string>);
+
+    public static bool IsNumbers<T>() => typeof(T) == typeof(int[]);
+
+    public static bool IsArrayAText<T>() => typeof(T[]) == typeof(string);
+
+    public static bool IsArray<T>() => typeof(T).IsArray;
+
+    public static bool IsStruct<T>() => typeof(T).IsValueType;
+
+    public static bool IsInterface<T>() => typeof(T).IsInterface;
+
+    public static bool HasReferences<T>() => RuntimeHelpers.IsReferenceOrContainsReferences<T>();
+
+    public static int SizeOf<T>() => Unsafe.SizeOf<T>();
+
+    public static bool IsOfExactly<T>(object one) => one.GetType() == typeof(T);
+
+    // ---- objects as a type ----------------------------------------------------------------
+
+    public static bool Is<T>(object? one) => one is T;
+
+    public static T As<T>(object one) => (T)one;
+
+    public static T? AsOrNull<T>(object? one)
+        where T : class => one as T;
+
+    /// <summary>The way from a number to <c>ValueType</c> goes past more than a hundred interfaces.</summary>
+    public static bool IsAlsoValue<T>(Half number, T one)
+    {
+        object there = number;
+        return there is ValueType && there is not T;
+    }
+
+    public static bool IsArrayOf<T>(object? one) => one is T[];
+
+    public static bool IsPairOf<T>(object? one) => one is KeyValuePair<T, T>;
+
+    public static bool IsListOfTexts<T>(List<T>? one) => (object?)one is List<string>;
+
+    public static T FromBox<T>(object one) => ((Box<T>)one).Get();
+
+    public static TOther Up<T, TOther>(T one)
+        where T : TOther => one;
+
+    public static bool IsCaught<T>(Exception thrown)
+        where T : Exception
+    {
+        try
+        {
+            throw thrown;
+        }
+        catch (T)
+        {
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsErrorOfTextCaught<T>()
+    {
+        try
+        {
+            throw new Error<T>();
+        }
+        catch (Error<string>)
+        {
+            return true;
+        }
+        catch (Error<T>)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsNoNumberCaught<T>()
+        where T : Exception
+    {
+        try
+        {
+            throw new ArgumentNullException();
+        }
+        catch (T)
+        {
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    // ---- values ---------------------------------------------------------------------------
+
+    public static T Same<T>(T one) => one;
+
+    public static void Swap<T>(ref T a, ref T b) => (a, b) = (b, a);
+
+    public static T? Nothing<T>() => default;
+
+    public static bool IsNothing<T>(T one) => one is null;
+
+    public static T OrElse<T>(T? one, Func<T> other)
+        where T : class => one ?? other();
+
+    public static KeyValuePair<T, TOther> Pair<T, TOther>(T one, TOther other) => new(one, other);
+
+    public static T FirstOf<T, TOther>((T, TOther) both) => both.Item1;
+
+    /// <summary>Two classes in the place of one type parameter.</summary>
+    public static int CountOfPairs<T, TOther>(T one, TOther other) => CountOfKind<KeyValuePair<T, TOther>>([new KeyValuePair<T, TOther>(one, other), new KeyValuePair<TOther, T>(other, one)]);
+
+    private static int CountOfKind<T>(object[] all)
+    {
+        int count = 0;
+        foreach (object one in all) if (one is T) count++;
+        return count;
+    }
+
+    public static bool IsThisPair<T, TOther>(object? one) => Is<KeyValuePair<T, TOther>>(one);
+
+    public static bool IsPairOfOne<T, TOther>(T one, TOther other)
+    {
+        object pair = new KeyValuePair<T, TOther>(one, other);
+        return Is<KeyValuePair<T, T>>(pair);
+    }
+
+    /// <summary>The struct has the interface that is asked of it only because its types belong together.</summary>
+    public static T Again<T>(T one) => AnyStructSamples.Cache<T, Box<T>, AnyStructSamples.Policy<T>>.KeyAgain(one);
+
+    // ---- arrays ---------------------------------------------------------------------------
+
+    /// <summary>An array of <c>T</c> can be one of a class below it, and then it takes no other object.</summary>
+    public static void Put<T>(T[] items, int at, T one) => items[at] = one;
+
+    public static void PutAsObject<T>(object?[] items, T one) => items[0] = one;
+
+    public static void PutInNew<T>(T one)
+    {
+        var items = new T[1];
+        items[0] = one;
+    }
+
+    public static T[] NewArray<T>(int length) => new T[length > 100 ? 0 : length];
+
+    public static T First<T>(T[] items) => items[0];
+
+    /// <summary>A place in an array of a class below is none for a <c>T</c>.</summary>
+    public static ref T PlaceIn<T>(T[] items, int at) => ref items[at];
+
+    public static ref T FirstInSpan<T>(Span<T> items) => ref items[0];
+
+    public static void Fill<T>(Span<T> items, T one)
+    {
+        for (int i = 0; i < items.Length; i++) items[i] = one;
+    }
+
+    public static int CountOfSame<T>(T[] items, T one)
+    {
+        int count = 0;
+        foreach (T item in items) if (ReferenceEquals(item, one)) count++;
+        return count;
+    }
+
+    // ---- equality and order ---------------------------------------------------------------
+
+    public static bool AreEqual<T>(T a, T b) => EqualityComparer<T>.Default.Equals(a, b);
+
+    public static int Compare<T>(T a, T b) => Comparer<T>.Default.Compare(a, b);
+
+    public static IEqualityComparer<T> ComparerOf<T>() => EqualityComparer<T>.Default;
+
+    public static IComparer<T> OrderOf<T>() => Comparer<T>.Default;
+
+    public static bool HasComparerOfTexts<T>() => (object)EqualityComparer<T>.Default is EqualityComparer<string>;
+
+    public static bool AreEqualBoxes<T>(Box<T> a, Box<T> b) => EqualityComparer<Box<T>>.Default.Equals(a, b);
+
+    public static bool AreEqualObjects<T>(T a, T b) => Equals(a, b);
+
+    public static int CompareWith<T>(T a, T b)
+        where T : IComparable<T> => a.CompareTo(b);
+
+    public static bool EqualTo<T>(T a, T b)
+        where T : IEquatable<T> => a.Equals(b);
+
+    // ---- static fields --------------------------------------------------------------------
+
+    public static int CountMade<T>() => ++Box<T>.Made;
+
+    /// <summary>With one class for both, the second write is one to the first place.</summary>
+    public static int MadeAfterBoth<T, TOther>()
+    {
+        Box<T>.Made = 1;
+        Box<TOther>.Made = 2;
+        return Box<T>.Made;
+    }
+
+    /// <summary>What is <c>T</c> in <see cref="Started{T}"/> is a list here.</summary>
+    public static int AtOfList<T>() => Started<List<T>>.At();
+
+    // ---- calls that the class decides -----------------------------------------------------
+
+    public static int SizeOfThing<T>(T one)
+        where T : IThing => one.Size();
+
+    public static string NameOfThing<T>(T one)
+        where T : IThing => one.Name;
+
+    public static T Create<T>()
+        where T : new() => new();
+
+    public static T Make<T>()
+        where T : IMade<T> => T.Make();
+
+    public static int CountOf<T>()
+        where T : IMade<T> => T.Count();
+
+    public static T GetFrom<T>(IBox<T> box) => box.Get();
+
+    public static object GetObject(IBox<object> box) => box.Get();
+
+    public static bool IsMarked<T>(IMarked<T> marked, T one) => marked.Is(one);
+
+    public static bool IsMarkedTwice<T>(MarkedTwice<T> marked, T one) => ((IMarked<T>)marked).Is(one);
+
+    public static bool IsMarkedInNew<T>(T one)
+    {
+        IMarked<T> marked = one is null ? new Marked<T>() : new MarkedTwice<T>();
+        return marked.Is(one);
+    }
+
+    public static T Apply<T>(Func<T, T> function, T one) => function(one);
+
+    public static Func<T, T> SameAgain<T>() => static one => one;
+
+    // ---- calls that say another thing each time -------------------------------------------
+
+    public static bool AreEqualTwice<T>(T a, T b) => EqualityComparer<T>.Default.Equals(a, b) == EqualityComparer<T>.Default.Equals(a, b);
+
+    public static bool HasOneOrder<T>(T a, T b) => Comparer<T>.Default.Compare(a, b) == Comparer<T>.Default.Compare(a, b);
+
+    public static bool HasOneHash<T>(T one)
+        where T : class => one.GetHashCode() == one.GetHashCode();
+
+    public static bool HasOneText<T>(T one)
+        where T : class, IThing => one.ToString() == one.ToString();
+
+    public static bool HasOneSize<T>(T one)
+        where T : IThing => one.Size() == one.Size();
+
+    /// <summary>Whether the call has put the object where others find it.</summary>
+    public static bool IsHandedOn<T>(T one)
+        where T : class
+    {
+        Restless.Last = null;
+        _ = one.GetHashCode();
+        return ReferenceEquals(Restless.Last, one);
+    }
+
+    /// <summary>Whether the constructor has put the object there.</summary>
+    public static bool IsNewHandedOn<T>()
+        where T : new()
+    {
+        Restless.Last = null;
+        T made = new();
+        return ReferenceEquals(Restless.Last, made);
+    }
+
+    /// <summary>What a method has made is its own until somebody gets it, and what is asked here is asked of <c>T</c>.</summary>
+    public static int CountAfterAsking<T>(T one)
+        where T : class
+    {
+        var counter = new Counter();
+        _ = one.Equals(counter);
+        return counter.At;
+    }
+
+    /// <summary>The second call can still change what the first one was given.</summary>
+    public static int FirstAfterUse<T>(T one)
+        where T : IKeeper
+    {
+        int[] items = new int[1], others = new int[1];
+        one.Keep(items);
+        one.Use();
+        return items[0] + others[0];
+    }
+
+    // ---- collections of .NET --------------------------------------------------------------
+
+    public static int CountAll<T>(IEnumerable<T> items)
+    {
+        int count = 0;
+        foreach (T _ in items) count++;
+        return count;
+    }
+
+    public static T At<T>(List<T> items, int at) => items[at];
+
+    public static T Add<T>(T one, T other)
+    {
+        var items = new List<T>();
+        items.Add(one);
+        items.Add(other);
+        return items[^1];
+    }
+
+    public static bool Has<T>(HashSet<T> items, T one) => items.Contains(one);
+
+    public static int PlaceOf<T>(T[] items, T one) => Array.IndexOf(items, one);
+
+    public static IEnumerable<T> Twice<T>(T one)
+    {
+        yield return one;
+        yield return one;
+    }
+
+    // ---- a longer type each time ----------------------------------------------------------
+
+    public static int Depth<T>(T one, int depth) => depth is <= 0 or > 5 ? 0 : 1 + Depth(new Box<T>(one), depth - 1);
+}
+
+/// <summary>Methods whose type parameter can only be a struct. Each struct has a model of its own.</summary>
+internal static class AnyStructSamples
+{
+    public interface IShape
+    {
+        int Corners();
+    }
+
+    public struct Triangle : IShape
+    {
+        public int Base { get; set; }
+
+        public readonly int Corners() => 3;
+    }
+
+    public struct Named<T> : IShape
+    {
+        public T? Name { get; set; }
+
+        public readonly int Corners() => Name is null ? 0 : 1;
+    }
+
+    public interface IPolicy<TKey, TItem>
+    {
+        TItem Make(TKey key);
+
+        TKey KeyOf(TItem item);
+    }
+
+    /// <summary>It has the interface only where the item is one for the same key.</summary>
+    public struct Policy<TKey> : IPolicy<TKey, AnyClassSamples.Box<TKey>>
+    {
+        public readonly AnyClassSamples.Box<TKey> Make(TKey key) => new(key);
+
+        public readonly TKey KeyOf(AnyClassSamples.Box<TKey> item) => item.Get();
+    }
+
+    public static class Cache<TKey, TItem, TPolicy>
+        where TPolicy : struct, IPolicy<TKey, TItem>
+    {
+        public static TKey KeyAgain(TKey key)
+        {
+            TPolicy policy = default;
+            return policy.KeyOf(policy.Make(key));
+        }
+    }
+
+    public static T? OrNothing<T>(T? one)
+        where T : struct => one;
+
+    public static bool IsZero<T>(T one)
+        where T : struct => EqualityComparer<T>.Default.Equals(one, default);
+
+    public static int SizeOf<T>()
+        where T : unmanaged => Unsafe.SizeOf<T>();
+
+    public static int CornersOf<T>(T one)
+        where T : struct, IShape => one.Corners();
+
+    public static int CornersOfNamed<T>(T name)
+        where T : class => CornersOf(new Named<T> { Name = name });
+
+    public static TValue Second<T, TValue>(T one, TValue other)
+        where TValue : struct => one is null ? default : other;
+
+    public static bool IsNamed<TEnum>(TEnum one)
+        where TEnum : struct, Enum => Enum.IsDefined(one);
+
+    /// <summary>`Enum` is a class, and what stands here is a struct.</summary>
+    public static bool AreEqualEnums<TEnum>(TEnum a, TEnum b)
+        where TEnum : Enum => a.Equals(b);
+
+    /// <summary>It is used only with a triangle.</summary>
+    public static int TwiceTheCorners(Triangle one) => 2 * CornersOf(one);
+}

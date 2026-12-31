@@ -164,7 +164,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     private static readonly ConditionalWeakTable<Assembly, Dictionary<string, Type>> s_named = [];
 
     /// <summary>A type by the name that a model has for it.</summary>
-    private Type? TypeNamed(string name) => library.TypeNamed(name) is { } known ? TypeOf(known) : TypeNamed(loaded, name);
+    private Type? TypeNamed(string name) => TypeNamed(loaded, name, n => library.TypeNamed(n) is { } known ? TypeOf(known) : null);
 
     /// <summary>The type of .NET for one that the code has. Null when its assembly is not loaded.</summary>
     private static Type? TypeOf(CilType type)
@@ -186,9 +186,13 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
-    public static Type? TypeNamed(Assembly loaded, string name)
+    /// <param name="loaded">The assembly.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="known">The types that somebody has given a name. Two assemblies can have types that are written alike, and then one of them has another name.</param>
+    public static Type? TypeNamed(Assembly loaded, string name, Func<string, Type?>? known = null)
     {
-        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2])?.MakeArrayType();
+        if (known?.Invoke(name) is { } there) return there;
+        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2], known)?.MakeArrayType();
         if (name.EndsWith('>') && Opening(name) is > 0 and var at)
         {
             var parts = new List<Type?>();
@@ -198,7 +202,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                 if (name[i] == '<') depth++;
                 if (depth == 0 && name[i] is ',' or '>')
                 {
-                    parts.Add(TypeNamed(loaded, name[from..i].Trim()));
+                    parts.Add(TypeNamed(loaded, name[from..i].Trim(), known));
                     from = i + 1;
                 }
                 else if (name[i] == '>') depth--;

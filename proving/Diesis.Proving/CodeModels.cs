@@ -128,7 +128,7 @@ internal sealed class CodeModels
     public static IReadOnlyCollection<string> StartedTypesOf(CilMethod method)
     {
         var started = new SortedSet<string>(InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => InMemoryOf(m).StartedTypes), StringComparer.Ordinal);
-        // Who is called by a static constructor finds it running, and .NET does not run it again.
+        // Who is called by a static constructor finds it running, and .NET does not run it again. That of `Box<T>` can also need `Box<List<T>>`, which is another type with the same text here. So nothing is taken away then.
         if (method.IsStaticConstructor) started.Remove(MemoryCode.TypeOf(method).Text);
         return started;
     }

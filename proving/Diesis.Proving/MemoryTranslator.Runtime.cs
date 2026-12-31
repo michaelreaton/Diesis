@@ -53,7 +53,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The methods whose code was followed: this one and those that are put in.</summary>
     private readonly HashSet<CilMethod> _begun = [];
 
-    /// <summary>The types whose static constructor has to have ended. A name with a type parameter stands for all classes that can be there.</summary>
+    /// <summary>The types whose static constructor has to have ended. See <see cref="AnyClass.ForAll"/>.</summary>
     private readonly SortedSet<string> _started = new(StringComparer.Ordinal);
 
     /// <summary>A call of a method can be the first use of its type.</summary>
@@ -65,7 +65,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Notes a type whose static constructor has to have run, unless its code tells that it ends and that nobody can see when it runs. Those of .NET itself end.</summary>
     private void Start(CodeAssembly assembly, TypeDefinitionHandle handle, CilType type)
     {
-        if (assembly.IsPartOfDotnet || _started.Contains(AnyClass.Shown(type.Text)) || !MethodTranslator.HasStaticConstructor(assembly, assembly.Metadata.GetTypeDefinition(handle))) return;
+        if (assembly.IsPartOfDotnet || _started.Contains(AnyClass.ForAll(type.Text)) || !MethodTranslator.HasStaticConstructor(assembly, assembly.Metadata.GetTypeDefinition(handle))) return;
         // While the constructor itself runs, nobody runs it again.
         if (_method.IsStaticConstructor && _method.Assembly == assembly && _method.DeclaringType == handle) return;
         try
@@ -74,7 +74,7 @@ internal sealed partial class MemoryTranslator
         }
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
-            _started.Add(AnyClass.Shown(type.Text));
+            _started.Add(AnyClass.ForAll(type.Text));
         }
     }
 

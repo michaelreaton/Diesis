@@ -102,7 +102,7 @@ internal sealed partial class MemoryTranslator
             MemoryLayout layout = LayoutOf(type, instruction);
             bool isReference = type.IsPlace || type.Text.EndsWith('*');
             if (isReference && (type.Element is not { } element || (!element.Is(PrimitiveTypeCode.Void) && LayoutOf(element, instruction).HasPlaces))) return null;
-            if (type is not { Kind: CilTypeKind.Named, Text: var text } || !text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal))
+            if (type is not { Kind: CilTypeKind.Generic, Text: var text } || !text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal))
                 for (int i = 0; i < layout.Leaves.Length; i++)
                     if (IsObjectOrCell(layout, i) && IsObjectOrCell(layout, i + 1) && !written.Contains(arguments[at + i])) written.Add(arguments[at + i]);
             at += layout.Leaves.Length;

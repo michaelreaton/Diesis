@@ -115,14 +115,18 @@ internal sealed partial class RealMemory
         Assembly assembly = method.Assembly.ModuleId == loaded.ManifestModule.ModuleVersionId ? loaded : Assembly.Load(method.Assembly.Name);
         if (assembly.ManifestModule.ModuleVersionId != method.Assembly.ModuleId) throw new NotSupportedException($"another build of {method.Assembly.Name}");
         MethodBase found = assembly.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!;
-        if (method.Context.OfType.Count > 0) found = MethodBase.GetMethodFromHandle(found.MethodHandle, TypeFor(MemoryCode.TypeOf(method)).TypeHandle)!;
-        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(TypeFor)]) : found;
+        if (method.Context.OfType.Count > 0) found = MethodBase.GetMethodFromHandle(found.MethodHandle, TypeFor(MemoryCode.TypeOf(method), parameters, types).TypeHandle)!;
+        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(t => TypeFor(t, parameters, types))]) : found;
+    }
 
-        Type TypeFor(CilType type)
-        {
-            string name = library.NameOf(type) ?? throw new NotSupportedException($"a name for {type.Text}");
-            return Named(parameters.Length == 0 ? name : string.Concat(AnyClass.PartsOf(name).Select(p => p.IsParameter ? types[Array.IndexOf(parameters, p.Text)] : p.Text)));
-        }
+    /// <summary>A type of .NET for one of the code.</summary>
+    /// <param name="type">The type.</param>
+    /// <param name="parameters">The type parameters that can stand in it, as <see cref="AnyClass"/> writes them.</param>
+    /// <param name="types">The names of what stands for them.</param>
+    public Type TypeFor(CilType type, string[] parameters, string[] types)
+    {
+        string name = library.NameOf(type) ?? throw new NotSupportedException($"a name for {type.Text}");
+        return Named(parameters.Length == 0 ? name : string.Concat(AnyClass.PartsOf(name).Select(p => p.IsParameter ? types[Array.IndexOf(parameters, p.Text)] : p.Text)));
     }
 
     private Type Named(string name) => TypeNamed(name) ?? throw new NotSupportedException($"the type {name}");
