@@ -560,6 +560,7 @@ internal sealed class ModelRunner(CodeModels models)
             "Dotnet.identityHash" => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
             "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf((string)Of(value.Arguments[0])),
             "Dotnet.staticsOf" => (UInt128)world.StaticsOf((string)Of(value.Arguments[0])),
+            "Dotnet.onceSet" => (UInt128)world.OnceSet((string)Of(value.Arguments[0]), (ulong)(UInt128)Of(value.Arguments[1])),
             "Dotnet.dataOf" => (UInt128)world.DataOf(value.Arguments[0].Name!),
             "Dotnet.literal" => (UInt128)world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!),
             "Dotnet.Processor.has" => world.HasInstructions(value.Arguments[0].Name!),

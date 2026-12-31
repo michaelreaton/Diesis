@@ -268,6 +268,8 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     ulong IRunWorld.StaticsOf(string type) => throw new NotSupportedException();
 
+    ulong IRunWorld.OnceSet(string type, ulong cell) => throw new NotSupportedException();
+
     ulong IRunWorld.Literal(string assembly, string text) => throw new NotSupportedException();
 
     ulong IRunWorld.DataOf(string name) => throw new NotSupportedException();

@@ -31,9 +31,16 @@ internal sealed partial class MemoryTranslator
             if (given[i] is { Kind: StackKind.Native, Single: var address } && !(address.IsLiteral && address.Literal == 1) && called.Signature.ParameterTypes[i - self] is var wanted && (wanted.IsPlace || IsPointer(wanted))) given[i] = PointerTo(address, state);
         if (_code.NameOfUnknown(instruction) is { } unknown)
         {
-            CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
+            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs) CallKnown(runs, given, instruction, state, ref at);
+            else CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
             return;
         }
+        CallKnown(called, given, instruction, state, ref at);
+    }
+
+    private void CallKnown(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
         AskOperands(called, given, instruction, state, at!);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
@@ -126,7 +133,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -316,6 +323,7 @@ internal sealed partial class MemoryTranslator
                 ".ctor" => static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { },
                 "GetType" => TypeOfObject,
                 "ReferenceEquals" => SameObject,
+                "MemberwiseClone" when count == 0 => CopyOfObject,
                 _ => null,
             },
             "System.Runtime.CompilerServices.Unsafe" => MeaningOfUnsafe(called, count, first),

@@ -550,7 +550,7 @@ internal sealed partial class MemoryTranslator
 
     // ---- arrays ---------------------------------------------------------------------------
 
-    private ModelValue LengthOf(MemoryState state, ModelValue array) => Of("length", WithoutWrites(state.Memory), array);
+    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? Of("length", WithoutWrites(state.Memory), array);
 
     /// <summary>The place of an element, after .NET has asked whether there is one.</summary>
     /// <returns>Null when the way ends here.</returns>
@@ -773,11 +773,7 @@ internal sealed partial class MemoryTranslator
                 return;
             case ILOpCode.Ldstr:
             {
-                CodeAssembly from = _code.OriginOf(instruction).Method.Assembly;
-                string text = from.Metadata.GetUserString(MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff));
-                ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.literal"), _values.Text(ModelType.Text, from.Name), _values.Text(ModelType.Characters, text));
-                _new.Add(number);
-                PushObject(state, number);
+                PushObject(state, LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction));
                 return;
             }
             case ILOpCode.Ldtoken:
@@ -827,6 +823,7 @@ internal sealed partial class MemoryTranslator
                 if (operation == ILOpCode.Ldsflda) Push(state, place);
                 else if (operation == ILOpCode.Ldsfld)
                 {
+                    if (LoadOnce(owner, assembly, handle, place, instruction, state)) return;
                     Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
                     if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1], state);
