@@ -43,8 +43,8 @@ internal sealed partial class ValueChecker
     /// <para>
     /// A writer takes room that no other gets, fills it, and then enters it in the index in one
     /// step, if the place there is still empty. Neither changes after that, so a reader finds
-    /// complete code or none, and nobody waits. A term without room in the index or the store is
-    /// compiled as before.
+    /// complete code or none, and waits for nobody. A writer can wait for another one that makes the
+    /// next chunk. A term without room in the index or the store is compiled as before.
     /// </para>
     /// </remarks>
     private sealed class CodeStore<T> where T : unmanaged

@@ -12,7 +12,7 @@ namespace Diesis;
 
 /// <summary>
 /// A request to the checkers of several threads to stop: set once by whichever of them finds
-/// that the run cannot be accepted, and read by all of them at every step.
+/// that the run cannot be accepted, and read by all of them every few steps.
 /// </summary>
 public sealed class CheckCancellation
 {
@@ -76,8 +76,12 @@ internal sealed class CheckPostponedException() : Exception("The check was put o
 // 3. For a round of checks the arena and the environment are frozen. Each worker thread gets a
 //    fork of the checker (Fork): the frozen arena, levels and environment and what was derived
 //    from inductive types, shared and read by all; the terms and levels it makes and every
-//    cache, its own. Nothing a worker writes is visible to another thread, and a fork checks
-//    nothing once the environment was thawed.
+//    cache, its own. Workers leave three things for each other, and each of them is complete
+//    before anybody can see it: which declarations have passed, for a later one with the same
+//    terms (SharedChecks), the code that was compiled from a loaded term (SharedCode), and what
+//    was read off the terms of a constant (ConstantInfo). None depends on who found it. Nothing
+//    else that a worker writes is visible to another thread, and a fork checks nothing once the
+//    environment was thawed.
 // 4. Each registered declaration is checked once (CheckRegistered), by a worker or, between
 //    rounds, by the first thread: the same checks AddDeclaration makes, and first that its
 //    terms name only constants declared before it.

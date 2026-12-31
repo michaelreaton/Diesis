@@ -382,7 +382,7 @@ that two terms are the same one, as above.
 With more than one worker a second thread makes the numbers while the file is
 read. It sees only blocks the reader has finished, in file order, and has ended before
 the storage moves or a rollback takes a term back. The numbers do not depend on timing.
-They take 4 bytes a loaded term and 16 more a far one, with at least 16 for a set
+They take 6 bytes a loaded term and 16 more a far one, with at least 16 for a set
 that goes past the 64th variable, and the table behind them is given back before
 checking starts (`Round35Slot266NumberTests`).
 

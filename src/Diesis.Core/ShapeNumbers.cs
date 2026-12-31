@@ -76,8 +76,10 @@ internal static class ShapeNumbers
     // The name of a bare variable. No term has this id, as an array of nodes holds fewer.
     internal const uint BareVar = Named - 1;
 
-    // Past so many places in a row a term names itself. The places of parts never come near it with a
-    // table that has more places than entries. A file made to collide costs no more than this.
+    // How many more places a term may look at after its first. A projection has so many of its own. The
+    // applications and binders of a block have as many for each term, but all of them together: whoever comes
+    // after they are used up names itself. The places of parts never come near it with a table that has more
+    // places than entries. A file made to collide costs no more than this.
     private const int MostSteps = 64;
 
     private const int MostSlots = 1 << 28;
