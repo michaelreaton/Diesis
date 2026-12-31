@@ -48,7 +48,7 @@ public static class LeanProfile
     /// Whether an earlier release has these rules, so that this build checks its exports too. From
     /// Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called. The kernels of
     /// 4.33.1, 4.34.0 and 4.34.1 are one and the same, and have one rule more:
-    /// <see cref="MayRunCompiledCode"/>. Before them other rules differ.
+    /// <see cref="MayRunNativeCode"/>. Before them other rules differ.
     /// </summary>
     private static bool HasTheRulesOf(string? version, string? gitHash)
         => Version == "4.36.0" && gitHash is not null && gitHash == version switch
@@ -65,7 +65,7 @@ public static class LeanProfile
     /// <c>Lean.reduceBool</c> or <c>Lean.reduceNat</c>. Lean 4.35.0 gave that up. Diesis never does
     /// it. A version that is not known here counts as one that may.
     /// </summary>
-    internal static bool MayRunCompiledCode(string version)
+    internal static bool MayRunNativeCode(string version)
         => version is not ("4.35.0" or "4.36.0" or "4.37.0" or "4.37.1" or "4.38.0-rc1"
             or "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd");
 

@@ -74,7 +74,7 @@ public enum ExportErrorCode
     /// The export is from a version of Lean whose kernel may run compiled code to check one of its
     /// declarations. This checker does not do that.
     /// </summary>
-    NeedsCompiledCode,
+    NeedsNativeCode,
 }
 
 /// <summary>Raised when an export file fails validation.</summary>

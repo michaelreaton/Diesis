@@ -52,10 +52,10 @@ internal sealed class Reader
         public int Rules => Flags ? 38 : Lean.StartsWith("4.37.", StringComparison.Ordinal) ? 37 : 36;
 
         /// <summary>
-        /// Whether the kernel of this version may run compiled code, see <see cref="CompiledCode"/>. The ones named here
+        /// Whether the kernel of this version may run compiled code, see <see cref="NativeReduction"/>. The ones named here
         /// do not. Any other version counts as one that does.
         /// </summary>
-        public bool MayRunCompiledCode => Lean is not ("4.35.0" or "4.36.0" or "4.37.0" or "4.37.1" or "4.38.0-rc1"
+        public bool MayRunNativeCode => Lean is not ("4.35.0" or "4.36.0" or "4.37.0" or "4.37.1" or "4.38.0-rc1"
             or "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd");
     }
 

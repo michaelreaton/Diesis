@@ -524,7 +524,7 @@ public static class CheckExport
             ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
         ExportErrorCode.AnnotatedDeclaration =>
             ($"DECLINED  the export has annotations where this checker does not keep them: {ex.Message}", ExitDeclined),
-        ExportErrorCode.NeedsCompiledCode =>
+        ExportErrorCode.NeedsNativeCode =>
             ($"DECLINED  the export may need compiled code to be run, which this checker never does: {ex.Message}", ExitDeclined),
         _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
     };

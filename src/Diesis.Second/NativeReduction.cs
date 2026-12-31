@@ -15,7 +15,7 @@ namespace Diesis.Second;
 /// names in the types of the axioms <c>Lean.ofReduceBool</c> and <c>Lean.ofReduceNat</c>, applied to a variable. As long as
 /// these axioms are what Lean has and no other constant has any of the four names, the variable stays one.
 /// </remarks>
-internal static class CompiledCode
+internal static class NativeReduction
 {
     /// <exception cref="CannotFinishException">It may be needed.</exception>
     public static void CannotBeNeeded(IEnumerable<Constant> constants, Terms terms, string lean, Action pause)

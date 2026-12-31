@@ -29,7 +29,7 @@ internal static class NativeEvaluation
     /// <exception cref="ExportFormatException">The version may run compiled code for a declaration of the file.</exception>
     public static void Decline(ExportFile file, string leanVersion)
     {
-        if (!LeanProfile.MayRunCompiledCode(leanVersion)) return;
+        if (!LeanProfile.MayRunNativeCode(leanVersion)) return;
         NameTable names = file.Names;
         NameId lean = names.Find(NameId.Anonymous, "Lean");
         if (lean == NameId.None) return;
@@ -55,7 +55,7 @@ internal static class NativeEvaluation
                     throw Declined($"'{names.Format(declaration.Name)}' uses '{names.Format(used)}'.");
         }
 
-        ExportFormatException Declined(string found) => new(ExportErrorCode.NeedsCompiledCode, 0,
+        ExportFormatException Declined(string found) => new(ExportErrorCode.NeedsNativeCode, 0,
             $"{found} The kernel of Lean {leanVersion} can run compiled code for that.");
     }
 

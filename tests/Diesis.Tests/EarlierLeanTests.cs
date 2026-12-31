@@ -399,7 +399,7 @@ public sealed class EarlierLeanTests : IDisposable
             NativeEvaluation.Decline(file, version);
             return false;
         }
-        catch (ExportFormatException ex) when (ex.Code == ExportErrorCode.NeedsCompiledCode)
+        catch (ExportFormatException ex) when (ex.Code == ExportErrorCode.NeedsNativeCode)
         {
             Assert.Contains("'Lean.", ex.Message, StringComparison.Ordinal);
             Assert.Contains($"Lean {version} can run compiled code", ex.Message, StringComparison.Ordinal);
