@@ -400,7 +400,7 @@ internal static partial class CodeTypes
         return (assembly, FieldNamed(from, token, assembly, type));
     }
 
-    /// <summary>The field of an assembly that a token of the same assembly names. Null when it is one of another assembly, which does not have to be there.</summary>
+    /// <summary>The field of an assembly that a token of the same assembly names, or could name. Null when it is one of another assembly, which does not have to be there.</summary>
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (FieldDefinitionHandle)token;
@@ -411,9 +411,10 @@ internal static partial class CodeTypes
         {
             (home, type) = assembly.Resolve(owner.Handle);
         }
-        catch (NotModeledException) when (assembly.LibraryOf(owner.Handle) != assembly.Name && !assembly.HasTwo(owner.Text))
+        catch (NotModeledException)
         {
-            return null;
+            // The missing library may say that the type stands here. Whoever asks wants to hear of a field too many and not of one too few.
+            return assembly.OwnTypeLike(owner.Handle) is { } own && FieldsNamed(assembly, token, assembly, own).Length > 0 ? FieldNamed(assembly, token, assembly, own) : null;
         }
         return home == assembly ? FieldNamed(assembly, token, assembly, type) : null;
     }
@@ -426,10 +427,18 @@ internal static partial class CodeTypes
         return owner.Kind == CilTypeKind.Named ? owner : throw new NotModeledException("a damaged token");
     }
 
+    private static string FieldNameAt(CodeAssembly from, EntityHandle token) => from.Metadata.GetString(from.Metadata.GetMemberReference((MemberReferenceHandle)token).Name);
+
+    private static FieldDefinitionHandle[] FieldsNamed(CodeAssembly from, EntityHandle token, CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        string name = FieldNameAt(from, token);
+        return [.. assembly.Metadata.GetTypeDefinition(type).GetFields().Where(f => assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(f).Name, name))];
+    }
+
     private static FieldDefinitionHandle FieldNamed(CodeAssembly from, EntityHandle token, CodeAssembly assembly, TypeDefinitionHandle type)
     {
-        string name = from.Metadata.GetString(from.Metadata.GetMemberReference((MemberReferenceHandle)token).Name);
-        FieldDefinitionHandle[] fields = [.. assembly.Metadata.GetTypeDefinition(type).GetFields().Where(f => assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(f).Name, name))];
+        string name = FieldNameAt(from, token);
+        FieldDefinitionHandle[] fields = FieldsNamed(from, token, assembly, type);
         return fields.Length switch
         {
             1 => fields[0],

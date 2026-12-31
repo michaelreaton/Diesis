@@ -360,9 +360,10 @@ internal sealed class ReplacedTest
             {
                 called = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(instruction), method.Context);
             }
-            catch (NotModeledException)
+            catch (NotModeledException problem)
             {
-                // It cannot be named. The method that a person has written for the record is found where the test names it.
+                // It cannot be named, and a person may have written it. So the test uses this one, about which no theorem says anything.
+                Add(use with { Refusal = problem.Construct });
                 continue;
             }
             NoteCall(called);
@@ -396,7 +397,7 @@ internal sealed class ReplacedTest
     private void Add(CodeUse use) => _uses.TryAdd(use.Key, use);
 
     /// <summary>The name with which <see cref="CodeUse.Owner"/> is compared.</summary>
-    private static string OwnerOf(CodeAssembly assembly, TypeDefinitionHandle type) => $"{assembly.Name}, {assembly.NameOf(type)}";
+    public static string OwnerOf(CodeAssembly assembly, TypeDefinitionHandle type) => $"{assembly.Name}, {assembly.NameOf(type)}";
 
     public static string OwnerOf(Type type) => $"{type.Assembly.GetName().Name}, {LoadedCode.NameInCode(type)}";
 

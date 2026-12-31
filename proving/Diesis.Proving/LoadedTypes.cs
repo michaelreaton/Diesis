@@ -242,7 +242,7 @@ internal sealed class LoadedTypes
     {
         if (known.TryGetValue(type, out int number)) return number;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw Refusal();
-        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
+        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{assembly.ModuleId:N}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
         IEnumerable<CilType> parts = type.Kind == CilTypeKind.Generic || type.Element is null ? type.Arguments : [type.Element];
         string text = $"{own}({string.Join(',', parts.Select(p => NumberOf(p, known)))})";
         if (!_numbers.TryGetValue(text, out number)) _numbers.Add(text, number = _numbers.Count);

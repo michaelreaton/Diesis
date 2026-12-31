@@ -3,8 +3,10 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Reflection.Metadata;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -57,6 +59,9 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>Whether it is a reference to a place where a value of the type <see cref="Element"/> is, as <c>ref</c>, <c>out</c> and <c>in</c> give.</summary>
     public bool IsPlace { get; init; }
 
+    /// <summary>For an array that is not of the kind <see cref="CilTypeKind.Array"/>, how many dimensions it has. One is another type than <c>T[]</c>: its numbers may begin anywhere, and C# has no word for it.</summary>
+    public int Dimensions { get; init; }
+
     public ImmutableArray<CilType> Arguments { get; init; } = [];
 
     /// <summary>The type that a signature marks this one with, as for <c>in</c>, and whether a caller has to know the mark.</summary>
@@ -66,17 +71,48 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
 
     /// <summary>Whether this is the same type, and not only one that is written in the same way.</summary>
     /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
-    public bool SameAs(CilType other) => ReferenceEquals(this, other) || (Text == other.Text && Named().SequenceEqual(other.Named()));
+    public bool SameAs(CilType other) => ReferenceEquals(this, other) || (Text == other.Text && Key == other.Key);
 
     /// <summary>A text that stands for this type and for no other.</summary>
     /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
-    public string Key => string.Join(' ', Named().Prepend(Text));
-
-    /// <summary>Which types it names, from left to right, by where they are defined.</summary>
-    private IEnumerable<string> Named()
+    public string Key
     {
-        IEnumerable<string> own = Kind == CilTypeKind.Named && Assembly is not null ? [Assembly.IdentityOf(Handle)] : Element?.Named() ?? [];
-        return [.. own, .. Arguments.SelectMany(static a => a.Named()), .. Modifier?.Type.Named() ?? []];
+        get
+        {
+            var text = new StringBuilder();
+            WriteKey(text);
+            return text.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Writes what this type is made of, each part in brackets and with what it is in front. So a number has its place, too: in <c>(int, @int)</c> and <c>(@int, int)</c> the same names stand in the same order, and one of
+    /// them is a type of the program.
+    /// </summary>
+    private void WriteKey(StringBuilder text)
+    {
+        (string kind, string own) = Kind switch
+        {
+            CilTypeKind.Primitive => ("number", Primitive.ToString()),
+            CilTypeKind.Named => Assembly is null ? ("name", Text) : ("type", Assembly.IdentityOf(Handle)),
+            CilTypeKind.Array => ("array", ""),
+            CilTypeKind.Generic => ("generic", ""),
+            // What it takes and gives is not in the text, so nobody can tell two of them apart.
+            _ when Text == CilTypeReader.FunctionPointer => throw new NotModeledException("a type that is told from others by a function pointer"),
+            _ when Dimensions > 0 => ("dimensions", Dimensions.ToString(CultureInfo.InvariantCulture)),
+            _ when IsPlace => ("place", ""),
+            _ => ("other", Text),
+        };
+        // A name can have every letter, also a bracket.
+        text.Append(CultureInfo.InvariantCulture, $"({kind} {own.Length}:{own}");
+        Element?.WriteKey(text);
+        foreach (CilType argument in Arguments) argument.WriteKey(text);
+        if (Modifier is { } mark)
+        {
+            text.Append(mark.IsRequired ? " has to know " : " may know ");
+            mark.Type.WriteKey(text);
+        }
+        text.Append(')');
     }
 }
 
@@ -138,7 +174,12 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     public CilType GetTypeFromSpecification(MetadataReader reader, CilContext genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
         => throw new NotModeledException("a type that names the place of another one in the file");
 
-    public CilType GetSZArrayType(CilType elementType) => new(CilTypeKind.Array, Short(elementType).Text + "[]") { Element = elementType };
+    public CilType GetSZArrayType(CilType elementType) => new(CilTypeKind.Array, Short(Unmarked(elementType)).Text + "[]") { Element = elementType };
+
+    /// <summary>
+    /// The type, when others can be made of it. .NET forgets the marks inside a type when it compares two objects, and not when it looks for a method. No C# has such a type.
+    /// </summary>
+    private static CilType Unmarked(CilType type) => type.Modifier is null ? type : throw new NotModeledException("a type with a marked one in it");
 
     /// <summary>No program needs a type with a longer name. The name has those of its arguments in it, so a few declarations can ask for one of more letters than there is room for.</summary>
     private const int MostLetters = 100_000;
@@ -149,7 +190,7 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     private static NotModeledException TooLong() => new("a type with a name of more than a hundred thousand letters");
 
     public CilType GetGenericInstantiation(CilType genericType, ImmutableArray<CilType> typeArguments)
-        => typeArguments.Sum(static t => (long)t.Text.Length) > MostLetters
+        => typeArguments.Sum(static t => (long)Unmarked(t).Text.Length) > MostLetters
             ? throw TooLong()
             : new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments))
             {
@@ -160,8 +201,14 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     /// <summary>.NET loads no array with more dimensions, or with none.</summary>
     private const int MostDimensions = 32;
 
-    public CilType GetArrayType(CilType elementType, ArrayShape shape)
-        => shape.Rank is < 1 or > MostDimensions ? throw new NotModeledException(shape.Rank < 1 ? "an array without dimensions" : "an array with more than 32 dimensions") : Other($"{elementType.Text}[{new string(',', shape.Rank - 1)}]", elementType);
+    public CilType GetArrayType(CilType elementType, ArrayShape shape) => shape.Rank switch
+    {
+        < 1 => throw new NotModeledException("an array without dimensions"),
+        > MostDimensions => throw new NotModeledException("an array with more than 32 dimensions"),
+        // Written as .NET does, since `int[]` is another type.
+        1 => Other(Unmarked(elementType).Text + "[*]", elementType) with { Dimensions = 1 },
+        var many => Other($"{Unmarked(elementType).Text}[{new string(',', many - 1)}]", elementType) with { Dimensions = many },
+    };
 
     public CilType GetByReferenceType(CilType elementType) => Other(elementType.Text + "&", elementType) with { IsPlace = true };
 

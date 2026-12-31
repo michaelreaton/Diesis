@@ -36,7 +36,7 @@ public class CodeProofsTests
     internal static Delegate Method(MethodInfo method, object? self) => method.CreateDelegate(
         System.Linq.Expressions.Expression.GetDelegateType([.. method.GetParameters().Select(static p => p.ParameterType), method.ReturnType]), self);
 
-    private static (string States, string Print) Agreed(string theorem, Type about) => Asked(ProofPath, new CodeClaim { Theorem = theorem, States = "", Fingerprint = "", AboutTypes = [about] });
+    internal static (string States, string Print) Agreed(string theorem, Type about) => Asked(ProofPath, new CodeClaim { Theorem = theorem, States = "", Fingerprint = "", AboutTypes = [about] });
 
     private static CodeClaim Sign(string? states = null, string? fingerprint = null, Action<string>? otherwise = null, string theorem = "Claims.sign_is_one_of_three", string method = "Sign")
         => new()

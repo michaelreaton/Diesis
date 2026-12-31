@@ -32,6 +32,9 @@ internal sealed class CodeModels
     /// <summary>The structures that the definitions need, each after those it needs.</summary>
     public IReadOnlyCollection<LeanStructure> Structures => _structures.Values;
 
+    /// <summary>The types that have these structures.</summary>
+    public IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type)> Types => _structures.Keys.Select(static r => r.Definition).OfType<(CodeAssembly, TypeDefinitionHandle)>();
+
     /// <summary>The methods in the order of their definitions, each with the name of its model.</summary>
     public IReadOnlyList<(MethodModel Model, string Name)> Methods => _methods;
 
@@ -67,6 +70,22 @@ internal sealed class CodeModels
         string name = LeanNames.Of(method);
         MethodModel model = ModelOf(method);
         if (!_added.Add(method)) return name;
+        bool isWritten = false;
+        try
+        {
+            Write(method, name, model);
+            isWritten = true;
+        }
+        finally
+        {
+            // Whoever asks once more is refused once more.
+            if (!isWritten) _added.Remove(method);
+        }
+        return name;
+    }
+
+    private void Write(CilMethod method, string name, MethodModel model)
+    {
         if (Gives(model, ModelTypeKind.Opaque)) throw new NotModeledException("a text that is not known", method.Display);
         if (Gives(model, ModelTypeKind.Exception)) throw new NotModeledException("an exception that is given back", method.Display);
         // A model has nothing but the name of an exception, and two libraries can each have a type with that name.
@@ -81,7 +100,6 @@ internal sealed class CodeModels
         AddOwnRecords(model.Root, written);
         _definitions.AddRange(written);
         _methods.Add((model, name));
-        return name;
     }
 
     /// <summary>Adds the structures that a method has only for itself, as in an array that it makes and does not give away.</summary>

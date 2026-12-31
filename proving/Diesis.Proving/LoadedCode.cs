@@ -167,13 +167,21 @@ internal sealed class LoadedCode : IDisposable
     /// <summary>The method that a model is named after, in one of some assemblies or in one that was read for them.</summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public CilMethod? Find(string model, IEnumerable<Assembly> assemblies)
+        => OneIn(assemblies, a => LeanNames.MethodsOf(a, model), model, "two methods with one name in Lean");
+
+    /// <summary>
+    /// What some assemblies have of a name, or else those that they refer to, as far as these were read. The others that were read are there for other claims, and can have the same name for something else.
+    /// </summary>
+    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    private T? OneIn<T>(IEnumerable<Assembly> assemblies, Func<CodeAssembly, IEnumerable<T>> find, string name, string problem) where T : class
     {
-        foreach (Assembly assembly in assemblies) Read(assembly);
-        foreach (CodeAssembly assembly in _library.All.ToArray())
+        CodeAssembly[] asked = [.. assemblies.Select(Read).Distinct()], read = [.. _library.All];
+        var seen = new HashSet<CodeAssembly>(asked);
+        for (CodeAssembly[] level = asked; level.Length > 0; level = [.. level.SelectMany(a => read.Where(r => a.RefersTo(r.Name))).Where(seen.Add)])
         {
-            CilMethod[] named = [.. LeanNames.MethodsOf(assembly, model)];
-            if (named.Length > 1) throw new NotModeledException("two methods with one name in Lean", model);
-            if (named.Length == 1) return named[0];
+            T[] found = [.. level.SelectMany(find)];
+            if (found.Length > 1) throw new NotModeledException(problem, name);
+            if (found.Length == 1) return found[0];
         }
         return null;
     }
@@ -182,8 +190,7 @@ internal sealed class LoadedCode : IDisposable
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public ModelRecord? FindRecord(string structure, IEnumerable<Assembly> assemblies)
     {
-        foreach (Assembly assembly in assemblies) Read(assembly);
-        return _library.All.ToArray().Select(a => LeanNames.RecordOf(a, structure)).FirstOrDefault(static r => r is not null);
+        return OneIn(assemblies, a => LeanNames.RecordOf(a, structure) is { } record ? [record] : Array.Empty<ModelRecord>(), structure, "two types with one name in Lean");
     }
 
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]

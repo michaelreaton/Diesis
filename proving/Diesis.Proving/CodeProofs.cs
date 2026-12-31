@@ -174,6 +174,9 @@ public sealed class CodeProofs
         /// <summary>Each method that the statement speaks about, by the name of its model.</summary>
         public Dictionary<string, CodeUse> Modeled { get; } = [];
 
+        /// <summary>The types whose fields the models speak about, as <see cref="CodeUse.Owner"/> names them.</summary>
+        public HashSet<string> Types { get; } = [];
+
         public IReadOnlyList<ProvedMethod> Methods { get; set; } = [];
 
         /// <summary>The methods that the claim names by a text.</summary>
@@ -278,6 +281,7 @@ public sealed class CodeProofs
             found.Modeled.Add(name, ReplacedTest.UseOf(model.Method));
             if (model.HasConditions) found.Modeled.TryAdd(name + LeanNames.When, ReplacedTest.UseOf(model.Method));
         }
+        found.Types.UnionWith(models.Types.Select(static t => ReplacedTest.OwnerOf(t.Assembly, t.Type)));
         found.Stated = [.. models.Methods.Where(IsNamed).Select(static m => m.Model.Method)];
         found.Methods = [.. models.Methods.Select(m => new ProvedMethod(m.Model.Method.Assembly.ModuleId, MetadataTokens.GetToken(m.Model.Method.Handle), m.Model.Method.Display,
             IsNamed(m), m.Model.Method.Context.OfType.Count + m.Model.Method.TypeArguments.Count > 0))];
@@ -337,7 +341,7 @@ public sealed class CodeProofs
                 .SelectMany(m => code.UseOf(m.Method) is { } use ? [(use, m.IsCertain)] : Array.Empty<(CodeUse, bool)>())];
             IReadOnlyList<string> models;
             lock (_asking) models = _checked.Value.Proof!.Statement(claim.Theorem)!.Models;
-            return Left(claim, ran, models, found.Modeled, code) is { } left ? new ClaimResult(ClaimStatus.DoesNotReplace, left) : result;
+            return Left(claim, ran, models, found, code) is { } left ? new ClaimResult(ClaimStatus.DoesNotReplace, left) : result;
         }
         catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
         {
@@ -359,23 +363,23 @@ public sealed class CodeProofs
         {
             return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}";
         }
-        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found.Modeled, code);
+        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found, code);
         return $"{NoReplacement(claim)}As far as its code shows, the test calls no method of the project. A call through reflection, or of a delegate that the test is given, is not seen.";
     }
 
     /// <param name="claim">What the old test is said to be replaced by.</param>
     /// <param name="uses">What it uses, and whether that is certain. It is not when another test may have used it at the same time.</param>
     /// <param name="models">The models that the theorem speaks about.</param>
-    /// <param name="modeled">What each model was made of.</param>
+    /// <param name="found">What each model was made of.</param>
     /// <param name="code">The code of the project.</param>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Dictionary<string, CodeUse> modeled, LoadedCode code)
+    private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Found found, LoadedCode code)
     {
-        CodeUse[] proved = [.. models.Where(modeled.ContainsKey).Select(m => modeled[m])];
+        CodeUse[] proved = [.. models.Where(found.Modeled.ContainsKey).Select(m => found.Modeled[m])];
         HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields)) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
+        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields) && found.Types.Contains(u.Use.Owner)) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));
