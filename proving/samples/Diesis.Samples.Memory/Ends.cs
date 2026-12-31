@@ -27,6 +27,8 @@ internal static class Ends
     public static int Nested(int n) { int log = 0; try { try { if (n == 1) throw new RefusedException(1); log += 1; } finally { log += 10; if (n == 2) Fail(); } } catch (RefusedException) { log += 100; } catch (ArgumentException) { log += 1000; } return log; }
     public static int Leaves(int[] all) { for (int i = 0; ; i++) { try { if (i >= all.Length) break; if (all[i] == 3) continue; if (all[i] == 4) return i; } finally { all[0]++; if (i > 20) Fail(); } } return -1; }
     private static void Fail() => throw new ArgumentException(null, nameof(Fail));
+    public static bool OfMany(Exception[]? all) => new AggregateException(all!).InnerExceptions is not null;
+    public static int NoRoom(bool isFull) => isFull ? throw new OutOfMemoryException() : 1;
     public static int OfUnready(bool reads) => reads ? Unready.Quotient : 1;
     public static object Cast(object it) => (string)it;
     public static int Unbox(object it) => (int)it;

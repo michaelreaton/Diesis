@@ -28,6 +28,12 @@ internal sealed class Twig : Node
     public override int Kind() => Next is null ? 30 : 31;
 }
 
+internal struct Kept(string? text, Node? it)
+{
+    public string? Text = text;
+    public Node? It = it;
+}
+
 /// <summary>Two names that may be for one thing, or for two. The model has the answer for both.</summary>
 internal static class Names
 {
@@ -47,6 +53,9 @@ internal static class Names
     public static void Raise(int[] a, int[] b) => Longest(a, b)++;
     public static ref int Of(Node it, int at) => ref (at < 0 ? ref it.Number : ref it.Row[at]);
     public static int RowOf(Node it, int at) { ref int place = ref Of(it, at); it.Row = [9, 9, 9]; place = 5; return it.Row.Length > 0 ? it.Row[0] : it.Number; }
+    public static int AsAnother(ref Node a) => Unsafe.As<Node, Leaf>(ref a).Row.Length;
+    public static void PutAnother(ref string a, object it) => Unsafe.As<string, object>(ref a) = it;
+    public static int OfTheFirst(ref Kept a) => Unsafe.As<Kept, string>(ref a).Length;
     public static int[] Shared(int[] row, Node a, Node b) { a.Row = row; b.Row = row; a.Row[0] = 1; b.Row[0]++; return a.Row; }
 }
 

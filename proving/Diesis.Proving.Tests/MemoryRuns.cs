@@ -10,7 +10,6 @@ using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving.Tests;
