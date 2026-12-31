@@ -132,6 +132,8 @@ public class VirtualCallsTests
     [InlineData("OfAFieldThatIsFilled", "Tariff")]
     [InlineData("OnlyRead", "Tariff")]
     [InlineData("FeeBeforeAText", "Tariff")]
+    [InlineData("OrderedWhileItIsAsked", "Tariff")]
+    [InlineData("AnyThatIsAsked", "Tariff")]
     public void The_condition_names_the_class_of_every_object_that_is_given(string method, string expected)
     {
         foreach (bool optimized in (bool[])[true, false])

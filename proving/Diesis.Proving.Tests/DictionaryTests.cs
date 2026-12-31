@@ -138,6 +138,8 @@ public class DictionaryTests
     [InlineData("Lookups.GivenBack", true)]
     [InlineData("Lookups.ByAProperty", true)]
     [InlineData("Lookups.OfAnException", true)]
+    [InlineData("Lookups.OrderedWhileItIsAsked", true)]
+    [InlineData("Lookups.AnyThatIsAsked", true)]
     [InlineData("Prices.Get", true)]
     [InlineData("Prices.IsKnown", true)]
     public void Only_a_dictionary_that_somebody_else_may_have_made_needs_a_word_about_its_comparer(string method, bool isNeeded)

@@ -9,6 +9,20 @@ using System.Numerics;
 
 namespace Diesis.Proving;
 
+/// <summary>How two keys are compared, as <c>Comparer&lt;T&gt;.Default</c> does it.</summary>
+internal enum KeyOrder
+{
+    /// <summary>Whole numbers with a sign.</summary>
+    Signed,
+
+    /// <summary>Whole numbers without a sign, and characters.</summary>
+    Unsigned,
+    Bool,
+    Double,
+    Single,
+    Decimal,
+}
+
 /// <summary>What a value is made by. No operation here can fail; what can is a step of <see cref="ModelStep"/>.</summary>
 internal enum ModelOperation
 {
@@ -101,6 +115,12 @@ internal enum ModelOperation
 
     /// <summary>An array with its elements in the other order.</summary>
     Reverse,
+
+    /// <summary>
+    /// The elements of an array in the order of their keys, which are in an array of the same length. Those with equal keys stay as they stand. The literal is a <see cref="KeyOrder"/> and, for the largest first, one
+    /// more bit.
+    /// </summary>
+    Sort,
 
     /// <summary>An array into which a part of another was copied: that one, the number of the first element there, the array, the number of the first element here, and how many.</summary>
     Copy,
@@ -475,6 +495,24 @@ internal sealed partial class ModelValues
         return Make(ModelOperation.Reverse, array.Type, 0, array);
     }
 
+    /// <summary>The elements of an array in the order of their keys. Those with equal keys stay as they stand.</summary>
+    /// <param name="order">How two keys are compared.</param>
+    /// <param name="isDown">Whether the largest one is the first.</param>
+    /// <param name="keys">The key of each element. The caller has made sure that there are as many as elements.</param>
+    /// <param name="array">The elements.</param>
+    public ModelValue Sort(KeyOrder order, bool isDown, ModelValue keys, ModelValue array)
+    {
+        Require(array.Type.Kind == ModelTypeKind.Array && keys.Type.Kind == ModelTypeKind.Array && order switch
+        {
+            KeyOrder.Signed or KeyOrder.Unsigned => keys.Type.Element!.IsBits,
+            KeyOrder.Bool => keys.Type.Element == ModelType.Bool,
+            KeyOrder.Double => keys.Type.Element == ModelType.Double,
+            KeyOrder.Single => keys.Type.Element == ModelType.Single,
+            _ => keys.Type.Element == ModelType.Decimal,
+        });
+        return Make(ModelOperation.Sort, array.Type, ((uint)order << 1) + (isDown ? 1u : 0), keys, array);
+    }
+
     /// <summary>An array after a part of another was copied into it. The caller has made sure that both have that many elements there.</summary>
     public ModelValue Copy(ModelValue source, ModelValue start, ModelValue into, ModelValue place, ModelValue count)
     {
@@ -661,7 +699,7 @@ internal sealed partial class ModelValues
     /// <summary>A LINQ pipeline. As an address it is no value that a model could speak of.</summary>
     public ModelValue Pipeline(LinqPipeline pipeline)
     {
-        string key = string.Join(' ', pipeline.Steps.Select(static s => $"{s.Kind}{s.Function.Id}").Prepend(pipeline.Source.Id.ToString(CultureInfo.InvariantCulture)).Concat(pipeline.Types.Select(static t => t.Key)));
+        string key = string.Join(' ', pipeline.Steps.Select(static s => $"{s.Kind}{s.Argument?.Id}").Prepend(pipeline.Source.Id.ToString(CultureInfo.InvariantCulture)).Concat(pipeline.Types.Concat(pipeline.Keys).Select(static t => t.Key)));
         if (!_pipelines.TryGetValue(key, out ModelValue? known))
             _pipelines.Add(key, known = new ModelValue(ModelOperation.Address, ModelType.Opaque, [], 0, null, NextId) { Pipeline = pipeline });
         return known;
