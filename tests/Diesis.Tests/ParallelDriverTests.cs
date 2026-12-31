@@ -68,6 +68,46 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Directory.Delete(_dir, recursive: true);
     }
 
+    /// <summary>Fails once, at the line that says how many declarations are checked.</summary>
+    private sealed class ReportThatFailsOnce : StringWriter
+    {
+        public bool HasFailed { get; private set; }
+
+        public override void WriteLine(string? value)
+        {
+            if (!HasFailed && value?.Contains("declarations checked on up to", StringComparison.Ordinal) == true)
+            {
+                HasFailed = true;
+                throw new IOException("the report cannot be written");
+            }
+            base.WriteLine(value);
+        }
+    }
+
+    /// <summary>
+    /// The threads count 64 checked declarations at a time, and each counts what it has left when it is finished. The last of them says
+    /// that 25,000 are checked. An exception there must end the check on several threads, and not the process.
+    /// </summary>
+    [Fact]
+    public void A_report_that_fails_when_a_thread_is_finished_ends_only_the_check_on_several_threads()
+    {
+        const int Checked = 25_000;
+        var lines = new List<string> { Header, """{"il":1,"succ":0}""", """{"ie":0,"sort":1}""" };
+        for (int i = 1; i <= Checked; i++)
+        {
+            lines.Add($$$"""{"in":{{{i}}},"str":{"pre":0,"str":"d{{{i}}}"}}""");
+            lines.Add($$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":{{{i}}},"type":0}}""");
+        }
+        string path = WriteExport("counted.ndjson", [.. lines]);
+        TextWriter before = Console.Out;
+        using var report = new ReportThatFailsOnce { NewLine = "\n" };
+        Console.SetOut(report);
+        try { Assert.Equal(0, CheckExport.Run(path, 10, jobs: 3)); }
+        finally { Console.SetOut(before); }
+        Assert.True(report.HasFailed);
+        Assert.Contains(Again, report.ToString(), StringComparison.Ordinal);
+    }
+
     private string WriteExport(string name, params string[] lines)
     {
         string path = Path.Combine(_dir, name);

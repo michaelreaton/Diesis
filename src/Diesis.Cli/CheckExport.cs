@@ -1371,6 +1371,8 @@ public static class CheckExport
                             file.Declarations.Count);
                     }
                 }
+                // It writes a line, which can fail like the rest, so this is not left for the end below.
+                if (mine % RoundProgress.CountedTogether is not 0 and int rest) progress.Count(rest, sw, jobs, host.Out);
             }
             catch (Exception)
             {
@@ -1382,7 +1384,6 @@ public static class CheckExport
             }
             finally
             {
-                if (mine % RoundProgress.CountedTogether is not 0 and int rest) progress.Count(rest, sw, jobs, host.Out);
                 System.Threading.Interlocked.Add(ref passed, mine);
                 fork?.FinishFork();
             }
