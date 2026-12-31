@@ -1972,7 +1972,7 @@ def Cell.like (new : Cell) : (old : Cell) → Cell
   | nothing => nothing
   | code method => code method
 
-/-- Whether nobody can change an object: a text, a delegate, or a table in the file of an assembly. -/
+/-- Whether nobody can change an object: a text, a delegate, or a table in the file of an assembly. (Of a text that a call may write to, `Memory.afterUnknown` says so.) -/
 def Object.isFixed (o : Object) : Bool :=
   decide (o.type = "string") || decide (o.type = "a table in a file") || match o.cells 1#64 with
     | .code _ => true
@@ -1980,10 +1980,12 @@ def Object.isFixed (o : Object) : Bool :=
 
 namespace Memory
 
-/-- The memory after code has run that nobody knows. Whatever it did, an object keeps its type, its length and its cells, a text says what it said, and a new object gets a number that none had. All else is as in `after`. -/
-def afterUnknown (m after : Memory) : Memory where
+/-- The memory after code has run that nobody knows. Whatever it did, an object keeps its type, its length and its cells, a text says what it said unless it is one of `written`, and a new object gets a number that none had. All else is as in
+`after`. -/
+def afterUnknown (m after : Memory) (written : Option (List (BitVec 64))) : Memory where
   objects o :=
-    if (m.objects o).type = "" then after.objects o else if (m.objects o).isFixed then m.objects o
+    if (m.objects o).type = "" then after.objects o
+    else if (m.objects o).isFixed && !(decide ((m.objects o).type = "string") && written.all (·.contains o)) then m.objects o
     else ⟨(m.objects o).type, (m.objects o).length, fun c => ((after.objects o).cells c).like ((m.objects o).cells c)⟩
   next := if m.next.toNat ≤ after.next.toNat then after.next else m.next
   top := m.top
@@ -1994,14 +1996,35 @@ def afterUnknown (m after : Memory) : Memory where
 /-- What a call does that nobody knows. It depends on all that it is given and on the whole memory, and with that on how often something was asked before: the same call at another time can do something else. -/
 opaque answers {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) : Answer β
 
-/-- A call of which nobody knows what it does. It may give any result, throw any exception or never end, and it may change every object that is there. -/
-def unknown {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) : Outcome (End β) :=
+/-- A call of which nobody knows what it does. It may give any result, throw any exception or never end, and it may change every object that is there. A text it changes only when it is given a reference with which one can write to it: `written`
+has the objects that such references lead to, and `none` stands for any. -/
+def unknown {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) (written : Option (List (BitVec 64)) := some []) : Outcome (End β) :=
   match m.answers β call arguments with
-  | .value result after => .value (.value result (m.afterUnknown after))
-  | .throws exception after => .value (.throws exception (m.afterUnknown after))
+  | .value result after => .value (.value result (m.afterUnknown after written))
+  | .throws exception after => .value (.throws exception (m.afterUnknown after written))
   | .never => .unfinished
 
+/-- The memory `m`, but with one object as it was before. A method has made it and given it to nobody, so no call can have changed it. -/
+def keep (m before : Memory) (object : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = object then before.objects o else m.objects o }
+
+/-- The same for some cells of an object, when a call has only had references to the others. -/
+def keepCells (m before : Memory) (object first count : BitVec 64) : Memory :=
+  { m with objects := fun o =>
+      if o = object then
+        ⟨(before.objects o).type, (before.objects o).length, fun c =>
+          if first.toNat ≤ c.toNat ∧ c.toNat < first.toNat + count.toNat then (before.objects o).cells c else (m.objects o).cells c⟩
+      else m.objects o }
+
 end Memory
+
+/-- A call, and behind it a memory in which some things are as they were. -/
+def Outcome.keeping {α : Type} (call : Outcome (End α)) (kept : Memory → Memory) : Outcome (End α) :=
+  call.bind fun ending =>
+    match ending with
+    | .value result m => .value (.value result (kept m))
+    | .throws exception m => .value (.throws exception (kept m))
+    | .lost => .value .lost
 
 /-! Types as values. -/
 
@@ -2050,7 +2073,7 @@ opaque Memory.leftObject (m : Memory) (object cell : BitVec 64) : BitVec 64
 /-- The memory when nobody knows what an array from a pool has in it. Each cell still has something of its kind. -/
 def Memory.forgetKept (m : Memory) (object : BitVec 64) : Memory :=
   { m.ask with objects := fun o => if o = object then { m.objects o with cells := fun c =>
-      match (m.objects o).cells c with
+      match ((m.objects o).cells c) with
       | .bytes size _ => .bytes size (BitVec.ofNat (8 * size) (m.leftover o c 0#64)).toNat
       | .object _ => .object (m.leftObject o c)
       | other => other } else m.objects o }

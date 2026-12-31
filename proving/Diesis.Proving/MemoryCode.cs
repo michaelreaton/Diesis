@@ -83,7 +83,7 @@ internal sealed partial class MemoryCode
             if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
             if (_ofDimensions.TryGetValue(from, out ArrayMethod? ofDimensions)) _ofDimensions.Add(copy, ofDimensions);
             if (_readOnly.Contains(from)) _readOnly.Add(copy);
-            if (_unknown.TryGetValue(from, out bool isOfAnyClass)) _unknown.Add(copy, isOfAnyClass);
+            if (_unknown.TryGetValue(from, out (bool, CilType?) unknown)) _unknown.Add(copy, unknown);
             if (_places.TryGetValue(from, out (Copy Copy, int Offset, int From) place)) _places.Add(copy, place);
         }
     }
@@ -488,6 +488,12 @@ internal sealed partial class MemoryCode
         CilMethod called = Named(method, instruction);
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         bool isVirtual = instruction.Operation == ILOpCode.Callvirt && called.IsVirtual;
+        if (constrained is { Kind: CilTypeKind.AnyClass } && called.IsStatic)
+        {
+            // Each class has its own.
+            WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin, constrained);
+            return;
+        }
         if (constrained is not null)
         {
             // The method that a type has for a call of an interface or of a virtual method. For a class it is asked for at the call.
@@ -637,6 +643,8 @@ internal sealed partial class MemoryCode
     private static bool IsSmall(CilMethod method, List<CilMethod> around)
     {
         if (method.IsOpen || method.Address == 0 || method.IsAbstract || around.Count > MostDepth || around.Contains(method)) return false;
+        // A method that calls itself with a longer type each time has one model for all of these.
+        if (AnyClass.IsIn(method) && around.Exists(m => m.Handle == method.Handle && m.Assembly == method.Assembly)) return false;
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged | MethodImplAttributes.Synchronized)) != 0) return false;
         if (IsReplaced(method)) return false;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);

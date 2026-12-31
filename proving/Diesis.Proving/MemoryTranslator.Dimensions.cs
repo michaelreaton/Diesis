@@ -53,7 +53,7 @@ internal sealed partial class MemoryTranslator
             if (!Require(UnsignedLess(product, Number(1UL << 31)), ref at, Lost, state)) return;
             all = _values.Resize(product, 32, signed: false);
         }
-        ModelValue name = _values.Text(ModelType.Text, NameOf(method.Array, instruction)), made = New(state);
+        ModelValue name = NameIn(method.Array, instruction), made = New(state);
         state.Memory = element.IsBytes ? Of("addNumbers", state.Memory, name, Number((ulong)element.Size), all) : Of("addArray", state.Memory, name, _values.Cells(MemoryLayout.TextOf(element.Cells)), all);
         for (int i = 0; i < counts.Length; i++) state.Memory = Of("setDimension", state.Memory, made, Number((ulong)i), counts[i]);
         Push(state, OnObject(method.Array, made));

@@ -18,17 +18,24 @@ internal sealed class CodeUses
     private const int MostMethods = 50_000, LongestType = 400;
 
     private readonly CodeAssembly _assembly;
+    private readonly bool _isForAnyClass;
     private readonly Dictionary<string, CilType> _made = [];
     private readonly Dictionary<string, List<CilMethod>> _delegates = [];
     private readonly HashSet<CilMethod> _seen = [];
     private readonly Stack<CilMethod> _open = [];
 
-    public CodeUses(CodeAssembly assembly)
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="forAnyClass">Whether to follow the generic methods themselves, with parameters for which any class can stand, and not those without type parameters. See <see cref="AnyClass"/>.</param>
+    public CodeUses(CodeAssembly assembly, bool forAnyClass)
     {
         _assembly = assembly;
+        _isForAnyClass = forAnyClass;
         foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
             foreach (CilMethod method in CilMethod.OfType(assembly, type))
-                if (!method.IsOpen) Reach(method);
+            {
+                if (!forAnyClass && !method.IsOpen) Reach(method);
+                if (forAnyClass && method.IsOpen && AnyClass.ParametersIn(method).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) Reach(AnyClass.Of(method, [.. AnyClass.ParametersIn(method).Select(static _ => (CilType?)null)]));
+            }
         while (_open.TryPop(out CilMethod? next)) Follow(next);
     }
 
@@ -38,18 +45,16 @@ internal sealed class CodeUses
     /// <summary>The methods that the code gives to delegates of a type.</summary>
     public IReadOnlyList<CilMethod> GivenTo(CilType @delegate) => _delegates.TryGetValue(@delegate.Text, out List<CilMethod>? found) ? found : [];
 
-    /// <summary>The methods of the assembly that have type arguments, themselves or by their type.</summary>
-    public IEnumerable<CilMethod> Generic
-    {
-        get
-        {
-            foreach (CilMethod method in _seen)
-                if (method.TypeArguments.Count > 0 || method.Context.OfType.Count > 0) yield return method;
-        }
-    }
+    /// <summary>For each generic method of the assembly, itself or by its type, the method with the types that are used.</summary>
+    public ILookup<MethodDefinitionHandle, CilMethod> Generic => field ??= _seen.Where(static m => m.TypeArguments.Count > 0 || m.Context.OfType.Count > 0).ToLookup(static m => m.Handle);
 
     private void Reach(CilMethod method)
     {
+        if (_isForAnyClass)
+        {
+            if (method.Assembly != _assembly || method.IsOpen || GrowingTypes.IsTooLong(method)) return;
+            method = AnyClass.Shared(method).Method;
+        }
         if (method.Assembly == _assembly && !method.IsOpen && _seen.Count < MostMethods && _seen.Add(method) && method.Address != 0) _open.Push(method);
     }
 

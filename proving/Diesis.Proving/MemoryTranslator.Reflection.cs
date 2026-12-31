@@ -17,16 +17,16 @@ internal sealed partial class MemoryTranslator
 {
     private const string ClassOfTypes = "System.RuntimeType";
 
-    /// <summary>The types that the code of the method names, by what a model calls them.</summary>
-    private readonly Dictionary<string, CilType> _namedTypes = [];
+    /// <summary>The types that the code of the method names, by their objects.</summary>
+    private readonly Dictionary<ModelValue, CilType> _namedTypes = [];
 
     /// <summary>The object that .NET has for a type.</summary>
     private ModelValue ObjectOfType(CilType type, CilInstruction instruction)
     {
         type = CodeTypes.AsInSignature(MemoryLayouts.Unmarked(type));
-        string name = NameOf(type, instruction);
-        _namedTypes.TryAdd(name, type);
-        return IsType(_values.Calculate(RealFunction.Named("Dotnet.typeOf"), _values.Text(ModelType.Text, name)));
+        ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.typeOf"), NameIn(type, instruction));
+        _namedTypes.TryAdd(number, type);
+        return IsType(number);
     }
 
     /// <summary>Notes that a number is that of an object for a type.</summary>
@@ -40,8 +40,7 @@ internal sealed partial class MemoryTranslator
     private MemorySlot HandleOfType(ModelValue type) => new(StackKind.Struct, [type]) { Layout = _layouts.Of(CoreType("System.RuntimeTypeHandle")) };
 
     /// <summary>The type whose object a value is, when the code names it.</summary>
-    private CilType? NamedType(ModelValue number)
-        => number.Operation == ModelOperation.Calculate && RealFunction.All[(int)number.Literal].Name == "Dotnet.typeOf" ? _namedTypes.GetValueOrDefault(number.Arguments[0].Name!) : null;
+    private CilType? NamedType(ModelValue number) => _namedTypes.GetValueOrDefault(number);
 
     /// <summary>The object of which a value is the type, and the memory in which it was asked for.</summary>
     private static (ModelValue Memory, ModelValue Object)? TypeOfWhat(ModelValue number)
@@ -60,7 +59,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsOneObject(ModelValue a, ModelValue b)
     {
         if ((IsNew(a) && b.IsLiteral && b.Literal == 0) || (IsNew(b) && a.IsLiteral && a.Literal == 0)) return _values.False;
-        if (NamedType(a) is not null && NamedType(b) is not null) return _values.Bool(a == b);
+        if (NamedType(a) is { } one && NamedType(b) is { } other) return AreOne(one, other);
         if (TypeOfWhat(a) is { } x && NamedType(b) is not null) return Of("isOf", x.Memory, x.Object, b.Arguments[0]);
         if (TypeOfWhat(b) is { } y && NamedType(a) is not null) return Of("isOf", y.Memory, y.Object, a.Arguments[0]);
         if (TypeOfWhat(a) is { } first && TypeOfWhat(b) is { } second && first.Memory == second.Memory) return Of("isSameType", first.Memory, first.Object, second.Object);
@@ -210,6 +209,8 @@ internal sealed partial class MemoryTranslator
     /// <summary>What .NET says of a type that the code names. Null for what only the runtime knows.</summary>
     private static bool? AnswerFor(CilType type, string question)
     {
+        // Of what stands for a type parameter here it is known that it is a class, an interface, an array or a delegate.
+        if (type.Kind == CilTypeKind.AnyClass) return question is "IsValueType" or "IsPrimitive" or "IsEnum" ? false : null;
         if (type.Kind is CilTypeKind.Other || type.IsPlace) return null;
         if (question == "IsArray") return type.Kind == CilTypeKind.Array;
         if (type.Kind == CilTypeKind.Array) return null;

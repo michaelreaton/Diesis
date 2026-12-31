@@ -166,9 +166,10 @@ internal sealed class ModelRunner(CodeModels models)
                 {
                     object[] given = [.. call.Arguments.Select(values.Of)];
                     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
-                    if (call.Unknown is { } unknown) throw new NotSupportedException($"Nobody knows what {unknown} does.");
-                    var end = (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)!;
+                    RunEnd end = call.Unknown is null ? (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)! : (World ?? throw new NotSupportedException($"Nobody knows what {call.Unknown} does.")).Unknown(call, (RunMemory)given[0], given[1..], call.Written?.Select(o => (ulong)(UInt128)values.Of(o)).ToArray());
                     if (end.Memory is not { } memory) return new Left(end);
+                    foreach (UntouchedCells kept in call.Untouched)
+                        if (!memory.HasKept((RunMemory)given[0], (ulong)(UInt128)values.Of(kept.Object), kept.First, kept.Count)) throw new InvalidOperationException($"{call.Method.Display} has changed an object that nobody has given to it.");
                     values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());
                     values.Set(end.IsThrown ? call.MemoryOfFailed : call.Memory, memory);
                     place = end.IsThrown ? call.Failed : call.Next;
@@ -550,12 +551,13 @@ internal sealed class ModelRunner(CodeModels models)
         private object? Told(IRunWorld world, string name, ModelValue value) => name switch
         {
             "Dotnet.identityHash" => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
-            "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
-            "Dotnet.staticsOf" => (UInt128)world.StaticsOf(value.Arguments[0].Name!),
+            "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf((string)Of(value.Arguments[0])),
+            "Dotnet.staticsOf" => (UInt128)world.StaticsOf((string)Of(value.Arguments[0])),
             "Dotnet.dataOf" => (UInt128)world.DataOf(value.Arguments[0].Name!),
             "Dotnet.literal" => (UInt128)world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!),
             "Dotnet.Processor.has" => world.HasInstructions(value.Arguments[0].Name!),
-            "Dotnet.typeOf" => (UInt128)world.TypeOf(value.Arguments[0].Name!),
+            "Dotnet.typeOf" => (UInt128)world.TypeOf((string)Of(value.Arguments[0])),
+            "Dotnet.Memory.isBelow" => world.IsBelow((string)Of(value.Arguments[0]), (string)Of(value.Arguments[1])),
             "Dotnet.typeSays" => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
             "Dotnet.typeGives" => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
             _ => null,
@@ -586,6 +588,7 @@ internal sealed class ModelRunner(CodeModels models)
             {
                 case ModelOperation.Literal: return value.Literal;
                 case ModelOperation.Text: return value.Name ?? NoText;
+                case ModelOperation.JoinedText: return (string)a[0] + (string)a[1];
                 case ModelOperation.IsNull: return a[0] == NoText;
                 case ModelOperation.Units: return a[0] is string letters ? letters.Select(static c => (object)(UInt128)c).ToArray() : [];
                 case ModelOperation.TextOf: return new string([.. ((object[])a[0]).Select(static c => (char)(UInt128)c)]);

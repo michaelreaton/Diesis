@@ -37,7 +37,8 @@ internal sealed partial class MemoryCode
     /// <param name="around">The methods that this one was put into.</param>
     private void CallVirtual(CilMethod called, CilType? constrained, CilType? loaded, CodeOrigin origin, List<CilMethod> around)
     {
-        CilType on = constrained ?? loaded ?? TypeOf(called);
+        // Of a type parameter that any class can stand for it is only known that the object has the method.
+        CilType on = constrained is null or { Kind: CilTypeKind.AnyClass } ? loaded ?? TypeOf(called) : constrained;
         KnownClass[] classes = [.. ClassesFor(called, on, origin)];
         bool isOnlyOne = MemoryTranslator.IsSealed(on) && classes.Length == 1;
         int self = _variables.Count, first = self + 1, count = called.Signature.ParameterTypes.Length;
@@ -46,7 +47,7 @@ internal sealed partial class MemoryCode
         for (int i = count - 1; i >= 0; i--) Write(origin, ILOpCode.Stloc, first + i);
         if (constrained is not null)
         {
-            _typesAt.Add(_next, on);
+            _typesAt.Add(_next, constrained);
             Write(origin, ILOpCode.Ldobj, 0);
         }
         Write(origin, ILOpCode.Stloc, self);
@@ -110,7 +111,7 @@ internal sealed partial class MemoryCode
     private List<KnownClass> ClassesFor(CilMethod called, CilType on, CodeOrigin origin)
     {
         var found = new List<KnownClass>();
-        var seen = new HashSet<string>();
+        var seen = new HashSet<CilType>(CodeLibrary.ByHome);
         if (MemoryTranslator.IsSealed(on))
         {
             Try(on);
@@ -121,40 +122,25 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-            foreach (CilType one in ClassesOf(assembly))
-                if (MemoryTranslator.IsBelow(one, on)) Try(one);
+            foreach (CilType one in assembly.Classes.Behind(on)) Try(one);
         return found.Count > MostClasses ? [] : found;
 
         void Try(CilType one)
         {
             // Of a class whose method nobody knows, there is no more to say than of any other.
-            if (!seen.Add(one.Text) || RunBy(called, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
+            if (!seen.Add(one) || AsSeenBy(one) is not { } method || RunBy(method, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
             if (found.Count > MostClasses) return;
             found.Add(new KnownClass(one, runs));
         }
-    }
 
-    /// <summary>The classes and structs of an assembly of which there can be objects: the generic ones as its code uses them.</summary>
-    private static CilType[] ClassesOf(CodeAssembly assembly)
-    {
-        if (assembly.Library.AllClassesOf.TryGetValue(assembly, out CilType[]? known)) return known;
-        var all = new List<CilType>();
-        foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
+        // The method with the types that the class itself writes. A class with `IComparer<string>` can stand behind `IComparer<T>`, and then runs its method for that. One that has the interface in two ways is left out.
+        CilMethod? AsSeenBy(CilType one)
         {
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
-            if ((definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.GetGenericParameters().Count > 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
-            all.Add(CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class))));
+            if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
+            CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
+            return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
         }
-        foreach (CilType one in assembly.Uses.Made)
-        {
-            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(one, assembly);
-            if (!IsOnlyOnStack(home, home.Metadata.GetTypeDefinition(handle))) all.Add(one);
-        }
-        return assembly.Library.AllClassesOf[assembly] = [.. all.OrderBy(static t => t.Text, StringComparer.Ordinal)];
     }
-
-    /// <summary>A <c>ref struct</c> is never an object.</summary>
-    private static bool IsOnlyOnStack(CodeAssembly assembly, TypeDefinition definition) => assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
 
     private static void AddAssemblies(CilType type, HashSet<CodeAssembly> assemblies)
     {
@@ -165,6 +151,14 @@ internal sealed partial class MemoryCode
 
     /// <summary>The method that an object of exactly this type runs. Null when that is not known.</summary>
     private static CilMethod? RunBy(CilMethod called, CilType type)
+    {
+        CodeLibrary library = called.Assembly.Library;
+        if (!library.RunBy.TryGetValue(called, out Dictionary<CilType, CilMethod?>? all)) library.RunBy.Add(called, all = new(CodeLibrary.ByHome));
+        if (!all.TryGetValue(type, out CilMethod? known)) all.Add(type, known = FindRunBy(called, type));
+        return known;
+    }
+
+    private static CilMethod? FindRunBy(CilMethod called, CilType type)
     {
         try
         {
@@ -198,10 +192,10 @@ internal sealed partial class MemoryCode
             switch (on.Element!.Text)
             {
                 case "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.IEqualityComparer`1":
-                    yield return UsualComparerOf(of, core, isForOrder: false);
+                    foreach ((CilType one, _) in UsualComparersOf(of, core, isForOrder: false)) yield return one;
                     break;
                 case "System.Collections.Generic.Comparer`1" or "System.Collections.Generic.IComparer`1":
-                    yield return UsualComparerOf(of, core, isForOrder: true);
+                    foreach ((CilType one, _) in UsualComparersOf(of, core, isForOrder: true)) yield return one;
                     break;
                 case "System.Buffers.ArrayPool`1":
                     yield return SharedPoolOf(of, core);
@@ -299,7 +293,7 @@ internal sealed partial class MemoryCode
     {
         CilType on = TypeOf(invoke);
         int count = invoke.Signature.ParameterTypes.Length, self = _variables.Count, first = self + 1;
-        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
+        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && !GrowingTypes.Grows(Method, m) && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
         if (known.Length > MostClasses) known = [];
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
@@ -359,15 +353,32 @@ internal sealed partial class MemoryCode
         return signature.IsNil ? [] : [.. method.Assembly.Metadata.GetStandaloneSignature(signature).DecodeLocalSignature(method.Assembly.Types, method.Context)];
     }
 
-    /// <summary>The class of <c>EqualityComparer&lt;T&gt;.Default</c> or of <c>Comparer&lt;T&gt;.Default</c>, as <c>ComparerHelpers</c> of .NET chooses it.</summary>
-    public static CilType UsualComparerOf(CilType type, CodeAssembly core, bool isForOrder)
+    /// <summary>
+    /// The classes that <c>EqualityComparer&lt;T&gt;.Default</c> or <c>Comparer&lt;T&gt;.Default</c> can have, in the order in which <c>ComparerHelpers</c> of .NET asks for them. Of a type that is known this is one. Where something stands
+    /// for a type parameter, it can be a different one each time.
+    /// </summary>
+    /// <returns>Each class, and what the type has to be or to be below for it. The last one has no such condition: it is for all types that no other one is for.</returns>
+    public static IReadOnlyList<(CilType Class, CilType? Above)> UsualComparersOf(CilType type, CodeAssembly core, bool isForOrder)
     {
-        if (!isForOrder && type.Is(PrimitiveTypeCode.String)) return NamedOfNet(core, "System.Collections.Generic.StringEqualityComparer");
         string kind = isForOrder ? "Comparer`1" : "EqualityComparer`1", space = "System.Collections.Generic.";
-        if (HasItsOwn(isForOrder ? "System.IComparable`1" : "System.IEquatable`1")) return NamedOfNet(core, space + "Generic" + kind, type);
-        if (type.Element?.Text == "System.Nullable`1") return NamedOfNet(core, space + "Nullable" + kind, type.Arguments[0]);
-        return NamedOfNet(core, space + (type.Kind != CilTypeKind.Primitive && CodeTypes.Underlying(type).Kind == CilTypeKind.Primitive ? "Enum" : "Object") + kind, type);
-
-        bool HasItsOwn(string name) => type.Kind != CilTypeKind.Array && MemoryTranslator.IsBelow(type, NamedOfNet(core, name, type));
+        CilType text = core.Types.GetPrimitiveType(PrimitiveTypeCode.String), own = NamedOfNet(core, isForOrder ? "System.IComparable`1" : "System.IEquatable`1", type);
+        var all = new List<(CilType, CilType?)>();
+        if (!isForOrder && AnyClass.WhenOne(type, text) is { } needed)
+        {
+            CilType ofTexts = NamedOfNet(core, "System.Collections.Generic.StringEqualityComparer");
+            if (needed.Count == 0) return [(ofTexts, null)];
+            all.Add((ofTexts, text));
+        }
+        // An array has none of the two.
+        if (type.Kind != CilTypeKind.Array && MemoryTranslator.MayBeBelow(type, own))
+        {
+            CilType byItself = NamedOfNet(core, space + "Generic" + kind, type);
+            if (MemoryTranslator.IsBelow(type, own)) return [.. all, (byItself, null)];
+            // `D : B` and `B : IComparable<B>`: by the `in` of the interface, `D` has `IComparable<D>` as well.
+            all.Add((byItself, own));
+        }
+        all.Add((type.Element?.Text == "System.Nullable`1" ? NamedOfNet(core, space + "Nullable" + kind, type.Arguments[0])
+            : NamedOfNet(core, space + (type.Kind != CilTypeKind.Primitive && CodeTypes.Underlying(type).Kind == CilTypeKind.Primitive ? "Enum" : "Object") + kind, type), null));
+        return all;
     }
 }

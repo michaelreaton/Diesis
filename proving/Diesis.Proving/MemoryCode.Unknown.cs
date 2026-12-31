@@ -14,16 +14,20 @@ namespace Diesis.Proving;
 /// </remarks>
 internal sealed partial class MemoryCode
 {
-    /// <summary>These calls, and for each whether it is the object that decides which method runs.</summary>
-    private readonly Dictionary<int, bool> _unknown = [];
+    /// <summary>These calls, and for each whether it is the object that decides which method runs, and the type parameter that decides it for a static method.</summary>
+    private readonly Dictionary<int, (bool IsOfAnyClass, CilType? On)> _unknown = [];
 
     /// <summary>What a call is named of which nobody knows what it does. Null for any other.</summary>
     public string? NameOfUnknown(CilInstruction call)
-        => _unknown.TryGetValue(call.Offset, out bool isOfAnyClass) ? ProgramBorder.NameOf(_methodsAt[call.Offset], call.Operation == ILOpCode.Newobj, isOfAnyClass) : null;
+        => _unknown.TryGetValue(call.Offset, out (bool IsOfAnyClass, CilType? On) of) ? ProgramBorder.NameOf(_methodsAt[call.Offset], call.Operation == ILOpCode.Newobj, of.IsOfAnyClass) : null;
 
-    /// <summary>Whether nobody knows what a call of exactly this method does. Only for a method of the program: how much of .NET is known is asked at its border.</summary>
+    /// <summary>The type parameter that decides which static method such a call runs.</summary>
+    public CilType? DecidesUnknown(CilInstruction call) => _unknown[call.Offset].On;
+
+    /// <summary>Whether nobody knows what a call of exactly this method does. How much of .NET is known, only a method of the program asks, at its border.</summary>
     private bool IsUnknown(CilMethod called)
     {
+        if (!called.IsOpen && !_hasMeaning(called) && GrowingTypes.Grows(Method, called)) return true;
         CodeLibrary library = Method.Assembly.Library;
         if (!library.IsOfProgram(Method.Assembly) || called.IsOpen || called.IsAbstract || _hasMeaning(called)) return false;
         return library.IsOfProgram(called.Assembly) ? HasNoCode(called) : !ProgramBorder.IsKnown(called);
@@ -32,9 +36,9 @@ internal sealed partial class MemoryCode
     private static bool HasNoCode(CilMethod method)
         => (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0 || method.Address == 0;
 
-    private void WriteUnknown(CilMethod called, ILOpCode operation, bool isOfAnyClass, CodeOrigin origin)
+    private void WriteUnknown(CilMethod called, ILOpCode operation, bool isOfAnyClass, CodeOrigin origin, CilType? on = null)
     {
-        _unknown.Add(_next, isOfAnyClass);
+        _unknown.Add(_next, (isOfAnyClass, on));
         _methodsAt.Add(_next, called);
         Write(origin, operation, 0);
     }

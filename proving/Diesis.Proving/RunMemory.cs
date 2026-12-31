@@ -96,6 +96,13 @@ internal interface IRunWorld
 
     /// <summary>The two objects of a <c>DependentHandle</c> that was there before the run. Null when there is none with this number.</summary>
     (ulong Target, ulong Dependent)? HandleOf(ulong number);
+
+    /// <summary>What a call does of which the model says that nobody knows it. A run that does not find it out ends here.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="memory">The memory before it.</param>
+    /// <param name="given">What it is given behind the memory.</param>
+    /// <param name="written">The texts that it may write to. Null for any.</param>
+    RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written) => throw new NotSupportedException($"Nobody knows what {call.Unknown} does.");
 }
 
 /// <summary>
@@ -228,6 +235,25 @@ internal sealed class RunMemory
         // Without a change of the objects both have the same ones, and one of them has to know that the other has them.
         (_undo, _newer) = (change?.Do(_store) ?? new Nothing(), made);
         return made;
+    }
+
+    /// <summary>The memory after a call that no model knows.</summary>
+    /// <param name="contents">What stands in the objects now that the run has seen.</param>
+    public RunMemory AfterUnknown(IReadOnlyDictionary<ulong, RunObject> contents) => With(new Several([.. contents.Select(static o => new NewObject(o.Key, o.Value))]), asked: Asked + 1);
+
+    /// <summary>Whether some cells of an object are what they were before a call. What nobody knew before, nobody asks for.</summary>
+    /// <param name="before">The memory before the call.</param>
+    /// <param name="number">The object.</param>
+    /// <param name="first">The first cell.</param>
+    /// <param name="count">How many. Null for the whole object.</param>
+    public bool HasKept(RunMemory before, ulong number, int first, int? count)
+    {
+        if (before.Find(number) is not { } was) return true;
+        (string type, uint length, object?[] cells) = (was.Type, was.Length, [.. was.Cells.Select(Own)]);
+        if (Find(number) is not { } now || now.Type != type || now.Length != length) return false;
+        for (int i = first; i < (count is { } some ? first + some : Math.Min(cells.Length, now.Cells.Length)); i++)
+            if (cells[i] is not null && !(cells[i] is byte[] bytes ? now.Cells[i] is byte[] others && bytes.AsSpan().SequenceEqual(others) : cells[i]!.Equals(now.Cells[i]))) return false;
+        return true;
     }
 
     private sealed record Nothing : Change

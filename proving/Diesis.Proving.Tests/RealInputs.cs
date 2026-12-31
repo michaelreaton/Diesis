@@ -36,13 +36,16 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsByRef)
         {
             Type of = type.GetElementType()!;
-            Array places = Elements(of, random.Next(1, 4));
+            Array places = Elements(of, random.Next(1, 4), isExactly: true);
             return new RealPlace(places, random.Next(places.Length));
         }
         if (RealCall.IsSpan(type))
         {
             if (random.Next(10) == 0) return new RealSpan(null, 0, 0);
-            Array all = (Array)Object(type.GetGenericArguments()[0].MakeArrayType(), 0)!;
+            Type exact = type.GetGenericArguments()[0].MakeArrayType();
+            Array all = (Array)Object(exact, 0)!;
+            // .NET makes no span of an array of a derived class.
+            if (all.GetType() != exact) all = Elements(exact.GetElementType()!, random.Next(6), isExactly: true);
             int start = random.Next(all.Length + 1);
             return new RealSpan(all, start, random.Next(3) == 0 ? all.Length - start : random.Next(all.Length - start + 1));
         }
@@ -88,7 +91,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsAbstract || type.IsInterface)
         {
             if (!_below.TryGetValue(type, out Type[]? below))
-                _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type))]);
+                _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
             return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
         }
         object made = RuntimeHelpers.GetUninitializedObject(type);
@@ -101,6 +104,27 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         {
             there.Add(one);
             return one;
+        }
+    }
+
+    /// <summary>The generic classes of the assembly with the type arguments of a generic interface or class, and the usual ones of .NET, where they are below it.</summary>
+    private IEnumerable<Type> GenericBelow(Type type)
+    {
+        if (!type.IsGenericType) yield break;
+        Type[] arguments = type.GetGenericArguments();
+        if (arguments is [var element] && element.MakeArrayType() is var array && array.IsAssignableTo(type)) yield return array;
+        foreach (Type one in loaded.GetTypes().Append(typeof(List<>)).Where(t => t is { IsAbstract: false, IsValueType: false, IsGenericTypeDefinition: true } && t.GetGenericArguments().Length == arguments.Length))
+        {
+            Type? made = null;
+            try
+            {
+                made = one.MakeGenericType(arguments);
+            }
+            catch (ArgumentException)
+            {
+                // Its type parameters ask for something else.
+            }
+            if (made is not null && made.IsAssignableTo(type)) yield return made;
         }
     }
 
@@ -124,11 +148,13 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         return on is null && !method.IsStatic ? null : method.CreateDelegate(type, on);
     }
 
-    private Array Elements(Type element, int length, int depth = 0)
+    private Array Elements(Type element, int length, int depth = 0, bool isExactly = false)
     {
-        Array made = Array.CreateInstance(element, length);
-        for (int i = 0; i < length; i++) made.SetValue(Value(element, depth + 1), i);
-        Type type = made.GetType();
+        // An array of a derived class can stand where one of its base class is asked for.
+        Type of = !isExactly && !element.IsValueType && random.Next(6) == 0 ? BelowIn(element) : element;
+        Array made = Array.CreateInstance(of, length);
+        for (int i = 0; i < length; i++) made.SetValue(Value(of, depth + 1), i);
+        Type type = element.MakeArrayType();
         if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
         there.Add(made);
         return made;
@@ -149,6 +175,13 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
         there.Add(made);
         return made;
+    }
+
+    private Type BelowIn(Type element)
+    {
+        if (element == typeof(object)) return random.Next(2) == 0 ? typeof(string) : typeof(int[]);
+        Type[] below = [.. loaded.GetTypes().Where(t => t is { IsValueType: false, ContainsGenericParameters: false } && t != element && t.IsAssignableTo(element))];
+        return below.Length == 0 ? element : below[random.Next(below.Length)];
     }
 
     private object Number(Type type)

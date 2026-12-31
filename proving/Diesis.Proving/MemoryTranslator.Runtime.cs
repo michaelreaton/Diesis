@@ -24,7 +24,7 @@ internal sealed partial class MemoryTranslator
     {
         if (call.Given is [{ Kind: StackKind.Object } self, { Known: VirtualCode code }] && self.Single == code.Object)
         {
-            Make(self, Of("virtualCode", WithoutWrites(state.Memory), self.Single, _values.Text(ModelType.Text, NameOf(code.Method, call.Instruction))));
+            Make(self, Of("virtualCode", WithoutWrites(state.Memory), self.Single, NameIn(code.Method, call.Instruction)));
             return;
         }
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
@@ -32,13 +32,13 @@ internal sealed partial class MemoryTranslator
         if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
         if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
-        _calls.TryAdd(Make(target, _values.Text(ModelType.Text, NameOf(runs, call.Instruction))), runs);
+        _calls.TryAdd(Make(target, NameIn(runs, call.Instruction)), runs);
 
         ModelValue Make(MemorySlot on, ModelValue method)
         {
             ModelValue made = New(state);
             _exactTypes.TryAdd(made, type);
-            state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), on.Single, method);
+            state.Memory = Of("addDelegate", state.Memory, NameIn(type, call.Instruction), on.Single, method);
             Push(state, OnObject(type, made));
             return made;
         }
@@ -47,12 +47,9 @@ internal sealed partial class MemoryTranslator
     /// <summary>What <c>ldvirtftn</c> gives: the method that an object has for a virtual one.</summary>
     private sealed record VirtualCode(CilMethod Method, ModelValue Object);
 
-    private string NameOf(CilMethod method, CilInstruction instruction)
-        => _method.Assembly.Library.NameOf(method) ?? throw Refuse("a method that nobody can tell from others", instruction);
-
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
-        => _calls.TryGetValue(@delegate, out CilMethod? known) ? _values.Bool(known.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+        => _calls.TryGetValue(@delegate, out CilMethod? known) ? AreOne(known, method) : Of("isCode", WithoutWrites(state.Memory), @delegate, NameIn(method, instruction));
 
     // ---- locks ----------------------------------------------------------------------------
 
@@ -224,6 +221,7 @@ internal sealed partial class MemoryTranslator
         t._conditions.Add(ConditionKind.ReturnedArrays);
         ModelValue array = call.Given[1].Kind == StackKind.Object ? call.Given[1].Single : throw t.Refuse("a value that is no object where one has to be", call.Instruction);
         if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", state, ref at)) return;
+        t._givenBack.Add(array);
         ModelValue length = t.LengthOf(state, array), isKept = t.IsKept(length), clears = t._values.Not(t._values.Equal(call.Given[2].Single, t._values.Literal(32, 0)));
         MemoryLayout layout = t.LayoutOf(call.Method.Context.OfType[0], call.Instruction);
         ModelValue count = t.CountOf(t._values.Resize(length, 64, signed: false), layout);

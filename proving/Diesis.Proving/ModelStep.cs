@@ -142,7 +142,7 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 {
     public CilMethod Method { get; } = method;
 
-    /// <summary>The memory first, then the parameters.</summary>
+    /// <summary>The names of the classes that stand for its type parameters, where it has a model for any class. Then the memory, and then the parameters.</summary>
     public IReadOnlyList<ModelValue> Arguments { get; } = arguments;
 
     /// <summary>The variable for what the call returns.</summary>
@@ -159,6 +159,18 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
     public string? Unknown { get; set; }
 
+    /// <summary>For an unknown call, the objects to which it gets references with which one can write. Only of these a text can say something else after it. Null when nobody knows them.</summary>
+    public IReadOnlyList<ModelValue>? Written { get; init; } = [];
+
+    /// <summary>For an unknown call, whether it makes a new object and gives that.</summary>
+    public bool IsNew { get; init; }
+
+    /// <summary>For an unknown call, whether it is no call of the code but all that comes from there on. It is given all that the method has then.</summary>
+    public bool IsRest { get; init; }
+
+    /// <summary>What the call cannot have changed, though nobody knows all that it does.</summary>
+    public IReadOnlyList<UntouchedCells> Untouched { get; set; } = [];
+
     /// <summary>The variable for the number of the exception that it throws.</summary>
     public ModelValue Exception { get; } = exception;
 
@@ -172,7 +184,7 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 
     public override IEnumerable<StepPlace> Places => [Next, Failed];
 
-    public override IEnumerable<ModelValue> Values => Arguments;
+    public override IEnumerable<ModelValue> Values => [.. Arguments, .. Written ?? [], .. Untouched.SelectMany(u => new[] { Arguments[0], u.Object })];
 }
 
 /// <summary>Several ways lead to the same steps, with different values.</summary>

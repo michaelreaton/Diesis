@@ -20,8 +20,7 @@ internal sealed partial class MemoryTranslator
     {
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
         if (layout.IsBytes) return Of("holds", WithoutNumbers(memory), on, cell, offset, count);
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction);
-        return Of("holdsCells", WithoutWrites(memory), on, _values.Text(ModelType.Text, name), cell, offset, count, Number((ulong)layout.Cells.Length));
+        return Of("holdsCells", WithoutWrites(memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Copies elements, as if all were read before one is written.</summary>
@@ -76,7 +75,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Whether an object has elements: an array, or a text.</summary>
     private ModelValue HasElements(ModelValue number, MemoryState state, CilInstruction instruction)
     {
-        if (_exactTypes.TryGetValue(number, out CilType? exact)) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
+        if (_exactTypes.TryGetValue(number, out CilType? exact) && exact.Kind != CilTypeKind.AnyClass) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
         ModelValue memory = WithoutWrites(state.Memory);
         return _values.Or(Of("isOf", memory, number, _values.Text(ModelType.Text, "string")), IsKind(memory, number, CoreType("System.Array"), instruction));
     }
@@ -287,8 +286,8 @@ internal sealed partial class MemoryTranslator
     {
         CilType type = CoreType(name);
         ModelValue count = Number((ulong)_layouts.OfStatics(type).Cells.Length);
-        string own = NameOf(type, instruction);
-        foreach (string one in (string[])[own, own + " (of a thread)"]) state.Memory = Of("forgetCells", state.Memory, _values.Calculate(RealFunction.Named("Dotnet.staticsOf"), _values.Text(ModelType.Text, one)), Number(0), count);
+        ModelValue own = NameIn(type, instruction);
+        foreach (ModelValue one in (ModelValue[])[own, _values.Joined(own, Constant(" (of a thread)"))]) state.Memory = Of("forgetCells", state.Memory, _values.Calculate(RealFunction.Named("Dotnet.staticsOf"), one), Number(0), count);
     }
 
     // ---- comparers ------------------------------------------------------------------------

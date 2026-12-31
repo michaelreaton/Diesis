@@ -61,10 +61,12 @@ internal static class ProgramBorder
     /// <param name="called">The method that the code names.</param>
     /// <param name="isNew">Whether it makes the object.</param>
     /// <param name="isOfAnyClass">Whether the object decides which method runs.</param>
+    /// <remarks>Where any class can stand for a type parameter, its name is not in here: the call is given it with all else.</remarks>
     /// <exception cref="NotModeledException">Another method can have the same name, and the two would have one answer.</exception>
     public static string NameOf(CilMethod called, bool isNew, bool isOfAnyClass)
     {
-        string name = called.Assembly.Library.NameOf(called) ?? throw new NotModeledException("a method that nobody can tell from others", called.Display);
-        return isNew ? "new " + name.Replace("..ctor(", "(", StringComparison.Ordinal) : $"{(isOfAnyClass ? "virtual " : "")}{called.Signature.ReturnType.Text} {name}";
+        CilMethod method = AnyClass.Shared(called).Method;
+        string name = method.Assembly.Library.NameOf(method) ?? throw new NotModeledException("a method that nobody can tell from others", called.Display);
+        return isNew ? "new " + name.Replace("..ctor(", "(", StringComparison.Ordinal) : $"{(isOfAnyClass ? method.IsStatic ? "static virtual " : "virtual " : "")}{method.Signature.ReturnType.Text} {name}";
     }
 }

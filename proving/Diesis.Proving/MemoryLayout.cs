@@ -139,7 +139,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
     {
         type = Unmarked(type);
         if (type.Kind == CilTypeKind.Primitive) return type.Primitive is PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr ? OfNative(type) : OfPrimitive(type);
-        if (type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']'))) return ObjectOf(type);
+        if (type.Kind is CilTypeKind.Array or CilTypeKind.AnyClass || (type.Kind == CilTypeKind.Other && type.Text.EndsWith(']'))) return ObjectOf(type);
         if (type.IsPlace || type.Text.EndsWith('*')) return PlaceOf(type);
         // The address of a method is a number, and nobody knows which one.
         if (type.Text == CilTypeReader.FunctionPointer) return OfNative(library.Load("System.Private.CoreLib").Types.GetPrimitiveType(PrimitiveTypeCode.IntPtr));
@@ -459,6 +459,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         var key = (assembly, handle, library.KeyOf(type.Arguments), isStatic);
         if (_objects.TryGetValue(key, out MemoryLayout? known)) return known;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException("types that are nested too deep");
+        // A text has its characters, and an array its elements.
         // In a memory a delegate has its object and its method, and .NET keeps more.
         if (!isStatic && CodeTypes.IsDelegate(assembly, handle)) throw new NotModeledException("the fields of a delegate");
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);

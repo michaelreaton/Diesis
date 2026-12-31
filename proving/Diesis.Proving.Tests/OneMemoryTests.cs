@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using Xunit;
 
@@ -76,13 +77,46 @@ public sealed class OneMemoryTests : IDisposable
         Assert.True(unknown > 0 || !s_unknown.ContainsKey(name), "the model knows it now");
     }
 
-    private MethodModel ModelOf(MethodInfo method)
+    /// <summary>What nobody knows of a call hangs on its name, and what a delegate calls is told by it. So two methods with one name would be one method.</summary>
+    [Fact]
+    public void Two_methods_that_are_written_in_the_same_way_have_two_names()
     {
         CodeAssembly assembly = _library.Open(_loaded.Location);
-        CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        CilType number = assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Int32);
+        CilMethod[] put = [.. MethodsOf(typeof(OneMemorySamples.Alike)).Where(static m => m.Name == "Put").Select(m => m.Signature.GenericParameterCount == 0 ? m : new CilMethod(m.Assembly, m.Handle, new CilContext([], [number])))];
+        CilMethod[] conversions = [.. MethodsOf(typeof(OneMemorySamples.Amount)).Where(static m => m.Name == "op_Explicit")];
+
+        Assert.Equal(put[0].NameInCode, put[1].NameInCode);
+        Assert.Equal(3, put.Select(_library.NameOf).Distinct().Count());
+        Assert.Equal(conversions[0].NameInCode, conversions[1].NameInCode);
+        Assert.Equal(2, conversions.Select(_library.NameOf).Distinct().Count());
+        // The first one keeps its name, and so does every method that nobody can mistake for another one.
+        Assert.Equal([put[0].NameInCode, put[2].NameInCode, conversions[0].NameInCode], ((CilMethod[])[put[0], put[2], conversions[0]]).Select(_library.NameOf));
+        Assert.All(((CilMethod[])[.. put, .. conversions]), m => Assert.Equal(m, _library.MethodNamed(_library.NameOf(m)!)));
+
+        IEnumerable<CilMethod> MethodsOf(Type type) => CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(type.MetadataToken));
+    }
+
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AddressOfCode), "because of arithmetic with something that is no number")]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), "because of a catch with a condition")]
+    [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
+    public void Where_a_model_ends_it_says_why(string name, string reason)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
+    }
+
+    private MethodModel ModelOf(MethodInfo method)
+    {
+        CilMethod compiled = CompiledOf(method);
         CodeModels.InMemoryWithCallees(compiled);
         return CodeModels.InMemoryOf(compiled);
     }
+
+    private CilMethod CompiledOf(MethodInfo method)
+        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     // ---- inputs ---------------------------------------------------------------------------
 

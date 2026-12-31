@@ -21,7 +21,7 @@ internal sealed record RealReference(object? Object);
 /// <param name="library">Where the code is.</param>
 /// <param name="loaded">The assembly whose methods run.</param>
 /// <param name="seed">Which bytes stand where nobody has written.</param>
-internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
+internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
 {
     private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ulong, object> _objects = [];
@@ -125,7 +125,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
 
     public string CodeFor(string type, string method)
     {
-        (CilType of, CilMethod called) = (library.TypeNamed(type)!, library.MethodNamed(method)!);
+        if (library.TypeNamed(type) is not { } of || library.MethodNamed(method) is not { } called) throw new NotSupportedException($"the method that {type} has for {method}");
         bool isOfInterface = CodeTypes.IsInterface(called.Assembly, called.DeclaringType);
         // What an array has for the interfaces of collections, .NET keeps in a class of its own.
         if (of.Kind == CilTypeKind.Array && isOfInterface) throw new NotSupportedException($"the method that {type} has for {method}");
@@ -182,7 +182,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     public static Type? TypeNamed(Assembly loaded, string name)
     {
         if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2])?.MakeArrayType();
-        if (name.IndexOf('<', StringComparison.Ordinal) is > 0 and var at && name.EndsWith('>'))
+        if (name.EndsWith('>') && Opening(name) is > 0 and var at)
         {
             var parts = new List<Type?>();
             int depth = 0, from = at + 1;
@@ -221,6 +221,18 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                 return problem.Types.OfType<Type>();
             }
         }
+    }
+
+    /// <summary>Where the last type arguments of a name begin. What the compiler makes for a lambda has such marks in its own name.</summary>
+    private static int Opening(string name)
+    {
+        int depth = 0, at = name.Length - 1;
+        for (; at > 0; at--)
+        {
+            if (name[at] == '>') depth++;
+            if (name[at] == '<' && --depth == 0) break;
+        }
+        return at;
     }
 
     private readonly Dictionary<Type, CilType> _types = [];
@@ -469,6 +481,9 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
 
     /// <summary>The same for a place of .NET.</summary>
     public static nint DistanceTo(object one, ref byte place) => Unsafe.ByteOffset(ref Unsafe.As<Raw>(one).First, ref place);
+
+    /// <summary>The place so many bytes behind the beginning of an object.</summary>
+    public static ref byte At(object one, nint distance) => ref Unsafe.AddByteOffset(ref Unsafe.As<Raw>(one).First, distance);
 
     /// <summary>The cells of a value.</summary>
     public object?[] CellsOf(object? value, Type type)

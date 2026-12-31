@@ -355,6 +355,25 @@ internal static unsafe class OneMemorySamples
 
     public static bool[,,] NegativeGrid(int count) => new bool[2, count & 3, -(count % 1000)];
 
+    // ---- methods that are written in the same way -----------------------------------------
+
+    public readonly struct Amount
+    {
+        public static explicit operator int(Amount _) => 1;
+
+        public static explicit operator long(Amount _) => 2;
+    }
+
+    /// <summary>With <c>int</c> for <c>T</c>, the first two are both written <c>Put&lt;int&gt;(int)</c>.</summary>
+    public static class Alike
+    {
+        public static int Put<T>(T one) => one is null ? 0 : 1;
+
+        public static int Put<T>(int one) => one + 2;
+
+        public static int Put(int one) => one + 3;
+    }
+
     // ---- what a model can only say in part ------------------------------------------------
 
     public sealed class Code
