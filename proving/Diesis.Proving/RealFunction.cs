@@ -156,6 +156,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("tellSingle", memory, ModelType.Single);
         yield return Make("tellName", memory, name);
         yield return Make("tellMemory", memory, memory);
+        yield return Make("pushArray", memory, name, ModelType.Cells, ModelType.Bits32);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }

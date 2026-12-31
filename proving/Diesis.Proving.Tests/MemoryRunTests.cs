@@ -19,15 +19,7 @@ public class MemoryRunTests
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
         ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
-        // A class of another project can have the interface, too.
-        ["Calls.Area(Diesis.Samples.Memory.IShape)"] = "a call through an interface",
-        ["Layouts.Sizes(int)"] = "the number of bytes of System.DateTime",
-        ["Layouts.HighOf(Diesis.Samples.Memory.Overlaid)"] = "a field of a struct with fields over each other",
-        ["Layouts.WithTop(Diesis.Samples.Memory.Overlaid, byte)"] = "a field of a struct with fields over each other",
-        ["Layouts.Bits(double)"] = "a double that is written to memory",
         ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type",
-        ["Pointers.Overlap(byte[], int, int, int)"] = "a type with a layout of its own that has a reference",
-        ["Pointers.Pinned(int[])"] = "a type with a layout of its own that has a reference",
     };
 
     /// <summary>The same for the build without optimization, where the compiler writes them in a way that the model does not know.</summary>
@@ -69,7 +61,7 @@ public class MemoryRunTests
                 }
             }
         });
-        Assert.Empty(wrong);
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         // Most inputs lead to something that can be compared.
         Assert.InRange(compared, 60, int.MaxValue);
     }

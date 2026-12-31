@@ -2135,4 +2135,15 @@ def Memory.tellName (m : Memory) (what : String) : Memory := m.tell what
 /-- The same for all that was in another memory. A method begins with it when an answer depends on what was there before something was written. -/
 def Memory.tellMemory (m what : Memory) : Memory := m.tell what
 
+/-! Rows of objects on the stack. -/
+
+/-- A variable of a method that .NET sees as a row of elements, since a reference to it is moved from one to the next or a span leads over it. It is an array of its own, so nothing else follows behind the last element. It has the
+number `m.top`, and goes with the other variables when the method ends. -/
+def Memory.pushArray (m : Memory) (type : String) (cells : List Cell) (length : BitVec 32) : Memory :=
+  { m with
+    objects := fun o => if o = m.top
+      then ⟨type, length, fun c => if c.toNat < length.toNat * cells.length then cells.getD (c.toNat % cells.length) .nothing else .nothing⟩
+      else m.objects o
+    top := m.top - 1#64 }
+
 end Dotnet

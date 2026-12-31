@@ -92,7 +92,15 @@ internal sealed partial class MemoryTranslator
             given[i] = sure;
         }
         var arguments = new List<ModelValue> { state.Memory };
-        for (int i = 0; i < given.Length; i++) arguments.AddRange(Written(Narrow(given[i], parameters[i], instruction), instruction));
+        for (int i = 0; i < given.Length; i++)
+        {
+            ModelValue?[] parts = Narrow(given[i], parameters[i], instruction);
+            // Who gets a span goes from one element to the next.
+            if (parameters[i] is { IsStruct: true, HasPlaces: true } of)
+                for (int leaf = 0; leaf + 2 < parts.Length; leaf++)
+                    if (of.Cells[of.Leaves[leaf].Cell] == MemoryLayout.PlaceCell && of.Leaves[leaf].Offset == 0 && parts[leaf] is { } on && parts[leaf + 1] is { } cell) AskForRow(on, cell, state);
+            arguments.AddRange(Written(parts, instruction));
+        }
         return arguments;
     }
 
@@ -508,14 +516,18 @@ internal sealed partial class MemoryTranslator
         // No array has 2^31 elements. A number that is much larger could lead around all 2^64 cells to the middle of an element.
         bool isShort = by.IsLiteral ? by.Literal + (1UL << 31) << 64 >> 64 < 1UL << 32 : by.Operation is ModelOperation.SignExtend or ModelOperation.ZeroExtend && by.Arguments[0].Type.Width <= 32;
         if (!isShort && !Require(UnsignedLess(Plus(by, Number(1UL << 31)), Number(1UL << 32)), ref at, Lost, state)) return;
+        AskForRow(place.Leaves[0]!, place.Leaves[1]!, state);
         // The cells of an array stand as its elements do. Of the fields of an object, nobody knows which one follows.
-        ModelValue name = NameIn(_method.Assembly.Types.GetSZArrayType(call.TypeArgument), call.Instruction);
-        ModelValue isArray = Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, name);
-        if (!Require(isArray, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
+        CilType array = _method.Assembly.Types.GetSZArrayType(call.TypeArgument);
+        ModelValue name = NameIn(array, call.Instruction);
+        int? inRow = CellsInRow(place.Leaves[0]!, array, state);
+        if (inRow is null && !Require(Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, name), ref at, Lost, state)) return;
         ModelValue cells = Times(by, (ulong)element.Cells.Length), cell = place.Leaves[1]!;
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
         cell = back ? _values.Binary(ModelOperation.Subtract, cell, cells) : Plus(cell, cells);
-        Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)) });
+        // An element of a variable is there, and nobody has to ask.
+        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element));
+        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)) });
     }
 
     /// <summary>How many bytes lie between two places in one cell.</summary>

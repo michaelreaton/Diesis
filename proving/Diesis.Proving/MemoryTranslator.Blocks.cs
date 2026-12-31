@@ -16,11 +16,12 @@ internal sealed partial class MemoryTranslator
     private ModelValue CountOf(ModelValue elements, MemoryLayout layout) => Times(elements, (ulong)(layout.IsBytes ? layout.Size : layout.Cells.Length));
 
     /// <summary>Whether so many elements stand at a place. With none, it does not matter where it is.</summary>
-    private ModelValue HasElements(ModelValue memory, MemorySlot place, ModelValue count, MemoryLayout layout, CilInstruction instruction)
+    private ModelValue HasElements(MemoryState state, MemorySlot place, ModelValue count, MemoryLayout layout, CilInstruction instruction)
     {
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
-        if (layout.IsBytes) return Of("holds", WithoutNumbers(memory), on, cell, offset, count);
-        return Of("holdsCells", WithoutWrites(memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
+        if (layout.IsBytes) return Of("holds", WithoutNumbers(state.Memory), on, cell, offset, count);
+        AskForRow(on, cell, state);
+        return Of("holdsCells", WithoutWrites(state.Memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Copies elements, as if all were read before one is written.</summary>
@@ -29,7 +30,7 @@ internal sealed partial class MemoryTranslator
     {
         if ((to.Variable ?? from.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = CountOf(elements, layout);
-        ModelValue isInside = _values.And(HasElements(state.Memory, from, count, layout, instruction), HasElements(state.Memory, to, count, layout, instruction));
+        ModelValue isInside = _values.And(HasElements(state, from, count, layout, instruction), HasElements(state, to, count, layout, instruction));
         if (!Require(_values.Or(_values.Equal(elements, Number(0)), isInside), ref at, Lost, state)) return false;
         state.Memory = layout.IsBytes
             ? Of("copy", state.Memory, to.Leaves[0]!, to.Leaves[1]!, to.Leaves[2]!, from.Leaves[0]!, from.Leaves[1]!, from.Leaves[2]!, count)
@@ -42,7 +43,7 @@ internal sealed partial class MemoryTranslator
     {
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = CountOf(elements, layout);
-        if (!Require(_values.Or(_values.Equal(elements, Number(0)), HasElements(state.Memory, place, count, layout, instruction)), ref at, Lost, state)) return;
+        if (!Require(_values.Or(_values.Equal(elements, Number(0)), HasElements(state, place, count, layout, instruction)), ref at, Lost, state)) return;
         state.Memory = layout.IsBytes ? Of("clear", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, count)
             : Of("clearCells", state.Memory, place.Leaves[0]!, place.Leaves[1]!, count, _values.Cells(MemoryLayout.TextOf(layout.Cells)));
     }
@@ -68,7 +69,7 @@ internal sealed partial class MemoryTranslator
         if (Sure(place, state, ref at) is not { } there) return;
         if (there.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = _values.Resize(bytes, 64, signed: false);
-        if (!Require(_values.And(IsNotZero(there, instruction), _values.Or(_values.Equal(count, Number(0)), HasElements(state.Memory, there, count, OneByte, instruction))), ref at, Lost, state)) return;
+        if (!Require(_values.And(IsNotZero(there, instruction), _values.Or(_values.Equal(count, Number(0)), HasElements(state, there, count, OneByte, instruction))), ref at, Lost, state)) return;
         state.Memory = Of("fill", state.Memory, there.Leaves[0]!, there.Leaves[1]!, there.Leaves[2]!, _values.Resize(_values.Resize(value, 8, signed: false), 64, signed: false), Number(1), count);
     }
 
@@ -116,7 +117,7 @@ internal sealed partial class MemoryTranslator
             if (!layout.IsBytes || layout.Leaves is not [{ Offset: 0, Kind: LeafKind.Number, Width: <= 64 } only] || only.Bytes != layout.Size) throw t.Refuse("many elements that get a value of more than one part", c.Instruction);
             (MemorySlot place, ModelValue elements) = (t.PlaceIn(c, 0), t.NativeIn(c, 1));
             if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
-            if (!t.Require(t._values.Or(t._values.Equal(elements, t.Number(0)), t.HasElements(s.Memory, place, t.CountOf(elements, layout), layout, c.Instruction)), ref at, Lost, s)) return;
+            if (!t.Require(t._values.Or(t._values.Equal(elements, t.Number(0)), t.HasElements(s, place, t.CountOf(elements, layout), layout, c.Instruction)), ref at, Lost, s)) return;
             ModelValue value = t._values.Resize(t.Narrow(c.Given[2], layout, c.Instruction)[0]!, 64, signed: false);
             s.Memory = t.Of("fill", s.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, value, t.Number((ulong)layout.Size), elements);
         },
@@ -125,7 +126,7 @@ internal sealed partial class MemoryTranslator
             (MemorySlot a, MemorySlot b, ModelValue bytes) = (t.PlaceIn(c, 0), t.PlaceIn(c, 1), t.NativeIn(c, 2));
             if ((a.Variable ?? b.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
             MemoryLayout one = t.OneByte;
-            ModelValue isInside = t._values.And(t.HasElements(s.Memory, a, bytes, one, c.Instruction), t.HasElements(s.Memory, b, bytes, one, c.Instruction));
+            ModelValue isInside = t._values.And(t.HasElements(s, a, bytes, one, c.Instruction), t.HasElements(s, b, bytes, one, c.Instruction));
             if (t.Require(t._values.Or(t._values.Equal(bytes, t.Number(0)), isInside), ref at, Lost, s))
                 t.PushBool(s, t.Of("sameBytes", s.Memory, a.Leaves[0]!, a.Leaves[1]!, a.Leaves[2]!, b.Leaves[0]!, b.Leaves[1]!, b.Leaves[2]!, bytes));
         },

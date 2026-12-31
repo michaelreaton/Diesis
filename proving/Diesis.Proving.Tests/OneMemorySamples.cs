@@ -799,6 +799,83 @@ internal static unsafe class OneMemorySamples
         return memory.Span.Length > 0 && memory.Span[0] == 1;
     }
 
+    // ---- rows of objects on the stack -------------------------------------------------------
+
+    [InlineArray(4)]
+    public struct Four<T>
+    {
+        private T _first;
+    }
+
+    public struct Marked
+    {
+        public int Mark;
+        public object? What;
+    }
+
+    public static int CountsNothing(object? a, object? b, object? c)
+    {
+        ReadOnlySpan<object?> all = [a, b, c];
+        int count = 0;
+        foreach (object? one in all) count = (count * 2) + (one is null ? 1 : 0);
+        return count;
+    }
+
+    private static string? LongestOf(params ReadOnlySpan<string?> all)
+    {
+        string? longest = null;
+        for (int i = 0; i < all.Length; i++)
+            if (all[i] is { } one && one.Length > (longest?.Length ?? -1)) longest = one;
+        return longest;
+    }
+
+    public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
+
+    public static string? GivesOne(string? a) => LongestOf(new ReadOnlySpan<string?>(in a));
+
+    /// <summary>Behind the only element nothing stands, and .NET asks.</summary>
+    public static object? AsksBehindOne(object? a, int at)
+    {
+        var one = new ReadOnlySpan<object?>(in a);
+        return one[at];
+    }
+
+    public static string? WritesInARow(string? a, int to, int from)
+    {
+        var four = new Four<string?>();
+        four[1] = "b";
+        four[to] = a;
+        Span<string?> all = four;
+        all[2..].Reverse();
+        string? got = four[from];
+        four[from] = null;
+        return four[0] ?? got ?? four[3];
+    }
+
+    public static int RowOfStructs(object? a, int at)
+    {
+        var four = new Four<Marked>();
+        for (int i = 0; i < 4; i++) four[i].Mark = i * i;
+        four[at].What = a;
+        four[3] = four[at];
+        int sum = 0;
+        foreach (Marked one in four) sum = (sum * 10) + one.Mark + (one.What is null ? 0 : 5);
+        return sum;
+    }
+
+    /// <summary>Two rows, and a variable beside them.</summary>
+    public static int TwoRows(object? a, object? b)
+    {
+        ReadOnlySpan<object?> one = [a, b], other = [b, a, b];
+        int equal = 0;
+        for (int i = 0; i < one.Length; i++)
+            for (int k = 0; k < other.Length; k++)
+                if (ReferenceEquals(one[i], other[k])) equal += 1 << (i * 3) + k;
+        return equal;
+    }
+
+    public static string WritesThree(int number, bool isBig, char letter) => string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}-{1}-{2}", number, isBig, letter);
+
     // ---- instructions of a processor --------------------------------------------------------
 
     public static uint LowestBits(uint value)

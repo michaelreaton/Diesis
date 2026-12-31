@@ -179,6 +179,15 @@ internal static class UnknownCallSamples
         return one.Value + other.Value;
     }
 
+    /// <summary>The compiler puts the row on the stack.</summary>
+    [NobodyKnows(Action, Keeps = 1)]
+    public static int KeepsARow(Action act, object one)
+    {
+        ReadOnlySpan<object?> own = [null, one, "a"];
+        act();
+        return own[1] is null ? own.Length : own[0] is null && own[2] is not null ? 1 : 0;
+    }
+
     [NobodyKnows(Action, Keeps = 1)]
     public static int KeepsWhatAMethodMade(Action act, int n)
     {

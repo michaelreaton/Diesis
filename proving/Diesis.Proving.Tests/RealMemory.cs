@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -305,11 +306,11 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     private delegate nint Distance(object boxed);
 
-    private static readonly Dictionary<FieldInfo, nint> s_offsets = [];
-    private static readonly Dictionary<FieldInfo, Action<Visitor>> s_statics = [];
+    private static readonly ConcurrentDictionary<FieldInfo, nint> s_offsets = [];
+    private static readonly ConcurrentDictionary<FieldInfo, Action<Visitor>> s_statics = [];
 
     /// <summary>For each field a class of which there can be an object, since the one that has it may be abstract.</summary>
-    private static readonly Dictionary<FieldInfo, Type> s_makers = [];
+    private static readonly ConcurrentDictionary<FieldInfo, Type> s_makers = [];
 
     /// <summary>How many bytes a field stands behind the first one of an object or a struct. .NET itself says it.</summary>
     private static nint OffsetOf(FieldInfo field)
@@ -356,7 +357,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             code.Emit(OpCodes.Ldsflda, field);
             code.Emit(OpCodes.Callvirt, typeof(Visitor).GetMethod("Invoke")!);
             code.Emit(OpCodes.Ret);
-            s_statics.Add(field, visit = made.CreateDelegate<Action<Visitor>>());
+            s_statics[field] = visit = made.CreateDelegate<Action<Visitor>>();
         }
         visit(visitor);
     }

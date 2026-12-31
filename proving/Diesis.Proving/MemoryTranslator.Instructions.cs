@@ -514,6 +514,18 @@ internal sealed partial class MemoryTranslator
 
     private void Load(MemorySlot place, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        if (instruction.Operation == ILOpCode.Ldind_u1 && _code.Instructions.Exists(i => i.Offset == instruction.Next && i.Operation == ILOpCode.Pop))
+        {
+            // Nobody uses the byte. The compiler only asks in this way whether a reference leads anywhere, and it can lead to an object as well.
+            if (place.Variable is null && place.Safe is null)
+            {
+                (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
+                ModelValue isReference = _values.Or(Of("holdsObject", state.Memory, on, cell, offset), Of("holdsPlace", state.Memory, on, cell, offset));
+                if (!Require(_values.Or(Inside(state.Memory, place, layout), isReference), ref at, Lost, state)) return;
+            }
+            Push(state, OnStack(layout, Zeros(layout), instruction));
+            return;
+        }
         ModelValue?[] leaves = Read(state, place, layout, ref at);
         if (at is not null) Push(state, OnStack(layout, leaves, instruction));
     }

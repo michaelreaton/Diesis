@@ -80,6 +80,9 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
     /// <summary>The number of the object with those variables that stand in memory. Null when there are none.</summary>
     public ModelValue? Frame { get; } = frame;
 
+    /// <summary>The numbers of those variables that are arrays of their own.</summary>
+    public ImmutableArray<ModelValue> Rows { get; init; } = [];
+
     /// <summary>The memory as the method got it. Null unless the method asks for the address of something that stays where it is.</summary>
     public ModelValue? Begin { get; init; }
 
@@ -96,7 +99,7 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
     /// </summary>
     public ImmutableDictionary<ModelValue, KnownClass> Classes { get; set; } = ImmutableDictionary<ModelValue, KnownClass>.Empty;
 
-    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Begin = Begin, Pins = Pins, Classes = Classes };
+    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Rows = Rows, Begin = Begin, Pins = Pins, Classes = Classes };
 
     /// <summary>The handles that are there on both of two ways.</summary>
     public static ImmutableDictionary<ModelValue, ModelValue> PinsOfBoth(ImmutableDictionary<ModelValue, ModelValue> a, ImmutableDictionary<ModelValue, ModelValue> b)
@@ -140,6 +143,12 @@ internal sealed partial class MemoryTranslator
 {
     /// <summary>A variable has to stand in memory, since a reference to it leaves the method or is compared or chosen. The method is followed again then.</summary>
     private sealed class NeedsPlace(int variable) : Exception
+    {
+        public int Variable { get; } = variable;
+    }
+
+    /// <summary>A reference to a variable is moved from one element of it to the next, so it has to be an array of its own. The method is followed again then.</summary>
+    private sealed class NeedsRow(int variable) : Exception
     {
         public int Variable { get; } = variable;
     }
@@ -195,6 +204,9 @@ internal sealed partial class MemoryTranslator
     /// <summary>The cells of these variables.</summary>
     private readonly List<int> _cells = [];
 
+    /// <summary>For each variable that is an array of its own, which one of them it is. Its cells do not stand among the others.</summary>
+    private readonly Dictionary<int, int> _rows = [];
+
     /// <summary>For each block that is still to be followed, the places that lead there.</summary>
     private readonly SortedDictionary<int, List<StepPlace>> _open = [];
 
@@ -214,7 +226,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The blocks before which every way ends, with the reason. Null as long as a method has a model that says all of it, or none.</summary>
     private readonly IReadOnlyDictionary<int, NotModeledException>? _ends;
 
-    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<Turn> turns, Beginning begin, IReadOnlyDictionary<int, NotModeledException>? ends)
+    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<int> rows, IReadOnlySet<Turn> turns, Beginning begin, IReadOnlyDictionary<int, NotModeledException>? ends)
     {
         _ends = ends;
         _turns = turns;
@@ -225,9 +237,15 @@ internal sealed partial class MemoryTranslator
         _layouts = _method.Assembly.Library.MemoryLayouts;
         _returns = _layouts.Of(_method.Signature.ReturnType);
         _result = ResultOf(_returns);
-        _reserves = code.Instructions.Exists(static i => i.Operation == ILOpCode.Localloc);
+        _reserves = rows.Count > 0 || code.Instructions.Exists(static i => i.Operation == ILOpCode.Localloc);
         foreach (int variable in homes)
         {
+            if (rows.Contains(variable))
+            {
+                _homes.Add(variable, 0);
+                _rows.Add(variable, _rows.Count);
+                continue;
+            }
             _homes.Add(variable, _cells.Count);
             _cells.AddRange(LayoutOf(variable).Cells);
         }
@@ -270,6 +288,7 @@ internal sealed partial class MemoryTranslator
         }
         // Of what has very many parts there is only the place.
         var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => IsOnlyPlace(code.Variables[v].Type)));
+        var rows = new HashSet<int>();
         var turns = new HashSet<Turn>();
         Beginning begin = Beginning.Nothing;
         Dictionary<int, NotModeledException>? ends = null;
@@ -277,7 +296,7 @@ internal sealed partial class MemoryTranslator
         {
             try
             {
-                return new MemoryTranslator(code, blocks, homes, turns, begin, ends).Run();
+                return new MemoryTranslator(code, blocks, homes, rows, turns, begin, ends).Run();
             }
             catch (NotModeledException) when (ends is null && method.Assembly.Library.IsOfProgram(method.Assembly))
             {
@@ -291,6 +310,10 @@ internal sealed partial class MemoryTranslator
             catch (NeedsPlace need)
             {
                 if (!homes.Add(need.Variable)) throw new InvalidOperationException("A variable that stands in memory has a place there.");
+            }
+            catch (NeedsRow need)
+            {
+                if (!rows.Add(need.Variable) || !homes.Contains(need.Variable)) throw new InvalidOperationException("A variable that is an array of its own has a place, and is one only once.");
             }
             catch (NeedsBegin need)
             {
@@ -346,8 +369,15 @@ internal sealed partial class MemoryTranslator
         }
         ModelValue? frame = null;
         if (_homes.Count > 0 || _reserves) frame = Of("top", memory);
-        if (_homes.Count > 0) memory = Of("push", memory, _values.Cells(MemoryLayout.TextOf(_cells)));
-        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Begin = _begin.HasFlag(Beginning.IsKept) ? parameters[0] : null };
+        if (_homes.Count > _rows.Count) memory = Of("push", memory, _values.Cells(MemoryLayout.TextOf(_cells)));
+        var rows = new List<ModelValue>();
+        foreach (int variable in _rows.OrderBy(static r => r.Value).Select(static r => r.Key))
+        {
+            (CilType type, MemoryLayout element, int count) = RowIn(variable)!.Value;
+            rows.Add(Of("top", memory));
+            memory = Of("pushArray", memory, NameOf(type), _values.Cells(MemoryLayout.TextOf(element.Cells)), _values.Literal(32, (ulong)count));
+        }
+        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Rows = [.. rows], Begin = _begin.HasFlag(Beginning.IsKept) ? parameters[0] : null };
         for (int i = 0; i < _code.Variables.Count; i++)
         {
             if (i < given.Length)
@@ -507,14 +537,43 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Where a variable stands in memory.</summary>
     private MemorySlot HomeOf(MemoryState state, int variable)
-        => PlaceAt(state.Frame!, _values.CellNumber((ulong)_homes[variable], _code.Variables[variable].Name ?? "a value"), Number(0), LayoutOf(variable));
+        => PlaceAt(_rows.TryGetValue(variable, out int row) ? state.Rows[row] : state.Frame!, _values.CellNumber((ulong)_homes[variable], _code.Variables[variable].Name ?? "a value"), Number(0), LayoutOf(variable));
+
+    /// <summary>What a variable is as an array: the elements of an <c>[InlineArray]</c>, or only itself.</summary>
+    /// <returns>Null for one that is only bytes, in which a reference can be moved anyhow, and for one that no array can have in it.</returns>
+    private (CilType Array, MemoryLayout Element, int Count)? RowIn(int variable)
+    {
+        MemoryLayout layout = LayoutOf(variable);
+        if (layout.IsBytes || layout.HasPlaces) return null;
+        (MemoryLayout element, int count) = layout.Times is { } times ? (layout.Fields.Values.Single().Layout, times) : (layout, 1);
+        return (_method.Assembly.Types.GetSZArrayType(MemoryLayouts.Unmarked(element.Type)), element, count);
+    }
+
+    /// <summary>How many cells there are in a variable that is an array of a type. Null when the object is no such variable.</summary>
+    private int? CellsInRow(ModelValue on, CilType array, MemoryState state)
+    {
+        int row = state.Rows.IndexOf(on);
+        return row >= 0 && RowIn(_rows.First(r => r.Value == row).Key) is var (type, element, count) && type.SameAs(array) ? element.Cells.Length * count : null;
+    }
+
+    /// <summary>Makes a variable an array of its own, when a place leads to an element of it. Then it is known where the row ends.</summary>
+    private void AskForRow(ModelValue on, ModelValue cell, MemoryState state)
+    {
+        if (on != state.Frame || !(cell.IsLiteral || cell.Operation == ModelOperation.CellNumber)) return;
+        foreach ((int variable, int first) in _homes)
+        {
+            if (_rows.ContainsKey(variable) || cell.Literal < (ulong)first || RowIn(variable) is not var (_, element, count)) continue;
+            int at = (int)(cell.Literal - (ulong)first);
+            if (at < element.Cells.Length * count && at % element.Cells.Length == 0) throw new NeedsRow(variable);
+        }
+    }
 
     private void Forget(MemoryState state, int variable)
     {
         MemoryLayout layout = LayoutOf(variable);
         for (int i = 0; i < layout.Cells.Length; i++)
             if (layout.Cells[i] > 0)
-                state.Memory = Of("forget", state.Memory, state.Frame!, _values.CellNumber((ulong)(_homes[variable] + i), _code.Variables[variable].Name ?? "a value"), Number(0), Number((ulong)layout.Cells[i]));
+                state.Memory = Of("forget", state.Memory, HomeOf(state, variable).Leaves[0]!, _values.CellNumber((ulong)(_homes[variable] + i), _code.Variables[variable].Name ?? "a value"), Number(0), Number((ulong)layout.Cells[i]));
     }
 
     /// <summary>What stands at a place. A place of which nobody knows that it is inside of an object is asked for first.</summary>
@@ -824,7 +883,7 @@ internal sealed partial class MemoryTranslator
             (CilType? caught, int start, _) = handlers[i];
             var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)])
             {
-                Pins = state.Pins, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
+                Rows = state.Rows, Pins = state.Pins, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
             };
             // A condition that nobody can follow is asked before a `finally` runs that stands in between.
             if (caught is null && handlers[i..].TakeWhile(h => h.Type is null || type is null || !IsBelow(type, h.Type)).FirstOrDefault(static h => h.Refusal is not null).Refusal is { } why)
@@ -1022,7 +1081,7 @@ internal sealed partial class MemoryTranslator
             if (Either(a.Stack[i], b.Stack[i]) is not { } chosen) return null;
             stack.Add(chosen);
         }
-        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes) };
+        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Rows = a.Rows, Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes) };
 
         MemorySlot? Either(MemorySlot x, MemorySlot y)
         {
@@ -1124,6 +1183,7 @@ internal sealed partial class MemoryTranslator
         if (isForRounds) classes = classes.Where(c => IsClosed(c.Key)).ToImmutableDictionary();
         ModelValue memory = One([.. states.Select(static s => s.Memory)], "m");
         ModelValue? frame = states[0].Frame is null ? null : One([.. states.Select(static s => s.Frame!)], "frame"), begin = states[0].Begin is null ? null : One([.. states.Select(static s => s.Begin!)], "m");
+        ImmutableArray<ModelValue> rows = [.. states[0].Rows.Select((_, r) => One([.. states.Select(s => s.Rows[r])], "row"))];
         var variables = new MemorySlot?[states[0].Variables.Length];
         for (int v = 0; v < variables.Length; v++)
             if (IsNeeded(target, v) && states.All(s => s.Variables[v] is not null)) variables[v] = Meet([.. states.Select(s => s.Variables[v]!)], _code.Variables[v].Name);
@@ -1131,7 +1191,7 @@ internal sealed partial class MemoryTranslator
         for (int k = 0; k < states[0].Stack.Count; k++) stack.Add(Meet([.. states.Select(s => s.Stack[k])], null));
         for (int i = 0; i < places.Count; i++) places[i].Step = new GoStep(join, arguments[i]);
         ImmutableDictionary<ModelValue, ModelValue> pins = isForRounds ? states[0].Pins.Clear() : states.Select(static s => s.Pins).Aggregate(MemoryState.PinsOfBoth);
-        Enter(target, new MemoryState(memory, frame, variables, stack) { Begin = begin, Pins = pins, Classes = classes }, join.Joined);
+        Enter(target, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Pins = pins, Classes = classes }, join.Joined);
 
         MemorySlot Meet(MemorySlot[] ways, string? name)
         {
@@ -1196,6 +1256,7 @@ internal sealed partial class MemoryTranslator
         ImmutableDictionary<ModelValue, KnownClass> classes = state.Classes.Where(c => IsClosed(c.Key)).ToImmutableDictionary();
         ModelValue memory = Changing(state.Memory, "m", static s => s.Memory);
         ModelValue? frame = state.Frame is null ? null : Kept(state.Frame, "frame"), begin = state.Begin is null ? null : Kept(state.Begin, "m");
+        ImmutableArray<ModelValue> rows = [.. state.Rows.Select(r => Kept(r, "row"))];
         var variables = new MemorySlot?[state.Variables.Length];
         for (int v = 0; v < variables.Length; v++)
         {
@@ -1211,7 +1272,7 @@ internal sealed partial class MemoryTranslator
         }
         _stackIn.Add(loop, stack.Count);
         place.Step = loop;
-        FollowBlock(block, new MemoryState(memory, frame, variables, stack) { Begin = begin, Classes = classes }, loop.Round);
+        FollowBlock(block, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Classes = classes }, loop.Round);
 
         MemorySlot InRound(MemorySlot value, string? name, bool changes, Func<MemoryState, MemorySlot?> now, int? variableNumber)
         {
