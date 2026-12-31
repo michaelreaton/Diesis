@@ -288,7 +288,7 @@ internal sealed class ReplacedTest
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
         if (!isMethod)
         {
-            Add(new CodeUse($"the field {assembly.NameOf(owner)}.{name}", null, OwnerOf(assembly, owner)) { Structure = StructureWith(assembly, owner, name) });
+            Add(new CodeUse($"the field {assembly.NameOf(owner)}.{name}", null, OwnerOf(assembly, owner)) { Structure = StructureWith(assembly, owner, [], name) });
             return;
         }
         CilMethod called;
@@ -311,11 +311,11 @@ internal sealed class ReplacedTest
     }
 
     /// <summary>The structure of a type, if it has a certain field. No theorem speaks about a static field in this way, or about one that its structure leaves out.</summary>
-    private static string? StructureWith(CodeAssembly assembly, TypeDefinitionHandle type, string field)
+    private static string? StructureWith(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, string field)
     {
         try
         {
-            ModelRecord record = CodeTypes.RecordOf(assembly, type, []);
+            ModelRecord record = CodeTypes.RecordOf(assembly, type, arguments);
             return record.Fields.Any(f => f.Home == assembly && assembly.Metadata.GetFieldDefinition(f.Handle) is var definition && definition.GetDeclaringType() == type && assembly.Metadata.StringComparer.Equals(definition.Name, field)) ? record.Name : null;
         }
         catch (NotModeledException)
@@ -360,15 +360,16 @@ internal sealed class ReplacedTest
 
     /// <summary>
     /// What the compiler writes itself, such as the methods of a property without a body, follows from the declaration. It can still call what a person has written: <c>==</c> of a record calls its
-    /// <c>Equals</c>. And the value of a <c>static</c> property comes from the code behind its <c>=</c>, which also runs before somebody else writes to it.
+    /// <c>Equals</c>. The value of a <c>static</c> property comes from the code behind its <c>=</c>, which also runs before somebody else writes to it. And when the structure of an object leaves a field out, no theorem says
+    /// what a method did to it.
     /// </summary>
     private void LookThrough(CilMethod method, CodeUse use)
     {
         if (method.Address == 0) return;
         foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
         {
-            if (instruction.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld && (method.Name.StartsWith("get_", StringComparison.Ordinal) || method.Name.StartsWith("set_", StringComparison.Ordinal))) Add(use);
-            if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj) || !IsOfProject(method.Assembly, CilStack.TokenOf(instruction))) continue;
+            if (instruction.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld && !IsOfStructure(method, instruction)) Add(use);
+            if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Jmp) || !IsOfProject(method.Assembly, CilStack.TokenOf(instruction))) continue;
             CilMethod called;
             try
             {
@@ -381,6 +382,22 @@ internal sealed class ReplacedTest
                 continue;
             }
             NoteCall(called);
+        }
+    }
+
+    /// <summary>Whether a theorem can speak about a field with which a method of the compiler works.</summary>
+    private static bool IsOfStructure(CilMethod method, CilInstruction instruction)
+    {
+        try
+        {
+            (CodeAssembly assembly, FieldDefinitionHandle field) = CodeTypes.FieldOf(method.Assembly, CilStack.TokenOf(instruction));
+            FieldDefinition definition = assembly.Metadata.GetFieldDefinition(field);
+            TypeDefinitionHandle type = definition.GetDeclaringType();
+            return StructureWith(assembly, type, assembly == method.Assembly && type == method.DeclaringType ? method.Context.OfType : [], assembly.Metadata.GetString(definition.Name)) is not null;
+        }
+        catch (NotModeledException)
+        {
+            return false;
         }
     }
 

@@ -676,6 +676,68 @@ public sealed class TwinTypesTests
             }
         });
 
+    /// <summary>
+    /// Properties without a body need no mention in a claim. But no theorem says what a method did to one whose field has no place in the structure of its object, or to a <c>static</c> one. And what the compiler writes can
+    /// hand on a method of a person, or leave with a jump into it.
+    /// </summary>
+    [Theory]
+    [InlineData("a property", null)]
+    [InlineData("a property with an object", "Project.get_Kept()")]
+    [InlineData("a static property", "Project.get_Kept()")]
+    [InlineData("a delegate", "Project.Written()")]
+    [InlineData("a jump", "Project.Written()")]
+    public void An_old_test_that_uses_what_no_theorem_speaks_about_stays(string kind, string? named)
+        => InAFolder(folder =>
+        {
+            MethodInfo? used = null;
+            bool isStatic = kind == "a static property", isProperty = kind.EndsWith("property", StringComparison.Ordinal) || kind.EndsWith("object", StringComparison.Ordinal);
+            Save(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Project", TypeAttributes.Public);
+                Type held = kind == "a property with an object" ? typeof(object) : typeof(int);
+                FieldBuilder field = type.DefineField("<Kept>k__BackingField", held, isStatic ? FieldAttributes.Private | FieldAttributes.Static : FieldAttributes.Private);
+                MethodBuilder written = type.DefineMethod("Written", Shared, typeof(void), []);
+                written.GetILGenerator().Emit(OpCodes.Ret);
+                MethodBuilder made = type.DefineMethod(isProperty ? "get_Kept" : "<Use>made", isProperty && !isStatic ? MethodAttributes.Public : Shared, isProperty ? held : typeof(void), []);
+                made.SetCustomAttribute(new CustomAttributeBuilder(typeof(CompilerGeneratedAttribute).GetConstructor([])!, []));
+                ILGenerator code = made.GetILGenerator();
+                switch (kind)
+                {
+                    case "a delegate":
+                        code.Emit(OpCodes.Ldftn, written);
+                        code.Emit(OpCodes.Pop);
+                        break;
+                    case "a jump":
+                        code.Emit(OpCodes.Jmp, written);
+                        break;
+                    case "a static property":
+                        code.Emit(OpCodes.Ldsfld, field);
+                        break;
+                    default:
+                        code.Emit(OpCodes.Ldarg_0);
+                        code.Emit(OpCodes.Ldfld, field);
+                        break;
+                }
+                code.Emit(OpCodes.Ret);
+                used = made;
+                type.CreateType();
+            });
+            Save(folder, "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", OnlyShared);
+                ILGenerator code = user.DefineMethod("Use", Shared, typeof(void), []).GetILGenerator();
+                if (!used!.IsStatic) code.Emit(OpCodes.Ldnull);
+                code.Emit(OpCodes.Call, used);
+                if (isProperty) code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
+            CilMethod test = Assert.Single(CodeModels.Find(own, "User.Use"));
+            Assert.Equal(named is null ? [] : [named], ReplacedTest.Read(own, [test.Handle], [], static name => name == "Project", []).Select(static u => u.Text));
+        });
+
     // Is0(o) is `o is T`, for the first of some types, and so on.
     private static void WriteUser(ModuleBuilder module, Type[] asked)
     {
