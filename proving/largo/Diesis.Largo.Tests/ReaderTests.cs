@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Xunit;
 using Core = Diesis.Rules.Rules;
 
@@ -39,6 +40,26 @@ public sealed class ReaderTests
 
     [Fact]
     public void BothWaysGiveTheSameDeclarations() => Assert.Equal("", BothWays(s_sample));
+
+    /// <summary>The fast way reads at most nine digits. Whatever else there is, it leaves to the other one, and stays where it is.</summary>
+    [Theory]
+    [InlineData("0,", 0, ",")]
+    [InlineData("7", 7, "")]
+    [InlineData("1023:", 1023, ":")]
+    [InlineData("123456789}", 123456789, "}")]
+    [InlineData("999999999", 999999999, "")]
+    [InlineData("1234567890", null, "1234567890")]
+    [InlineData("4294967296", null, "4294967296")]
+    [InlineData("012", null, "012")]
+    [InlineData("00", null, "00")]
+    [InlineData("-1", null, "-1")]
+    [InlineData("", null, "")]
+    public void ANumberIsReadAsItStandsThere(string text, int? expected, string rest)
+    {
+        var line = new LineReader(Encoding.ASCII.GetBytes(text));
+        Assert.Equal(expected, line.Number(out int number) ? number : null);
+        Assert.True(line.Is(Encoding.ASCII.GetBytes(rest)) && line.IsAtEnd);
+    }
 
     public static TheoryData<string, string> Lines => new()
     {
