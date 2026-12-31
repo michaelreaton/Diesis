@@ -575,6 +575,7 @@ Also assumed:
 - Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan` or an expression tree, and does not rely on the field if there is one.
   It looks in the assembly with the field and, where others can name the field, in all that belong to the program: the one that you give to `diesis` or that has the method of your claim, and those beside it that these refer to.
   An assembly that uses yours and that Diesis does not hear of, such as a program of one of your customers, is not asked.
+- Nobody calls an `init` setter of an object that is finished. C# does not allow it, and reflection and other languages do. Diesis looks for constructors that are called in such a way, and not for setters.
 - Nobody writes into a `string`. .NET forbids it, and a program can do it all the same, with a reference that `MemoryMarshal` gives or with `unsafe` code.
 - Nobody makes a `ref` to a private field of your program by reflection or `[UnsafeAccessor]`. Diesis looks for every ordinary `ref` to it in the assembly.
 
@@ -666,13 +667,16 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   But it takes for granted that the files were compiled as they lie there together. When a package is replaced by another version without a new build, a class can lack a method that its interface asks for or have
   one in the place of a method that is `sealed` now, a struct can have become a class, and a type may no longer be allowed as a type argument.
 - **Two types with one name.** Two libraries of a program can have an `internal enum Level` each. Diesis tells them apart by where they are defined. In one Lean file there is room for one of them only, so prove
-  claims about the two in two files. A method is refused when it names a type of a library that is not there, or that the program refers to in two versions, and the model depends on which type that
-  is: nobody can tell then whether two of them are one. A claim is about the library that it names, or else about one that this library refers to, and it is refused when two of these fit.
+  claims about the two in two files. A method is refused when it names a type of a library that is not there, or to which one assembly refers in two versions, and the model depends on which type that
+  is: nobody can tell then whether two of them are one. What a theorem says about a type in `AboutTypes` has to be about the type in that library. Its other methods can be in the libraries that the claim names, or else in
+  those that these refer to, and so on, and the claim is refused when two of these fit.
+- **A library that is loaded twice.** Diesis takes it that a program has each library once, as .NET loads it by itself, whatever versions its assemblies were built with. A program with an `AssemblyLoadContext` of its own can
+  have two of one library. Then a type of one is not that of the other, and a cast between them fails, of which no model speaks.
 - **An object after an exception.** The model of a call that throws says which exception, and nothing about what the call had changed before.
 - **An object that is not finished.** A constructor and an `init` setter can write `readonly` fields. While one of them runs, and between `new` and the last `init` setter in the braces behind it, whoever has the
   object already would see that. So it is refused to give the object away before: to store it or to give it back, also by a call that does it, however many methods lie between, such as `Register(rows); _count = count;`
   with `void Register(Rows rows) => rows.Last = this`. A call counts when its result, or something that it writes to, only could have the object in it. A setter without `init` counts as one that can run in braces.
   When an `init` setter takes an array or object out of a `readonly` field and then calls another `init` setter that calculates what it puts there, the use of the old one is refused, too.
-- **Fields without a model.** A theorem about an object says nothing about the fields that the comment of its structure names, and nothing about those of a class derived from it.
+- **Fields without a model.** A theorem about an object says nothing about the fields that the comment of its structure names, nothing about `static` ones, and nothing about those of a class derived from it.
 
 A test for one of these stays a test.

@@ -10,18 +10,22 @@ known. We and our reviewers found the others beside them, and no user has report
 - **Types that are written in one way and are not the same** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
   `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. A type can have the name `@int`, and `A<int>.B` is not `A.B<int>`. Diesis
   compared types by their text in many places: where a type stands for a type parameter, in casts and `is`, where it looks for the method that an interface or a `virtual`
-  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there or is there in two
-  versions, so that nobody can tell two types apart, the method is refused.
+  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there, or one assembly refers to it in two
+  versions, nobody can tell two of its types apart, and a method for which that matters is refused.
 - **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)). With
   `Fill(this, ref _count)` in a constructor or an `init` setter, the method that is called sees the field change. Its theorem now asks that both are different places, as for
   other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again. The same goes for a constructor that keeps its object
-  somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not.
+  somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not. And if
+  code in CIL calls a constructor for an object that is finished, or that somebody has already, which C# does not allow, its `readonly` fields count as ones that change.
 - **A `static readonly` field that a method reads too early.** While a static constructor runs, a method that it calls can find a field without its value. The model of the method had the last
   value. Diesis refuses it now, if the field changed after it was read.
-- **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now it goes by the library that the claim names, then by those
-  that this one refers to, and refuses the claim when two of them fit. And if it cannot name a method that an old test calls, it says that the test has to stay.
+- **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now what a theorem says about a type in `AboutTypes` has to be about that
+  type in its own library. Other methods in the statement are looked for in the libraries that the claim names, then in those that these refer to, and a claim is refused when two fit.
+- **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, and nothing about `static` ones. An old test that reads such a field was called
+  replaced, and so was one in which code of the compiler calls a method that Diesis cannot name. Both have to stay now.
 - **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
   proved to be the same. Models of both have no place in one file any more.
+- **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
 
