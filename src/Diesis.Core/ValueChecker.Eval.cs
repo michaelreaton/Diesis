@@ -1484,9 +1484,10 @@ internal sealed partial class ValueChecker
         if (loose != 0 && revEnv.Length != 0)
         {
             if (loose > (uint)revEnv.Length) ThrowLooseBound(revEnv.Length);
-            if (loose <= 31)
+            if (loose <= 31 && (node.Reads & Node.Far) == 0)
             {
-                // Then every variable that it reads has a bit in the lower half.
+                // Then every variable that it reads has a bit in the lower half. One that binders have
+                // brought near from past the 63rd has none.
                 uint support = (uint)node.Reads;
                 ReadOnlySpan<uint> read = MemoryMarshal.CreateReadOnlySpan(
                     ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)(uint)revEnv.Length - (nint)loose), (int)loose);
