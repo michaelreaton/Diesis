@@ -482,6 +482,7 @@ internal sealed class ModelWriter
                     : call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
                     : _group?.FieldOf(call.Method) is { } field ? LeanSyntax.CallOf(_group.Record, field, Self(), given)
                     : LeanTerm.Apply(LeanTerm.Const(LeanNames.Of(call.Method) + LeanNames.InMemory), given);
+                if (call.KeepsAll) called = LeanSyntax.KeepingAll(LeanSyntax.TypeOf(call.Result.Type), called, given[0], LeanNames.Fresh("m", true, _names));
                 if (call.Untouched.Count > 0) called = LeanSyntax.Keeping(LeanSyntax.TypeOf(call.Result.Type), called, given[0], call.Untouched.Select(u => (Write(u.Object), u.First, u.Count)), LeanNames.Fresh("m", true, _names));
                 // The last call of a method is its end.
                 bool isLeft = call.LeavesException && _root.Root.Loop is null;

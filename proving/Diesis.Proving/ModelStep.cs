@@ -168,6 +168,9 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>For an unknown call, whether it is no call of the code but all that comes from there on. It is given all that the method has then.</summary>
     public bool IsRest { get; init; }
 
+    /// <summary>For an unknown call, whether it only calculates: nobody knows what comes out, but all objects stay as they are.</summary>
+    public bool KeepsAll { get; init; }
+
     /// <summary>What the call cannot have changed, though nobody knows all that it does.</summary>
     public IReadOnlyList<UntouchedCells> Untouched { get; set; } = [];
 

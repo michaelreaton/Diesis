@@ -92,7 +92,8 @@ internal sealed class CodeModels
         foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
         {
             MethodModel[] models = [.. together.Select(InMemoryOf)];
-            isForOneThread |= models.Any(static m => m.IsForOneThread);
+            // A method for objects of one class that has no model can start a thread, as any other of which nobody knows what it does.
+            isForOneThread |= models.Any(static m => m.IsForOneThread || InMemoryCallsOf(m).Any(static c => c is { IsForOneClass: true, Unknown: not null }));
             rentsArrays |= models.Any(static m => m.RentsArrays);
             // Of a group, all or none is there.
             if (_addedInMemory.Contains(together[0])) continue;

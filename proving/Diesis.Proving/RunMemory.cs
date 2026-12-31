@@ -256,6 +256,10 @@ internal sealed class RunMemory
         return true;
     }
 
+    /// <summary>Whether everything that was there is as it was.</summary>
+    /// <param name="before">The memory before the call.</param>
+    public bool HasKeptAll(RunMemory before) => before.Known.ToArray().All(o => HasKept(before, o, 0, null));
+
     private sealed record Nothing : Change
     {
         public override Change Do(Store store) => this;

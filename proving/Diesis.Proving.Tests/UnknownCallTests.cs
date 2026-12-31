@@ -53,6 +53,7 @@ public sealed class UnknownCallTests : IDisposable
         NobodyKnowsAttribute wanted = method.GetCustomAttribute<NobodyKnowsAttribute>()!;
         MemoryCallStep[] calls = UnknownIn(ModelOf(method));
         Assert.Equal(wanted.Calls.Order(StringComparer.Ordinal), calls.Select(static c => c.Unknown!).Order(StringComparer.Ordinal));
+        Assert.All(calls, c => Assert.Equal(wanted.OnlyCalculates, c.KeepsAll));
         Assert.Equal(wanted.Keeps, calls.Min(static c => c.Untouched.Count(static u => u.Count is null)));
     }
 
@@ -108,6 +109,8 @@ public sealed class UnknownCallTests : IDisposable
     private static Func<object?>[] ValuesOf(Type type)
     {
         if (type == typeof(int)) return [static () => 0, static () => 1, static () => 7];
+        if (type == typeof(double)) return [static () => 0.0, static () => -1.5, static () => double.NaN];
+        if (type == typeof(Half)) return [static () => Half.Zero, static () => (Half)(-1.5), static () => Half.NaN];
         if (type.IsAssignableTo(typeof(Delegate))) return [static () => null, .. OutsideFor(type)];
         if (type == typeof(IEnumerable<int>)) return [static () => null, static () => Array.Empty<int>(), static () => new List<int> { 1, 2, 3 }, static () => new HashSet<int> { 4, 5 }, static () => Enumerable.Range(1, 5).Select(static n => 12 / (4 - n))];
         if (type == typeof(IDictionary<int, int>)) return [static () => null, static () => new Dictionary<int, int> { [1] = 5 }, static () => new SortedList<int, int> { [7] = 8 }];
