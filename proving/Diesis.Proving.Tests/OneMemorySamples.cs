@@ -719,8 +719,8 @@ internal static unsafe class OneMemorySamples
     public static int ThroughTwoPointers(int value)
     {
         int here = value;
-        int* at = &here;
-        int** behind = &at;
+        int** behind = stackalloc int*[1];
+        behind[0] = &here;
         **behind += 2;
         return here;
     }
@@ -802,6 +802,14 @@ internal static unsafe class OneMemorySamples
     /// <summary>Two references to objects lead to one place only when it is the same element of the same array.</summary>
     public static bool AreOnePlace(object?[] all, object?[] others, int i, int k) => Unsafe.AreSame(ref all[i], ref others[k]);
 
+    /// <summary>Which of two elements comes first, and how many bytes lie between them.</summary>
+    public static nint OrderOfElements(object?[] all, int i, int k)
+    {
+        ref object? one = ref all[i], other = ref all[k];
+        nint order = Unsafe.IsAddressLessThan(ref one, ref other) ? 1 : Unsafe.IsAddressGreaterThan(ref one, ref other) ? 2 : 3;
+        return order + (Unsafe.ByteOffset(ref one, ref other) * 4) + (Unsafe.IsAddressLessThan(ref one, ref Unsafe.Add(ref all[0], all.Length)) ? 1000 : 0);
+    }
+
     // ---- values without a field -------------------------------------------------------------
 
     public interface IFollows
@@ -856,6 +864,16 @@ internal static unsafe class OneMemorySamples
         for (int i = 0; i < all.Length; i++)
             if (all[i] is { } one && one.Length > (longest?.Length ?? -1)) longest = one;
         return longest;
+    }
+
+    /// <summary>Nobody uses the element, but .NET asks whether the reference leads anywhere.</summary>
+    public static int AsksForARow(object? a, bool isThere)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        ref Four<object?> at = ref isThere ? ref four : ref Unsafe.NullRef<Four<object?>>();
+        ref object? one = ref at[1];
+        return isThere && one is null ? 1 : 2;
     }
 
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);

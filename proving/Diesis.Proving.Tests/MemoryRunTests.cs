@@ -19,11 +19,12 @@ public class MemoryRunTests
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
         ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
-        ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type",
+        // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
+        ["Pointers.Pinned(int[])"] = "the model does not end within the steps",
     };
 
-    /// <summary>The same for the build without optimization, where the compiler writes them in a way that the model does not know.</summary>
-    private static readonly Dictionary<string, string> s_notComparedPlain = new() { ["Ends.When(int, int)"] = "a catch with a condition" };
+    /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the copy is an unknown call.</summary>
+    private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "the model does not end within the steps" };
 
     public static TheoryData<bool, string> Types()
     {
@@ -44,7 +45,7 @@ public class MemoryRunTests
             foreach (CilMethod method in MethodsOf(assembly, type))
             {
                 string name = method.Display[(type.LastIndexOf('.') + 1)..];
-                string? reason = s_notCompared.GetValueOrDefault(name) ?? (optimized ? null : s_notComparedPlain.GetValueOrDefault(name));
+                string? reason = s_notCompared.GetValueOrDefault(name) ?? (optimized ? s_notComparedOptimized.GetValueOrDefault(name) : null);
                 try
                 {
                     CodeModels.InMemoryWithCallees(method);

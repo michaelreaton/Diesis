@@ -483,7 +483,7 @@ internal sealed partial class MemoryTranslator
             case "ByteOffset":
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
-                    if (t.Distance(t.PlaceIn(c, 0), t.PlaceIn(c, 1), s, ref at) is { } bytes) Push(s, StackKind.Native, bytes);
+                    if (t.Distance(t.PlaceIn(c, 0), t.PlaceIn(c, 1), s, ref at, t.ArrayOfObjects(c.TypeArgument, c.Instruction)) is { } bytes) Push(s, StackKind.Native, bytes);
                 };
             // An aligned address is a promise of the caller. The processor does the same without it.
             case "CopyBlock" or "CopyBlockUnaligned" when count == 3:
@@ -544,10 +544,16 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>How many bytes lie between two places in one cell.</summary>
     /// <returns>Null when the way ends here.</returns>
-    private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at)
+    private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at, ModelValue? objects = null)
     {
         if ((from.Variable ?? to.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         if (Sure(from, state, ref at) is null || Sure(to, state, ref at) is null) return null;
+        if (objects is not null)
+        {
+            if (!AskForOneArray(from, to, objects, state, ref at)) return null;
+            ModelValue cells = _values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!);
+            return Plus(Times(cells, 8), _values.Binary(ModelOperation.Subtract, to.Leaves[2]!, from.Leaves[2]!));
+        }
         if (!AskForOneCell(from, to, state, ref at)) return null;
         (ModelValue a, ModelValue b) = (to.Leaves[2]!, from.Leaves[2]!);
         return a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
@@ -555,7 +561,7 @@ internal sealed partial class MemoryTranslator
 
     private void PushPlacesCompared(ILOpCode question, MemoryCall call, MemoryState state, ref StepPlace? at, bool isNot = false)
     {
-        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
+        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, ArrayOfObjects(call.TypeArgument, call.Instruction)) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
     }
 
     private static void SameObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
