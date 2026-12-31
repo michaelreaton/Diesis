@@ -11,7 +11,7 @@ namespace Diesis.Largo;
 public sealed partial class Search
 {
     /// <summary>The calculations that can give a number of any size.</summary>
-    private const int Power = 3, ShiftLeft = 12;
+    private const int Times = 2, Power = 3, ShiftLeft = 12;
 
     /// <summary>Everything but definitions and numbers.</summary>
     /// <param name="cheaply">Whether what a projection looks at is reduced without definitions, too.</param>
@@ -209,6 +209,8 @@ public sealed partial class Search
         // The rules do not calculate such a number, and to unfold the definition would never end.
         bool grows = operation switch { Power => one > 1, ShiftLeft => !one.IsZero, _ => false };
         if (grows && other > 1 << 24) throw new NoAnswerException("a power or a shift is too large");
+        // A product they make first, and then they look at its size. That can take minutes, and .NET has no number of more than 2,147,483,584 bits.
+        if (operation == Times && one.GetBitLength() + other.GetBitLength() > Trees.MostBits + 1L) throw new NoAnswerException("a product is too large");
         return _steps.Calculate(before, term, leftReduces, rightReduces);
     }
 

@@ -565,6 +565,7 @@ public sealed partial class Rules
     }
 
     /// <summary>A calculation with two numbers. The result becomes a new term, also if there is one with this number.</summary>
+    /// <remarks>It looks at the size of a product when it has it, and .NET throws where one needs more than 2,147,483,584 bits. So nobody should ask for a very large one.</remarks>
     public int Calculate(int before, int from, int left, int right)
     {
         Node node = Term(from);

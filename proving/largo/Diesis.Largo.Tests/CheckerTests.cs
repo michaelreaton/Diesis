@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -524,6 +525,29 @@ public sealed class CheckerTests : IDisposable
         thread.Start();
         thread.Join();
         Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
+    }
+
+    /// <summary>The rules would make a product before they look at its size.</summary>
+    [Fact]
+    public void AProductThatIsTooLargeIsNotEvenMade()
+    {
+        var checker = new Checker(AppContext.BaseDirectory);
+        Assert.Equal(Verdict.Accepted, checker.Check(Path.Combine(AppContext.BaseDirectory, "powers.ndjson")));
+        Answers answers = checker.Answers!;
+        var trees = new Trees(answers.Core);
+        int none = trees.Tree(0), multiply = trees.Tree(3, trees.Tree(1, trees.Tree(1, none, trees.Text("Nat")), trees.Text("mul")), none);
+        int Literal(BigInteger number) => trees.Tree(8, trees.Tree(0, trees.Number(number)));
+        BigInteger Product(BigInteger left, BigInteger right)
+        {
+            int term = answers.Core.PairAt(answers.PairOf(trees.Tree(4, trees.Tree(4, multiply, Literal(left)), Literal(right)))).Term;
+            return answers.Core.NumberOf(answers.Core.Fact(new Search(answers.Steps).ReduceFully(term)).Right);
+        }
+        Assert.Equal(42, Product(6, 7));
+        // The largest one has 2^30 bits.
+        BigInteger large = BigInteger.One << (1 << 30) - 64;
+        Assert.Equal(large << 63, Product(large, BigInteger.One << 63));
+        Assert.Equal(0, Product(large << 63, 0));
+        foreach (BigInteger other in new[] { BigInteger.One << 64, large }) Assert.Equal("a product is too large", Assert.Throws<NoAnswerException>(() => Product(large, other)).Message);
     }
 
     [Fact]
