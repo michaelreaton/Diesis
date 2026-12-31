@@ -273,8 +273,12 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The methods of <c>Math</c> that work with a <c>double</c> and that the library of the models has.</summary>
     private static Meaning? MeaningOfMath(CilMethod called, int count, CilType? first)
-        => count == 1 && first!.Is(PrimitiveTypeCode.Double) && called.Signature.ReturnType.Is(PrimitiveTypeCode.Double) && called.Name is "Ceiling" or "Floor" or "Truncate" or "Sqrt" or "Abs"
+        => first is not null && (first.Is(PrimitiveTypeCode.Double) || first.Is(PrimitiveTypeCode.Single)) && called.Signature.ParameterTypes.Append(called.Signature.ReturnType).All(first.SameAs) && RealFunction.OfMath(called.Name, count) is not null
             ? static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(ModelType.Double, c.Method.Name switch { "Ceiling" => "ceiling", "Floor" => "floor", "Truncate" => "truncate", "Sqrt" => "sqrt", _ => "abs" }), c.Given[0].Single))
+            {
+                CilType type = c.Method.Signature.ReturnType;
+                ModelValue[] given = [.. c.Given.Select(g => t.Narrow(g, t._layouts.Of(type), c.Instruction)[0]!)];
+                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(given[0].Type, RealFunction.OfMath(c.Method.Name, given.Length)!), given));
+            }
             : null;
 }

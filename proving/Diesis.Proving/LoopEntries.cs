@@ -85,7 +85,8 @@ internal sealed class LoopEntries(List<CilInstruction> code, Dictionary<int, int
         {
             foreach (HashSet<int> loop in LoopsIn(blocks))
             {
-                List<int> entries = [.. loop.Where(b => b == 0 || reached.Any(from => !loop.Contains(from) && (_next[from].Contains(b) || _caught[from].Contains(b)))).Order()];
+                IEnumerable<int> into = reached.Where(from => !loop.Contains(from)).SelectMany(from => _next[from].Concat(_caught[from])).Append(0);
+                List<int> entries = [.. into.Where(loop.Contains).Distinct().Order()];
                 if (entries.Count > 1) return (loop, entries);
                 loop.Remove(entries[0]);
                 within.Push(loop);

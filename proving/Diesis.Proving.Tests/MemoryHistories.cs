@@ -259,6 +259,14 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     ulong IRunWorld.Answer(string question, ulong time) => throw new NotSupportedException();
 
+    ulong IRunWorld.TypeOf(string type) => throw new NotSupportedException();
+
+    bool IRunWorld.TypeSays(ulong type, string question, ulong other) => throw new NotSupportedException();
+
+    ulong IRunWorld.TypeGives(ulong type, string question) => throw new NotSupportedException();
+
+    string IRunWorld.CodeFor(string type, string method) => throw new NotSupportedException();
+
     int IRunWorld.IdentityHash(ulong number) => throw new NotSupportedException();
 
     ulong IRunWorld.AddressOf(ulong number, ulong cell) => throw new NotSupportedException();

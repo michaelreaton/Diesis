@@ -46,6 +46,11 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
         [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
         [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
+        [nameof(OneMemorySamples.WritesInACondition)] = "a condition that writes what a finally reads",
+        [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
+        [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
+        [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
+        [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large",
         [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
@@ -108,6 +113,8 @@ public sealed class OneMemoryTests : IDisposable
     [InlineData(nameof(OneMemorySamples.AddressOfCode), "because of arithmetic with something that is no number")]
     [InlineData(nameof(OneMemorySamples.CatchesWithALoop), "because of a catch with a condition")]
     [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
+    [InlineData(nameof(OneMemorySamples.GoesAnywhere), "because of a jump into the middle of a loop")]
+    [InlineData(nameof(OneMemorySamples.AddsLongVectors), "because of a vector that is as long as the processor has it")]
     public void Where_a_model_ends_it_says_why(string name, string reason)
     {
         var models = new CodeModels();
@@ -124,6 +131,8 @@ public sealed class OneMemoryTests : IDisposable
     [InlineData(nameof(OneMemorySamples.IsYes), nameof(OneMemorySamples.IsNot), false)]
     [InlineData(nameof(OneMemorySamples.SmallOf), nameof(OneMemorySamples.SmallOfHalf), false)]
     [InlineData(nameof(OneMemorySamples.AddressOfOne), nameof(OneMemorySamples.AddressOfAnother), false)]
+    [InlineData(nameof(OneMemorySamples.NameOfClass), nameof(OneMemorySamples.LongNameOfClass), false)]
+    [InlineData(nameof(OneMemorySamples.ReadsValue), nameof(OneMemorySamples.ReadsSmall), false)]
     public void Two_unknown_answers_are_one_only_when_the_same_was_asked(string first, string second, bool isOne)
     {
         // An answer is asked from the memory at this point. What it depends on stands before it.
@@ -140,16 +149,18 @@ public sealed class OneMemoryTests : IDisposable
     }
 
     /// <summary>.NET asks the condition before the <c>finally</c> block has run, and what it saw then is not in the memory any more.</summary>
-    [Fact]
-    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning()
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.SeesTheLevel), ".tellNumber (level.setWidth 64)", "whether the condition of a catch holds")]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), ".tellNumber (value.setWidth 64)", "because of a catch with a condition")]
+    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning(string name, string parameter, string question)
     {
         var models = new CodeModels();
-        models.AddInMemory(CompiledOf(Methods().Single(static m => m.Name == nameof(OneMemorySamples.SeesTheLevel))));
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
         string text = models.Write();
         int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), first = text.IndexOf(".write32", StringComparison.Ordinal);
         Assert.InRange(told, 0, first);
-        Assert.Contains(".tellNumber (level.setWidth 64)", text[told..first], StringComparison.Ordinal);
-        Assert.Contains("whether the condition of a catch holds", text[first..], StringComparison.Ordinal);
+        Assert.Contains(parameter, text[told..first], StringComparison.Ordinal);
+        Assert.Contains(question, text[first..], StringComparison.Ordinal);
     }
 
     private MethodModel ModelOf(MethodInfo method)

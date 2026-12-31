@@ -267,7 +267,7 @@ internal sealed partial class MemoryTranslator
             "System.Threading.Interlocked" => MeaningOfInterlocked(called, count),
             "System.Threading.Monitor" => MeaningOfMonitor(called, count),
             "System.Buffers.SharedArrayPool`1" when called.Name == "Return" => GiveArrayBack,
-            "System.Math" => MeaningOfMath(called, count, first),
+            "System.Math" or "System.MathF" => MeaningOfMath(called, count, first),
             "System.BitConverter" => MeaningOfBits(called, count),
             "System.ObjectDisposedException" when called.Name == "ThrowIf" && count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
                 => t.Fails(t._values.Not(t._values.Equal(c.Given[0].Single, t._values.Literal(32, 0))), "System.ObjectDisposedException", s, ref at),
