@@ -36,6 +36,11 @@ internal sealed record MethodModel(
     /// <summary>Whether the code rents an array from an <c>ArrayPool</c> or gives one back. The pool may give the same one to the next who asks.</summary>
     public bool RentsArrays { get; init; }
 
+    /// <summary>
+    /// The types whose static constructor may fail, or do something that others see, as far as the code tells. .NET runs it at the first use of the type. A model with one memory begins where that has been, so this has to be said.
+    /// </summary>
+    public IReadOnlyCollection<string> StartedTypes { get; init; } = [];
+
     /// <summary>For a model with one memory, the methods without a model that calls of a virtual method or through an interface can run. For objects of their classes it is lost.</summary>
     public SortedSet<string> SilentAbout { get; } = new(StringComparer.Ordinal);
 
@@ -94,7 +99,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -123,6 +128,7 @@ internal sealed record MethodModel(
         if (NeedsUsualKeys) yield return new ModelCondition(ConditionKind.UsualKeys);
         if (IsForOneThread) yield return new ModelCondition(ConditionKind.OneThread);
         if (RentsArrays) yield return new ModelCondition(ConditionKind.ReturnedArrays);
+        foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
 
@@ -168,6 +174,7 @@ internal enum ConditionKind
     ExactClass,
     OneThread,
     ReturnedArrays,
+    StartedType,
 }
 
 /// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, or that nobody uses an array that was given back to a pool.</summary>
@@ -185,6 +192,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.UsualKeys => "keys",
         ConditionKind.OneThread => "alone",
         ConditionKind.ReturnedArrays => "returned",
+        ConditionKind.StartedType => "started",
         _ => "fit",
     };
 
@@ -196,6 +204,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.UsualKeys => LeanSyntax.UsualKeys,
         ConditionKind.OneThread => LeanSyntax.OneThread,
         ConditionKind.ReturnedArrays => LeanSyntax.ReturnedArraysRest,
+        ConditionKind.StartedType => LeanSyntax.StartedType(First!),
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -206,7 +215,8 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.DifferentPlaces => $"{quote}{First}{quote} and {quote}{Second}{quote} are different places",
         ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote} give the same each time, throw nothing and change nothing",
         ConditionKind.ExactClass => $"every {quote}{First}{quote} is of exactly this class and not of one derived from it",
-        ConditionKind.OneThread => "no other thread writes to what the method reads, or reads what it writes, and a thread that the method waits for ends",
+        ConditionKind.OneThread => "no other thread writes to what the method reads, or reads what it writes, a thread that the method starts begins when the method has ended, and one that it waits for ends",
+        ConditionKind.StartedType => $"the static constructor of {quote}{First}{quote} has ended before the call, and without an exception",
         ConditionKind.ReturnedArrays => "nobody uses an array any more that was given back to an ArrayPool",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
@@ -804,6 +814,9 @@ internal sealed partial class MethodTranslator
             : model.SteadyInterfaces.Count > 0 ? "properties of an interface that may not give the same each time"
             : model.ExactClasses.Count > 0 ? AnotherMethod
             : model.NeedsUsualKeys ? OwnComparer
+            : model.StartedTypes.Count > 0 ? $"the static constructor of {model.StartedTypes.First()}, which may not end"
+            : model.IsForOneThread ? "code for more than one thread"
+            : model.RentsArrays ? "an array of a pool, which somebody else may still use"
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
@@ -3219,7 +3232,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a call of the method can be what runs the static constructor of its type. In a type without the mark for "any time before the first field" it can, except on an object of a class: it has run before that was made.</summary>
-    private static bool MayRunStaticConstructor(CilMethod method)
+    public static bool MayRunStaticConstructor(CilMethod method)
     {
         if (!method.IsStatic && !method.IsConstructor && !CodeTypes.IsStruct(method.Assembly, method.DeclaringType)) return false;
         TypeDefinition type = method.Assembly.Metadata.GetTypeDefinition(method.DeclaringType);

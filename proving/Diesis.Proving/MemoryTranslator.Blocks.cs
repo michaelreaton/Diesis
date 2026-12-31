@@ -153,7 +153,7 @@ internal sealed partial class MemoryTranslator
         {
             t.ElementsOf(c.Given[0], c.Instruction);
             ModelValue copy = t.New(s);
-            if (t._exactTypes.TryGetValue(c.Given[0].Single, out CilType? exact)) t._exactTypes.TryAdd(copy, exact);
+            if (s.Classes.TryGetValue(c.Given[0].Single, out KnownClass? known)) s.Classes = s.Classes.SetItem(copy, known);
             s.Memory = t.Of("addCopy", s.Memory, c.Given[0].Single);
             Push(s, c.Given[0] with { Leaves = [copy] });
         },
@@ -181,11 +181,11 @@ internal sealed partial class MemoryTranslator
         if (t.ElementsOf(to, call.Instruction).Type.Text != layout.Type.Text) throw t.Refuse("a copy between arrays of two types", call.Instruction);
         if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
         if (!t.IsExact(from, call.Instruction, state, ref at) || !t.IsExact(to, call.Instruction, state, ref at)) return;
-        ModelValue negative = t._values.Or(t.IsNegative(length), t._values.Or(t.IsNegative(first), t.IsNegative(second)));
-        if (!t.Fails(negative, "System.ArgumentOutOfRangeException", state, ref at)) return;
-        // Two numbers that are not negative have a sum below 2^32.
-        ModelValue tooLong = t._values.Or(t.UnsignedLess(t.LengthOf(state, from.Single), t.Plus(first, length)), t.UnsignedLess(t.LengthOf(state, to.Single), t.Plus(second, length)));
-        if (!t.Fails(tooLong, "System.ArgumentException", state, ref at)) return;
+        // .NET looks at one array after the other. Two numbers that are not negative have a sum below 2^32.
+        if (!t.Fails(t._values.Or(t.IsNegative(length), t.IsNegative(first)), "System.ArgumentOutOfRangeException", state, ref at)) return;
+        if (!t.Fails(t.UnsignedLess(t.LengthOf(state, from.Single), t.Plus(first, length)), "System.ArgumentException", state, ref at)) return;
+        if (!t.Fails(t.IsNegative(second), "System.ArgumentOutOfRangeException", state, ref at)) return;
+        if (!t.Fails(t.UnsignedLess(t.LengthOf(state, to.Single), t.Plus(second, length)), "System.ArgumentException", state, ref at)) return;
         t.CopyElements(t.ElementAt(to.Single, second, layout), t.ElementAt(from.Single, first, layout), t._values.Resize(length, 64, signed: false), layout, call.Instruction, state, ref at);
     }
 

@@ -56,7 +56,14 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         if (_statics.TryGetValue(type, out ulong known)) return known;
         string name = type.EndsWith(" (of a thread)", StringComparison.Ordinal) ? type[..^" (of a thread)".Length] : type;
         Type found = TypeNamed(name) ?? throw new NotSupportedException($"the static fields of {type}");
-        RuntimeHelpers.RunClassConstructor(found.TypeHandle);
+        try
+        {
+            RuntimeHelpers.RunClassConstructor(found.TypeHandle);
+        }
+        catch (TypeInitializationException)
+        {
+            throw new NotSupportedException($"{type}, whose static constructor does not come to its end");
+        }
         ulong number = NumberOf(new Statics(found, name != type));
         _statics.Add(type, number);
         return number;

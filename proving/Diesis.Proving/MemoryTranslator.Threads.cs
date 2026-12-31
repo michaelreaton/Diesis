@@ -217,7 +217,7 @@ internal sealed partial class MemoryTranslator
         if (!t.Require(t.UnsignedLess(length, t.Number(1UL << 29)), ref at, Lost, state)) return;
         ModelValue made = t.New(state);
         CilType text = call.Method.Signature.ReturnType;
-        t._exactTypes.TryAdd(made, text);
+        IsOfClass(made, text, state);
         state.Memory = t.Of("addBlankText", state.Memory, t._values.Resize(length, 32, signed: false));
         Push(state, t.OnObject(text, made));
     }

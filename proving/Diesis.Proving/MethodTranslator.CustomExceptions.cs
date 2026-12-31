@@ -457,7 +457,7 @@ internal sealed partial class MethodTranslator
         return true;
     }
 
-    private static bool HasStaticConstructor(CodeAssembly assembly, TypeDefinition type)
+    public static bool HasStaticConstructor(CodeAssembly assembly, TypeDefinition type)
         => type.GetMethods().Any(m => assembly.Metadata.GetString(assembly.Metadata.GetMethodDefinition(m).Name) == ".cctor");
 
     // ---- exception factories (throw Make(...)) --------------------------------------------

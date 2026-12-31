@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime;
 using System.Runtime.CompilerServices;
@@ -58,6 +59,13 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // A handle is an address, and no number may be taken for one.
         if (type == typeof(DependentHandle)) return random.Next(3) == 0 ? default(DependentHandle) : new DependentHandle(Value(typeof(object), depth + 1), Value(typeof(object), depth + 1));
         if (type == typeof(GCHandle)) return default(GCHandle);
+        // Its fields are not free: .NET has one way only for each number.
+        if (type == typeof(BigInteger))
+        {
+            byte[] bytes = new byte[random.Next(3) switch { 0 => 1, 1 => 5, _ => random.Next(33) }];
+            random.NextBytes(bytes);
+            return new BigInteger(bytes);
+        }
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];

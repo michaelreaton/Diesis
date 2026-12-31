@@ -131,6 +131,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     public (MemoryRunOutcome Outcome, string About) Compare(MethodModel model, RealCall call, object?[] given)
     {
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
+        if (WhyNotStarted(model.Method) is { } failed) return (MemoryRunOutcome.NotRun, failed);
         var runs = new List<ModelRun>();
         var open = new Queue<bool[]>([[]]);
         string why = "";
@@ -193,6 +194,30 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         }
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }
+
+    /// <summary>Runs the static constructors of which the model says that they have to have ended.</summary>
+    /// <returns>Which one does not. Then the model says nothing.</returns>
+    private string? WhyNotStarted(CilMethod method)
+    {
+        if (_notStarted.TryGetValue(method, out string? known)) return known;
+        var world = new RealMemory(library, loaded, 0);
+        foreach (string type in CodeModels.StartedTypesOf(method))
+        {
+            try
+            {
+                world.StaticsOf(type);
+            }
+            catch (NotSupportedException problem)
+            {
+                known = problem.Message;
+                break;
+            }
+        }
+        _notStarted.Add(method, known);
+        return known;
+    }
+
+    private readonly Dictionary<CilMethod, string?> _notStarted = [];
 
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;

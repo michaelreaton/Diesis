@@ -17,9 +17,6 @@ internal sealed partial class MemoryTranslator
 {
     // ---- delegates ------------------------------------------------------------------------
 
-    /// <summary>For delegates that were made here, what they call.</summary>
-    private readonly Dictionary<ModelValue, CilMethod> _calls = [];
-
     private void NewDelegate(CilType type, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
@@ -28,8 +25,7 @@ internal sealed partial class MemoryTranslator
         if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
         ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
-        _calls.TryAdd(made, runs);
+        IsOfClass(made, type, state, runs);
         state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), target.Single, _values.Text(ModelType.Text, NameOf(runs, call.Instruction)));
         Push(state, OnObject(type, made));
     }
@@ -42,7 +38,37 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
-        => _calls.TryGetValue(@delegate, out CilMethod? known) ? _values.Bool(known.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+        => state.Classes.TryGetValue(@delegate, out KnownClass? known) && known.Runs is { } runs ? _values.Bool(runs.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+
+    // ---- static constructors --------------------------------------------------------------
+
+    /// <summary>The methods whose code was followed: this one and those that are put in.</summary>
+    private readonly HashSet<CilMethod> _begun = [];
+
+    /// <summary>For each type of which the first use was met, whether something has to be said about its static constructor.</summary>
+    private readonly SortedSet<string> _started = new(StringComparer.Ordinal);
+
+    /// <summary>A call of a method can be the first use of its type.</summary>
+    private void Begin(CilMethod method)
+    {
+        if (_begun.Add(method) && MethodTranslator.MayRunStaticConstructor(method)) Start(method.Assembly, method.DeclaringType, MemoryCode.TypeOf(method));
+    }
+
+    /// <summary>Notes a type whose static constructor has to have run, unless its code tells that it ends and that nobody can see when it runs. Those of .NET itself end.</summary>
+    private void Start(CodeAssembly assembly, TypeDefinitionHandle handle, CilType type)
+    {
+        if (assembly.IsPartOfDotnet || _started.Contains(type.Text) || !MethodTranslator.HasStaticConstructor(assembly, assembly.Metadata.GetTypeDefinition(handle))) return;
+        // While the constructor itself runs, nobody runs it again.
+        if (_method.IsStaticConstructor && _method.Assembly == assembly && _method.DeclaringType == handle) return;
+        try
+        {
+            assembly.Library.StaticFields.RequireNoEffect(assembly, handle, CodeModels.ModelOf);
+        }
+        catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+        {
+            _started.Add(type.Text);
+        }
+    }
 
     // ---- locks ----------------------------------------------------------------------------
 

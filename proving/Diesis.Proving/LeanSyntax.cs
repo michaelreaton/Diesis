@@ -679,6 +679,9 @@ internal static class LeanSyntax
     /// <summary>That nobody uses an array any more that was given back to a pool.</summary>
     public static LeanTerm ReturnedArraysRest { get; } = LeanTerm.Const("Dotnet.ReturnedArraysRest");
 
+    /// <summary>That the static constructor of a type has ended.</summary>
+    public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
+
     public static LeanTerm UsualKeys { get; } = LeanTerm.Const("Dotnet.UsualKeys");
 
     /// <summary>The condition that every object of a class is of exactly that class.</summary>
@@ -742,6 +745,7 @@ internal static class LeanSyntax
         yield return BigIntegersFit;
         yield return OneThread;
         yield return ReturnedArraysRest;
+        yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");
         // What the library has for statements.
