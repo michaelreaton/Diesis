@@ -366,7 +366,7 @@ internal sealed partial class MemoryTranslator
             MemoryField field = FieldIn(ObjectLayout(owner, instruction), assembly, handle, instruction);
             if (!AskForObject(of.Single, state, ref at)) return null;
             // What .NET writes into an exception is not in the code, so nobody knows whether something is known about it.
-            return PlaceAt(of.Single, assembly.Name == "System.Private.CoreLib" && assembly.NameOf(definition.GetDeclaringType()) == "System.String" ? Number(0) : _values.CellNumber((ulong)field.Cell, field.Name), Number(0), IsWrittenByRuntime(assembly, definition.GetDeclaringType()) ? null : field.Layout);
+            return PlaceAt(of.Single, IsText(assembly, definition.GetDeclaringType()) ? Number(0) : _values.CellNumber((ulong)field.Cell, field.Name), Number(0), IsWrittenByRuntime(assembly, definition.GetDeclaringType()) ? null : field.Layout);
         }
         if (of.Kind != StackKind.Place) throw Refuse("a field of something that has none", instruction);
         MemoryField inside = FieldIn(LayoutOf(owner, instruction), assembly, handle, instruction);
@@ -442,9 +442,16 @@ internal sealed partial class MemoryTranslator
             Push(state, OnStack(field.Layout, of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
             return;
         }
+        if (of.Kind == StackKind.Object && FieldAt(instruction) is { } text && IsText(text.Assembly, text.Definition.GetDeclaringType()) && text.Assembly.Metadata.StringComparer.Equals(text.Definition.Name, "_stringLength"))
+        {
+            if (AskForObject(of.Single, state, ref at)) Push(state, StackKind.Int32, LengthOf(state, of.Single));
+            return;
+        }
         if (PlaceOfField(of, instruction, state, ref at) is not { } place) return;
         Load(place, FieldLayout(instruction), instruction, state, ref at);
     }
+
+    private static bool IsText(CodeAssembly assembly, TypeDefinitionHandle type) => assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.String";
 
     /// <summary>What a field has in it.</summary>
     private MemoryLayout FieldLayout(CilInstruction instruction)

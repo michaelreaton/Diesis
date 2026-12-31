@@ -201,7 +201,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         if (_notStarted.TryGetValue(method, out string? known)) return known;
         var world = new RealMemory(library, loaded, 0);
-        foreach (string type in CodeModels.StartedTypesOf(method))
+        // .NET runs a static constructor before anybody else can call it.
+        foreach (string type in method.IsStaticConstructor ? CodeModels.StartedTypesOf(method).Append(MemoryCode.TypeOf(method).Text) : CodeModels.StartedTypesOf(method))
         {
             try
             {
