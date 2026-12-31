@@ -400,7 +400,8 @@ internal sealed partial class MemoryTranslator
         if (place.Variable is { } variable)
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
-            return state.Variables[variable.Variable]!.Leaves[variable.First..(variable.First + layout.Leaves.Length)];
+            MemorySlot there = state.Variables[variable.Variable]!;
+            return there.Kind != StackKind.Known ? there.Leaves[variable.First..(variable.First + layout.Leaves.Length)] : throw new NotModeledException("a type as a value", _method.Display);
         }
         if (!Ask(state, place, layout, ref at)) return Zeros(layout);
         return ReadAt(state.Memory, place, layout);

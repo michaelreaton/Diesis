@@ -440,7 +440,8 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     {
         UInt128 number = 0;
         for (int i = leaf.Bytes - 1; i >= 0; i--) number = number << 8 | bytes[leaf.Offset + i];
-        return leaf.Kind != LeafKind.Real ? number : leaf.Width == 32 ? BitConverter.UInt32BitsToSingle((uint)number) : BitConverter.UInt64BitsToDouble((ulong)number);
+        if (leaf.Kind != LeafKind.Real) return number;
+        return leaf.Width == 32 ? (object)BitConverter.UInt32BitsToSingle((uint)number) : BitConverter.UInt64BitsToDouble((ulong)number);
     }
 
     public MemoryLayout LayoutOf(Type type) => library.MemoryLayouts.Of(TypeOf(type));
