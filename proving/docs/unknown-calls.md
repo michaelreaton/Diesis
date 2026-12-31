@@ -21,6 +21,9 @@ before it. So nobody can prove that `r1` and `r2` are the same, and in .NET they
 
 The model asks first for what the program itself knows: the classes of the assembly behind an interface, and the methods that its code makes a delegate of. Each of these is followed as any other call. Only what is left is unknown.
 
+Where the code itself has made the object, its class is known, and the call is no question: `new Loud().Say()` through a variable of the type `Voice` runs the method of `Loud`. The same holds for an object that a `readonly` static field got from
+the static constructor, as the delegate in `static readonly Func<int, int> Twice = n => 2 * n;`.
+
 ## Which calls are unknown
 
 - a call through an interface, a delegate or a virtual method, for an object of a class that the assembly does not know;
@@ -39,6 +42,7 @@ Unknown means unknown: the call may write to every array and to every field of e
 - an object keeps its type, and an array its length;
 - a text keeps its characters, and a delegate its method. A text can change when the call gets a reference with which one can write to it, as a `Span<char>` over it: .NET makes texts in this way, as in `string.Create`. The model names the texts for
   which that is so;
+- a `readonly` static field keeps what the static constructor has put there;
 - a new object is none of those that were there before.
 
 **What a method has given to nobody stays.** An array that the method has made itself, and whose number it has put nowhere else, cannot be found by any other code:
@@ -56,7 +60,7 @@ Here the model has `(m.unknown ...).keeping fun m1 => m1.keep m all`: behind the
 exception, a struct that is handed on, or to a call that may keep it. A method of the program that only reads or writes it gives it back. The array of a pool that was given back counts as given away. A `ref` to a variable is in the hands of a call only
 while it runs, unless the call gives back a reference itself or gets a place where it can put one. In doubt, the object counts as given away.
 
-**A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as `Math.Round(number, 2, MidpointRounding.ToZero)`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
+**A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as the sum of two `Half`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
 before it: `m1.keepAll m`. The list of these types is short and written out in the code. A method that gets or gives an object, a reference or a text is never one of them, since it could keep it, change it, or ask for the culture of the thread.
 
 ## What this takes for granted

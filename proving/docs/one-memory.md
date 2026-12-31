@@ -32,6 +32,7 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a number, an enum or a `bool` in a field | a cell with its bytes |
 | a delegate | the object that it calls the method on, and the method |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
+| a `readonly` static field | the number or the text that the code gives it, or else `Dotnet.onceSet "Shop.Cart" cell`: always the same object, of which the model knows the class when the static constructor makes it |
 | `ref`, a span, a pointer | an object, one of its cells, and how many bytes behind the beginning of that |
 
 Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnaligned` and a struct laid over others need no rule of their own.
@@ -64,6 +65,9 @@ else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because
 
 Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
 object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
+
+A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
+happen, or that the operands do nothing but calculate, the model has the maximum.
 
 ## What the model assumes
 
