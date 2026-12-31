@@ -117,13 +117,18 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
     }
 
+    /// <summary>Whether the model has asked for a number that only the system knows, such as the time.</summary>
+    public bool HasGivenNumbers { get; private set; }
+
     /// <summary>
-    /// Another number for each seed, so that nobody compares what depends on it. A clock says the time itself to one of them: a method that throws at each time that there will ever be does that in one run of its model, too.
+    /// Another number for each seed, so that nobody compares what depends on it. The seeds below 0 give the numbers at the limits, and the time that it is, which can lead another way. The seed 0 gives the time as well: a method that throws at each time that there will ever be does that in one run of its model, too.
     /// </summary>
     public ulong Answer(string question, ulong time)
     {
+        HasGivenNumbers = true;
         if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
-        answer = (seed == 0 ? TimeOf(question) : null) ?? (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+        ulong any = (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+        answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
         _answers.Add((question, time), answer);
         return answer;
     }

@@ -11,7 +11,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Text.RegularExpressions;
-using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving.Tests;
@@ -318,6 +317,11 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                     others[i] = other;
                 }
                 run = run with { Others = others };
+                if (run.World.HasGivenNumbers)
+                {
+                    ModelRun[] ended = [.. s_otherSeeds.Select(seed => Follow(model, call, make(), answers, seed, out _)).OfType<ModelRun>().Where(static r => r.End.Memory is not null)];
+                    run = run with { WithOtherNumbers = ended, IsDecidedByNumbers = ended.Length < s_otherSeeds.Length || ended.Any(o => !o.Reached.SetEquals(run.Reached)) };
+                }
             }
             runs.Add(run);
         }
@@ -362,6 +366,20 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             Tells?.Invoke($"lost, and otherwise {first}");
             return (MemoryRunOutcome.Lost, "");
         }
+        // A number that only the system knows can decide on the way. .NET had one of its own, perhaps the time.
+        if (runs.Exists(static r => r.IsDecidedByNumbers))
+        {
+            ModelRun[] others = [.. runs.SelectMany(static r => r.WithOtherNumbers.Append(r))];
+            foreach (ModelRun run in others)
+            {
+                // What differs between two runs that go the same way hangs on the number.
+                ModelRun[] alike = [.. others.Where(o => o != run && o.End.IsThrown == run.End.IsThrown && o.Reached.SetEquals(run.Reached))];
+                if (alike.Length == 0 || Different(run with { Others = alike }, own ?? run.World, call, result, thrown, within is not null, out bool isOpen) is not null || isOpen) continue;
+                Reached.UnionWith(run.Reached);
+                return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
+            }
+            return (MemoryRunOutcome.NotRun, "a number that only the system knows decides on the way");
+        }
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }
 
@@ -405,6 +423,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;
 
+    /// <summary>With which other numbers of the system a model runs: those at the limits, the time that it is, and some more.</summary>
+    private static readonly int[] s_otherSeeds = [-1, -2, -3, -4, -5, -6, 4, 5, 6];
+
     /// <summary>One run of a model.</summary>
     /// <param name="World">What the run began with.</param>
     /// <param name="Before">The memory with which it began.</param>
@@ -416,6 +437,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
         /// <summary>The same run with other bytes where nobody has written.</summary>
         public ModelRun[] Others { get; init; } = [];
+
+        /// <summary>Runs with other numbers where the model has asked the system for one.</summary>
+        public ModelRun[] WithOtherNumbers { get; init; } = [];
+
+        /// <summary>Whether the model goes another way with some of them, or says nothing.</summary>
+        public bool IsDecidedByNumbers { get; init; }
     }
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
