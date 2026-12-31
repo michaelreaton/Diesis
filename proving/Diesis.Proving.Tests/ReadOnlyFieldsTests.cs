@@ -531,7 +531,11 @@ public class ReadOnlyFieldsTests
     [Fact]
     public void The_compiler_calls_no_constructor_a_second_time()
     {
-        string[] paths = [.. new[] { true, false }.SelectMany(static o => new[] { CompiledCodeSupport.Samples(o), CompiledCodeSupport.OldTests(o) }), typeof(CodeProofs).Assembly.Location, typeof(ReadOnlyFieldsTests).Assembly.Location];
+        string[] paths =
+        [
+            CompiledCodeSupport.Samples(true), CompiledCodeSupport.Samples(false), CompiledCodeSupport.OldTests(true), CompiledCodeSupport.OldTests(false),
+            typeof(CodeProofs).Assembly.Location, typeof(ReadOnlyFieldsTests).Assembly.Location,
+        ];
         foreach (string path in paths)
         {
             using CodeLibrary library = CodeLibrary.Beside(path);
