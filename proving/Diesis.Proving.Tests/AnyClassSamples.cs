@@ -609,6 +609,11 @@ internal static class AnyClassSamples
     // ---- a longer type each time ----------------------------------------------------------
 
     public static int Depth<T>(T one, int depth) => depth is <= 0 or > 5 ? 0 : 1 + Depth(new Box<T>(one), depth - 1);
+
+    /// <summary>Two methods that call each other, each time with a longer type.</summary>
+    public static bool IsEven<T>(T one, int depth) => depth is <= 0 or > 5 || IsOdd(new Box<T>(one), depth - 1);
+
+    public static bool IsOdd<T>(T one, int depth) => depth is > 0 and <= 5 && IsEven(new Box<T>(one), depth - 1);
 }
 
 /// <summary>Methods whose type parameter can only be a struct. Each struct has a model of its own.</summary>

@@ -146,17 +146,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
         var written = new CodeModels();
         // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
-        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m])))
-        {
-            try
-            {
-                written.AddInMemory(method);
-            }
-            catch (NotModeledException)
-            {
-                // The compiler can give two assemblies types with one name. Nobody can write a file with both.
-            }
-        }
+        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m]))) written.AddInMemory(method);
         Assert.True(written.Definitions.Count > 100, $"{written.Definitions.Count} definitions were written");
         foreach (LeanDefinition definition in written.Definitions)
         {
@@ -339,7 +329,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     }
 
     private CilMethod Declared(MethodBase method)
-        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        => CilMethod.OfType(madeUp.Samples, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private static MethodModel ModelOf(CilMethod method)
     {
