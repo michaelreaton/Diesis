@@ -1708,7 +1708,7 @@ def isCode (m : Memory) (delegate : BitVec 64) (method : String) : Bool :=
 
 /-- The memory with the bytes that stand in the file of an assembly. Nobody can write to them, so they are the same each time. -/
 def withData (m : Memory) (name : String) (cells : List Cell) : Memory :=
-  { m with objects := fun o => if o = dataOf name then ⟨"data", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o }
+  { m with objects := fun o => if o = dataOf name then ⟨"a table in a file", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o }
 
 /-- The memory after this thread has entered the lock of an object. -/
 def enter (m : Memory) (object : BitVec 64) : Memory := { m with locks := fun o => if o = object then m.locks o + 1 else m.locks o }
@@ -1946,6 +1946,62 @@ def pick8 (low high numbers : BitVec 64) : BitVec 64 :=
   ofLanes 8 (fun i => let number := (lane 8 numbers i).toNat; if number < 8 then lane 8 low number else if number < 16 then lane 8 high (number - 8) else 0#8) 8
 
 end Vector
+
+/-! ### Code that nobody knows
+
+A model comes to a call of which nobody can say what it does: the class of an object is known only when the program runs, or the call asks the system, or it is a method of .NET that has no model. It is written as `m.unknown`,
+and nothing more is known of it than what is so of every call.
+-/
+
+/-- What code gives back that nobody knows. -/
+inductive Answer (α : Type) where
+  | value (result : α) (after : Memory)
+  | throws (exception : BitVec 64) (after : Memory)
+  /-- It never ends. -/
+  | never
+
+instance {α : Type} : Inhabited (Answer α) := ⟨.never⟩
+
+/-- A cell when nobody knows any more what stands in it. What it is for stays: a number has as many bytes as before, and where an object was, there is an object or null. -/
+def Cell.like (new : Cell) : (old : Cell) → Cell
+  | bytes size _ => match new with
+    | bytes _ bits => bytes size bits
+    | _ => bytes size 0
+  | object _ => object new.number
+  | place _ _ _ => place new.placeOf.1 new.placeOf.2.1 new.placeOf.2.2
+  | nothing => nothing
+  | code method => code method
+
+/-- Whether nobody can change an object: a text, a delegate, or a table in the file of an assembly. -/
+def Object.isFixed (o : Object) : Bool :=
+  decide (o.type = "string") || decide (o.type = "a table in a file") || match o.cells 1#64 with
+    | .code _ => true
+    | _ => false
+
+namespace Memory
+
+/-- The memory after code has run that nobody knows. Whatever it did, an object keeps its type, its length and its cells, a text says what it said, and a new object gets a number that none had. All else is as in `after`. -/
+def afterUnknown (m after : Memory) : Memory where
+  objects o :=
+    if (m.objects o).type = "" then after.objects o else if (m.objects o).isFixed then m.objects o
+    else ⟨(m.objects o).type, (m.objects o).length, fun c => ((after.objects o).cells c).like ((m.objects o).cells c)⟩
+  next := if m.next.toNat ≤ after.next.toNat then after.next else m.next
+  top := m.top
+  asked := m.asked + 1 + after.asked
+  locks := after.locks
+  handles := after.handles
+
+/-- What a call does that nobody knows. It depends on all that it is given and on the whole memory, and with that on how often something was asked before: the same call at another time can do something else. -/
+opaque answers {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) : Answer β
+
+/-- A call of which nobody knows what it does. It may give any result, throw any exception or never end, and it may change every object that is there. -/
+def unknown {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) : Outcome (End β) :=
+  match m.answers β call arguments with
+  | .value result after => .value (.value result (m.afterUnknown after))
+  | .throws exception after => .value (.throws exception (m.afterUnknown after))
+  | .never => .unfinished
+
+end Memory
 
 /-! Types as values. -/
 

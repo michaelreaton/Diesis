@@ -280,7 +280,7 @@ internal sealed class ModelWriter
     private bool CallsSelf(StepPlace root) => MethodTranslator.EveryPlace(root).Any(p => p.Step switch
     {
         CallStep => _itself is not null && MethodTranslator.IsOfItself(p.Step, _itself),
-        MemoryCallStep call => call.Method.Equals(_itself) || _group?.FieldOf(call.Method) is not null,
+        MemoryCallStep { Unknown: null } call => call.Method.Equals(_itself) || _group?.FieldOf(call.Method) is not null,
         GoStep { Join.IsForRounds: true } go => _rests.TryGetValue(go.Join, out var rest) && rest.TakesSelf,
         _ => false,
     });
@@ -470,7 +470,8 @@ internal sealed class ModelWriter
             case MemoryCallStep call:
             {
                 LeanTerm[] types = [.. call.Arguments.Select(static a => LeanSyntax.TypeOf(a.Type))], given = [.. call.Arguments.Select(Write)];
-                LeanTerm called = call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
+                LeanTerm called = call.Unknown is { } unknown ? LeanSyntax.Unknown(LeanSyntax.TypeOf(call.Result.Type), unknown, types[1..], given)
+                    : call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
                     : _group?.FieldOf(call.Method) is { } field ? LeanSyntax.CallOf(_group.Record, field, Self(), given)
                     : LeanTerm.Apply(LeanTerm.Const(LeanNames.Of(call.Method) + LeanNames.InMemory), given);
                 // The last call of a method is its end.

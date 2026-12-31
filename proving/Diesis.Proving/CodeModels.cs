@@ -153,10 +153,10 @@ internal sealed class CodeModels
     }
 
     /// <summary>The methods that a model calls, and whether each runs only for objects of one class.</summary>
-    private static IEnumerable<MemoryCallStep> InMemoryCallsOf(MethodModel model) => MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>();
+    public static IEnumerable<MemoryCallStep> InMemoryCallsOf(MethodModel model) => MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>();
 
     /// <summary>
-    /// Why a method has no model with one memory: the refusal in it, or in one that it calls. What it calls only for objects of one class does not count, since its own model can be silent about these.
+    /// Why a method has no model with one memory: the refusal in it, or in one that it calls. What it calls only for objects of one class does not count: nobody knows then what the call does for these.
     /// </summary>
     /// <returns>Null when it has one.</returns>
     public static NotModeledException? WhyNotInMemory(CilMethod method)
@@ -174,7 +174,8 @@ internal sealed class CodeModels
             {
                 foreach (MemoryCallStep call in InMemoryCallsOf(InMemoryOf(next)))
                 {
-                    if (!call.IsForOneClass)
+                    if (call.Unknown is not null) continue;
+                    if (ProgramBorder.IsFollowed(next, call))
                     {
                         if (!callers.TryGetValue(call.Method, out List<CilMethod>? of)) callers.Add(call.Method, of = []);
                         of.Add(next);
@@ -204,17 +205,12 @@ internal sealed class CodeModels
         return why[method];
     }
 
-    /// <summary>Makes a model silent about the classes whose methods have no model.</summary>
-    /// <returns>The methods that it calls after that.</returns>
-    private static CilMethod[] SilencedCallsOf(MethodModel model)
+    /// <summary>The methods that a model calls. Of a call that it can do without, and that has no model, nobody knows from here on what it does.</summary>
+    public static CilMethod[] KnownCallsOf(MethodModel model)
     {
-        foreach (StepPlace place in MethodTranslator.EveryPlace(model.Root).ToArray())
-        {
-            if (place.Step is not MemoryCallStep { IsForOneClass: true } call || WhyNotInMemory(call.Method) is null) continue;
-            place.Step = new ReturnStep(new ModelValue(ModelOperation.EndLost, model.Result, [], 0, null, 0));
-            model.SilentAbout.Add(call.Method.Display);
-        }
-        return [.. InMemoryCallsOf(model).Select(static c => c.Method)];
+        foreach (MemoryCallStep call in InMemoryCallsOf(model))
+            if (call.Unknown is null && !ProgramBorder.IsFollowed(model.Method, call) && WhyNotInMemory(call.Method) is not null) call.Unknown = ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false);
+        return [.. InMemoryCallsOf(model).Where(static c => c.Unknown is null).Select(static c => c.Method)];
     }
 
     /// <summary>
@@ -261,7 +257,7 @@ internal sealed class CodeModels
             numbers.Add(one, numbers.Count);
             oldest.Add(one, numbers[one]);
             waiting.Push(one);
-            open.Push((one, SilencedCallsOf(InMemoryOf(one)).AsEnumerable().GetEnumerator()));
+            open.Push((one, KnownCallsOf(InMemoryOf(one)).AsEnumerable().GetEnumerator()));
         }
     }
 
@@ -427,7 +423,7 @@ internal sealed class CodeModels
         while (open.TryPop(out StepPlace? place))
         {
             if (place.Step is CallStep { Method: { } method }) yield return method;
-            if (place.Step is MemoryCallStep inMemory) yield return inMemory.Method;
+            if (place.Step is MemoryCallStep { Unknown: null } inMemory) yield return inMemory.Method;
             if (place.Step is LoopStep loop) open.Push(loop.Round);
             foreach (StepPlace next in place.Step.Places.Reverse()) open.Push(next);
         }

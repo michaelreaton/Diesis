@@ -162,9 +162,6 @@ internal sealed partial class MemoryTranslator
 
     private readonly HashSet<ConditionKind> _conditions = [];
 
-    /// <summary>The methods of .NET of which nothing is said here, not even that. Where one is called, the model is lost.</summary>
-    private readonly HashSet<string> _silentAbout = [];
-
     /// <summary>What is known to change from one round to the next. Of all other references it is taken that they stay in their cell, and at the end of a round that is looked at.</summary>
     private readonly IReadOnlySet<Turn> _turns;
 
@@ -301,14 +298,9 @@ internal sealed partial class MemoryTranslator
             _open.Remove(target);
             Follow(target, places);
         }
-        if (_code.WithoutClasses is { } silent && !MethodTranslator.EveryPlace(_root).Any(static p => p.Step is ReturnStep { Result: { Operation: ModelOperation.EndValue } })) throw silent;
-        // A model has to say something on one way at least.
-        if (_silentAbout.Count > 0 && !MethodTranslator.EveryPlace(_root).Any(static p => p.Step is ReturnStep { Result.Operation: ModelOperation.EndValue or ModelOperation.EndThrows })) throw new NotModeledException($"a method of which no way is known to the end, because of {_silentAbout.First()}", _method.Display);
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
-        var model = new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays) };
-        model.SilentAbout.UnionWith(_silentAbout);
-        return model;
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays) };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
