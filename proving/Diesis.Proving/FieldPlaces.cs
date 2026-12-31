@@ -32,12 +32,16 @@ internal static class FieldPlaces
     private static bool MayHaveOffsets(CodeAssembly assembly, TypeDefinition type)
         => type.GetGenericParameters().Count == 0 && !type.BaseType.IsNil && assembly.IsOfCoreLib(type.BaseType) && assembly.NameOf(type.BaseType) is "System.ValueType" or "System.Object";
 
-    /// <summary>Whether the runtime loads a type with offsets. Two numbers may share a byte there, but an object and a number may not. A field of which the size is not known here makes the answer no.</summary>
+    /// <summary>
+    /// Whether the runtime loads a type with offsets. Two numbers may share a byte there, but an object and a number may not. A field of which the size is not known here makes the answer no. Of a struct with both in it only the
+    /// runtime knows where they are. But they are at the same places in all structs of one form, so that these may lie over each other.
+    /// </summary>
     public static bool AreLoaded(CodeAssembly assembly, TypeDefinitionHandle type)
     {
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if (!MayHaveOffsets(assembly, definition)) return false;
         var places = new List<(int Start, int End, bool IsObject)>();
+        (int Start, string Form)? both = null;
         foreach (FieldDefinition field in InstanceFields(assembly, definition))
         {
             CilType content = LoadedTypes.Unmarked(field.DecodeSignature(assembly.Types, CilContext.None));
@@ -50,10 +54,14 @@ internal static class FieldPlaces
             }
             else
             {
-                if (!IsOneReference(content) || start < 0 || start > Most || start % 8 != 0) return false;
-                places.Add((start, start + 8, true));
+                if (start < 0 || start > Most || start % 8 != 0) return false;
+                if (IsOneReference(content)) places.Add((start, start + 8, true));
+                else if (assembly.Library.LoadedTypes.FormOf(content) is not { } form || (both is not null && both != (start, form))) return false;
+                else both = (start, form);
             }
         }
+        // How much room such a struct needs is not known here.
+        if (both is var (first, _) && places.Any(p => p.End > first)) return false;
         return !places.Any(o => o.IsObject && places.Any(p => !p.IsObject && p.Start < o.End && o.Start < p.End));
     }
 

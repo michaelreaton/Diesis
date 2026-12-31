@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -496,6 +497,60 @@ internal sealed class LoadedTypes
         var context = new CilContext(content.Arguments, []);
         return _withoutObjects[number] = assembly.Metadata.GetTypeDefinition(handle).GetFields().Select(assembly.Metadata.GetFieldDefinition)
             .All(f => (f.Attributes & FieldAttributes.Static) != 0 || HoldsNoObject(f.DecodeSignature(assembly.Types, context)));
+    }
+
+    /// <summary>
+    /// What the runtime goes by when it gives the fields of a struct their places: which numbers, objects and structs they are, in their order, and what the struct says about its layout. Two structs with the same text have their
+    /// objects at the same places, whatever these are. One of the core library stands there by its own name, since the runtime treats some of them in a way of their own. Null when anything is not known.
+    /// </summary>
+    /// <param name="content">The type of the field.</param>
+    public string? FormOf(CilType content)
+    {
+        var form = new StringBuilder();
+        return Add(content) ? form.ToString() : null;
+
+        bool Add(CilType type)
+        {
+            type = Unmarked(type);
+            // A struct in a damaged file can have itself in a field.
+            if (type.IsPlace || form.Length > MostLetters || !RuntimeHelpers.TryEnsureSufficientExecutionStack()) return false;
+            if (type.Kind == CilTypeKind.Primitive)
+            {
+                if (type.Primitive is PrimitiveTypeCode.Void or PrimitiveTypeCode.TypedReference) return false;
+                form.Append(type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Object ? "object" : type.Primitive.ToString()).Append(' ');
+                return true;
+            }
+            if (type.Kind == CilTypeKind.Other)
+            {
+                form.Append("pointer ");
+                return HoldsNoObject(type);
+            }
+            if (DefinitionOf(type) is not var (assembly, handle))
+            {
+                form.Append("object ");
+                return type.Kind == CilTypeKind.Array;
+            }
+            if (!IsValue(assembly, handle))
+            {
+                form.Append("object ");
+                return true;
+            }
+            if (assembly.Name == "System.Private.CoreLib")
+            {
+                form.Append(NumberOf(type, [])).Append(' ');
+                return true;
+            }
+            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+            TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
+            if (kind is not (TypeAttributes.AutoLayout or TypeAttributes.SequentialLayout) || CodeTypes.IsRefStruct(assembly, handle) || ElementsIn(assembly, definition) is not null) return false;
+            // The runtime takes an enum for its number, and gives a struct with one number a place behind the others.
+            form.Append(CodeTypes.IsStruct(assembly, handle) ? "struct " : "enum ").Append(kind).Append(' ').Append(definition.GetLayout().PackingSize).Append(' ').Append(definition.GetLayout().Size).Append(" (");
+            var context = new CilContext(type.Arguments, []);
+            foreach (FieldDefinition field in definition.GetFields().Select(assembly.Metadata.GetFieldDefinition))
+                if ((field.Attributes & FieldAttributes.Static) == 0 && !Add(field.DecodeSignature(assembly.Types, context))) return false;
+            form.Append(") ");
+            return true;
+        }
     }
 
     /// <summary>As many bytes as a field of a type may need, or more.</summary>

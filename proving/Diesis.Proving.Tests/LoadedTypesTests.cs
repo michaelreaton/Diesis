@@ -51,6 +51,14 @@ public class LoadedTypesTests
     [InlineData("two structs that only have a size", true)]
     [InlineData("a number that others can change at any time", true)]
     [InlineData("an object beside three numbers in one place", true)]
+    [InlineData("two structs of one form with an object", true)]
+    [InlineData("a struct with an object behind a number", true)]
+    [InlineData("two structs with an object and something else behind it", false)]
+    [InlineData("two structs of one form at two places", false)]
+    [InlineData("two structs with an object, and an enum or a number of its size", false)]
+    [InlineData("two structs with an object, and an enum or another object", false)]
+    [InlineData("a struct with an object over a number", false)]
+    [InlineData("a struct with an object at an odd place", false)]
     [InlineData("an object over a number", false)]
     [InlineData("an object over a part of a number", false)]
     [InlineData("an object over a struct without fields", false)]
@@ -88,6 +96,58 @@ public class LoadedTypesTests
                     Type many = typeof(byte);
                     for (int i = 0; i < 15; i++) many = types[^1].MakeGenericType(many);
                     Field(holder, "A", many, 0);
+                    break;
+                case "two structs of one form with an object":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(decimal)), 0);
+                    Field(holder, "C", types[^1].MakeGenericType(typeof(string)), 0);
+                    break;
+                case "a struct with an object behind a number":
+                    types.Add(Part(module));
+                    Field(holder, "A", typeof(long), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(byte)), 8);
+                    break;
+                case "two structs with an object and something else behind it":
+                    types.Add(Part(module));
+                    types.Add(Struct(module, "Objects", TypeAttributes.SequentialLayout));
+                    foreach (string name in FourNames) types[^1].DefineField(name, typeof(object), FieldAttributes.Public);
+                    Field(holder, "A", types[^2].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1], 0);
+                    break;
+                case "two structs of one form at two places":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(int)), 8);
+                    break;
+                case "two structs with an object, and an enum or a number of its size":
+                case "two structs with an object, and an enum or another object":
+                    TypeBuilder names = module.DefineType("Written.Many", TypeAttributes.Public | TypeAttributes.Sealed, typeof(Enum));
+                    names.DefineField("value__", typeof(long), FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName);
+                    types.Add(names);
+                    foreach (string name in FourNames[..2])
+                    {
+                        types.Add(Struct(module, "One" + name, TypeAttributes.SequentialLayout));
+                        types[^1].DefineField("Value", name == FourNames[0] ? typeof(long) : typeof(object), FieldAttributes.Public);
+                    }
+                    TypeBuilder number = types[^2], thing = types[^1];
+                    foreach (Type last in new Type[] { names, content.EndsWith("size", StringComparison.Ordinal) ? number : typeof(object) })
+                    {
+                        types.Add(Struct(module, "With" + last.Name, TypeAttributes.SequentialLayout));
+                        types[^1].DefineField("A", typeof(object), FieldAttributes.Public);
+                        types[^1].DefineField("B", thing, FieldAttributes.Public);
+                        types[^1].DefineField("C", last, FieldAttributes.Public);
+                        Field(holder, "Of" + last.Name, types[^1], 0);
+                    }
+                    break;
+                case "a struct with an object over a number":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", typeof(long), 0);
+                    break;
+                case "a struct with an object at an odd place":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 4);
                     break;
                 case "two numbers in one place":
                     Field(holder, "A", typeof(long), 0);
@@ -1034,6 +1094,15 @@ public class LoadedTypesTests
         Type content = four.DefineGenericParameters("T")[0];
         foreach (string field in FourNames) four.DefineField(field, content, FieldAttributes.Public);
         return four;
+    }
+
+    /// <summary>A struct with an object and numbers in it. What stands for the type parameter does not change its size.</summary>
+    private static TypeBuilder Part(ModuleBuilder module)
+    {
+        TypeBuilder part = Struct(module, "Part`1", TypeAttributes.SequentialLayout);
+        Type content = part.DefineGenericParameters("T")[0];
+        foreach (Type of in new[] { typeof(byte), typeof(object), content.MakePointerType(), typeof(KeyValuePair<string, int>), content.MakeArrayType() }) part.DefineField("Of" + of.Name, of, FieldAttributes.Public);
+        return part;
     }
 
     /// <summary>A class that .NET does not load.</summary>
