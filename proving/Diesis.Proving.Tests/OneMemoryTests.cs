@@ -154,7 +154,9 @@ public sealed class OneMemoryTests : IDisposable
         18446744073709549568, 18446744073709551616, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
     ];
 
-    private static readonly long[] s_numbers = [0, 1, 2, 3, 5, 7, -1, -2, 30, 31, 64, 97, 255, 256, 1023, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, 0x0123456789abcdef, 0x7ff0000000000001];
+    private static readonly long[] s_numbers = [0, 1, 2, 3, 5, 7, -1, -2, 30, 31, 64, 97, 255, 256, 1023, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, 0x0123456789abcdef, 0x7ff0000000000001,
+        // As a float, one rounding gives something else than two.
+        unchecked((long)0x8000008000000001)];
 
     private static readonly OneMemorySamples.Dog s_dog = new() { Legs = 4, Name = "Rex" };
 

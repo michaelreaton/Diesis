@@ -429,6 +429,14 @@ internal static unsafe class OneMemorySamples
         return sum > 3;
     }
 
+    // ---- numbers without a sign as real ones ---------------------------------------------
+
+    public static float FloatOf(ulong value) => value;
+
+    public static float FloatOfShort(uint value) => value;
+
+    public static double DoubleOf(ulong value) => (double)value + 0.5;
+
     // ---- exceptions -----------------------------------------------------------------------
 
     /// <summary>Both ways begin with one memory, and so the objects have one number.</summary>
