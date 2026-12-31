@@ -74,25 +74,33 @@ public sealed partial class Steps
             if (known.Left == body && known.Subject == values && known.Number == count && known.Kind == Says.WithValues) return _substitutions[place];
         }
         BeginValues(values, count);
-        PutValues(body, 0, out int line);
+        PutInside(body, 0, out int line);
         int fact = Must(_rules.End(line));
         if (remember) _substitutions[place] = fact;
         return fact;
     }
 
-    /// <summary>What a term under so many binders becomes with the values, and the line that says it.</summary>
+    /// <summary>What a part under so many binders becomes with the values, and the line that says it. Many parts stay the same or are variables: they need no line, and no call.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int PutValues(int term, int binders, out int line)
     {
         Node node = _rules.Term(term);
         line = 0;
         if (node.Loose <= binders) return term;
-        if (node.Kind == Kinds.Bound)
-        {
-            int number = node.First - binders;
-            if (number >= _valueCount) Must(0);
-            if (binders == 0) line = _rules.Row(term, 0, 0, 0, 0, _values[number]);
-            return _values[number];
-        }
+        return node.Kind == Kinds.Bound ? ValueFor(node.First - binders) : PutInside(term, binders, out line);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ValueFor(int number)
+    {
+        if (number >= _valueCount) Must(0);
+        return _values[number];
+    }
+
+    /// <summary>The same for a term that has a variable for one of the values.</summary>
+    private int PutInside(int term, int binders, out int line)
+    {
+        Node node = _rules.Term(term);
         int result = _walked.Find(term, binders, out line);
         if (result != 0) return result;
         GoDeeper();
@@ -110,6 +118,9 @@ public sealed partial class Steps
                 break;
             case Kinds.Projection:
                 result = Projection(node.First, node.Second, PutValues(node.Third, binders, out three));
+                break;
+            case Kinds.Bound:
+                result = ValueFor(node.First - binders);
                 break;
             default:
                 throw new NoAnswerException("no substitution for this term");
@@ -134,21 +145,24 @@ public sealed partial class Steps
         if (_rules.Term(term).Fresh <= firstVariable) return (term, 0);
         BeginValues(values, count);
         _firstVariable = firstVariable;
-        int result = TakeValues(term, 0, out int line);
+        int result = TakeInside(term, 0, out int line);
         return (result, Must(_rules.End(line)));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int TakeValues(int term, int binders, out int line)
     {
         Node node = _rules.Term(term);
         line = 0;
         if (node.Fresh <= _firstVariable) return term;
-        if (node.Kind == Kinds.Free)
-        {
-            int bound = Bound(binders + _firstVariable + _valueCount - 1 - node.First);
-            if (binders == 0) line = _rules.Row(bound, 0, 0, 0, 0, term);
-            return bound;
-        }
+        return node.Kind == Kinds.Free ? BoundFor(node.First, binders) : TakeInside(term, binders, out line);
+    }
+
+    private int BoundFor(int variable, int binders) => Bound(binders + _firstVariable + _valueCount - 1 - variable);
+
+    private int TakeInside(int term, int binders, out int line)
+    {
+        Node node = _rules.Term(term);
         int result = _walked.Find(term, binders, out line);
         if (result != 0) return result;
         GoDeeper();
@@ -166,6 +180,9 @@ public sealed partial class Steps
                 break;
             case Kinds.Projection:
                 result = Projection(node.First, node.Second, TakeValues(node.Third, binders, out three));
+                break;
+            case Kinds.Free:
+                result = BoundFor(node.First, binders);
                 break;
             default:
                 throw new NoAnswerException("no substitution for this term");
@@ -206,7 +223,7 @@ public sealed partial class Steps
         if (!_rules.BeginLevels(constant)) Must(0);
         (_parameters, _levelsForParameters) = (Constants.Known(node.First).Parameters, node.Second);
         BeginWalk();
-        PutLevels(term, out int line);
+        PutLevelsInside(term, out int line);
         return Must(_rules.End(line));
     }
 
@@ -221,12 +238,18 @@ public sealed partial class Steps
         return Must(0);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int PutLevels(int term, out int line)
     {
         Node node = _rules.Term(term);
         line = 0;
         if (node.Parameters == 0) return term;
-        if (node.Kind == Kinds.Parameter) return LevelFor(node.First);
+        return node.Kind == Kinds.Parameter ? LevelFor(node.First) : PutLevelsInside(term, out line);
+    }
+
+    private int PutLevelsInside(int term, out int line)
+    {
+        Node node = _rules.Term(term);
         int result = _walked.Find(term, 0, out line);
         if (result != 0) return result;
         GoDeeper();

@@ -97,8 +97,8 @@ public sealed partial class Steps
         int same;
         if (made.Second == 0)
         {
-            uint mark = TermTable.Mark(Kinds.Number, made.First, 0, 0);
-            same = Find(mark, 0, Kinds.Number, made.First, 0, 0);
+            uint mark = TermTable.Mark(Kinds.Number, made.First, 0);
+            same = Find(mark, 0, Kinds.Number, made.First, 0);
             if (same == 0)
             {
                 Enter(mark, result);

@@ -26,9 +26,8 @@ public sealed class Answers
     private readonly Dictionary<int, int> _nameValues = [];
 
     // Pairs, by the value, and for levels by the term, too. The new ones go when the terms go.
-    private readonly PairTable _expressions;
+    private readonly PairTable _expressions = new(), _newExpressions = new();
     private readonly Dictionary<int, int> _levels = [], _levelLists = [], _levelTerms = [];
-    private readonly List<int> _newExpressions = [];
     private readonly List<(Dictionary<int, int> Table, int Key)> _new = [];
     private int _read;
     private int _keptTerms, _keptLargeNumbers;
@@ -43,7 +42,6 @@ public sealed class Answers
     public Answers(Core core, Trees trees)
     {
         (_core, _trees) = (core, trees);
-        _expressions = new PairTable(core);
         _steps = new Steps(core);
         _search = new Search(_steps);
         int nat = trees.Tree(1, trees.Tree(0), trees.Text("Nat"));
@@ -61,7 +59,6 @@ public sealed class Answers
 
     private void DropPairs()
     {
-        foreach (int pair in _newExpressions) _expressions.Remove(pair);
         foreach (var (table, key) in _new) table.Remove(key);
         _newExpressions.Clear();
         _new.Clear();
@@ -71,7 +68,7 @@ public sealed class Answers
     {
         _steps.Keep();
         (_keptTerms, _keptLargeNumbers) = (_steps.TermCount, _steps.LargeNumberCount);
-        _newExpressions.Clear();
+        _newExpressions.MoveTo(_expressions);
         _new.Clear();
     }
 
@@ -355,11 +352,10 @@ public sealed class Answers
 
     // ---- terms from values
 
-    private int Pair(PairTable table, int value, int term, int first = 0, int second = 0, int third = 0)
+    private int Pair(int value, int term, int first = 0, int second = 0, int third = 0)
     {
         int pair = NewPair(value, term, first, second, third);
-        table.Add(pair);
-        _newExpressions.Add(pair);
+        _newExpressions.Add(value, pair);
         return pair;
     }
 
@@ -389,44 +385,44 @@ public sealed class Answers
     private int Expression(int value)
     {
         RuntimeHelpers.EnsureSufficientExecutionStack();
-        int pair = _expressions.Find(value);
-        if (pair != 0) return pair;
+        int pair = _newExpressions.Find(value);
+        if (pair != 0 || (pair = _expressions.Find(value)) != 0) return pair;
         int a, b, c, inner;
         switch (_trees.Tag(value))
         {
             case 0:
                 a = _trees.Part(value, 0);
-                return Pair(_expressions, value, _steps.Bound(SmallNumber(a)), a);
+                return Pair(value, _steps.Bound(SmallNumber(a)), a);
             case 2:
                 a = Level(_trees.Part(value, 0));
-                return Pair(_expressions, value, _steps.Sort(TermOf(a)), a);
+                return Pair(value, _steps.Sort(TermOf(a)), a);
             case 3:
                 a = _trees.Part(value, 0);
                 b = LevelList(_trees.Part(value, 1));
-                return Pair(_expressions, value, _steps.Constant(Name(a), TermOf(b)), a, b);
+                return Pair(value, _steps.Constant(Name(a), TermOf(b)), a, b);
             case 4:
                 (a, b) = (Expression(_trees.Part(value, 0)), Expression(_trees.Part(value, 1)));
-                return Pair(_expressions, value, _steps.Apply(TermOf(a), TermOf(b)), a, b);
+                return Pair(value, _steps.Apply(TermOf(a), TermOf(b)), a, b);
             case 5 or 6:
                 (a, b) = (Expression(_trees.Part(value, 0)), Expression(_trees.Part(value, 1)));
-                return Pair(_expressions, value, _steps.Binder(_trees.Tag(value) == 5 ? Kinds.Lambda : Kinds.ForAll, TermOf(a), TermOf(b)), a, b);
+                return Pair(value, _steps.Binder(_trees.Tag(value) == 5 ? Kinds.Lambda : Kinds.ForAll, TermOf(a), TermOf(b)), a, b);
             case 7:
                 (a, b, c) = (Expression(_trees.Part(value, 0)), Expression(_trees.Part(value, 1)), Expression(_trees.Part(value, 2)));
-                return Pair(_expressions, value, _steps.Let(TermOf(a), TermOf(b), TermOf(c)), a, b, c);
+                return Pair(value, _steps.Let(TermOf(a), TermOf(b), TermOf(c)), a, b, c);
             case 8:
                 inner = _trees.Part(value, 0);
                 if (_trees.Tag(inner) == 1)
                 {
                     b = _trees.Part(inner, 0);
                     a = _trees.Tree(0);
-                    return Pair(_expressions, value, _steps.Text(Name(_trees.Tree(1, a, b))), inner, b, a);
+                    return Pair(value, _steps.Text(Name(_trees.Tree(1, a, b))), inner, b, a);
                 }
                 if (_trees.Tag(inner) != 0) throw new NoAnswerException("no term for these bytes");
                 a = _trees.Part(inner, 0);
-                return Pair(_expressions, value, _steps.Number(_core.GetNumber(a)), inner, a);
+                return Pair(value, _steps.Number(_core.GetNumber(a)), inner, a);
             case 9:
                 (a, b, c) = (_trees.Part(value, 0), _trees.Part(value, 1), Expression(_trees.Part(value, 2)));
-                return Pair(_expressions, value, _steps.Projection(Name(a), SmallNumber(b), TermOf(c)), a, b, c);
+                return Pair(value, _steps.Projection(Name(a), SmallNumber(b), TermOf(c)), a, b, c);
             default:
                 throw new NoAnswerException("a free variable");
         }

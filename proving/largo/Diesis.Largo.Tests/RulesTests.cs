@@ -89,25 +89,28 @@ public class RulesTests
         }
     }
 
-    [Fact]
-    public void AFactAboutLevelsStaysFromTheSecondDeclarationOnThatAsksForIt()
+    [Theory]
+    [InlineData(1 << 20, 1)]
+    [InlineData(0, 0)]
+    public void AFactAboutLevelsStaysFromTheSecondDeclarationOnThatAsksForIt(int mostTerms, int expected)
     {
         var (rules, name, _, type) = WithADefinition();
         var steps = new Steps(rules);
         steps.Constants[name] = new KnownConstant { Name = name, Type = type, Value = -1, Parameters = [rules.Term(rules.Term(rules.Term(type).First).First).First], Levels = steps.NoLevels };
         steps.Keep();
-        var facts = new LevelFacts(rules);
+        var facts = new LevelFacts(rules) { MostTerms = mostTerms };
         for (int declaration = 0; declaration < 4; declaration++)
         {
             int constant = steps.Constant(name, steps.Levels(steps.Successor(steps.Zero), steps.NoLevels));
-            Assert.Equal(declaration < 2 ? 0 : 1, facts.Find(type, constant) == 0 ? 0 : 1);
+            Assert.Equal(declaration < 2 ? 0 : expected, facts.Find(type, constant) == 0 ? 0 : 1);
             if (facts.Find(type, constant) == 0) facts.Note(type, constant);
             steps.Forget(0);
             rules.Release();
             facts.KeepAsked(steps);
             rules.Release();
-            Assert.Equal(declaration == 0 ? 0 : 1, facts.Count);
+            Assert.Equal(declaration == 0 ? 0 : expected, facts.Count);
         }
+        if (expected == 0) return;
         int asked = steps.Constant(name, steps.Levels(steps.Successor(steps.Zero), steps.NoLevels));
         Fact fact = rules.LevelFact(facts.Find(type, asked));
         Assert.Equal((Says.WithLevels, type, steps.Sort(steps.Successor(steps.Successor(steps.Zero))), asked), (fact.Kind, fact.Left, fact.Right, fact.Subject));

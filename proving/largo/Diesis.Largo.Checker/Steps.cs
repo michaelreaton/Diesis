@@ -119,7 +119,7 @@ public sealed partial class Steps
     /// <summary>The term with these parts, or zero.</summary>
     /// <param name="newest">The largest number of a term in it. A term that stays has no other parts.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Find(uint mark, int newest, int kind, int first, int second, int third)
+    private int Find(uint mark, int newest, int kind, int first, int second, int third = -1)
     {
         // The newest term is in no other one yet.
         if (newest == _rules.NodeCount - 1) return 0;
@@ -160,45 +160,44 @@ public sealed partial class Steps
 
     public int Bound(int index)
     {
-        uint mark = TermTable.Mark(Kinds.Bound, index, 0, 0);
-        int found = Find(mark, 0, Kinds.Bound, index, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Bound, index, 0);
+        int found = Find(mark, 0, Kinds.Bound, index, 0);
         return found != 0 ? found : Enter(mark, _rules.AddBound(index));
     }
 
     public int Free(int index, int type)
     {
-        uint mark = TermTable.Mark(Kinds.Free, index, type, 0);
-        int found = Find(mark, type, Kinds.Free, index, type, 0);
+        uint mark = TermTable.Mark(Kinds.Free, index, type);
+        int found = Find(mark, type, Kinds.Free, index, type);
         return found != 0 ? found : Enter(mark, _rules.AddFree(index, type));
     }
 
     public int Sort(int level)
     {
-        uint mark = TermTable.Mark(Kinds.Sort, level, 0, 0);
-        int found = Find(mark, level, Kinds.Sort, level, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Sort, level, 0);
+        int found = Find(mark, level, Kinds.Sort, level, 0);
         return found != 0 ? found : Enter(mark, _rules.AddSort(level));
     }
 
     public int Constant(int name, int levels)
     {
-        uint mark = TermTable.Mark(Kinds.Constant, name, levels, 0);
-        int found = Find(mark, levels, Kinds.Constant, name, levels, 0);
+        uint mark = TermTable.Mark(Kinds.Constant, name, levels);
+        int found = Find(mark, levels, Kinds.Constant, name, levels);
         return found != 0 ? found : Enter(mark, _rules.AddConstant(name, levels));
     }
 
     public int Apply(int function, int argument)
     {
-        int arguments = ArgumentCount(function) + 1;
-        uint mark = TermTable.Mark(Kinds.Apply, function, argument, arguments);
-        int found = Find(mark, Math.Max(function, argument), Kinds.Apply, function, argument, arguments);
+        uint mark = TermTable.Mark(Kinds.Apply, function, argument);
+        int found = Find(mark, Math.Max(function, argument), Kinds.Apply, function, argument);
         return found != 0 ? found : Enter(mark, _rules.AddApply(function, argument));
     }
 
     /// <summary>A lambda or a "for all".</summary>
     public int Binder(int kind, int type, int body)
     {
-        uint mark = TermTable.Mark(kind, type, body, 0);
-        int found = Find(mark, Math.Max(type, body), kind, type, body, 0);
+        uint mark = TermTable.Mark(kind, type, body);
+        int found = Find(mark, Math.Max(type, body), kind, type, body);
         return found != 0 ? found : Enter(mark, _rules.AddBinder(kind == Kinds.Lambda, type, body));
     }
 
@@ -219,8 +218,8 @@ public sealed partial class Steps
     /// <summary>A text, by the number of a name that has nothing but this text in it.</summary>
     public int Text(int name)
     {
-        uint mark = TermTable.Mark(Kinds.Text, name, 0, 0);
-        int found = Find(mark, 0, Kinds.Text, name, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Text, name, 0);
+        int found = Find(mark, 0, Kinds.Text, name, 0);
         return found != 0 ? found : Enter(mark, _rules.AddText(name));
     }
 
@@ -228,8 +227,8 @@ public sealed partial class Steps
     {
         if (value <= int.MaxValue)
         {
-            uint mark = TermTable.Mark(Kinds.Number, (int)value, 0, 0);
-            int found = Find(mark, 0, Kinds.Number, (int)value, 0, 0);
+            uint mark = TermTable.Mark(Kinds.Number, (int)value, 0);
+            int found = Find(mark, 0, Kinds.Number, (int)value, 0);
             return found != 0 ? found : Enter(mark, _rules.AddNumber(value));
         }
         if (_largeNumberTerms.TryGetValue(value, out int term)) return term;
@@ -247,9 +246,8 @@ public sealed partial class Steps
     /// <summary>One more value for a list of values.</summary>
     public int Values(int value, int rest)
     {
-        int count = _rules.Term(rest).Third + 1;
-        uint mark = TermTable.Mark(Kinds.Values, rest, value, count);
-        int found = Find(mark, Math.Max(rest, value), Kinds.Values, rest, value, count);
+        uint mark = TermTable.Mark(Kinds.Values, rest, value);
+        int found = Find(mark, Math.Max(rest, value), Kinds.Values, rest, value);
         return found != 0 ? found : Enter(mark, _rules.AddValues(rest, value));
     }
 

@@ -33,46 +33,45 @@ public sealed partial class Steps
 
     private int Zeroth()
     {
-        uint mark = TermTable.Mark(Kinds.Zero, 0, 0, 0);
-        int found = Find(mark, 0, Kinds.Zero, 0, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Zero, 0, 0);
+        int found = Find(mark, 0, Kinds.Zero, 0, 0);
         return found != 0 ? found : Enter(mark, _rules.AddZero());
     }
 
     public int Successor(int level)
     {
-        uint mark = TermTable.Mark(Kinds.Successor, level, 0, 0);
-        int found = Find(mark, level, Kinds.Successor, level, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Successor, level, 0);
+        int found = Find(mark, level, Kinds.Successor, level, 0);
         return found != 0 ? found : Enter(mark, _rules.AddSuccessor(level));
     }
 
     public int Parameter(int name)
     {
-        uint mark = TermTable.Mark(Kinds.Parameter, name, 0, 0);
-        int found = Find(mark, 0, Kinds.Parameter, name, 0, 0);
+        uint mark = TermTable.Mark(Kinds.Parameter, name, 0);
+        int found = Find(mark, 0, Kinds.Parameter, name, 0);
         return found != 0 ? found : Enter(mark, _rules.AddParameter(name));
     }
 
     /// <summary>A maximum of one of the two kinds.</summary>
     public int Maximum(int kind, int left, int right)
     {
-        uint mark = TermTable.Mark(kind, left, right, 0);
-        int found = Find(mark, Math.Max(left, right), kind, left, right, 0);
+        uint mark = TermTable.Mark(kind, left, right);
+        int found = Find(mark, Math.Max(left, right), kind, left, right);
         return found != 0 ? found : Enter(mark, _rules.AddMaximum(kind == Kinds.ImpredicativeMaximum, left, right));
     }
 
     public int Levels(int first, int rest)
     {
-        int count = _rules.Term(rest).Third + 1;
-        uint mark = TermTable.Mark(Kinds.Levels, first, rest, count);
-        int found = Find(mark, Math.Max(first, rest), Kinds.Levels, first, rest, count);
+        uint mark = TermTable.Mark(Kinds.Levels, first, rest);
+        int found = Find(mark, Math.Max(first, rest), Kinds.Levels, first, rest);
         return found != 0 ? found : Enter(mark, _rules.AddLevels(first, rest));
     }
 
     private int Assume(bool isZero, int parameter, int others)
     {
         int kind = isZero ? Kinds.IsZero : Kinds.IsPositive;
-        uint mark = TermTable.Mark(kind, parameter, others, 0);
-        int found = Find(mark, Math.Max(parameter, others), kind, parameter, others, 0);
+        uint mark = TermTable.Mark(kind, parameter, others);
+        int found = Find(mark, Math.Max(parameter, others), kind, parameter, others);
         return found != 0 ? found : Enter(mark, _rules.AddAssumption(isZero, parameter, others));
     }
 
