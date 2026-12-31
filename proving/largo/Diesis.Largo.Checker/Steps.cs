@@ -38,7 +38,7 @@ public sealed partial class Steps
     public Steps(Rules.Rules rules)
     {
         _rules = rules;
-        (_old, _new) = (new TermTable(rules), new TermTable(rules));
+        (_old, _new, LevelFacts) = (new TermTable(rules), new TermTable(rules), new LevelFacts(rules));
         Zero = Zeroth();
         NoValues = Must(_rules.AddNoValues());
         NoLevels = Must(_rules.AddNoLevels());
@@ -48,6 +48,7 @@ public sealed partial class Steps
     public int NoValues { get; }
     public int NoLevels { get; }
     public KnownConstants Constants { get; } = new();
+    internal LevelFacts LevelFacts { get; }
 
     public int TermCount => _rules.NodeCount;
     public int LargeNumberCount => _largeNumbers.Count;
@@ -129,7 +130,7 @@ public sealed partial class Steps
     /// <summary>The term is found from now on.</summary>
     private int Enter(uint mark, int term)
     {
-        if (term >= MostTerms) Refuse("too many terms");
+        if (term - _kept >= MostTerms) Refuse("too many terms");
         _new.Add(mark, Taken(term));
         return term;
     }

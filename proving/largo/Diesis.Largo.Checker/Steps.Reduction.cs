@@ -57,7 +57,7 @@ public sealed partial class Steps
     {
         int from = After(before, term), head = Head(from), value = Constants.Known(_rules.Term(head).First).Value;
         int with = SubstituteLevels(value, head);
-        return Must(_rules.Unfold(before, from, with, WithLastArguments(After(with, value), from, ArgumentCount(from))));
+        return Must(_rules.Unfold(before, from, with, WithLastArguments(AfterLevels(with, value), from, ArgumentCount(from))));
     }
 
     // ---- numbers
@@ -192,7 +192,7 @@ public sealed partial class Steps
         int ruleFact = RuleFact(recursor.Name, constructor, out KnownRule rule);
         int values = AddArguments(NoValues, from, 0, recursor.Leading);
         values = AddArguments(values, major, ArgumentCount(major) - rule.Fields, rule.Fields);
-        int withLevels = SubstituteLevels(rule.Body, head), body = After(withLevels, rule.Body), count = recursor.Leading + rule.Fields;
+        int withLevels = SubstituteLevels(rule.Body, head), body = AfterLevels(withLevels, rule.Body), count = recursor.Leading + rule.Fields;
         int with = count == 0 ? 0 : Substitute(body, values, count, false);
         int recursorFact = RecursorFact(recursor.Name), constructorFact = ConstructorFact(constructor);
         int to = WithLastArguments(After(with, body), from, arguments - recursor.Major - 1);
@@ -211,7 +211,7 @@ public sealed partial class Steps
         int constructor = _rules.Term(Head(made)).First;
         RuleFact(_rules.Term(Head(recursor)).First, constructor, out KnownRule rule);
         int levels = LevelsInRule(rule, Constants.Known(constructor));
-        return AreSameLists(_rules.Term(Head(made)).Second, After(SubstituteLevels(levels, Head(recursor)), levels));
+        return AreSameLists(_rules.Term(Head(made)).Second, AfterLevels(SubstituteLevels(levels, Head(recursor)), levels));
     }
 
     /// <summary>The proof that a constructor fits to a recursor.</summary>
@@ -227,7 +227,7 @@ public sealed partial class Steps
         int levels = LevelsInRule(rule, constructor), withLevels = SubstituteLevels(levels, Head(term));
         int recursorFact = RecursorFact(recursor.Name), constructorFact = ConstructorFact(constructor.Name);
         int ruleLevels = rule.Levels == 0 ? 0 : Must(_rules.RuleLevelsAre(recursor.Name, recursor.RuleFor(constructor.Name), constructor.Name, rule.Levels));
-        int sameLevels = EqualLists(_rules.Term(Head(made)).Second, After(withLevels, levels));
+        int sameLevels = EqualLists(_rules.Term(Head(made)).Second, AfterLevels(withLevels, levels));
         int parameters = SameArguments(WithoutLast(made, rule.Fields), WithoutLast(term, recursor.Major + 1 - constructor.LeadingParameters), constructor.LeadingParameters, sameParameters);
         int indices = SameArguments(Right(typed), WithoutLast(term, 1), recursor.Major - recursor.Leading, sameIndices);
         return Must(_rules.Fits(term, made, recursorFact, ruleFact, constructorFact, typed, ruleLevels, withLevels, sameLevels, parameters, indices));

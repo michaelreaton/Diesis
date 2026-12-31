@@ -28,6 +28,14 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal((34, 37), (checker.Declarations, checker.Accepted));
     }
 
+    [Fact]
+    public void WhatLevelsMakeOfTheTypesOfConstantsStays()
+    {
+        (Verdict verdict, Checker checker) = Check(Sample());
+        Assert.Equal(Verdict.Accepted, verdict);
+        Assert.InRange(checker.Answers!.KeptLevelFacts, 1, int.MaxValue);
+    }
+
     /// <summary>The kernel of Lean refuses a power or a shift if its second number does not fit into 32 bits, or if the result would be too large. So a true theorem about one is rejected, too.</summary>
     [Theory]
     [InlineData("power", "7", "13", "96889010407", Verdict.Accepted)]

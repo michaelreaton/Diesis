@@ -25,7 +25,7 @@ theorem Good.renamed (g : Good nm D env m) {a b c d e f : W} (ha : a ≠ 0#32 �
     by have T : table (Allegro.renamed m a b c d e f) = table m := rfl
        rw [T]; refine g.rows.grow (.refl _) ?_ ?_ ?_ ?_ ?_ ?_ ?_ <;> rfl,
     by have T : table (Allegro.renamed m a b c d e f) = table m := rfl
-       rw [T]; refine g.constants.grow (.refl _) ?_; rfl, ⟨ha, hb, hc, hd, he, g.names.operation, hf⟩⟩
+       rw [T]; refine g.constants.grow (.refl _) ?_; rfl, ⟨ha, hb, hc, hd, he, g.names.operation, hf⟩, LevelFactsOk.grow (T := table m) (m := m) (.refl _) rfl rfl (fun _ => id) g.kept⟩
 
 theorem useName_joined (h : Joined E j) (name : W) : (j.UseName name).ifReturns fun r => Joined E r := by
   unfold Compiled.Diesis.Rules.Rules.UseName
@@ -91,7 +91,7 @@ theorem dropped_good (g : Good nm D env m) (more : ∀ n c, env.find? n = some c
     · rw [ite_eq_right z]; exact ite_eq_right fun q => not_zero z (Nat.lt_one_iff.mp q)
   refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, Nat.le_refl 1, Nat.le_trans g.someFacts g.roomFacts, g.sizeFacts, fun f k => ?_, by rw [first, ite_eq_left rfl]; exact g.firstFact,
     Nat.le_refl 1, Nat.le_trans g.someRows g.roomRows, g.sizeRows, g.firstRow, .none (show 0#32 ≠ 1#32 by decide) (show 0#32 ≠ 2#32 by decide), ⟨g.constants.size, fun c k => ?_, fun c k => ?_, fun c k => ?_, fun c k => ?_⟩,
-    ⟨fun k => (g.names.type k).imp id lit, fun k => (g.names.zero k).imp id lit, fun k => (g.names.successor k).imp id lit, g.names.isTrue, g.names.isFalse, g.names.operation, fun k => (g.names.text k).imp id text⟩⟩
+    ⟨fun k => (g.names.type k).imp id lit, fun k => (g.names.zero k).imp id lit, fun k => (g.names.successor k).imp id lit, g.names.isTrue, g.names.isFalse, g.names.operation, fun k => (g.names.text k).imp id text⟩, g.kept.room, g.kept.size, fun i l => ?_⟩
   · rw [first] at k
     split at k
     · exact absurd g.firstFact k
@@ -103,6 +103,9 @@ theorem dropped_good (g : Good nm D env m) (more : ∀ n c, env.find? n = some c
   · rw [same c k]; exact g.constants.distinct c k
   · obtain ⟨cv, v, w, a, b⟩ := g.constants.value c k
     exact ⟨cv, v, w, more _ _ a, b⟩
+  · obtain ⟨a, b, c, x, us, p, q, r, s⟩ := g.kept.right i l
+    have same := same _ c
+    exact ⟨a, b, c, x, us, p, q, r.trans (congrArg List.length same).symm, (congrArg (fun ks => Is (table m) nm _ (x.withLevels ks us)) same).mpr s⟩
 
 theorem keep_joined (h : Joined E j) : j.Keep.ifReturns fun r => Joined E r := by
   obtain ⟨nm0, a0⟩ := h.names
@@ -120,6 +123,87 @@ theorem keep_joined (h : Joined E j) : j.Keep.ifReturns fun r => Joined E r := b
     split at k
     · assumption
     · exact absurd rfl k
+
+theorem Good.oneLevelFact (g : Good nm D env m) {f : Compiled.Diesis.Rules.Fact} (ok : LevelFactOk (table m) nm D m f) {b : Array Compiled.Diesis.Rules.Fact} (small : b.size < 2 ^ 31) (room : m._levelFactCount.toNat < b.size)
+    (old : ∀ i, i < m._levelFactCount.toNat → b.getD i noFact = m._levelFacts.getD i noFact) :
+    Good nm D env { m with _levelFacts := b.setIfInBounds m._levelFactCount.toNat f, _levelFactCount := m._levelFactCount + 1#32 } := by
+  have more : (m._levelFactCount + 1#32).toNat = m._levelFactCount.toNat + 1 := by rw [BitVec.toNat_add]; simp; omega
+  refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ?_,
+    ⟨g.names.type, g.names.zero, g.names.successor, g.names.isTrue, g.names.isFalse, g.names.operation, g.names.text⟩, by simp only [more, Array.size_setIfInBounds]; omega, by simpa using small, fun i l => ?_⟩
+  · refine g.rows.grow (.refl _) ?_ ?_ ?_ ?_ ?_ ?_ ?_ <;> rfl
+  · refine g.constants.grow (.refl _) ?_; rfl
+  · simp only [more] at l ⊢
+    rw [getD_set _ _ _ _ _ room]
+    split
+    · exact ok
+    · rw [old _ (by omega)]; exact g.kept.right i (by omega)
+
+/-- A term with a number below that of the first one that goes stays. -/
+theorem Joined.stays (h : Joined E j) (a : Agrees j nm) {t : W} (l : t.toInt < j._nodesKept.toInt) (k : kind (node j t) ≠ 0#32) : t.toNat < j._nodesKept.toNat := by
+  have r1 := range32 t; have r2 := range32 j._nodesKept
+  have := (h.good nm a).room; have := (h.good nm a).size; have := h.keptNodes
+  rw [node_if] at k
+  split at k
+  · omega
+  · exact absurd rfl k
+
+/-- What a fact about levels says holds in the table of what stays, if its terms do. -/
+theorem Joined.levelFactStays (h : Joined E j) (a : Agrees j nm) {f : W} (k : says (Allegro.fact j f) = 10#32) (left : (Allegro.fact j f).Left.toInt < j._nodesKept.toInt) (right : (Allegro.fact j f).Right.toInt < j._nodesKept.toInt)
+    (subject : (Allegro.fact j f).Subject.toInt < j._nodesKept.toInt) (known : (constant j (node j (Allegro.fact j f).Subject).First).Kind ≠ 0#32) :
+    LevelFactOk (table j) nm (declares E nm) j (Allegro.fact j f) ∧ LevelFactOk (table (released j)) nm (declares E nm) (released j) (Allegro.fact j f) := by
+  obtain ⟨x, us, p, c, l, n, r⟩ := (h.good nm a).ofWithLevels k
+  generalize Allegro.fact j f = w at *
+  have there := h.stays a subject (by rw [c]; decide)
+  have same : node (released j) w.Subject = node j w.Subject := released_node h.keptNodes there
+  have g := h.goodReleased nm a
+  have l' : Lvs (table (released j)) nm (node j w.Subject).Second us := by
+    obtain ⟨e, y, _⟩ := g.isTerm (t := w.Subject) (by rw [same, c]; decide)
+    have y' := y.grow (released_le g h.keptNodes h.keptNumbers)
+    cases y with
+    | const _ v =>
+      rw [table_node, same] at v
+      rw [l.one (v.grow (released_le g h.keptNodes h.keptNumbers))]; exact v
+    | _ => simp only [table_node, same, c] at * <;> contradiction
+  refine ⟨⟨k, c, known, x, us, p, l, n, r⟩, k, ?_, ?_, x, us, Is.keep h a p (h.stays a left (Is.kind p)), ?_, ?_, ?_⟩ <;> rw [table_node, same]
+  · exact c
+  · exact known
+  · exact l'
+  · exact n
+  · exact Is.keep h a r (h.stays a right (Is.kind r))
+
+/-- The new line of what stays, as the machine writes it. -/
+theorem levelFact_is (j : M) (w : Compiled.Diesis.Rules.Fact) :
+    (let next1 (_levelFacts : Array Compiled.Diesis.Rules.Fact) : Dotnet.Outcome (BitVec 32 × M) :=
+        if j._levelFactCount.toNat < _levelFacts.size then
+          .value (~~~j._levelFactCount, { j with _levelFacts := _levelFacts.setIfInBounds j._levelFactCount.toNat w, _levelFactCount := j._levelFactCount + 1#32 })
+        else .throws .indexOutOfRange
+      let v2 : BitVec 32 := BitVec.ofNat 32 j._levelFacts.size
+      if j._levelFactCount = v2 then
+        let v3 : BitVec 32 := v2 * 2#32
+        if v3.slt 0#32 then .throws .overflow
+        else if j._levelFactCount.slt 0#32 then .throws .argumentOutOfRange
+        else
+          let v4 : Array Compiled.Diesis.Rules.Fact := Array.replicate v3.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }
+          if v2.ult j._levelFactCount || (BitVec.ofNat 32 v4.size).ult j._levelFactCount then .throws .argument
+          else next1 (Dotnet.copy j._levelFacts (0#32).toNat v4 (0#32).toNat j._levelFactCount.toNat)
+      else next1 j._levelFacts) =
+    pushed j._levelFacts noFact w j._levelFactCount fun a => (~~~j._levelFactCount, { j with _levelFacts := a, _levelFactCount := j._levelFactCount + 1#32 }) := rfl
+
+theorem keepLevelFact_joined (h : Joined E j) (f : W) : (j.KeepLevelFact f).ifReturns fun r => Joined E r.2 := by
+  obtain ⟨nm0, a0⟩ := h.names
+  have g0 := h.good nm0 a0
+  unfold Compiled.Diesis.Rules.Rules.KeepLevelFact
+  simp only [g0.term, g0.fact, g0.constant, says_is, Outcome.value_bind]
+  refine ask (fun k => ?_) fun _ => h
+  refine ask (fun _ => h) fun known => ?_
+  simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.slt_eq_decide] at k
+  obtain ⟨k, left, right, subject⟩ := k
+  have ok := fun nm (a : Agrees j nm) => h.levelFactStays a k left right subject known
+  generalize Allegro.fact j f = w at ok ⊢
+  rw [levelFact_is]
+  refine push_is _ _ _ _ _ g0.kept.room g0.kept.size _ fun b small room old => ?_
+  exact ⟨h.largo, h.environment, h.run, h.someNames, h.roomNames, h.sizeNames, h.named, h.roomPairs, h.sizePairs, h.keptPairs, h.keptNodes, h.keptNumbers, h.keptTerms, h.unread,
+    fun nm a => (h.good nm a).oneLevelFact (ok nm a).1 small room old, fun nm a => (h.goodReleased nm a).oneLevelFact (ok nm a).2 small room old, h.pairs, h.shapes⟩
 
 /-- The environment has more now, and the interpreter holds it. Then no fact stays, and the terms and pairs that were kept do. -/
 theorem release_joined (h : Joined E j) {k : Compiled.Diesis.Largo.Machine} (good : Machine.Good k) (grow : Loop.Grows j._largo._runner._trees k._runner._trees) (environment : At k._runner._trees k._environment (enc E'))

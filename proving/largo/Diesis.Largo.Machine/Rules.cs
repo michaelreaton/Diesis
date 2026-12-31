@@ -23,6 +23,10 @@ public sealed partial class Rules
     private Fact[] _facts = new Fact[1 << 16];
     private int _factCount = 1;
 
+    // What the levels of a constant make of a term, for terms that stay. These facts stay, too, and have negative numbers.
+    private Fact[] _levelFacts = new Fact[1 << 10];
+    private int _levelFactCount;
+
     private BigInteger[] _numbers = new BigInteger[16];
     private int _numberCount;
     private int _numbersKept;
@@ -50,6 +54,9 @@ public sealed partial class Rules
     /// <summary>The fact with this number, or one that says nothing.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fact Fact(int fact) => (uint)fact < (uint)_factCount ? _facts[fact] : default;
+
+    /// <summary>The fact with this negative number, or one that says nothing.</summary>
+    public Fact LevelFact(int fact) => (uint)~fact < (uint)_levelFactCount ? _levelFacts[~fact] : default;
 
     public Constant Constant(int name) => (uint)name < (uint)_constants.Length ? _constants[name] : default;
 
@@ -328,6 +335,23 @@ public sealed partial class Rules
         return _session == 2 ? Say(Says.WithLevels, line.Term, line.Result, _subject) : 0;
     }
 
+    /// <summary>This fact about the levels of a constant stays from now on, if its terms do and the constant is declared.</summary>
+    /// <returns>Its number among those that stay, which is negative, or 0.</returns>
+    public int KeepLevelFact(int fact)
+    {
+        Fact with = Fact(fact);
+        if (with.Kind != Says.WithLevels || with.Left >= _nodesKept || with.Right >= _nodesKept || with.Subject >= _nodesKept) return 0;
+        if (Constant(Term(with.Subject).First).Kind == Declared.Nothing) return 0;
+        if (_levelFactCount == _levelFacts.Length)
+        {
+            var more = new Fact[_levelFacts.Length * 2];
+            Array.Copy(_levelFacts, more, _levelFactCount);
+            _levelFacts = more;
+        }
+        _levelFacts[_levelFactCount] = with;
+        return ~_levelFactCount++;
+    }
+
     /// <summary>The term with the last so many values of the subject, as this fact says it, or 0.</summary>
     private int WithValues(int fact, int term, int subject, int count)
     {
@@ -339,7 +363,7 @@ public sealed partial class Rules
     private int WithLevels(int fact, int term, int constant)
     {
         if (Term(term).Parameters == 0) return term;
-        Fact with = Fact(fact);
+        Fact with = fact < 0 ? LevelFact(fact) : Fact(fact);
         return with.Kind == Says.WithLevels && with.Left == term && with.Subject == constant ? with.Right : 0;
     }
 

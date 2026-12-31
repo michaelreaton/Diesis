@@ -179,20 +179,35 @@ public sealed partial class Steps
 
     // ---- levels for parameters
 
-    /// <summary>The fact that says what the term becomes with the levels of this constant, or 0 if it stays the same.</summary>
+    /// <summary>The fact that says what the term becomes with the levels of this constant, or 0 if it stays the same. One that stays for all declarations is negative: see <see cref="AfterLevels"/>.</summary>
     private int SubstituteLevels(int term, int constant)
     {
         if (_rules.Term(term).Parameters == 0) return 0;
         int fact = _withLevels.Find(term, constant, out _);
         if (fact != 0) return fact;
+        if (term < _kept)
+        {
+            if (constant < _kept && (fact = LevelFacts.Find(term, constant)) != 0) return fact;
+            LevelFacts.Note(term, constant);
+        }
+        fact = PutAllLevels(term, constant);
+        _withLevels.Set(term, constant, fact);
+        return fact;
+    }
+
+    /// <summary>What the term becomes by this fact about levels, or the term itself without one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int AfterLevels(int fact, int term) => fact < 0 ? _rules.LevelFact(fact).Right : After(fact, term);
+
+    /// <summary>The fact that says what the term, which has parameters, becomes with the levels of this constant.</summary>
+    internal int PutAllLevels(int term, int constant)
+    {
         Node node = _rules.Term(constant);
         if (!_rules.BeginLevels(constant)) Must(0);
         (_parameters, _levelsForParameters) = (Constants.Known(node.First).Parameters, node.Second);
         BeginWalk();
         PutLevels(term, out int line);
-        fact = Must(_rules.End(line));
-        _withLevels.Set(term, constant, fact);
-        return fact;
+        return Must(_rules.End(line));
     }
 
     private int LevelFor(int parameter)

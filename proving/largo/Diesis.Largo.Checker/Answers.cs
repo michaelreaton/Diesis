@@ -38,6 +38,7 @@ public sealed class Answers
     /// <summary>How many declarations the rules have answered for, and how many the interpreter has checked alone.</summary>
     public int Answered { get; private set; }
     public Dictionary<string, int> Refused { get; } = [];
+    internal int KeptLevelFacts => _steps.LevelFacts.Count;
 
     public Answers(Core core, Trees trees)
     {
@@ -92,6 +93,7 @@ public sealed class Answers
         try
         {
             ReadConstants();
+            _steps.LevelFacts.KeepAsked(_steps);
             int constant = _trees.Part(declaration, 0);
             // A definition is needed again when it is declared, and a type always.
             int type = Expression(_trees.Part(constant, 2));
