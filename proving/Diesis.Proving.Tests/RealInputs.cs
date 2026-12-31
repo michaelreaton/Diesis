@@ -1,0 +1,181 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>
+/// Makes what a method can be given: any objects whose fields have values of their types. No program may ever make such ones, and the model speaks about them too. Some are given twice, so that two names lead to one thing.
+/// </summary>
+/// <param name="random">Where the choices come from.</param>
+/// <param name="loaded">The assembly of the method.</param>
+internal sealed class RealInputs(Random random, Assembly loaded)
+{
+    private readonly Dictionary<Type, List<object>> _there = [];
+    private readonly Dictionary<Type, Type[]> _below = [];
+
+    /// <summary>Objects and structs that a program has made, by their types. Half of the inputs are taken from here where there are some.</summary>
+    public Dictionary<Type, List<object>> Found { get; } = [];
+
+    /// <summary>No object from before is given to the next call. Those of a program stay.</summary>
+    public void Forget() => _there.Clear();
+
+    /// <summary>Something for a parameter of a type.</summary>
+    public object? For(Type type)
+    {
+        if (type.IsByRef)
+        {
+            Type of = type.GetElementType()!;
+            Array places = Elements(of, random.Next(1, 4));
+            return new RealPlace(places, random.Next(places.Length));
+        }
+        if (RealCall.IsSpan(type))
+        {
+            if (random.Next(10) == 0) return new RealSpan(null, 0, 0);
+            Array all = (Array)Object(type.GetGenericArguments()[0].MakeArrayType(), 0)!;
+            int start = random.Next(all.Length + 1);
+            return new RealSpan(all, start, random.Next(3) == 0 ? all.Length - start : random.Next(all.Length - start + 1));
+        }
+        return Value(type, 0);
+    }
+
+    private object? Value(Type type, int depth)
+    {
+        if (type.IsPointer || type.IsFunctionPointer) return null;
+        if (type.IsEnum) return Enum.ToObject(type, random.Next(8) == 0 ? random.Next(256) : random.Next(Math.Max(2, type.GetEnumValues().Length + 1)));
+        if (type.IsPrimitive) return Number(type);
+        if (!type.IsValueType) return random.Next(8) == 0 ? null : Object(type, depth);
+        // A handle is an address, and no number may be taken for one.
+        if (type == typeof(DependentHandle)) return random.Next(3) == 0 ? default(DependentHandle) : new DependentHandle(Value(typeof(object), depth + 1), Value(typeof(object), depth + 1));
+        if (type == typeof(GCHandle)) return default(GCHandle);
+        if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
+        if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
+        if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
+        object made = RuntimeHelpers.GetUninitializedObject(type);
+        Fill(made, depth);
+        return made;
+    }
+
+    private void Fill(object made, int depth)
+    {
+        for (Type? type = made.GetType(); type is not null; type = type.BaseType)
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) field.SetValue(made, Value(field.FieldType, depth + 1));
+    }
+
+    private object? Object(Type type, int depth)
+    {
+        if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Call(type, depth);
+        if (type.IsAssignableTo(typeof(Delegate)) || type.IsAssignableTo(typeof(MemberInfo)) || type == typeof(Array) || type.Namespace is { } space && (space.StartsWith("System.Threading", StringComparison.Ordinal) || space.StartsWith("System.IO", StringComparison.Ordinal) || space.StartsWith("System.Reflection", StringComparison.Ordinal))) return null;
+        if (Found.TryGetValue(type, out List<object>? found) && random.Next(4) != 0) return found[random.Next(found.Count)];
+        List<object> there = _there.TryGetValue(type, out List<object>? known) ? known : _there[type] = [];
+        // Once more what is there already.
+        if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];
+        if (type == typeof(string)) return Keep(new string([.. Enumerable.Range(0, random.Next(5)).Select(_ => (char)(random.Next(6) == 0 ? random.Next(0x10000) : 'a' + random.Next(3)))]));
+        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : null;
+        if (depth > 5) return null;
+        if (type == typeof(object)) return random.Next(3) switch { 0 => Number(typeof(int)), 1 => Object(typeof(string), depth + 1), _ => Object(typeof(int[]), depth + 1) };
+        if (type.IsAbstract || type.IsInterface)
+        {
+            if (!_below.TryGetValue(type, out Type[]? below))
+                _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type))]);
+            return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
+        }
+        object made = RuntimeHelpers.GetUninitializedObject(type);
+        GC.SuppressFinalize(made);
+        there.Add(made);
+        Fill(made, depth);
+        return made;
+
+        object Keep(object one)
+        {
+            there.Add(one);
+            return one;
+        }
+    }
+
+    private readonly Dictionary<Type, MethodInfo[]> _calls = [];
+
+    /// <summary>A delegate of one of the lambdas of the assembly.</summary>
+    private Delegate? Call(Type type, int depth)
+    {
+        if (!_calls.TryGetValue(type, out MethodInfo[]? all))
+        {
+            MethodInfo invoke = type.GetMethod("Invoke")!;
+            Type[] wanted = [invoke.ReturnType, .. invoke.GetParameters().Select(static p => p.ParameterType)];
+            all = [.. loaded.GetTypes().Where(static t => t is { IsValueType: false, ContainsGenericParameters: false } && t.Name.StartsWith('<'))
+                .SelectMany(static t => t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                .Where(m => !m.ContainsGenericParameters && m.Name.Contains("b__", StringComparison.Ordinal) && wanted.SequenceEqual([m.ReturnType, .. m.GetParameters().Select(static p => p.ParameterType)]))];
+            _calls.Add(type, all);
+        }
+        if (all.Length == 0) return null;
+        MethodInfo method = all[random.Next(all.Length)];
+        object? on = method.IsStatic ? null : Object(method.DeclaringType!, depth + 1);
+        return on is null && !method.IsStatic ? null : method.CreateDelegate(type, on);
+    }
+
+    private Array Elements(Type element, int length, int depth = 0)
+    {
+        Array made = Array.CreateInstance(element, length);
+        for (int i = 0; i < length; i++) made.SetValue(Value(element, depth + 1), i);
+        Type type = made.GetType();
+        if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
+        there.Add(made);
+        return made;
+    }
+
+    private object Number(Type type)
+    {
+        ulong bits = random.Next(12) switch
+        {
+            0 => 0, 1 => 1, 2 => ulong.MaxValue, 3 => 1UL << random.Next(64), 4 => (1UL << random.Next(64)) - 1, 5 => (ulong)random.NextInt64(long.MinValue, long.MaxValue), 6 => (ulong)random.Next(256),
+            _ => (ulong)random.Next(6),
+        };
+        return Type.GetTypeCode(type) switch
+        {
+            TypeCode.Boolean => (bits & 1) != 0, TypeCode.Char => (char)bits, TypeCode.SByte => (sbyte)bits, TypeCode.Byte => (byte)bits, TypeCode.Int16 => (short)bits, TypeCode.UInt16 => (ushort)bits,
+            TypeCode.Int32 => (int)bits, TypeCode.UInt32 => (uint)bits, TypeCode.Int64 => (long)bits, TypeCode.UInt64 => bits,
+            TypeCode.Single => random.Next(4) == 0 ? BitConverter.UInt32BitsToSingle((uint)bits) : (float)(random.Next(40) - 20) / 4, TypeCode.Double => random.Next(4) == 0 ? BitConverter.UInt64BitsToDouble(bits) : (double)(random.Next(40) - 20) / 4,
+            _ => type == typeof(nint) ? (object)(nint)bits : (nuint)bits,
+        };
+    }
+
+    /// <summary>Takes the objects and structs that a program has made, from some of them on: at most so many of each type.</summary>
+    public void Take(IEnumerable<object> from, int most)
+    {
+        var seen = new HashSet<object>(from, ReferenceEqualityComparer.Instance);
+        var open = new Queue<object>(seen);
+        while (open.TryDequeue(out object? one))
+        {
+            Type type = one.GetType();
+            if (type.IsPointer || type == typeof(Pointer)) continue;
+            if (!Found.TryGetValue(type, out List<object>? there)) Found.Add(type, there = []);
+            if (there.Count < most) there.Add(one);
+            else if (type.IsValueType) continue;
+            if (one is string or Delegate or MemberInfo or System.Threading.Thread || type.IsPrimitive || type.IsEnum) continue;
+            if (one is Array array)
+            {
+                Type element = array.GetType().GetElementType()!;
+                if (element.IsPrimitive || element.IsPointer) continue;
+                int step = Math.Max(1, array.Length / 2000);
+                for (int i = 0; i < array.Length; i += step) Go(array.GetValue(i));
+                continue;
+            }
+            for (Type? at = type; at is not null; at = at.BaseType)
+                foreach (FieldInfo field in at.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    if (!field.FieldType.IsPointer && !field.FieldType.IsPrimitive) Go(field.GetValue(one));
+        }
+
+        void Go(object? next)
+        {
+            if (next is not null && (next.GetType().IsValueType || seen.Add(next))) open.Enqueue(next);
+        }
+    }
+}

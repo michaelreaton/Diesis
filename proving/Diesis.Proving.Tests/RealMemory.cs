@@ -1,0 +1,437 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Runtime;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>An object of .NET in a cell that was read just now, or null.</summary>
+internal sealed record RealReference(object? Object);
+
+/// <summary>The objects of .NET as the memory of a model has them. They are read when the model asks for them, so it has to run before the method does.</summary>
+/// <param name="library">Where the code is.</param>
+/// <param name="loaded">The assembly whose methods run.</param>
+/// <param name="seed">Which bytes stand where nobody has written.</param>
+internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
+{
+    private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ulong, object> _objects = [];
+
+    /// <summary>The static fields of a type are an object of the model, and of .NET none.</summary>
+    private sealed record Statics(Type Type, bool IsOfThread);
+
+    private readonly Dictionary<string, ulong> _statics = [];
+
+    public ulong NumberOf(object? one)
+    {
+        if (one is null) return 0;
+        if (_numbers.TryGetValue(one, out ulong number)) return number;
+        _numbers.Add(one, number = (ulong)_numbers.Count + 1);
+        _objects.Add(number, one);
+        return number;
+    }
+
+    public bool TryFind(ulong number, out object? one) => _objects.TryGetValue(number, out one);
+
+    public bool TryFind(object one, out ulong number) => _numbers.TryGetValue(one, out number);
+
+    public RunObject? Load(ulong number)
+    {
+        if (!_objects.TryGetValue(number, out object? one)) return null;
+        (string type, uint length, object?[] cells) = Read(one);
+        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]);
+    }
+
+    public ulong StaticsOf(string type)
+    {
+        if (_statics.TryGetValue(type, out ulong known)) return known;
+        string name = type.EndsWith(" (of a thread)", StringComparison.Ordinal) ? type[..^" (of a thread)".Length] : type;
+        Type found = TypeNamed(name) ?? throw new NotSupportedException($"the static fields of {type}");
+        RuntimeHelpers.RunClassConstructor(found.TypeHandle);
+        ulong number = NumberOf(new Statics(found, name != type));
+        _statics.Add(type, number);
+        return number;
+    }
+
+    public ulong Literal(string assembly, string text) => NumberOf(string.Intern(text));
+
+    private readonly Dictionary<string, ulong> _data = [];
+
+    /// <summary>Tables in a file are no objects of .NET. Their numbers lie below those of new objects.</summary>
+    public ulong DataOf(string name)
+    {
+        if (!_data.TryGetValue(name, out ulong number)) _data.Add(name, number = RunMemory.FirstNew / 2 + (ulong)_data.Count);
+        return number;
+    }
+
+    public int BytesOf(string type) => TypeNamed(type) is { } one ? RuntimeHelpers.SizeOf(one.TypeHandle) : throw new NotSupportedException($"how many bytes {type} takes");
+
+    public bool IsBelow(string type, string above) => TypeNamed(type) is { } one && TypeNamed(above) is { } other ? other.IsAssignableFrom(one) : throw new NotSupportedException($"whether {type} is {above}");
+
+    // ---- what only the system knows -------------------------------------------------------
+
+    /// <summary>What to say to the first questions. Behind them each question has its usual answer.</summary>
+    public IReadOnlyList<bool> Answers { get; init; } = [];
+
+    /// <summary>What was said to the questions that .NET may have answered in the other way.</summary>
+    public List<bool> Said { get; } = [];
+
+    private readonly Dictionary<(string Question, ulong Time), bool> _said = [];
+
+    public bool Says(string question, ulong time)
+    {
+        if (question.Contains("room on the stack", StringComparison.Ordinal)) return true;
+        if (_said.TryGetValue((question, time), out bool answer)) return answer;
+        answer = Said.Count < Answers.Count && Answers[Said.Count];
+        Said.Add(answer);
+        _said.Add((question, time), answer);
+        return answer;
+    }
+
+    /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
+    public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+
+    /// <summary>The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Other objects get a number that no address is.</summary>
+    public ulong AddressOf(ulong number, ulong cell)
+    {
+        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (1UL << 50) + (number << 32 >> 8) + (cell << 3) + 16;
+        return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
+    }
+
+    public int IdentityHash(ulong number)
+        => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
+
+    public byte Leftover(ulong question) => (byte)((question * 0x9E3779B97F4A7C15 >> 56) ^ (ulong)(seed * 0x5B));
+
+    private readonly Dictionary<ulong, (object? Target, object? Dependent)> _handles = [];
+
+    /// <summary>Notes what a handle has when it is seen for the first time, and that is before the method runs.</summary>
+    private void Note(DependentHandle handle)
+    {
+        if (handle.IsAllocated) _handles.TryAdd((ulong)Unsafe.As<DependentHandle, nint>(ref handle), handle.TargetAndDependent);
+    }
+
+    public (ulong Target, ulong Dependent)? HandleOf(ulong number) => _handles.TryGetValue(number, out (object? Target, object? Dependent) known) ? (NumberOf(known.Target), NumberOf(known.Dependent)) : null;
+
+    // ---- types ----------------------------------------------------------------------------
+
+    private static readonly ConditionalWeakTable<Assembly, Dictionary<string, Type>> s_named = [];
+
+    /// <summary>A type by the name that a model has for it.</summary>
+    private Type? TypeNamed(string name)
+    {
+        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(name[..^2])?.MakeArrayType();
+        if (name.IndexOf('<', StringComparison.Ordinal) is > 0 and var at && name.EndsWith('>'))
+        {
+            var parts = new List<Type?>();
+            int depth = 0, from = at + 1;
+            for (int i = at + 1; i < name.Length; i++)
+            {
+                if (name[i] == '<') depth++;
+                if (depth == 0 && name[i] is ',' or '>')
+                {
+                    parts.Add(TypeNamed(name[from..i].Trim()));
+                    from = i + 1;
+                }
+                else if (name[i] == '>') depth--;
+            }
+            return parts.Contains(null) ? null : (TypeNamed($"{name[..at]}`{parts.Count}") ?? TypeNamed(name[..at]))?.MakeGenericType([.. parts!]);
+        }
+        foreach (Assembly assembly in (Assembly[])[loaded, typeof(object).Assembly, .. AppDomain.CurrentDomain.GetAssemblies()])
+        {
+            Dictionary<string, Type> named = s_named.GetValue(assembly, static a => TypesOf(a).DistinctBy(static t => t.FullName!.Replace('+', '.')).ToDictionary(static t => t.FullName!.Replace('+', '.')));
+            if (named.TryGetValue(name, out Type? found)) return found;
+        }
+        return name switch
+        {
+            "string" => typeof(string), "object" => typeof(object), "bool" => typeof(bool), "char" => typeof(char), "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
+            "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
+            _ => null,
+        };
+
+        static IEnumerable<Type> TypesOf(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException problem)
+            {
+                return problem.Types.OfType<Type>();
+            }
+        }
+    }
+
+    private readonly Dictionary<Type, CilType> _types = [];
+
+    /// <summary>A type of .NET as the code has it.</summary>
+    public CilType TypeOf(Type type)
+    {
+        if (_types.TryGetValue(type, out CilType? known)) return known;
+        CodeAssembly core = library.Load("System.Private.CoreLib");
+        CilType found;
+        if (type.IsSZArray) found = core.Types.GetSZArrayType(TypeOf(type.GetElementType()!));
+        else if (type == typeof(object)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
+        else if (type == typeof(string)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
+        else if (type.IsPrimitive) found = core.Types.GetPrimitiveType(Enum.Parse<PrimitiveTypeCode>(type.Name));
+        else if (type.IsGenericType) found = core.Types.GetGenericInstantiation(Definition(type.GetGenericTypeDefinition()), [.. type.GetGenericArguments().Select(TypeOf)]);
+        else if (type.IsArray || type.IsPointer || type.IsByRef || type.IsGenericParameter || type.IsFunctionPointer) throw new NotSupportedException($"the type {type}");
+        else found = CodeTypes.AsInSignature(Definition(type));
+        _types.Add(type, found);
+        return found;
+
+        CilType Definition(Type of)
+        {
+            CodeAssembly assembly = library.Load(of.Assembly.GetName().Name!);
+            if (assembly.ModuleId != of.Module.ModuleVersionId) throw new NotSupportedException($"another build of {assembly.Name}");
+            return assembly.Types.GetTypeFromDefinition(assembly.Metadata, (TypeDefinitionHandle)MetadataTokens.EntityHandle(of.MetadataToken), of.IsValueType ? (byte)0x11 : (byte)0x12);
+        }
+    }
+
+    private readonly Dictionary<(Type, bool), Dictionary<(CodeAssembly, FieldDefinitionHandle), FieldInfo>> _fields = [];
+
+    /// <summary>The fields of an object or a struct, or the static ones of a type.</summary>
+    private Dictionary<(CodeAssembly, FieldDefinitionHandle), FieldInfo> FieldsOf(Type type, bool isStatic)
+    {
+        if (_fields.TryGetValue((type, isStatic), out Dictionary<(CodeAssembly, FieldDefinitionHandle), FieldInfo>? known)) return known;
+        known = [];
+        for (Type? one = type; one is not null; one = isStatic ? null : one.BaseType)
+        {
+            CodeAssembly assembly = library.Load(one.Assembly.GetName().Name!);
+            foreach (FieldInfo field in one.GetFields((isStatic ? BindingFlags.Static : BindingFlags.Instance) | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                known.Add((assembly, (FieldDefinitionHandle)MetadataTokens.EntityHandle(field.MetadataToken)), field);
+                if (!isStatic) s_makers.TryAdd(field, type);
+            }
+        }
+        _fields.Add((type, isStatic), known);
+        return known;
+    }
+
+    // ---- what stands in an object ---------------------------------------------------------
+
+    private sealed class Raw
+    {
+        public byte First;
+    }
+
+    /// <summary>Is given a place in memory.</summary>
+    private delegate void Visitor(ref byte place);
+
+    private delegate nint Distance(object boxed);
+
+    private static readonly Dictionary<FieldInfo, nint> s_offsets = [];
+    private static readonly Dictionary<FieldInfo, Action<Visitor>> s_statics = [];
+
+    /// <summary>For each field a class of which there can be an object, since the one that has it may be abstract.</summary>
+    private static readonly Dictionary<FieldInfo, Type> s_makers = [];
+
+    /// <summary>How many bytes a field stands behind the first one of an object or a struct. .NET itself says it.</summary>
+    private static nint OffsetOf(FieldInfo field)
+    {
+        if (s_offsets.TryGetValue(field, out nint known)) return known;
+        var made = new DynamicMethod("offset", typeof(nint), [typeof(object)], typeof(RealMemory).Module, skipVisibility: true);
+        ILGenerator code = made.GetILGenerator();
+        // A struct is asked for in an array, since a value with a question mark is another thing as an object.
+        Type of = field.DeclaringType!;
+        if (of.IsValueType)
+        {
+            Element();
+            Element();
+        }
+        else
+        {
+            code.Emit(OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Ldflda, typeof(Raw).GetField(nameof(Raw.First))!);
+            code.Emit(OpCodes.Ldarg_0);
+        }
+        code.Emit(OpCodes.Ldflda, field);
+        code.Emit(OpCodes.Call, typeof(Unsafe).GetMethod(nameof(Unsafe.ByteOffset))!.MakeGenericMethod(typeof(byte)));
+        code.Emit(OpCodes.Ret);
+        object one = of.IsValueType ? Array.CreateInstance(of, 1) : RuntimeHelpers.GetUninitializedObject(s_makers[field]);
+        GC.SuppressFinalize(one);
+        nint offset = made.CreateDelegate<Distance>()(one);
+        return s_offsets[field] = offset;
+
+        void Element()
+        {
+            code.Emit(OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Castclass, of.MakeArrayType());
+            code.Emit(OpCodes.Ldc_I4_0);
+            code.Emit(OpCodes.Ldelema, of);
+        }
+    }
+
+    private static void Visit(FieldInfo field, Visitor visitor)
+    {
+        if (!s_statics.TryGetValue(field, out Action<Visitor>? visit))
+        {
+            var made = new DynamicMethod("place", null, [typeof(Visitor)], typeof(RealMemory).Module, skipVisibility: true);
+            ILGenerator code = made.GetILGenerator();
+            code.Emit(OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Ldsflda, field);
+            code.Emit(OpCodes.Callvirt, typeof(Visitor).GetMethod("Invoke")!);
+            code.Emit(OpCodes.Ret);
+            s_statics.Add(field, visit = made.CreateDelegate<Action<Visitor>>());
+        }
+        visit(visitor);
+    }
+
+    /// <summary>The type of an object, how long it is, and what stands in its cells now.</summary>
+    public (string Type, uint Length, object?[] Cells) Read(object one)
+    {
+        switch (one)
+        {
+            case Statics of:
+            {
+                MemoryLayout layout = library.MemoryLayouts.OfStatics(TypeOf(of.Type));
+                var cells = new object?[layout.Cells.Length];
+                foreach (((CodeAssembly, FieldDefinitionHandle) handle, MemoryField field) in layout.Fields)
+                {
+                    FieldInfo own = FieldsOf(of.Type, isStatic: true)[handle];
+                    // Each thread has some of them for itself, and those stand in another object.
+                    if (own.IsDefined(typeof(ThreadStaticAttribute)) != of.IsOfThread) continue;
+                    Visit(own, (ref byte place) => Fill(cells, field.Cell, field.Layout, ref place, own.FieldType));
+                }
+                return ("static fields", 0, cells);
+            }
+            case Delegate called:
+            {
+                // One that calls several methods, or has the first argument of its method, is none that a model knows.
+                bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null && !called.Method.DeclaringType!.IsValueType;
+                return (TypeOf(called.GetType()).Text, 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
+            }
+            case string text:
+            {
+                var bytes = new byte[2 * (text.Length + 1)];
+                MemoryMarshal.AsBytes(text.AsSpan()).CopyTo(bytes);
+                return ("string", (uint)text.Length, [bytes]);
+            }
+            case Array array:
+            {
+                Type element = array.GetType().GetElementType()!;
+                MemoryLayout layout = library.MemoryLayouts.Of(TypeOf(element));
+                string name = TypeOf(array.GetType()).Text;
+                ref byte first = ref MemoryMarshal.GetArrayDataReference(array);
+                if (layout.IsBytes) return (name, (uint)array.Length, [MemoryMarshal.CreateSpan(ref first, array.Length * SizeOf(element, layout)).ToArray()]);
+                var cells = new object?[array.Length * layout.Cells.Length];
+                for (int i = 0; i < array.Length; i++) Fill(cells, i * layout.Cells.Length, layout, ref Unsafe.Add(ref first, i * RuntimeHelpers.SizeOf(element.TypeHandle)), element);
+                return (name, (uint)array.Length, cells);
+            }
+            default:
+            {
+                Type type = one.GetType();
+                CilType of = TypeOf(type);
+                ref byte first = ref Unsafe.As<Raw>(one).First;
+                if (type.IsValueType)
+                {
+                    MemoryLayout layout = library.MemoryLayouts.Of(of);
+                    var cells = new object?[layout.Cells.Length];
+                    Fill(cells, 0, layout, ref first, type);
+                    return (of.Text, 0, cells);
+                }
+                MemoryLayout own = library.MemoryLayouts.OfObject(of);
+                var all = new object?[own.Cells.Length];
+                FillFields(all, 0, own, ref first, type);
+                return (of.Text, 0, all);
+            }
+        }
+    }
+
+    /// <summary>What a method is called in a model.</summary>
+    private string NameOf(MethodInfo method)
+    {
+        CodeAssembly assembly = library.Load(method.DeclaringType!.Assembly.GetName().Name!);
+        return new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext([.. method.DeclaringType.GetGenericArguments().Select(TypeOf)], [.. method.GetGenericArguments().Select(TypeOf)])).NameInCode;
+    }
+
+    private static int SizeOf(Type type, MemoryLayout layout)
+        => RuntimeHelpers.SizeOf(type.TypeHandle) == layout.Size ? layout.Size : throw new InvalidOperationException($"{type} has {RuntimeHelpers.SizeOf(type.TypeHandle)} bytes, and its layout {layout.Size}.");
+
+    private void FillFields(object?[] cells, int first, MemoryLayout layout, ref byte place, Type type)
+    {
+        Dictionary<(CodeAssembly, FieldDefinitionHandle), FieldInfo> fields = FieldsOf(type, isStatic: false);
+        foreach (((CodeAssembly, FieldDefinitionHandle) handle, MemoryField field) in layout.Fields)
+        {
+            int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
+            // The only field of a buffer is there many times.
+            int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            for (int i = 0; i < times; i++) Fill(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
+        }
+    }
+
+    /// <summary>Writes a value into the cells that it has.</summary>
+    private void Fill(object?[] cells, int first, MemoryLayout layout, ref byte place, Type type)
+    {
+        if (layout.IsObject) cells[first] = new RealReference(Unsafe.As<byte, object?>(ref place));
+        else if (layout.IsBytes)
+        {
+            cells[first] = MemoryMarshal.CreateSpan(ref place, SizeOf(type, layout)).ToArray();
+            if (type == typeof(DependentHandle)) Note(Unsafe.As<byte, DependentHandle>(ref place));
+        }
+        else if (layout.IsPlace) throw new NotSupportedException($"a value of the type {type}");
+        else FillFields(cells, first, layout, ref place, type);
+    }
+
+    /// <summary>How many bytes a place of a model stands behind the first one of its object. Null for one of static fields.</summary>
+    public nint? DistanceOf(ulong number, ulong cell, ulong offset)
+    {
+        object one = _objects[number];
+        if (one is Statics) return null;
+        Type type = one.GetType();
+        if (one is not Array array) return one is string ? (nint)offset + TextStart : Within(library.MemoryLayouts.OfObject(TypeOf(type)), type, (int)cell) + (nint)offset;
+        Type element = type.GetElementType()!;
+        MemoryLayout layout = LayoutOf(element);
+        nint start = Unsafe.ByteOffset(ref Unsafe.As<Raw>(array).First, ref MemoryMarshal.GetArrayDataReference(array));
+        if (layout.IsBytes) return start + (nint)offset;
+        (ulong number, ulong rest) at = (cell / (ulong)layout.Cells.Length, cell % (ulong)layout.Cells.Length);
+        return start + ((nint)at.number * RuntimeHelpers.SizeOf(element.TypeHandle)) + (at.rest == 0 ? 0 : Within(layout, element, (int)at.rest)) + (nint)offset;
+    }
+
+    /// <summary>The first character of a text stands behind its length.</summary>
+    private const int TextStart = 4;
+
+    private nint Within(MemoryLayout layout, Type type, int cell)
+    {
+        if (layout.Fields.Count == 0) return 0;
+        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).Single();
+        return OffsetOf(field) + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+    }
+
+    /// <summary>The same for a place of .NET.</summary>
+    public static nint DistanceTo(object one, ref byte place) => Unsafe.ByteOffset(ref Unsafe.As<Raw>(one).First, ref place);
+
+    /// <summary>The cells of a value.</summary>
+    public object?[] CellsOf(object? value, Type type)
+    {
+        // An array has a value with a question mark as it is, and an object has it not.
+        Array one = Array.CreateInstance(type, 1);
+        one.SetValue(value, 0);
+        return Read(one).Cells;
+    }
+
+    /// <summary>The parts of a value as a model has them, with an object as a <see cref="RealReference"/>.</summary>
+    public object[] PartsOf(object? value, Type type)
+    {
+        object?[] cells = CellsOf(value, type);
+        return [.. LayoutOf(type).Leaves.Select(leaf => cells[leaf.Cell] is byte[] bytes ? PartOf(bytes, leaf) : cells[leaf.Cell]!)];
+    }
+
+    private static object PartOf(byte[] bytes, MemoryLeaf leaf)
+    {
+        UInt128 number = 0;
+        for (int i = leaf.Bytes - 1; i >= 0; i--) number = number << 8 | bytes[leaf.Offset + i];
+        return leaf.Kind != LeafKind.Real ? number : leaf.Width == 32 ? BitConverter.UInt32BitsToSingle((uint)number) : BitConverter.UInt64BitsToDouble((ulong)number);
+    }
+
+    public MemoryLayout LayoutOf(Type type) => library.MemoryLayouts.Of(TypeOf(type));
+}

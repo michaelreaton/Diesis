@@ -1,0 +1,356 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>What a method gets for a <c>ref</c>, and a method of a struct for <c>this</c>: an element of an array.</summary>
+internal sealed record RealPlace(Array Array, int Index);
+
+/// <summary>What a method gets for a span. Without an array it is the empty one.</summary>
+internal sealed record RealSpan(Array? Array, int Start, int Length);
+
+/// <summary>A place that a method returns, or the first one of a span: how far it is from the beginning of an object.</summary>
+/// <param name="Distance">So many bytes. Null when no object was given, or when it is no place at all.</param>
+/// <param name="Length">How many elements the span has, and 1 for a place.</param>
+internal sealed record RealResult(nint? Distance, int Length);
+
+/// <summary>Runs a method of .NET with objects, places and spans. Reflection itself has no way to give a method a span.</summary>
+internal sealed class RealCall
+{
+    private readonly Func<object?[], object?, object?> _call;
+
+    /// <summary>The types of what it is given, <c>this</c> first.</summary>
+    public Type[] Given { get; }
+
+    public Type Returns { get; }
+
+    private static readonly Dictionary<string, MethodInfo> s_helpers = typeof(RealCall).GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Where(static m => m.IsGenericMethodDefinition).ToDictionary(static m => m.Name);
+
+    public RealCall(MethodBase method)
+    {
+        if (method.ContainsGenericParameters || method.DeclaringType!.ContainsGenericParameters) throw new NotSupportedException("a type parameter stands for no type");
+        Returns = method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
+        Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
+        Given = method.IsStatic ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
+        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType()!.IsByRefLike) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
+        var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
+        ILGenerator code = made.GetILGenerator();
+        for (int i = 0; i < Given.Length; i++)
+        {
+            code.Emit(OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Ldc_I4, i);
+            code.Emit(OpCodes.Ldelem_Ref);
+            Type type = Given[i];
+            if (type.IsByRef) code.Emit(OpCodes.Call, Helper(nameof(PlaceOf), type.GetElementType()!));
+            else if (IsSpan(type)) code.Emit(OpCodes.Call, Helper(type.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanOf) : nameof(ReadOnlySpanOf), type.GetGenericArguments()[0]));
+            else code.Emit(OpCodes.Unbox_Any, type);
+        }
+        // A place is measured at once, since the objects may move.
+        if (method is ConstructorInfo constructor) code.Emit(OpCodes.Call, constructor);
+        else code.Emit(OpCodes.Call, (MethodInfo)method);
+        if (Returns == typeof(void)) code.Emit(OpCodes.Ldnull);
+        else if (Returns.IsByRef || IsSpan(Returns))
+        {
+            code.Emit(OpCodes.Ldarg_1);
+            code.Emit(OpCodes.Call, Returns.IsByRef ? Helper(nameof(Measured), Returns.GetElementType()!) : Helper(Returns.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanMeasured) : nameof(ReadOnlySpanMeasured), Returns.GetGenericArguments()[0]));
+        }
+        else code.Emit(OpCodes.Box, Returns);
+        code.Emit(OpCodes.Ret);
+        _call = made.CreateDelegate<Func<object?[], object?, object?>>();
+    }
+
+    private static MethodInfo Helper(string name, Type type) => s_helpers[name].MakeGenericMethod(type);
+
+    public static bool IsSpan(Type type) => type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Span<>) || type.GetGenericTypeDefinition() == typeof(ReadOnlySpan<>));
+
+    private static ref T PlaceOf<T>(object place) => ref ((T[])((RealPlace)place).Array)[((RealPlace)place).Index];
+
+    private static Span<T> SpanOf<T>(object span) => span is RealSpan { Array: T[] array } of ? new Span<T>(array, of.Start, of.Length) : default;
+
+    private static ReadOnlySpan<T> ReadOnlySpanOf<T>(object span) => span is RealSpan { Array: T[] array } of ? new ReadOnlySpan<T>(array, of.Start, of.Length) : default;
+
+    private static object Measured<T>(ref T place, object? from)
+        => new RealResult(from is null || Unsafe.IsNullRef(ref place) ? null : RealMemory.DistanceTo(from, ref Unsafe.As<T, byte>(ref place)), 1);
+
+    private static object SpanMeasured<T>(Span<T> span, object? from) => ((RealResult)Measured(ref MemoryMarshal.GetReference(span), from)) with { Length = span.Length };
+
+    private static object ReadOnlySpanMeasured<T>(ReadOnlySpan<T> span, object? from) => ((RealResult)Measured(ref MemoryMarshal.GetReference(span), from)) with { Length = span.Length };
+
+    /// <summary>What the method returns, and a <see cref="RealResult"/> for a place or a span. Or the exception that it throws.</summary>
+    /// <param name="given">What it is given.</param>
+    /// <param name="from">The object in which the place should be that it returns.</param>
+    public (object? Result, Exception? Thrown) Run(object?[] given, object? from = null)
+    {
+        try
+        {
+            return (_call(given, from), null);
+        }
+        catch (Exception thrown)
+        {
+            return (null, thrown);
+        }
+    }
+}
+
+/// <summary>How a model and its method compare on one input.</summary>
+internal enum MemoryRunOutcome
+{
+    Same,
+
+    /// <summary>The model is lost, so it says nothing, and the method was not run.</summary>
+    Lost,
+
+    /// <summary>The model does not end within the steps, or asks for something that a run cannot know.</summary>
+    NotRun,
+    Different,
+}
+
+/// <summary>Runs a model with one memory, and then its method with the same objects, and compares all that both leave behind.</summary>
+internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
+{
+    /// <summary>A model that needs more steps than this has no end here, and the method does not run on that input: nothing is decided by the clock.</summary>
+    public long MaxSteps { get; init; } = 200_000;
+
+    /// <summary>How many objects are looked at before the call, so that a write to one of which the model knows nothing is seen.</summary>
+    public int MostObjects { get; init; } = 2000;
+
+    /// <summary>Is told what the model says before the method runs. That shows with what a method has ended the process.</summary>
+    public Action<string>? Tells { get; init; }
+
+    /// <param name="model">The model of the method.</param>
+    /// <param name="call">The method.</param>
+    /// <param name="given">What both are given: values, objects, <see cref="RealPlace"/> and <see cref="RealSpan"/>.</param>
+    public (MemoryRunOutcome Outcome, string About) Compare(MethodModel model, RealCall call, object?[] given)
+    {
+        // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
+        var runs = new List<ModelRun>();
+        var open = new Queue<bool[]>([[]]);
+        string why = "";
+        while (runs.Count < MostAnswers && open.TryDequeue(out bool[]? answers))
+        {
+            ModelRun? run;
+            try
+            {
+                run = Follow(model, call, given, answers, 0, out why);
+            }
+            catch (NotSupportedException problem)
+            {
+                return (MemoryRunOutcome.NotRun, problem.Message);
+            }
+            if (run is null) return (MemoryRunOutcome.NotRun, why);
+            if (run.End.Memory is null) return (MemoryRunOutcome.Lost, "");
+            if (run.End.Memory.Asked > 0)
+            {
+                // What differs between runs with other bytes in unwritten memory, nobody can compare. In two runs one byte can be the same by chance.
+                var others = new ModelRun[3];
+                for (int i = 0; i < others.Length; i++)
+                {
+                    ModelRun? other = Follow(model, call, given, answers, i + 1, out _);
+                    if (other?.End.Memory is null || other.End.IsThrown != run.End.IsThrown) return (MemoryRunOutcome.NotRun, "it depends on memory that nobody has written");
+                    others[i] = other;
+                }
+                run = run with { Others = others };
+            }
+            runs.Add(run);
+            for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
+        }
+        Tells?.Invoke(runs[0].End.IsThrown ? "throws" : "returns");
+        bool isPlace = call.Returns.IsByRef || RealCall.IsSpan(call.Returns);
+        object? within = null;
+        if (isPlace)
+        {
+            object?[] places = [.. runs.Where(static r => !r.End.IsThrown).Select(static r => r.World.TryFind((ulong)(UInt128)((object[])r.End.Result!)[0], out object? one) ? one : null).Distinct()];
+            if (places.Length > 1) return (MemoryRunOutcome.NotRun, "it depends on what the system says in which object the place is");
+            within = places.FirstOrDefault();
+        }
+        (object? result, Exception? thrown) = call.Run(given, within);
+        if (thrown is OutOfMemoryException or InsufficientExecutionStackException) return (MemoryRunOutcome.NotRun, thrown.GetType().Name);
+        string? first = null;
+        foreach (ModelRun run in runs)
+        {
+            if (Different(run, call, result, thrown, within is not null) is not { } different) return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
+            first ??= different;
+        }
+        return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
+    }
+
+    /// <summary>With how many answers of the system a model runs at most.</summary>
+    private const int MostAnswers = 12;
+
+    /// <summary>One run of a model.</summary>
+    /// <param name="World">What the run began with.</param>
+    /// <param name="End">How it ended.</param>
+    private sealed record ModelRun(RealMemory World, RunEnd End)
+    {
+        /// <summary>The same run with other bytes where nobody has written.</summary>
+        public ModelRun[] Others { get; init; } = [];
+    }
+
+    private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
+    {
+        var world = new RealMemory(library, loaded, seed) { Answers = answers };
+        object[] values = [.. given.SelectMany((g, i) => ValuesOf(world, g, call.Given[i]))];
+        var memory = new RunMemory(world);
+        LookAt(memory, values);
+        object[] all = [memory, .. values.Select(v => v is RealReference to ? (UInt128)world.NumberOf(to.Object) : v)];
+        ModelEnd ended = new ModelRunner(new CodeModels()) { World = world }.Follow(model, all, MaxSteps);
+        why = ended.Ended ? "" : "the model does not end within the steps";
+        return ended.Ended ? new ModelRun(world, (RunEnd)ended.Result!) : null;
+    }
+
+    private void LookAt(RunMemory memory, object[] roots)
+    {
+        var of = (RealMemory)memory.World;
+        // The number of an object, or that of the object in which a place is.
+        var open = new Queue<ulong>(roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0).Where(static n => n != 0).Distinct());
+        var seen = new HashSet<ulong>(open);
+        for (int i = 0; i < MostObjects && open.TryDequeue(out ulong next); i++)
+        {
+            RunObject? found;
+            try
+            {
+                found = memory.Find(next);
+            }
+            catch (NotSupportedException)
+            {
+                // The model may not need it.
+                continue;
+            }
+            foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
+        }
+    }
+
+    /// <summary>What a run of the model leaves behind that the method does not, or null.</summary>
+    private static string? Different(ModelRun run, RealCall call, object? result, Exception? thrown, bool isKnown)
+    {
+        (RealMemory world, RunEnd end, RunMemory after) = (run.World, run.End, run.End.Memory!);
+        var comparison = new Comparison(world, after, [.. run.Others.Select(static o => o.End.Memory!)]);
+        if (thrown is not null != end.IsThrown)
+            return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
+        if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
+        string? different = thrown is not null ? comparison.Find([end.Result!], [new RealReference(thrown)], [], "the exception")
+            : call.Returns.IsByRef || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
+            : call.Returns == typeof(void) ? null
+            : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
+        return different ?? comparison.FindInOld();
+    }
+
+    private static IEnumerable<object> ValuesOf(RealMemory world, object? given, Type type)
+    {
+        switch (given)
+        {
+            case RealPlace place: return PlaceIn(world, place.Array, place.Index);
+            case RealSpan { Array: { } array } span: return [.. PlaceIn(world, array, span.Start), (UInt128)(uint)span.Length];
+            case RealSpan: return [(UInt128)0, (UInt128)0, (UInt128)0, (UInt128)0];
+            default: return world.PartsOf(given, type);
+        }
+    }
+
+    private static object[] PlaceIn(RealMemory world, Array array, int index)
+    {
+        MemoryLayout element = world.LayoutOf(array.GetType().GetElementType()!);
+        UInt128 number = world.NumberOf(array);
+        return element.IsBytes ? [number, (UInt128)0, (UInt128)(uint)(index * element.Size)] : [number, (UInt128)(uint)(index * element.Cells.Length), (UInt128)0];
+    }
+
+    private static object[] PartsOf(object? result) => result as object[] ?? [result!];
+
+    /// <summary>What is wrong with a place or a span that the method returns. What stands there is compared with the object.</summary>
+    private static string? PlaceOf(RealMemory world, object[] model, RealResult real, bool isKnown)
+    {
+        (ulong number, ulong cell, ulong offset) = ((ulong)(UInt128)model[0], (ulong)(UInt128)model[1], (ulong)(UInt128)model[2]);
+        int length = model.Length == 3 ? 1 : (int)(uint)(UInt128)model[3];
+        if (length != real.Length) return $"the span of the model has {length} elements, that of the method {real.Length}";
+        // Of a new object nobody knows yet which one it is.
+        if (!isKnown) return null;
+        nint? there = world.DistanceOf(number, cell, offset);
+        return there is null || there == real.Distance ? null : $"the place of the model is {there} bytes behind the beginning of its object, that of the method {real.Distance}";
+    }
+
+    /// <summary>Goes through the objects of the model and of .NET together. Two that belong together stay so.</summary>
+    private sealed class Comparison(RealMemory world, RunMemory after, RunMemory[] others)
+    {
+        private readonly Dictionary<ulong, object> _real = [];
+        private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
+        private readonly Queue<(ulong Number, object Real, string Path)> _open = [];
+
+        public string? Find(object[] model, object[] real, object[][] second, string path)
+        {
+            for (int i = 0; i < real.Length; i++)
+            {
+                if (second.Any(s => !s[i].Equals(model[i]))) continue;
+                if (real[i] is RealReference to)
+                {
+                    if (Match((ulong)(UInt128)model[i], to.Object, path) is { } wrong) return wrong;
+                }
+                else if (!real[i].Equals(model[i])) return $"{path}: the model gives {model[i]:x}, the method {real[i]:x} (part {i})";
+            }
+            return Rest();
+        }
+
+        /// <summary>The objects that were there before, and the static fields.</summary>
+        public string? FindInOld()
+        {
+            foreach (ulong number in after.Known.Where(static n => n < RunMemory.FirstNew))
+                if (world.TryFind(number, out object? one) && Contents(number, one!, $"object {number}") is { } wrong) return wrong;
+            return Rest();
+        }
+
+        private string? Rest()
+        {
+            while (_open.TryDequeue(out (ulong Number, object Real, string Path) next))
+                if (Contents(next.Number, next.Real, next.Path) is { } wrong) return wrong;
+            return null;
+        }
+
+        private string? Match(ulong number, object? real, string path)
+        {
+            if (number == 0 || real is null) return number == 0 && real is null ? null : $"{path}: the model has {(number == 0 ? "null" : "an object")}, the method {(real is null ? "null" : "an object")}";
+            if (after.Find(number) is not { } found) return $"{path}: the model has an object that is not there";
+            // Of a text that .NET makes nobody knows what it says, nor whether it is a new one.
+            if (found.Type == RunMemory.UnknownText) return real is string ? null : $"{path}: the model has a text, the method {real.GetType()}";
+            if (world.TryFind(number, out object? old)) return ReferenceEquals(old, real) ? null : $"{path}: the model has the object {number} that was there before, the method another one";
+            if (world.TryFind(real, out ulong was)) return $"{path}: the model has a new object, the method the object {was} that was there before";
+            if (_real.TryGetValue(number, out object? known)) return ReferenceEquals(known, real) ? null : $"{path}: one object in the model, two in the method";
+            if (!_numbers.TryAdd(real, number)) return $"{path}: two objects in the model, one in the method";
+            _real.Add(number, real);
+            _open.Enqueue((number, real, path));
+            return null;
+        }
+
+        private string? Contents(ulong number, object real, string path)
+        {
+            RunObject model = after.Find(number)!;
+            (string type, uint length, object?[] cells) = world.Read(real);
+            if (model.Type != type || model.Length != length) return $"{path}: the model has {model.Type} with {model.Length} elements, the method {type} with {length}";
+            if (model.Cells.Length < cells.Length) return $"{path}: the model has {model.Cells.Length} cells for a {type}, the method {cells.Length}";
+            RunObject?[] second = [.. others.Select(o => o.Find(number))];
+            for (int i = 0; i < cells.Length; i++)
+                if (Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong) return wrong;
+            return null;
+        }
+
+        public string? Cell(object? model, object? real, object?[] second, string path)
+        {
+            switch (model)
+            {
+                case null: return null;
+                case ulong number when real is RealReference to: return Match(number, to.Object, path);
+                case RunCode code when real is RunCode there: return code == there ? null : $"{path}: the model calls {code.Method}, the method {there.Method}";
+                case byte[] bytes when real is byte[] there && bytes.Length == there.Length:
+                    for (int i = 0; i < bytes.Length; i++)
+                        if (bytes[i] != there[i] && second.All(s => s is not byte[] other || other[i] == bytes[i])) return $"{path}, byte {i}: the model has {bytes[i]:x2}, the method {there[i]:x2}";
+                    return null;
+                default: return $"{path}: the model has {model}, the method {real}";
+            }
+        }
+    }
+}
