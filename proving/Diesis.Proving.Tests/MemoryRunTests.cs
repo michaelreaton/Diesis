@@ -76,7 +76,7 @@ public class MemoryRunTests
 
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
         => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)
-            .SelectMany(m => m.IsOpen ? assembly.Uses.Generic.Where(g => g.Handle == m.Handle) : [m])];
+            .SelectMany(m => m.IsOpen ? assembly.Uses.Generic[m.Handle] : [m])];
 
     private static void WithSamples(string name, bool optimized, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
