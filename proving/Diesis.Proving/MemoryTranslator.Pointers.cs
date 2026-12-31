@@ -28,8 +28,15 @@ internal sealed partial class MemoryTranslator
     private MemorySlot? For(MemoryLayout layout, MemorySlot value, MemoryState state, ref StepPlace? at)
         => value.Kind == StackKind.Place && KindOf(layout) == StackKind.Native ? AsNumber(value, state, ref at)
             : value.Kind is StackKind.Native or StackKind.Int64 && IsPointer(layout.Type) ? PointerTo(value.Single, state) with { Layout = layout }
-            : value.Known is CilMethod && KindOf(layout) == StackKind.Native ? new MemorySlot(StackKind.Native, [Answer("the address of the code of a method", state)])
+            : value.Known is CilMethod && KindOf(layout) == StackKind.Native ? AddressOfCode(value, state)
+            : value.Known is FieldToken field && layout.Type.Text == "System.RuntimeFieldHandle" ? HandleOf(layout.Type.Text, NameIn(field, _now), state)
             : Sure(value, state, ref at);
+
+    private MemorySlot AddressOfCode(MemorySlot method, MemoryState state)
+    {
+        Tell(method, _now, state);
+        return new MemorySlot(StackKind.Native, [Answer("the address of the code of a method", state)]);
+    }
 
     /// <summary>A number as a pointer. Where an address leads nobody knows, so an access asks for everything that has to be there. As a number again, it is the one that it was.</summary>
     private MemorySlot PointerTo(ModelValue address, MemoryState state)
@@ -60,7 +67,7 @@ internal sealed partial class MemoryTranslator
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
         // Of what stays where it is, the address is the same one each time. It is asked as if at the beginning, where all addresses that anybody asked for before have other numbers.
         bool stays = place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!);
-        if (stays && state.Begin is null) throw new NeedsBegin();
+        if (stays && state.Begin is null) throw new NeedsBegin(Beginning.IsKept);
         ModelValue begin = Of("addressOf", stays ? state.Begin! : state.Memory, place.Leaves[0]!, place.Leaves[1]!);
         state.Memory = Of("ask", state.Memory);
         return Plus(begin, place.Leaves[2]!);

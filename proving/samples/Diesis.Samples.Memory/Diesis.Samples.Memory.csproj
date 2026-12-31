@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Methods that only a model with one memory can speak about: two names for one object, pointers, locks, what .NET itself does with references. The tests run each model beside its method, for a build with
+    optimization and one without it (SamplesOptimize).
+  -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Samples.Memory</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SamplesOptimize Condition="'$(SamplesOptimize)' == ''">true</SamplesOptimize>
+    <Optimize>$(SamplesOptimize)</Optimize>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)samples-$(SamplesOptimize)/</IntermediateOutputPath>
+  </PropertyGroup>
+
+</Project>

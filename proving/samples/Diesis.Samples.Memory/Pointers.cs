@@ -1,0 +1,40 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Diesis.Samples.Memory;
+
+/// <summary>Pointers and references that go through an array. Where one leads out of it, the model says nothing.</summary>
+internal static unsafe class Pointers
+{
+    public static int Sum(int[] all) { int sum = 0; fixed (int* at = all) for (int i = 0; i < all.Length; i++) sum += at[i]; return sum; }
+    public static int SumOfPointers(int[] all) { int sum = 0; fixed (int* first = all) { int* last = first + all.Length; for (int* at = first; at < last; at++) sum += *at; } return sum; }
+    public static void Fill(byte[] all, byte with) { fixed (byte* at = all) for (nint i = 0; i < all.Length; i++) *(at + i) = with; }
+    public static long Distance(int[] all, int i, int j) { fixed (int* at = all) return &at[i] - &at[j]; }
+    public static bool IsNull(int[]? all) { fixed (int* at = all) return at == null; }
+    public static ulong Eight(byte[] all, int at) { if (at < 0 || at > all.Length - 8) return 0; fixed (byte* first = all) return *(ulong*)(first + at); }
+    public static ulong EightByReference(byte[] all, int at) => at < 0 || at > all.Length - 8 ? 0 : Unsafe.ReadUnaligned<ulong>(ref all[at]);
+    public static void PutFour(byte[] all, int at, uint four) { if (at >= 0 && at <= all.Length - 4) Unsafe.WriteUnaligned(ref all[at], four); }
+    public static int FirstOf(Span<int> all) => MemoryMarshal.GetReference(all);
+    public static int Behind(int[] all, int by) => (uint)by < (uint)all.Length ? Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(all), by) : -1;
+    public static int Unchecked(int[] all, int by) => Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(all), by);
+    public static int Backwards(int[] all) { int sum = 0; ref int first = ref MemoryMarshal.GetArrayDataReference(all); for (ref int at = ref Unsafe.Add(ref first, all.Length); Unsafe.IsAddressGreaterThan(ref at, ref first);) { at = ref Unsafe.Subtract(ref at, 1); sum = sum * 3 + at; } return sum; }
+    public static bool IsBefore(int[] a, int[] b) => a.Length > 0 && b.Length > 0 && Unsafe.IsAddressLessThan(ref a[0], ref b[^1]);
+    public static long Bytes(int[] all, int i) => i < 0 || i >= all.Length ? 0 : (long)Unsafe.ByteOffset(ref all[0], ref all[i]);
+    public static int OnTheStack(int n) { int* few = stackalloc int[8]; for (int i = 0; i < 8; i++) few[i] = i * n; return few[3] + few[7]; }
+    public static int OnTheStack(ReadOnlySpan<int> all) { Span<int> own = all.Length <= 16 ? stackalloc int[all.Length] : new int[all.Length]; all.CopyTo(own); own.Reverse(); return own.Length > 0 ? own[0] : 0; }
+    public static int OfLocal(int n) { int* at = &n; *at += 3; return n; }
+    public static void ByPointer(int[] all) { fixed (int* at = all) if (at != null) Raise(at, all.Length); }
+    private static void Raise(int* at, int count) { while (count-- > 0) (*at++)++; }
+    public static bool IsAligned(long[] all) { fixed (long* at = all) return ((nuint)at & 7) == 0; }
+    public static int Same(byte[] all, int n) { fixed (byte* at = all) { byte* p = at + n; return (int)(p - at); } }
+    public static void Block(byte[] a, byte[] b, uint count) { if (count <= a.Length && count <= b.Length) fixed (byte* x = a) fixed (byte* y = b) if (count > 0) Unsafe.CopyBlockUnaligned(x, y, count); }
+    public static void Block(byte[] a, byte with, int count) { if (count > 0 && count <= a.Length) Unsafe.InitBlockUnaligned(ref a[0], with, (uint)count); }
+    public static void Overlap(byte[] a, int from, int to, int count) => Buffer.BlockCopy(a, from, a, to, count);
+    public static int Pinned(int[] all) { GCHandle handle = GCHandle.Alloc(all, GCHandleType.Pinned); try { return all.Length == 0 ? 0 : *(int*)handle.AddrOfPinnedObject(); } finally { handle.Free(); } }
+    public static ref int Null() => ref Unsafe.NullRef<int>();
+    public static bool IsNullPlace(bool isNull) { int own = 1; ref int at = ref isNull ? ref Null() : ref own; return Unsafe.IsNullRef(ref at); }
+}

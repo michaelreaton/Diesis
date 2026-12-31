@@ -129,6 +129,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("targetOf", number, number);
         yield return Make("dependentOf", number, number);
         yield return Make("keep", memory, memory, number);
+        yield return Make("keepAll", memory, memory);
         yield return Make("keepCells", memory, memory, number, number, number);
         yield return Make("addBlankText", memory, ModelType.Bits32);
         yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
@@ -149,6 +150,12 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("writeSingle", memory, number, number, number, ModelType.Single);
         yield return Make("bitsOfDouble", number, ModelType.Double);
         yield return Make("bitsOfSingle", ModelType.Bits32, ModelType.Single);
+        yield return Make("tellNumber", memory, number);
+        yield return Make("tellWide", memory, ModelType.Bits128);
+        yield return Make("tellDouble", memory, ModelType.Double);
+        yield return Make("tellSingle", memory, ModelType.Single);
+        yield return Make("tellName", memory, name);
+        yield return Make("tellMemory", memory, memory);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }
@@ -183,6 +190,17 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     public static RealFunction HasBmi2X64 => All[^1];
 
     private static readonly Dictionary<string, RealFunction> ByName = All.ToDictionary(static f => f.Name);
+
+    /// <summary>The function that a method of <c>Math</c> is, when all that it is given and what it gives are real numbers of one type.</summary>
+    /// <param name="method">The name of the method.</param>
+    /// <param name="count">How many numbers it is given.</param>
+    /// <returns>Null when the library has none.</returns>
+    public static string? OfMath(string method, int count) => (method, count) switch
+    {
+        ("Abs" or "Sqrt" or "Floor" or "Ceiling" or "Truncate" or "Round" or "Exp" or "Log" or "Log10" or "Log2" or "Cbrt" or "Sin" or "Cos" or "Tan" or "Asin" or "Acos" or "Atan" or "Sinh" or "Cosh" or "Tanh", 1)
+            or ("Pow" or "Atan2" or "Max" or "Min", 2) => method.ToLowerInvariant(),
+        _ => null,
+    };
 
     /// <param name="type">Which kind of number it is about.</param>
     /// <param name="name">Its name in Lean without that of the type.</param>

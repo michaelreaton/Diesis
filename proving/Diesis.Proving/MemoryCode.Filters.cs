@@ -18,7 +18,24 @@ internal sealed partial class MemoryCode
     /// <summary>Puts 1 or 0 on the stack for the condition of a <c>catch</c>, and nobody knows which.</summary>
     public const long AnswerOfCondition = -15;
 
+    /// <summary>The operand with which <c>arglist</c> stands for a value of which nobody knows what it is.</summary>
+    public const long AnyValue = 2;
+
     private const int MostDepthOfCondition = 4;
+
+    /// <summary>Writes a condition of which nobody knows the answer. The variables that it writes to have something that nobody knows either, as the one behind <c>is</c>.</summary>
+    private void WriteAnswer(Body body, CilInstruction from, ExceptionRegion region)
+    {
+        var origin = new CodeOrigin(body.Method, from.Offset);
+        foreach (int variable in body.Code.Where(i => i.Offset >= from.Offset && i.Offset < region.HandlerOffset && IsStore(i.Operation))
+            .Select(i => CilStack.LocalOf(i) is { } local ? body.Locals + local : body.Arguments + CilStack.ArgumentOf(i)!.Value).Distinct())
+        {
+            _typesAt.Add(_next, _variables[variable].Type);
+            Write(origin, ILOpCode.Arglist, AnyValue);
+            Write(origin, ILOpCode.Stloc, variable);
+        }
+        Write(origin, ILOpCode.Ckfinite, AnswerOfCondition);
+    }
 
     /// <summary>Where the part of a condition begins of which nobody knows what it answers.</summary>
     /// <returns>The offset of its first instruction. It goes on up to the last one of the condition. -1 when all of it is known.</returns>
@@ -35,7 +52,7 @@ internal sealed partial class MemoryCode
             && yes.Operand == then.Offset && no.Operand == last.Offset ? 6 : 0;
         if (condition[first].Operation != ILOpCode.Pop && !(IsStore(condition[first].Operation) && IsKnown(condition[first]))) throw refusal;
         CilInstruction[] rest = condition[(first + 1)..^1];
-        return rest.Length > 0 && rest.All(i => !IsStore(i.Operation) && OnlyReads(method, i, 0)) ? rest[0].Offset : throw refusal;
+        return rest.Length > 0 && rest.All(i => IsStore(i.Operation) ? IsApart(i) : OnlyReads(method, i, 0)) ? rest[0].Offset : throw refusal;
 
         // None of these can throw, and none looks at the memory.
         bool IsKnown(CilInstruction i) => i.Operation is ILOpCode.Nop or ILOpCode.Isinst or ILOpCode.Dup or ILOpCode.Pop or ILOpCode.Ldnull or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i8) or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor

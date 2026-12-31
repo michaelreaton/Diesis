@@ -170,7 +170,8 @@ internal sealed partial class MemoryTranslator
             if (Fails(_values.Not(isIn), "System.OverflowException", state, ref at)) Push(state, StackKind.Int32, width == 32 ? narrow : Widen(narrow, signed));
             return;
         }
-        ModelValue other = _values.Resize(Answer("what is left of a number that is outside of its type", state), width, signed: false);
+        Tell(real, state);
+        ModelValue other = _values.Resize(Answer($"what {instruction.Name} leaves of a number that is outside of its type", state), width, signed: false);
         Push(state, StackKind.Int32, Widen(_values.Select(isIn, narrow, other), signed));
     }
 

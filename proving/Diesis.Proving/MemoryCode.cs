@@ -330,7 +330,7 @@ internal sealed partial class MemoryCode
                 if (of.HandlerOffset == instruction.Offset) Write(instruction, ILOpCode.Ldloc, body.Exceptions[region]);
                 if (body.Unknown[region] < 0 || instruction.Offset < body.Unknown[region] || instruction.Offset >= of.HandlerOffset || instruction.Operation == ILOpCode.Endfilter) continue;
                 isUnknown = true;
-                if (instruction.Offset == body.Unknown[region]) Write(instruction, ILOpCode.Ckfinite, AnswerOfCondition);
+                if (instruction.Offset == body.Unknown[region]) WriteAnswer(body, instruction, of);
             }
             if (isUnknown) continue;
             copy.At.Add(instruction.Offset, _next);
@@ -460,6 +460,18 @@ internal sealed partial class MemoryCode
     public const long IsRefused = -11;
 
     public NotModeledException RefusalAt(CilInstruction instruction) => _refusals[instruction.Offset];
+
+    /// <summary>Ends every way that leads to an instruction.</summary>
+    public void EndAt(int offset, NotModeledException why)
+    {
+        int at = _code.FindIndex(i => i.Offset == offset);
+        _next = Math.Max(_next, _code.Max(static i => i.Next));
+        _code[at] = new CilInstruction(offset, _code[at].Next, ILOpCode.Br, _next, []);
+        _place = null;
+        _refusals.Add(_next, why);
+        Write(_origins[offset], ILOpCode.Ckfinite, IsRefused);
+        Write(_origins[offset], ILOpCode.Ret, 0);
+    }
 
     private void Call(CilMethod method, CilInstruction instruction, CilType? constrained, CilType? loaded, List<CilMethod> around)
     {

@@ -161,7 +161,7 @@ internal sealed partial class MemoryTranslator
     }
 
     private MemorySlot DataIn(MemoryCall call, int number, MemoryState state, out int size)
-        => call.Given[number].Known is ValueTuple<CodeAssembly, FieldDefinitionHandle> field ? PlaceOfData(field.Item1, field.Item2, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
+        => call.Given[number].Known is FieldToken field ? PlaceOfData(field.Assembly, field.Field, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
 
     /// <summary><c>RuntimeHelpers.CreateSpan</c>: a table in the file as a span.</summary>
     private static void SpanOfData(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -263,8 +263,8 @@ internal sealed partial class MemoryTranslator
     private void ToReal(MemorySlot number, CilInstruction instruction, MemoryState state)
     {
         bool isUnsigned = instruction.Operation == ILOpCode.Conv_r_un, isShort = instruction.Operation == ILOpCode.Conv_r4;
-        // Compilers write two for a float of a number without a sign, and .NET takes them as one.
-        if (isUnsigned && _blocks.Following(instruction.Offset) is ({ Operation: ILOpCode.Conv_r4 }, _)) throw Refuse("a number without a sign as a float", instruction);
+        // For a float of a number without a sign, compilers write two instructions. .NET takes them as one, which rounds once.
+        if (isUnsigned && IsWhole(number.Kind) && _blocks.Following(instruction.Offset) is ({ Operation: ILOpCode.Conv_r4 }, var isEntered)) isShort = isEntered ? throw Refuse("a jump into a conversion to a float", instruction) : true;
         ModelType to = isShort ? ModelType.Single : ModelType.Double;
         if (number.Kind == StackKind.Real && !isUnsigned) Push(state, StackKind.Real, number.Single.Type == to ? number.Single : _values.Calculate(RealFunction.Of(to, isShort ? "ofDouble" : "ofSingle"), number.Single));
         else if (IsWhole(number.Kind)) Push(state, StackKind.Real, _values.Calculate(RealFunction.Of(to, isUnsigned ? "ofUInt64" : "ofInt64"), _values.Resize(number.Single, 64, !isUnsigned)));
@@ -273,8 +273,12 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The methods of <c>Math</c> that work with a <c>double</c> and that the library of the models has.</summary>
     private static Meaning? MeaningOfMath(CilMethod called, int count, CilType? first)
-        => count == 1 && first!.Is(PrimitiveTypeCode.Double) && called.Signature.ReturnType.Is(PrimitiveTypeCode.Double) && called.Name is "Ceiling" or "Floor" or "Truncate" or "Sqrt" or "Abs"
+        => first is not null && (first.Is(PrimitiveTypeCode.Double) || first.Is(PrimitiveTypeCode.Single)) && called.Signature.ParameterTypes.Append(called.Signature.ReturnType).All(first.SameAs) && RealFunction.OfMath(called.Name, count) is not null
             ? static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(ModelType.Double, c.Method.Name switch { "Ceiling" => "ceiling", "Floor" => "floor", "Truncate" => "truncate", "Sqrt" => "sqrt", _ => "abs" }), c.Given[0].Single))
+            {
+                CilType type = c.Method.Signature.ReturnType;
+                ModelValue[] given = [.. c.Given.Select(g => t.Narrow(g, t._layouts.Of(type), c.Instruction)[0]!)];
+                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(given[0].Type, RealFunction.OfMath(c.Method.Name, given.Length)!), given));
+            }
             : null;
 }

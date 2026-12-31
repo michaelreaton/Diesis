@@ -19,7 +19,7 @@ internal static class ProofStart
         var text = new StringBuilder("import Compiled\nimport DotnetPatterns\nopen Dotnet\n");
         foreach ((MethodModel model, string name) in models.Methods.Where(m => named.Contains(m.Model.Method)))
         {
-            LeanDefinition definition = models.Definitions.First(d => d.Name == name + (model.HasConditions ? LeanNames.When : ""));
+            LeanDefinition definition = models.Definitions.FirstOrDefault(d => d.Name == name + LeanNames.When) ?? models.Definitions.First(d => d.Name == name);
             string call = definition.Parameters.Count == 0 ? name : $"({definition.Name} {string.Join(' ', definition.Parameters.Select(static p => p.Name))})";
             string result = definition.Result.Write();
             string claims = model.IsInMemory ? "gives fun r m'" : "returns fun r";

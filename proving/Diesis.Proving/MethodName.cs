@@ -20,9 +20,6 @@ namespace Diesis.Proving;
 /// <param name="Parameters">The types of its parameters, in round brackets, or empty.</param>
 internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IReadOnlyList<string>? OfMethod, string Parameters)
 {
-    /// <summary>What stands behind a name for the kind of model that has one memory for all objects.</summary>
-    public const string InMemory = " --memory";
-
     /// <summary>Reads a name. One without type arguments stays as it is.</summary>
     /// <exception cref="NotModeledException">A bracket is not closed.</exception>
     public static MethodName Read(string name)

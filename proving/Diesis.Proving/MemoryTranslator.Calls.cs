@@ -48,7 +48,9 @@ internal sealed partial class MemoryTranslator
             }
 
             if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
-            meaning(this, new MemoryCall(instruction, called, given), state, ref at);
+            _asking = new MemoryCall(instruction, called, given);
+            meaning(this, _asking, state, ref at);
+            _asking = null;
             return;
         }
         if (isNew)
@@ -104,8 +106,9 @@ internal sealed partial class MemoryTranslator
     /// <param name="at">Where steps are written.</param>
     /// <param name="written">For an unknown call, the objects to which it may write even when they are texts. Null for any.</param>
     /// <param name="on">The type parameter that decides which method it is.</param>
+    /// <param name="keepsAll">For an unknown call, whether it only calculates.</param>
     /// <returns>The variable with what it gives.</returns>
-    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null)
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false)
     {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
@@ -114,7 +117,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -134,7 +137,9 @@ internal sealed partial class MemoryTranslator
         if (IsExceptionOfNet(type))
         {
             // Its text is for a reader, and .NET may take it from its resources.
-            Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            if (OnlyKeeps(call.Method, 0)) Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            else if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
+            else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
             return;
         }
         // The runtime makes these itself, with a size that is not in the type.
@@ -182,6 +187,31 @@ internal sealed partial class MemoryTranslator
         if (type.Kind != CilTypeKind.Named) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
         return IsWrittenByRuntime(assembly, handle);
+    }
+
+    /// <summary>
+    /// Whether the constructor of an exception of .NET only keeps what it is given, and takes a text from the resources at most. That of <c>AggregateException</c> goes through a list, which can be code of the program, and throws when there is
+    /// none.
+    /// </summary>
+    private static bool OnlyKeeps(CilMethod constructor, int depth)
+    {
+        if (depth > 10 || constructor.Address == 0 || constructor.IsOpen || !constructor.Assembly.IsPartOfDotnet) return false;
+        MethodBodyBlock body = constructor.Assembly.BodyAt(constructor.Address);
+        return body.ExceptionRegions.Length == 0 && CilCode.Read(body.GetILReader(), constructor.Display).TrueForAll(i => i.Operation switch
+        {
+            ILOpCode.Nop or ILOpCode.Ret or ILOpCode.Dup or ILOpCode.Pop or ILOpCode.Ldstr or (>= ILOpCode.Ldnull and <= ILOpCode.Ldc_r8) or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3) or ILOpCode.Ldarg_s or ILOpCode.Ldarg => true,
+            // A field of its own.
+            ILOpCode.Stfld or ILOpCode.Ldfld => CilStack.TokenOf(i) is { Kind: HandleKind.FieldDefinition } field
+                && constructor.Assembly.Metadata.GetFieldDefinition((FieldDefinitionHandle)field).GetDeclaringType() == constructor.DeclaringType,
+            ILOpCode.Call => CilMethod.Resolve(constructor.Assembly, CilStack.TokenOf(i), constructor.Context) is var called && called.TypeName switch
+            {
+                "System.SR" => called.Name.StartsWith("get_", StringComparison.Ordinal),
+                "System.Object" => called.Name == ".ctor",
+                "System.Exception" when called.Name == "set_HResult" => true,
+                _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
+            },
+            _ => i.IsBranch && i.Operand > i.Offset,
+        });
     }
 
     /// <summary>
@@ -238,7 +268,7 @@ internal sealed partial class MemoryTranslator
             "System.Threading.Interlocked" => MeaningOfInterlocked(called, count),
             "System.Threading.Monitor" => MeaningOfMonitor(called, count),
             "System.Buffers.SharedArrayPool`1" when called.Name == "Return" => GiveArrayBack,
-            "System.Math" => MeaningOfMath(called, count, first),
+            "System.Math" or "System.MathF" => MeaningOfMath(called, count, first),
             "System.BitConverter" => MeaningOfBits(called, count),
             "System.ObjectDisposedException" when called.Name == "ThrowIf" && count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
                 => t.Fails(t._values.Not(t._values.Equal(c.Given[0].Single, t._values.Literal(32, 0))), "System.ObjectDisposedException", s, ref at),
@@ -577,8 +607,10 @@ internal sealed partial class MemoryTranslator
         t.PushText(state);
     }
 
+    /// <summary>Such a text for the call that is looked at. It depends on what the call is given.</summary>
     private void PushText(MemoryState state)
     {
+        TellCall(state);
         ModelValue number = Of("givenText", state.Memory);
         state.Memory = Of("giveText", state.Memory);
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String), number));
@@ -589,11 +621,11 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     private static Meaning? MeaningOfHandler(CilMethod called, int count, CilType? first) => called.Name switch
     {
-        ".ctor" when count == 2 => Nothing,
-        "AppendLiteral" => Nothing,
-        "AppendFormatted" when called.TypeArguments.Count == 0 && first!.Is(PrimitiveTypeCode.String) => Nothing,
+        ".ctor" when count == 2 => PartOfText,
+        "AppendLiteral" => PartOfText,
+        "AppendFormatted" when called.TypeArguments.Count == 0 && first!.Is(PrimitiveTypeCode.String) => PartOfText,
         // To write an object can run a method of the program. To write a number does not.
-        "AppendFormatted" when called.TypeArguments is [var only] && (only.Is(PrimitiveTypeCode.String) || IsNumber(only)) => Nothing,
+        "AppendFormatted" when called.TypeArguments is [var only] && (only.Is(PrimitiveTypeCode.String) || IsNumber(only)) => PartOfText,
         "ToStringAndClear" or "ToString" when count == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushText(s),
         _ => null,
     };
@@ -609,6 +641,9 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>What <c>Type.IsPrimitive</c> says.</summary>
     private static bool IsPrimitive(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is (>= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.Double) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
+
+    /// <summary>What a text is made of. It is written into a buffer that the model does not have.</summary>
+    private static readonly Meaning PartOfText = static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.TellCall(s);
 
     private static readonly Meaning Nothing = static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { };
 

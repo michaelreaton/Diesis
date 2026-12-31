@@ -131,9 +131,22 @@ internal static class LeanSyntax
             LeanTerm[] a = [after, before, @object, .. count is { } some ? new[] { Bits(64, (UInt128)first), Bits(64, (UInt128)some) } : []];
             after = Calculated(count is null ? RealFunction.OfMemory("keep") : RealFunction.OfMemory("keepCells"), a);
         }
-        LeanTerm change = LeanTerm.Lambda([memory], after);
-        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.keeping"), result, call, change), "{0}.keeping {1}", LeanTightness.Application, (call, LeanTightness.Name), (change, LeanTightness.Atom));
+        return Keeping(result, call, LeanTerm.Lambda([memory], after));
     }
+
+    /// <summary>A call behind which the whole memory is as it was.</summary>
+    /// <param name="result">The type of what the call returns.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="before">The memory before it.</param>
+    /// <param name="name">A name for the memory after the call.</param>
+    public static LeanTerm KeepingAll(LeanTerm result, LeanTerm call, LeanTerm before, string name)
+    {
+        var memory = new LeanBinder(name, TypeOf(ModelType.Memory));
+        return Keeping(result, call, LeanTerm.Lambda([memory], Calculated(RealFunction.OfMemory("keepAll"), [new LeanVariable(memory), before])));
+    }
+
+    private static LeanTerm Keeping(LeanTerm result, LeanTerm call, LeanTerm change)
+        => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.keeping"), result, call, change), "{0}.keeping {1}", LeanTightness.Application, (call, LeanTightness.Name), (change, LeanTightness.Atom));
 
     private static LeanTerm Plain(LeanTerm term) => term is LeanNotation written ? Plain(written.Term) : term;
 

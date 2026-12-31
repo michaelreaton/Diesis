@@ -126,7 +126,13 @@ internal sealed class CodeModels
     {
         if (!model.IsInMemory) return model;
         MethodModel[] all = [.. InMemoryWithCallees(model.Method).SelectMany(static g => g).Select(InMemoryOf)];
-        return model with { IsForOneThread = all.Any(static m => m.IsForOneThread), RentsArrays = all.Any(static m => m.RentsArrays), StartedTypes = StartedTypesOf(model.Method) };
+        return model with
+        {
+            // A method for objects of one class that has no model can start a thread, as any other of which nobody knows what it does.
+            IsForOneThread = all.Any(static m => m.IsForOneThread || InMemoryCallsOf(m).Any(static c => c is { IsForOneClass: true, Unknown: not null })),
+            RentsArrays = all.Any(static m => m.RentsArrays),
+            StartedTypes = StartedTypesOf(model.Method),
+        };
     }
 
     /// <summary>The types of which a method and all that it calls ask that their static constructors have ended.</summary>

@@ -103,7 +103,7 @@ internal static class AnyClassSamples
     {
         public int CompareTo(Ranked<T>? other) => -3;
 
-        public int CompareTo(object? obj) => 3;
+        int IComparable.CompareTo(object? obj) => 3;
     }
 
     public class BelowRanked<T> : Ranked<T>;
@@ -519,11 +519,7 @@ internal static class AnyClassSamples
     }
 
     /// <summary>What it makes is known, and which of the two methods runs is not.</summary>
-    public static bool IsMarkedInNewTwice<T>(T one)
-    {
-        IMarked<T> marked = new MarkedTwice<T>();
-        return marked.Is(one);
-    }
+    public static bool IsMarkedInNewTwice<T>(T one) => ((IMarked<T>)new MarkedTwice<T>()).Is(one);
 
     public static T Apply<T>(Func<T, T> function, T one) => function(one);
 

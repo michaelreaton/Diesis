@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -422,12 +425,227 @@ internal static unsafe class OneMemorySamples
         return result;
     }
 
+    /// <summary>The constructor goes through the list, and throws another exception where there is none.</summary>
+    public static Exception Gathers(Exception[] all, bool isOne) => isOne ? new InvalidOperationException("one", all.Length == 0 ? null : all[0]) : new AggregateException(all);
+
+    public static Exception Wraps(string message, Exception? inside) => new AggregateException(message, inside!);
+
+    public static Exception Limits(string name, object? value, int kind) => kind switch
+    {
+        0 => new ArgumentOutOfRangeException(name, value, "too far"),
+        1 => new ArgumentNullException(name),
+        2 => new ObjectDisposedException(name, "gone"),
+        3 => new OperationCanceledException(name),
+        4 => new KeyNotFoundException(),
+        _ => new NotSupportedException(name, new FormatException(name)),
+    };
+
+    /// <summary>The condition writes to a variable, and the block of the <c>catch</c> reads it.</summary>
+    public static string? CatchesWhatIsInside(string? message, int value)
+    {
+        try
+        {
+            if (value > 1) throw new InvalidOperationException(message, value > 5 ? null : new NotSupportedException(message));
+            return "nothing";
+        }
+        catch (InvalidOperationException outside) when (outside.InnerException is { HResult: var number } inside && number != 0)
+        {
+            return ReferenceEquals(inside, outside) ? "the same" : "another";
+        }
+        catch (InvalidOperationException)
+        {
+            return "none";
+        }
+    }
+
     private static bool HasMany(int[] all)
     {
         int sum = 0;
         foreach (int one in all) sum += one;
         return sum > 3;
     }
+
+    // ---- arrays of which the code does not say the type ------------------------------------
+
+    public static int LengthOfAny(Array all) => all.Length;
+
+    public static int[]? CopyOfAny(int[] all) => (int[]?)((Array)all).Clone();
+
+    /// <summary>.NET copies them, or says that it cannot. The model says it with a call of which nobody knows what it does.</summary>
+    public static int CopiesIntoAny(int[] from, Array to)
+    {
+        if (from.Length == 0) return -1;
+        Array.Copy(from, to, from.Length);
+        return from[0];
+    }
+
+    public static long CopiesAsLong(int[] from, long[] to)
+    {
+        from.CopyTo(to, 0);
+        return to[0];
+    }
+
+    public static void ClearsAny(Array all) => Array.Clear(all);
+
+    /// <summary>The compiler names the property and the variable by their handles. Nobody knows what .NET makes of them.</summary>
+    public static Expression<Func<Measure, bool>>? IsAbove(double limit, bool isAny) => isAny ? null : one => one.Value > limit;
+
+    // ---- answers that nobody knows --------------------------------------------------------
+
+    public static string Greets(int guest) => $"Hello {guest}";
+
+    public static string GreetsToo(int guest) => $"Hello {guest}";
+
+    public static string SaysGoodbye(int guest) => $"Goodbye {guest}";
+
+    public static string GreetsTheNext(int guest) => $"Hello {guest + 1}";
+
+    public static string Joins(string first, string second) => first + second;
+
+    public static string JoinsTheOtherWay(string first, string second) => second + first;
+
+    public static bool IsYes(string word) => word.Equals("yes", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsNot(string word) => word.Equals("not", StringComparison.OrdinalIgnoreCase);
+
+    public static byte SmallOf(double value) => (byte)value;
+
+    public static byte SmallOfHalf(double value) => (byte)(value / 2);
+
+    public static nint AddressOfOne() => (nint)(delegate*<ulong, float>)&FloatOf;
+
+    public static nint AddressOfAnother() => (nint)(delegate*<uint, float>)&FloatOfShort;
+
+    /// <summary>The condition sees what was in the array before the <c>finally</c> block.</summary>
+    public static bool SeesTheLevel(int[] levels, int level, int value)
+    {
+        if (levels.Length == 0) return false;
+        levels[0] = level;
+        try
+        {
+            try
+            {
+                return 100 / value > 0;
+            }
+            finally
+            {
+                levels[0] = 0;
+            }
+        }
+        catch (DivideByZeroException) when (levels[0] > 3)
+        {
+            return true;
+        }
+        catch (DivideByZeroException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The <c>finally</c> block sees what the condition has written.</summary>
+    public static int WritesInACondition(int[] levels, int value)
+    {
+        int seen = 1;
+        if (levels.Length < 2) return seen;
+        try
+        {
+            try
+            {
+                return 100 / value;
+            }
+            finally
+            {
+                levels[1] = seen;
+            }
+        }
+        catch (DivideByZeroException) when ((seen = levels[0]) != 7)
+        {
+            return seen;
+        }
+    }
+
+    public static string NameOfClass(object one) => one.GetType().Name;
+
+    public static string? LongNameOfClass(object one) => one.GetType().FullName;
+
+    public static Expression<Func<Measure, double>> ReadsValue() => static one => one.Value;
+
+    public static Expression<Func<Measure, float>> ReadsSmall() => static one => one.Small;
+
+    /// <summary>How long such a vector is depends on the processor. Up to there all is known.</summary>
+    public static int AddsLongVectors(int[] all)
+    {
+        if (all.Length < 100) return all.Length;
+        var sum = new Vector<int>(all);
+        Vector<int> next = new(all, Vector<int>.Count);
+        sum += next;
+        return sum.ToString("G").Length + next[0];
+    }
+
+    /// <summary>Each part can be the next one after each other part. To write a loop for each of them would take too much.</summary>
+    public static int GoesAnywhere(int value, int rounds)
+    {
+        if (rounds is < 0 or > 1000) return -1;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    A:
+        if (--rounds < 0) return 0;
+        value = (value * 3) + 1;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    B:
+        if (--rounds < 0) return 1;
+        value = (value * 5) + 2;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    C:
+        if (--rounds < 0) return 2;
+        value = (value * 7) + 3;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    D:
+        if (--rounds < 0) return 3;
+        value = (value * 9) + 4;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    E:
+        if (--rounds < 0) return 4;
+        value = (value * 11) + 5;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    F:
+        if (--rounds < 0) return 5;
+        value = (value * 13) + 6;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    G:
+        if (--rounds < 0) return 6;
+        value = (value * 15) + 7;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    H:
+        if (--rounds < 0) return 7;
+        value = (value * 17) + 8;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    I:
+        if (--rounds < 0) return 8;
+        value = (value * 19) + 9;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    J:
+        if (--rounds < 0) return 9;
+        value = (value * 21) + 10;
+        switch ((uint)value % 10) { case 0: goto A; case 1: goto B; case 2: goto C; case 3: goto D; case 4: goto E; case 5: goto F; case 6: goto G; case 7: goto H; case 8: goto I; case 9: goto J; default: return -2; }
+    }
+
+    // ---- functions of Math -----------------------------------------------------------------
+
+    public static double Distance(double x, double y) => Math.Round(Math.Sqrt(Math.Pow(x, 2) + Math.Pow(y, 2)));
+
+    public static float Turned(float x, float y) => MathF.Max(MathF.Sin(x), Math.Min(MathF.Exp(y), Math.Abs(x)));
+
+    public static double Angle(double x, double y) => Math.Atan2(x, y) + Math.Log(Math.Max(x, y)) - Math.Log10(Math.Min(x, y));
+
+    public static double Rounds(double value, int digits, MidpointRounding mode) => mode == MidpointRounding.ToZero ? Math.Round(value) : digits > 0 ? Math.Round(value, digits) : value;
+
+    // ---- numbers without a sign as real ones ---------------------------------------------
+
+    public static float FloatOf(ulong value) => value;
+
+    public static float FloatOfShort(uint value) => value;
+
+    public static double DoubleOf(ulong value) => (double)value + 0.5;
 
     // ---- exceptions -----------------------------------------------------------------------
 

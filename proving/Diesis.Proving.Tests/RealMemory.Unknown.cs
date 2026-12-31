@@ -174,11 +174,7 @@ internal sealed partial class RealMemory
             made = method.IsStatic ? method.CreateDelegate(type) : method.CreateDelegate(type, Make(target, memory));
         }
         else if (type.IsAbstract) throw new NotSupportedException($"an object of the abstract {type}");
-        else
-        {
-            made = RuntimeHelpers.GetUninitializedObject(type);
-            GC.SuppressFinalize(made);
-        }
+        else made = RealInputs.Unfinished(type);
         if (!_numbers.TryAdd(made, number)) throw new NotSupportedException($"an object of its own of the type {type} without anything in it");
         _objects.Add(number, made);
         return made;

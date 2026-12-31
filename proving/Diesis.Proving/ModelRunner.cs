@@ -41,6 +41,9 @@ internal sealed class ModelRunner(CodeModels models)
     /// <summary>Is told each call that the model itself makes, and not those that these make, with what they are given.</summary>
     public Action<CilMethod, object[]>? Called { get; set; }
 
+    /// <summary>Gets each place of a model that the run comes to. It shows which ways nobody has compared yet.</summary>
+    public HashSet<StepPlace>? Reached { get; init; }
+
     /// <summary>Follows a model for at most so many steps. A single step can make an array of any length, so whoever cannot know the lengths also says how many elements may be written in all, and how many one array may have.</summary>
     public ModelEnd Follow(MethodModel model, object[] given, long steps, long elements = long.MaxValue, long longest = long.MaxValue)
     {
@@ -138,6 +141,7 @@ internal sealed class ModelRunner(CodeModels models)
         while (true)
         {
             if (--_left < 0) throw new OutOfSteps();
+            Reached?.Add(place);
             switch (place.Step)
             {
                 case ReturnStep end:
@@ -168,6 +172,7 @@ internal sealed class ModelRunner(CodeModels models)
                     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
                     RunEnd end = call.Unknown is null ? (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)! : (World ?? throw new NotSupportedException($"Nobody knows what {call.Unknown} does.")).Unknown(call, (RunMemory)given[0], given[1..], call.Written?.Select(o => (ulong)(UInt128)values.Of(o)).ToArray());
                     if (end.Memory is not { } memory) return new Left(end);
+                    if (call.KeepsAll && !memory.HasKeptAll((RunMemory)given[0])) throw new InvalidOperationException($"{call.Method.Display} has changed an object, and should only calculate.");
                     foreach (UntouchedCells kept in call.Untouched)
                         if (!memory.HasKept((RunMemory)given[0], (ulong)(UInt128)values.Of(kept.Object), kept.First, kept.Count)) throw new InvalidOperationException($"{call.Method.Display} has changed an object that nobody has given to it.");
                     values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());

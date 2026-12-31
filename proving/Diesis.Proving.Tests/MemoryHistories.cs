@@ -50,6 +50,31 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         return [.. _answers];
     }
 
+    /// <summary>What a run calculates with numbers alone, for the instructions that work on several numbers at once, or on single bits.</summary>
+    /// <param name="random">Chooses the numbers.</param>
+    /// <param name="each">How many questions there are for each function.</param>
+    public static IEnumerable<MemoryAnswer> Calculations(Random random, int each)
+    {
+        var values = new ModelValues();
+        foreach (RealFunction function in RealFunction.All.Where(static f => f.Name.StartsWith("Dotnet.Vector.", StringComparison.Ordinal) || f.Name.StartsWith("Dotnet.BitOperations.", StringComparison.Ordinal)))
+        {
+            ModelValue[] variables = [.. function.Arguments.Select((t, i) => values.Variable(t, $"a{i}"))];
+            for (int i = 0; i < each; i++)
+            {
+                UInt128[] given = [.. function.Arguments.Select(t => Some(t.Width))];
+                object got = ModelRunner.ResultOf(function, [.. given.Select(static g => (object)g)]) ?? throw new InvalidOperationException($"{function.Name} throws.");
+                yield return new MemoryAnswer($"{function.Name} {string.Join(' ', given)}", LeanSyntax.Of(values.Calculate(function, variables), [.. given.Select((g, k) => Bits(function.Arguments[k].Width, g))]), Bits(function.Result.Width, (UInt128)got));
+            }
+        }
+
+        UInt128 Some(int width)
+        {
+            ulong ones = ulong.MaxValue >> (64 - width), any = (ulong)random.NextInt64(long.MinValue, long.MaxValue);
+            // Bytes from 0 to 23 are numbers of bytes to pick, and a few ones are a mask.
+            return ones & (random.Next(5) switch { 0 => (ulong)random.Next(70), 1 => ones - (ulong)random.Next(3), 2 => any & 0x1717_1717_1717_1717, 3 => any & (ulong)random.NextInt64() & (ulong)random.NextInt64(), _ => any });
+        }
+    }
+
     private static readonly string[] s_layouts = ["4", "8 o", "o p 16", "o", "p", "1 o 2", "4=3735928559 o 8=258"];
 
     private void Change()

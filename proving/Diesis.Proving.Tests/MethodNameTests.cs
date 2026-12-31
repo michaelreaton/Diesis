@@ -173,10 +173,10 @@ public sealed class MethodNameTests : IDisposable
     [InlineData(".Same", ".Same_of_any_T.inMemory")]
     [InlineData(".Same<T>", ".Same_of_any_T.inMemory")]
     [InlineData(".Same<int>", ".Same_of_int")]
-    [InlineData(".Same<int> --memory", ".Same_of_int.inMemory")]
+    [InlineData(".Same<int>.inMemory", ".Same_of_int.inMemory")]
     public void The_command_makes_the_kind_of_model_that_a_name_asks_for(string name, string model)
     {
-        Assert.Equal((CheckExport.ExitAccepted, ""), Model([.. (Samples + name).Split(' ')]));
+        Assert.Equal((CheckExport.ExitAccepted, ""), Model(Samples + name));
         Assert.Equal([model], Written);
     }
 
@@ -193,7 +193,7 @@ public sealed class MethodNameTests : IDisposable
     [Fact]
     public void The_folder_keeps_the_types_and_the_kind()
     {
-        Assert.Equal((CheckExport.ExitAccepted, ""), Model(Samples + ".Same<(int, string)>", "--memory"));
+        Assert.Equal((CheckExport.ExitAccepted, ""), Model(Samples + ".Same<(int, string)>.inMemory"));
         Assert.Equal((CheckExport.ExitAccepted, ""), Model(Samples + ".Same<int>"));
         Assert.Equal((CheckExport.ExitAccepted, ""), Model(Samples + ".Same"));
         string all = Models;
