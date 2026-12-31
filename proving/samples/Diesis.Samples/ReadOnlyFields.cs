@@ -280,6 +280,7 @@ internal static class FieldsHandedOn
     public static int BesideOfAKnownOne(KnownToAll it, ref int number) { number = 5; return it.Value; }
     public static int BesideOfAHandle(ByAHandle it, ref int number) { number = 5; return it.Value; }
     public static int BesideInABaseClass(BelowAKnownOne it, ref int number) { number = 5; return it.Value; }
+    public static int BesideByADistance(ByADistance it, ref int number) { number = 5; return it.Value; }
     public static int AloneWhileItReads(Read it, ref int number) { number = 5; return it.Value; }
 
     internal readonly struct Spot(int value)
@@ -403,6 +404,16 @@ internal static class FieldsHandedOn
             handle.Free();
         }
         private static int Ask(nint handle, ref int number) => BesideOfAHandle((ByAHandle)GCHandle.FromIntPtr(handle).Target!, ref number);
+    }
+
+    /// <summary>It gives away how far its field is from the beginning of the memory. With that anybody can find the field, until .NET moves the object. So no test does it.</summary>
+    internal sealed class ByADistance
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public nint Distance { get; }
+        public ByADistance(int value) { _value = value; Distance = To(ref _value); }
+        private static nint To(ref int number) => Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref number);
     }
 
     internal class AKnownOne

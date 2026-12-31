@@ -129,6 +129,7 @@ public class ReadOnlyFieldsTests
     [InlineData("BesideOfAKnownOne", "it and number", "KnownToAll")]
     [InlineData("BesideOfAHandle", "it and number", "ByAHandle")]
     [InlineData("BesideInABaseClass", "it and number", "BelowAKnownOne")]
+    [InlineData("BesideByADistance", "it and number", null)]
     [InlineData("AloneWhileItReads", "", null)]
     [InlineData("Alone", "", null)]
     [InlineData("AloneInAStruct", "", null)]
@@ -154,7 +155,8 @@ public class ReadOnlyFieldsTests
         }
     }
 
-    private static readonly string[] s_writers = ["Own", "Another", "Either"];
+    private const int Mark = 0x5A5A5A5A;
+    private static readonly string[] s_writers = ["Own", "Another", "Either", "Exchanged"];
 
     /// <summary>A constructor in CIL can write to a <c>readonly</c> field of another object of its class, which is finished. C# does not allow that.</summary>
     [Fact]
@@ -180,6 +182,13 @@ public class ReadOnlyFieldsTests
                         code.MarkLabel(own);
                     }
                     code.Emit(name == "Another" ? OpCodes.Ldarg_1 : OpCodes.Ldarg_0);
+                    if (name == "Exchanged")
+                    {
+                        code.Emit(OpCodes.Ldarg_1);
+                        code.Emit(OpCodes.Brfalse, write);
+                        code.Emit(OpCodes.Pop);
+                        code.Emit(OpCodes.Ldarg_1);
+                    }
                     code.MarkLabel(write);
                     code.Emit(OpCodes.Ldc_I4_7);
                     code.Emit(OpCodes.Stfld, field);
@@ -194,6 +203,226 @@ public class ReadOnlyFieldsTests
                 Assert.True(read.TryFindType(name, out TypeDefinitionHandle type));
                 Assert.Equal(name != "Own", library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
             }
+        });
+
+    /// <summary>
+    /// In CIL a constructor is a method that can be called at any time, also for an object that is finished, and a derived class can give its object away before the constructor of its base class has begun. <c>N</c> gets its
+    /// value from one that has it filled by another method, and <c>Below</c> is derived from its class.
+    /// </summary>
+    [Theory]
+    [InlineData("as C# does it", 5)]
+    [InlineData("again", 99)]
+    [InlineData("again, by another library", 99)]
+    [InlineData("twice", 5)]
+    [InlineData("with a delegate", 5)]
+    [InlineData("with a jump", 5)]
+    [InlineData("after the object is known", 5)]
+    [InlineData("after a loop", 5)]
+    public void A_readonly_field_can_change_when_its_constructor_is_called_as_no_csharp_does(string way, int last)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            ConstructorInfo? made = null;
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
+                FieldBuilder field = type.DefineField("N", typeof(int), FieldAttributes.Public | FieldAttributes.InitOnly);
+                MethodBuilder fill = type.DefineMethod("Fill", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(int).MakeByRefType(), typeof(int)]);
+                ILGenerator code = fill.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldarg_1);
+                code.Emit(OpCodes.Stind_I4);
+                code.Emit(OpCodes.Ret);
+                ConstructorBuilder constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [typeof(int)]);
+                made = constructor;
+                code = constructor.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, typeof(object).GetConstructor([])!);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldflda, field);
+                code.Emit(OpCodes.Ldarg_1);
+                code.Emit(OpCodes.Call, fill);
+                code.Emit(OpCodes.Ret);
+                type.CreateType();
+
+                TypeBuilder below = module.DefineType("Below", TypeAttributes.Public, type);
+                FieldBuilder known = below.DefineField("Known", typeof(object), FieldAttributes.Public | FieldAttributes.Static), own = below.DefineField("M", typeof(int), FieldAttributes.Public);
+                code = below.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [typeof(int)]).GetILGenerator();
+                Label start = code.DefineLabel();
+                code.MarkLabel(start);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_3);
+                code.Emit(OpCodes.Stfld, own);
+                if (way == "after the object is known")
+                {
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Stsfld, known);
+                }
+                // The writer of the file has no such instruction for a constructor. So it is put there afterwards, behind this mark.
+                if (way is "with a delegate" or "with a jump")
+                {
+                    code.Emit(OpCodes.Ldc_I4, Mark);
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Nop);
+                    code.Emit(OpCodes.Call, constructor);
+                    if (way == "with a delegate") code.Emit(OpCodes.Pop);
+                }
+                for (int times = way == "twice" ? 2 : 1; times > 0; times--)
+                {
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Call, constructor);
+                }
+                if (way == "after a loop")
+                {
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Brfalse, start);
+                }
+                code.Emit(OpCodes.Ret);
+                below.CreateType();
+                if (way == "again") Again(module);
+            });
+            if (way == "with a delegate") Exchange([0xFE, 0x06]);
+            if (way == "with a jump") Exchange([0x00, 0x27]);
+            TwinTypesTests.Save(folder, "Other", Again);
+            bool isOther = way == "again, by another library";
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Written"))
+            {
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                if (isOther) library.Open(Path.Combine(folder, "Other.dll"));
+                Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle type));
+                Assert.Equal(way != "as C# does it", library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
+            }
+            InDotnet(Path.Combine(folder, "Written.dll"), assembly =>
+            {
+                object it = Activator.CreateInstance(assembly.GetType("Below")!, 5)!;
+                Assembly caller = isOther ? AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Other.dll")) : assembly;
+                caller.GetType("User")?.GetMethod("Again")!.Invoke(null, [it]);
+                Assert.Equal(last, assembly.GetType("Kept")!.GetField("N")!.GetValue(it));
+            });
+
+            // `nop; call` for `ldftn` or `nop; jmp`.
+            void Exchange(ReadOnlySpan<byte> with)
+            {
+                string path = Path.Combine(folder, "Written.dll");
+                byte[] file = File.ReadAllBytes(path);
+                byte[] mark = [0x20, .. BitConverter.GetBytes(Mark), 0x26, 0x00, 0x28];
+                int at = file.AsSpan().IndexOf(mark);
+                Assert.True(at > 0 && file.AsSpan(at + 1).IndexOf(mark) < 0);
+                with.CopyTo(file.AsSpan(at + mark.Length - 2));
+                File.WriteAllBytes(path, file);
+            }
+
+            void Again(ModuleBuilder module)
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                ILGenerator code = user.DefineMethod("Again", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [made!.DeclaringType!]).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                code.Emit(OpCodes.Call, made);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            }
+        });
+
+    /// <summary>The constructor of the base class ends with a jump. That hands on every argument to a method that keeps the object, without a word about it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_constructor_that_jumps_gives_its_object_away(bool jumps)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Known", TypeAttributes.Public);
+                FieldBuilder last = type.DefineField("Last", typeof(object), FieldAttributes.Public | FieldAttributes.Static);
+                MethodBuilder keep = type.DefineMethod("Keep", MethodAttributes.Public, typeof(void), []);
+                ILGenerator code = keep.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Stsfld, last);
+                code.Emit(OpCodes.Ret);
+                ConstructorBuilder constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, []);
+                code = constructor.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, typeof(object).GetConstructor([])!);
+                if (jumps) code.Emit(OpCodes.Jmp, keep);
+                code.Emit(OpCodes.Ret);
+                type.CreateType();
+
+                TypeBuilder below = module.DefineType("Below", TypeAttributes.Public, type);
+                FieldBuilder field = below.DefineField("N", typeof(int), FieldAttributes.Public | FieldAttributes.InitOnly);
+                MethodBuilder fill = below.DefineMethod("Fill", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(int).MakeByRefType()]);
+                code = fill.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_5);
+                code.Emit(OpCodes.Stind_I4);
+                code.Emit(OpCodes.Ret);
+                code = below.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, []).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, constructor);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldflda, field);
+                code.Emit(OpCodes.Call, fill);
+                code.Emit(OpCodes.Ret);
+                below.CreateType();
+            });
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Written"))
+            {
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                Assert.True(read.TryFindType("Below", out TypeDefinitionHandle type));
+                Assert.Equal(jumps, library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
+            }
+            InDotnet(Path.Combine(folder, "Written.dll"), assembly =>
+            {
+                object it = Activator.CreateInstance(assembly.GetType("Below")!)!;
+                Assert.Equal(jumps ? it : null, assembly.GetType("Known")!.GetField("Last")!.GetValue(null));
+            });
+        });
+
+    /// <summary>In CIL a method can call the static constructor of a class once more, and its <c>readonly</c> fields get other values then.</summary>
+    [Fact]
+    public void A_readonly_static_field_can_change_when_its_constructor_is_called()
+        => TwinTypesTests.InAFolder(static folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", static module =>
+            {
+                foreach (string name in (string[])["Alone", "Called"])
+                {
+                    TypeBuilder type = module.DefineType(name, TypeAttributes.Public);
+                    FieldBuilder count = type.DefineField("Count", typeof(int), FieldAttributes.Public | FieldAttributes.Static), field = type.DefineField("N", typeof(int), FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.InitOnly);
+                    ConstructorBuilder constructor = type.DefineTypeInitializer();
+                    ILGenerator code = constructor.GetILGenerator();
+                    code.Emit(OpCodes.Ldsfld, count);
+                    code.Emit(OpCodes.Ldc_I4_1);
+                    code.Emit(OpCodes.Add);
+                    code.Emit(OpCodes.Dup);
+                    code.Emit(OpCodes.Stsfld, count);
+                    code.Emit(OpCodes.Stsfld, field);
+                    code.Emit(OpCodes.Ret);
+                    code = type.DefineMethod("Again", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []).GetILGenerator();
+                    if (name == "Called") code.Emit(OpCodes.Call, constructor);
+                    code.Emit(OpCodes.Ret);
+                    type.CreateType();
+                }
+            });
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Written"))
+            {
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                foreach (string name in (string[])["Alone", "Called"])
+                {
+                    Assert.True(read.TryFindType(name, out TypeDefinitionHandle type));
+                    Assert.Equal(name == "Called", library.StaticFields.MayBeWritten(read, read.Metadata.GetTypeDefinition(type).GetFields().Last()));
+                }
+            }
+            InDotnet(Path.Combine(folder, "Written.dll"), static assembly =>
+            {
+                foreach ((string name, int last) in new[] { ("Alone", 1), ("Called", 2) })
+                {
+                    Type type = assembly.GetType(name)!;
+                    Assert.Equal(1, type.GetField("N")!.GetValue(null));
+                    type.GetMethod("Again")!.Invoke(null, null);
+                    Assert.Equal(last, type.GetField("N")!.GetValue(null));
+                }
+            });
         });
 
     /// <summary>A struct in a field answers a question of .NET where it stands. It can change there, and the question can have the object with the field in it.</summary>

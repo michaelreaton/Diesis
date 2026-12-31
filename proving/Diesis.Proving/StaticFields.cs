@@ -655,6 +655,8 @@ internal sealed partial class StaticFields
         {
             // Whoever asks about it already has the answer in its hands.
             if (!Seen.Add((home, method, isArgument, number, lead))) return true;
+            // It hands on every argument without naming one.
+            if (isArgument && code.Any(static i => i.Operation == ILOpCode.Jmp)) return false;
             for (int i = 0; i < code.Count; i++)
             {
                 if ((isArgument ? CilStack.ArgumentOf(code[i]) : CilStack.LocalOf(code[i])) != number || CilStack.IsStore(code[i].Operation)) continue;
@@ -750,13 +752,14 @@ internal sealed partial class StaticFields
 
         /// <summary>
         /// Whether nobody has a reference any more that a method was given, when the method has ended. References live on the stack: the method can leave one only in what it gives back, and in a <c>ref struct</c> of
-        /// which it has the place.
+        /// which it has the place. The class <c>Unsafe</c> can also say how far one place is from another, and make a reference of that again.
         /// </summary>
         private static bool LeavesNothing(CilMethod called, bool isNew)
         {
             try
             {
                 CilType? result = isNew ? null : called.Signature.ReturnType;
+                if (called.TypeName == "System.Runtime.CompilerServices.Unsafe" || result is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr }) return false;
                 return (result is null || !MayLead(result)) && (called.IsStatic || !CodeTypes.IsRefStruct(called.Assembly, called.DeclaringType)) && called.Signature.ParameterTypes.All(static p => !p.IsPlace || !MayLead(p.Element!));
             }
             catch (NotModeledException)
@@ -811,13 +814,38 @@ internal sealed partial class StaticFields
             }
         }
 
-        /// <summary>Whether an instruction that writes a field writes one of <c>this</c>. C# lets a constructor write to no other object, and other languages do.</summary>
+        /// <summary>Whether an instruction that writes a field writes one of <c>this</c>, whatever way led to it. C# lets a constructor write to no other object, and other languages do.</summary>
         public bool IsWrittenToThis(List<CilInstruction> code, int at)
         {
             if (!HasOneThis(code)) return false;
             for (int i = at - 1; i >= 0; i--)
-                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return !IsEnteredWithin(code, i, at);
+                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return takers.Count == 1 && !IsEnteredWithin(code, i, at);
             return false;
+        }
+
+        /// <summary>
+        /// Whether a constructor of a class calls another one only as C# does: once, for its own object, before it has done anything with that but to write to its fields. Then nobody has the object yet when the other
+        /// constructor begins.
+        /// </summary>
+        /// <param name="code">The code of the constructor.</param>
+        /// <param name="at">Where it calls the other one.</param>
+        /// <param name="parameters">How many the other one has.</param>
+        public bool BeginsItsObject(List<CilInstruction> code, int at, int parameters)
+        {
+            if (!HasOneThis(code) || code[at].Operation != ILOpCode.Call || code.Skip(at + 1).Any(i => (i.IsBranch && i.Operand <= code[at].Offset) || i.Targets.Any(t => t <= code[at].Offset))) return false;
+            bool isGiven = false;
+            for (int i = 0; i < at; i++)
+            {
+                if (CilStack.ArgumentOf(code[i]) != 0) continue;
+                if (TakersOf(code, i, 0) is not { } takers || !takers.All(t => t.Key == at ? t.Value == parameters : code[t.Key].Operation switch
+                {
+                    ILOpCode.Ldfld or ILOpCode.Ldflda => true,
+                    ILOpCode.Stfld => t.Value == 1,
+                    _ => false,
+                })) return false;
+                isGiven |= takers.ContainsKey(at) && takers.Count == 1 && !IsEnteredWithin(code, i, at);
+            }
+            return isGiven;
         }
 
         /// <summary>

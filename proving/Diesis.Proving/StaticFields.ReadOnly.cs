@@ -12,7 +12,8 @@ namespace Diesis.Proving;
 
 /// <summary>
 /// A <c>readonly</c> field changes only while a constructor runs, or so C# says. But <c>in field</c> gives a reference to it, <c>new ReadOnlySpan&lt;int&gt;(in field)</c> a span over it, and
-/// <c>MemoryMarshal.GetReference</c> makes of the span a reference through which anybody can write. .NET also lets a struct in such a span compare itself where it stands.
+/// <c>MemoryMarshal.GetReference</c> makes of the span a reference through which anybody can write. .NET also lets a struct in such a span compare itself where it stands. And it lets other languages call a constructor
+/// for an object that is finished.
 /// </summary>
 internal sealed partial class StaticFields
 {
@@ -25,7 +26,64 @@ internal sealed partial class StaticFields
     /// <param name="home">The assembly with the field.</param>
     /// <param name="field">The field.</param>
     public bool MayBeWritten(CodeAssembly home, FieldDefinitionHandle field)
-        => (!home.IsPartOfDotnet && MayWrite(home, home, field)) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field)));
+        => (!home.IsPartOfDotnet && MayWrite(home, home, field)) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field))) || MayBeMadeAgain(home, field);
+
+    /// <summary>Whether a constructor that gives a field its value may run while others have the object, or for a static field once more.</summary>
+    private static bool MayBeMadeAgain(CodeAssembly home, FieldDefinitionHandle field)
+    {
+        FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
+        TypeDefinitionHandle type = definition.GetDeclaringType();
+        bool isStatic = (definition.Attributes & FieldAttributes.Static) != 0;
+        return (!home.IsPartOfDotnet && IsMadeAgainIn(home)) || home.Library.Program.Any(from => from != home && IsMadeAgainIn(from));
+
+        bool IsMadeAgainIn(CodeAssembly from) => from.MadeAgain.Any(made => made.IsStatic == isStatic && IsOrHas(from, made.Type));
+
+        // The constructor of a class calls those of its base classes.
+        bool IsOrHas(CodeAssembly from, EntityHandle made)
+        {
+            CodeAssembly assembly;
+            TypeDefinitionHandle at;
+            try
+            {
+                (assembly, at) = CilMethod.DefinitionOf(CilMethod.TypeAt(from, made, CilContext.None), from);
+            }
+            catch (NotModeledException)
+            {
+                // The library that is missing can say that the type has moved to where the field is.
+                return home.OwnTypeLike(from, made) == type;
+            }
+            while (true)
+            {
+                if (assembly == home && at == type) return true;
+                EntityHandle below = assembly.Metadata.GetTypeDefinition(at).BaseType;
+                if (isStatic || below.IsNil) return false;
+                try
+                {
+                    (assembly, at) = CilMethod.DefinitionOf(CilMethod.TypeAt(assembly, below, CilContext.None), assembly);
+                }
+                catch (NotModeledException)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether a constructor of a class calls another one only as C# does: for its own object, and before anybody else can have that.</summary>
+    /// <param name="from">The assembly with the constructor.</param>
+    /// <param name="code">Its code.</param>
+    /// <param name="at">Where it calls the other one.</param>
+    public static bool BeginsItsObject(CodeAssembly from, List<CilInstruction> code, int at)
+    {
+        try
+        {
+            return new ArrayUses(from, null, isDeep: false).BeginsItsObject(code, at, CilStack.Of(from, code[at]).Takes - 1);
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Whether a field is <c>string.Empty</c>. The runtime writes it itself.</summary>
     public bool IsEmptyText(CodeAssembly home, FieldDefinitionHandle field)
@@ -103,8 +161,8 @@ internal sealed partial class StaticFields
     /// <summary>Whether the object whose field an instruction takes is the one that a constructor works on, whatever way led to the instruction.</summary>
     private static bool IsOfThis(List<CilInstruction> code, int at) => at > 0 && CilStack.ArgumentOf(code[at - 1]) == 0 && !CilStack.IsStore(code[at - 1].Operation) && !IsEnteredWithin(code, at - 1, at) && HasOneThis(code);
 
-    /// <summary>Whether <c>this</c> stays what it was when the method began.</summary>
-    private static bool HasOneThis(List<CilInstruction> code) => !code.Any(static i => i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0);
+    /// <summary>Whether <c>this</c> stays what it was when the method began, and no other method gets it without a word: <c>jmp</c> hands on all arguments.</summary>
+    private static bool HasOneThis(List<CilInstruction> code) => !code.Any(static i => i.Operation == ILOpCode.Jmp || (i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0));
 
     /// <summary>Whether a way leads to one of the instructions after the first one up to the last one without coming through the first one.</summary>
     private static bool IsEnteredWithin(List<CilInstruction> code, int first, int last)
