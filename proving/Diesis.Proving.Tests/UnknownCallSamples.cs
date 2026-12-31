@@ -37,6 +37,12 @@ internal static class UnknownCallSamples
         public static int Count;
     }
 
+    /// <summary>No model can read the type of this parameter, since .NET has no such array. The search for what a delegate may call comes by here, and every sample with a delegate needs that it goes on.</summary>
+    public static class Unreadable
+    {
+        public static int LengthOf(int[,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,]? all) => all is null ? 0 : 1;
+    }
+
     public class Holder
     {
         public int Value;

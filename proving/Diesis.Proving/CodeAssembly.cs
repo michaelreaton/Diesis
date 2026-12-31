@@ -1364,6 +1364,24 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     public static IEnumerable<CilMethod> OfType(CodeAssembly assembly, TypeDefinitionHandle type)
         => assembly.Metadata.GetTypeDefinition(type).GetMethods().Select(assembly.Declared);
 
+    /// <summary>Those that can be read, for a search. A method that is left out for a type that no model knows is one of which the search says nothing.</summary>
+    public static IEnumerable<CilMethod> ReadableOf(CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        foreach (MethodDefinitionHandle handle in assembly.Metadata.GetTypeDefinition(type).GetMethods())
+        {
+            CilMethod method;
+            try
+            {
+                method = assembly.Declared(handle);
+            }
+            catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+            {
+                continue;
+            }
+            yield return method;
+        }
+    }
+
     /// <summary>Those with a name. The others are not read, and can have a type in them that no model knows.</summary>
     public static IEnumerable<CilMethod> OfType(CodeAssembly assembly, TypeDefinitionHandle type, string name)
         => assembly.Metadata.GetTypeDefinition(type).GetMethods().Where(m => assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetMethodDefinition(m).Name, name)).Select(assembly.Declared);
