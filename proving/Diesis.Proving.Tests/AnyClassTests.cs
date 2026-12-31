@@ -103,6 +103,9 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData("OrNothing", "bool; byte; char; int; long; double; System.Guid; System.DateTime; System.DayOfWeek; System.ValueTuple<int, int>")]
     [InlineData("CornersOf", "Diesis.Proving.Tests.AnyStructSamples.Triangle; Diesis.Proving.Tests.AnyStructSamples.Named<!T>")]
     [InlineData("Cache`3.KeyAgain", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>")]
+    [InlineData("Cache`3.Other", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>, !TOther")]
+    [InlineData("TwiceBy", "Diesis.Proving.Tests.AnyStructSamples.Work, int; Diesis.Proving.Tests.AnyStructSamples.Work, long")]
+    [InlineData("OfNobody", "")]
     [InlineData("Second", "!T, bool; !T, byte; !T, char; !T, int; !T, long; !T, double; !T, System.Guid; !T, System.DateTime; !T, System.DayOfWeek; !T, System.ValueTuple<int, int>")]
     public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, ChoicesOf(name));
 
@@ -119,7 +122,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
 
     private string ChoicesOf(string name)
     {
-        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).First(m => NameOf(m) == name);
+        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).Concat(MethodsOf(typeof(NoStructSamples))).First(m => NameOf(m) == name);
         return string.Join("; ", TypeChoices.Of(Declared(method)).Select(static c => string.Join(", ", c.Context.OfType.Concat(c.TypeArguments).Select(static t => t.Text))));
     }
 

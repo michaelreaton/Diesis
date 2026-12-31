@@ -651,11 +651,41 @@ internal static class AnyStructSamples
     public static class Cache<TKey, TItem, TPolicy>
         where TPolicy : struct, IPolicy<TKey, TItem>
     {
+        /// <summary>Nobody calls it here. What stands for the first three is told by the other method.</summary>
+        public static TOther Other<TOther>(TKey key, TOther other)
+        {
+            TPolicy policy = default;
+            return policy.Make(key) is null ? throw new InvalidOperationException() : other;
+        }
+
         public static TKey KeyAgain(TKey key)
         {
             TPolicy policy = default;
             return policy.KeyOf(policy.Make(key));
         }
+    }
+
+    public interface IWork<T>
+    {
+        T Twice(T one);
+    }
+
+    /// <summary>It works on two kinds of numbers.</summary>
+    public struct Work : IWork<int>, IWork<long>
+    {
+        public readonly int Twice(int one) => unchecked(2 * one);
+
+        public readonly long Twice(long one) => unchecked(one + one);
+    }
+
+    /// <summary>Nobody uses it here, and the two types have to fit each other.</summary>
+    public static T TwiceBy<TWork, T>(T one)
+        where TWork : struct, IWork<T>
+        where T : struct => default(TWork).Twice(one);
+
+    public interface INobody
+    {
+        int Nothing();
     }
 
     public static T? OrNothing<T>(T? one)
@@ -685,4 +715,11 @@ internal static class AnyStructSamples
 
     /// <summary>It is used only with a triangle.</summary>
     public static int TwiceTheCorners(Triangle one) => 2 * CornersOf(one);
+}
+
+/// <summary>No struct is here that could stand there, so there is nothing to compare.</summary>
+internal static class NoStructSamples
+{
+    public static int OfNobody<T>(T one)
+        where T : struct, AnyStructSamples.INobody => one.Nothing();
 }

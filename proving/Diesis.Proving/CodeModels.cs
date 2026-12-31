@@ -500,7 +500,7 @@ internal sealed class CodeModels
         return [];
     }
 
-    private static IReadOnlyList<CilMethod> FindIn(CodeAssembly assembly, string name, Action<NotModeledException>? refused)
+    private static List<CilMethod> FindIn(CodeAssembly assembly, string name, Action<NotModeledException>? refused)
     {
         if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length], refused).SelectMany(ConditionsIn)];
         if (!name.EndsWith(Lambda, StringComparison.Ordinal) && MethodName.Read(name) is { HasTypes: true } types)

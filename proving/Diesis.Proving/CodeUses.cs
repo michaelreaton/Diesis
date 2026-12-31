@@ -48,6 +48,9 @@ internal sealed class CodeUses
     /// <summary>For each generic method of the assembly, itself or by its type, the method with the types that are used.</summary>
     public ILookup<MethodDefinitionHandle, CilMethod> Generic => field ??= _seen.Where(static m => m.TypeArguments.Count > 0 || m.Context.OfType.Count > 0).ToLookup(static m => m.Handle);
 
+    /// <summary>For each generic type of the assembly, its methods with the types that are used.</summary>
+    public ILookup<TypeDefinitionHandle, CilMethod> GenericOfType => field ??= _seen.Where(static m => m.Context.OfType.Count > 0).ToLookup(static m => m.DeclaringType);
+
     private void Reach(CilMethod method)
     {
         if (_isForAnyClass)
