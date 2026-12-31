@@ -42,7 +42,7 @@ known. We and our reviewers found the others beside them, and no user has report
 **`diesis --propose` finds more examples with texts** ([263](https://github.com/michaelreaton/Diesis/issues/263)). It puts characters in front of the texts that the code names, and joins two of them. So it finds
 `"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`.
 
-**A request when it finds a bug.** After an example against a claim, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
+**A request when it finds a bug.** Beneath the first example against a claim about your code, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
 and others learn that their code can be checked, too. [It is a request and not a condition](../README.md#credit), and the licence is the same as before.
 
 **Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code

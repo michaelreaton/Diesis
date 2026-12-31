@@ -152,6 +152,8 @@ internal static class Proposed
 
     public static void OldWrongRoundtrip() => ForMany(static x => UnzigzagWrong(Zigzag(x)) == x);
 
+    public static void OldWrongArithmetic() => ForMany(static x => x + 1 == x);
+
     /// <summary>Two of the three are wrong.</summary>
     public static void OldWrongTwice()
     {
@@ -579,17 +581,23 @@ public sealed class ProposeTests
         Assert.DoesNotContain("theorem", example, StringComparison.Ordinal);
     }
 
-    /// <summary>Whoever has found something is asked once to name Diesis, however many examples there are, and is told that nobody has to. Without an example nobody is asked.</summary>
+    /// <summary>
+    /// Whoever has found something is asked once to name Diesis, beneath the first example, however many there are, and is told that nobody has to. Without an example nobody is asked, and neither is anybody when the claim is
+    /// about no method of the program.
+    /// </summary>
     [Theory]
     [InlineData(".OldRoundtrip", 0)]
     [InlineData(".OldWrongRoundtrip", 1)]
     [InlineData(".OldWrongTwice", 2)]
-    public void Only_an_example_comes_with_the_request_to_be_named(string test, int examples)
+    [InlineData(".OldWrongArithmetic", 1, false)]
+    public void Only_an_example_comes_with_the_request_to_be_named(string test, int examples, bool isAboutAMethod = true)
     {
         (int exit, string text) = Propose(test);
         Assert.Equal(examples == 0 ? CheckExport.ExitAccepted : CheckExport.ExitRejected, exit);
         Assert.Equal(examples, text.Split("  NO: ").Length - 1);
-        Assert.Equal(Math.Min(examples, 1), text.Split(ProposeCommand.PleaseName).Length - 1);
+        string[] lines = text.Split('\n', StringSplitOptions.TrimEntries);
+        int first = Array.FindIndex(lines, static l => l.StartsWith("NO: ", StringComparison.Ordinal));
+        Assert.Equal(first < 0 || !isAboutAMethod ? [] : [first + 1], Enumerable.Range(0, lines.Length).Where(i => lines[i] == ProposeCommand.PleaseName));
         Assert.Contains("a request, not a condition", ProposeCommand.PleaseName, StringComparison.Ordinal);
     }
 

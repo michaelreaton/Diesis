@@ -92,12 +92,20 @@ internal sealed class ProposeCommand
 
         int worst = CheckExport.ExitAccepted;
         var open = new List<MethodClaim>();
+        bool isAsked = false;
         foreach (MethodClaim claim in claims)
         {
-            if (Settle(claim, options)) open.Add(claim);
-            else worst = CheckExport.ExitRejected;
+            if (Settle(claim, options))
+            {
+                open.Add(claim);
+                continue;
+            }
+            worst = CheckExport.ExitRejected;
+            // Beneath the example, and only once. Without a method of the program there is no bug in one.
+            if (isAsked || claim.NamesNoMethod) continue;
+            Console.WriteLine(PleaseName);
+            isAsked = true;
         }
-        if (open.Count < claims.Count) Console.WriteLine(PleaseName);
         if (options.Out is null)
         {
             if (open.Count > 0) Console.WriteLine("With --out FOLDER the proof is tried, and the folder gets it. Read first whether this is what the old test meant: nobody but you can say that.");
