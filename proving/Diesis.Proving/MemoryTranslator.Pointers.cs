@@ -58,6 +58,9 @@ internal sealed partial class MemoryTranslator
             : there.Operation == ModelOperation.Subtract && After(there.Arguments[0]) is { } less ? _values.Binary(ModelOperation.Subtract, less, there.Arguments[1]) : null;
     }
 
+    /// <summary>Whether an object is the variables of the method, or one of them. The collector does not move these.</summary>
+    private static bool IsOfMethod(ModelValue number, MemoryState state) => number == state.Frame || state.Rows.Contains(number);
+
     /// <summary>The address of a place, as a number. There is no way back from it to the place.</summary>
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? AddressOf(MemorySlot place, MemoryState state, ref StepPlace? at)
@@ -66,7 +69,7 @@ internal sealed partial class MemoryTranslator
         if (NumberOf(place) is { } number) return number;
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
         // Of what stays where it is, the address is the same one each time. It is asked as if at the beginning, where all addresses that anybody asked for before have other numbers.
-        bool stays = place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!);
+        bool stays = IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!);
         if (stays && state.Begin is null) throw new NeedsBegin(Beginning.IsKept);
         ModelValue begin = Of("addressOf", stays ? state.Begin! : state.Memory, place.Leaves[0]!, place.Leaves[1]!);
         state.Memory = Of("ask", state.Memory);
@@ -126,7 +129,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>A pointer is a reference that the collector does not follow. So the object has to stay where it is: a variable of a method does, and what <c>fixed</c> holds.</summary>
     private MemorySlot AsPointer(MemorySlot place, CilInstruction instruction, MemoryState state)
     {
-        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!) || place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0)
+        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!) || place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0)
             || state.Variables.Where((v, i) => v is { Kind: StackKind.Place or StackKind.Object, Variable: null } && IsHeld(i) && v.Leaves[0] == place.Leaves[0]).Any();
         if (stays) return place with { IsPinned = true };
         if (place.Moved is not null) throw Refuse("the address of something that can move", instruction);

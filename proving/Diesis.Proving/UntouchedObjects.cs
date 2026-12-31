@@ -212,8 +212,8 @@ internal sealed class UntouchedObjects
                 return own.SetItem(made, new Own(null));
             case "Dotnet.Memory.push" when Made("Dotnet.Memory.top", before) is { } frame:
                 return own.SetItem(frame, new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));
-            case "Dotnet.Memory.pushBytes" when Made("Dotnet.Memory.top", before) is { } bytes:
-                return own.SetItem(bytes, new Own(null));
+            case "Dotnet.Memory.pushBytes" or "Dotnet.Memory.pushArray" when Made("Dotnet.Memory.top", before) is { } row:
+                return own.SetItem(row, new Own(null));
             case "Dotnet.Memory.pop" or "Dotnet.Memory.drop":
                 return own.RemoveRange(own.Where(static o => o.Value.Parameter is null && o.Key.Operation == ModelOperation.Calculate && NameOf(o.Key) == "Dotnet.Memory.top").Select(static o => o.Key));
             default:

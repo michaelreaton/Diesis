@@ -144,6 +144,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("forgetKept", memory, number);
         yield return Make("virtualCode", name, number, name);
         yield return Make("setDimension", memory, number, number, ModelType.Bits32);
+        yield return Make("threadNumber", ModelType.Bits32);
         yield return Make("dimension", ModelType.Bits32, number, number);
         yield return Make("firstIndex", ModelType.Bits32, number, number);
         yield return Make("writeDouble", memory, number, number, number, ModelType.Double);
@@ -156,6 +157,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("tellSingle", memory, ModelType.Single);
         yield return Make("tellName", memory, name);
         yield return Make("tellMemory", memory, memory);
+        yield return Make("pushArray", memory, name, ModelType.Cells, ModelType.Bits32);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }
@@ -213,6 +215,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     private static IEnumerable<RealFunction> Floating(ModelType type) =>
     [
         .. Same(type, 2, false, "add", "sub", "mul", "div", "rem", "max", "min", "pow", "atan2"),
+        .. Same(type, 3, false, "fma"),
         .. Same(type, 1, false, "neg", "abs", "sqrt", "floor", "ceiling", "truncate", "round", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt", "log2"),
         new($"{type.Name}.sort", [ModelType.ArrayOf(type)], ModelType.ArrayOf(type), false),
         new($"{type.Name}.eq", [type, type], ModelType.Bool, false),

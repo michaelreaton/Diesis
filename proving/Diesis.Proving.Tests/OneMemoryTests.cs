@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -51,6 +52,11 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
         [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large",
+        [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
+        [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
+        [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
+        [nameof(OneMemorySamples.KeepsInAPool)] = "a pool gives any array that it has",
+        [nameof(OneMemorySamples.LengthInAPool)] = "a pool gives an array that is as long as it likes",
         [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
@@ -144,7 +150,19 @@ public sealed class OneMemoryTests : IDisposable
         {
             var models = new CodeModels();
             models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
-            return [.. models.Write().Split('\n').Where(static line => line.Contains(".tell", StringComparison.Ordinal))];
+            string[] all = models.Write().Split('\n');
+            // What is told, and what the names in it stand for. A name stands before the lines that use it.
+            bool[] isPart = [.. all.Select(static line => line.Contains(".tell", StringComparison.Ordinal))];
+            for (int i = all.Length - 1; i >= 0; i--)
+            {
+                if (!isPart[i]) continue;
+                foreach (Match used in Regex.Matches(all[i], @"\bv\d+\b"))
+                {
+                    int at = Array.FindLastIndex(all, i, line => line.Contains($"let {used.Value} :", StringComparison.Ordinal));
+                    if (at >= 0) isPart[at] = true;
+                }
+            }
+            return [.. all.Where((_, i) => isPart[i])];
         }
     }
 
@@ -223,7 +241,11 @@ public sealed class OneMemoryTests : IDisposable
         if (Nullable.GetUnderlyingType(type) is { } content) return [static () => null, .. ValuesOf(content)];
         if (type.IsEnum) return [.. Enumerable.Range(-1, 8).Select(n => (Func<object?>)(() => Enum.ToObject(type, n)))];
         if (type == typeof(nint)) return Given(s_numbers.Select(static n => (nint)n));
-        if (type.IsPrimitive) return Given(s_numbers.Select(n => type == typeof(ulong) ? (ulong)n : type == typeof(uint) ? (uint)n : type == typeof(int) ? (int)n : type == typeof(byte) ? (object)(byte)n : n));
+        if (type.IsPrimitive) return Given(s_numbers.Select(n => Type.GetTypeCode(type) switch
+        {
+            TypeCode.Boolean => (n & 1) != 0, TypeCode.Char => (char)n, TypeCode.SByte => (sbyte)n, TypeCode.Byte => (byte)n, TypeCode.Int16 => (short)n, TypeCode.UInt16 => (ushort)n,
+            TypeCode.Int32 => (int)n, TypeCode.UInt32 => (uint)n, TypeCode.UInt64 => (ulong)n, _ => (object)n,
+        }).Distinct());
         if (type == typeof(string)) return Given<object?>([null, "", "a", "ab", "abc", "b", "A", "\0a", "ß", "ss", new string(['a', 'b'])]);
         if (type == typeof(Type)) return Given<object?>([null, typeof(int), typeof(string), typeof(double), typeof(int[]), typeof(OneMemorySamples.Animal), typeof(OneMemorySamples.Dog), typeof(OneMemorySamples.Color), typeof(List<int>), typeof(IDisposable), typeof(object)]);
         if (type == typeof(object) || type == typeof(OneMemorySamples.Animal))
@@ -251,6 +273,7 @@ public sealed class OneMemoryTests : IDisposable
         if (type == typeof(Exception)) return [static () => null, static () => new InvalidOperationException("a")];
         if (type == typeof(Exception[])) return [static () => null, static () => Array.Empty<Exception>(), static () => new Exception?[] { new FormatException("a"), null }, static () => new Exception[] { new FormatException("a") }];
         if (type == typeof(Array)) return [static () => null, static () => new int[4], static () => new long[] { 1, 2, 3 }, static () => new[] { "a", "b" }, static () => new[,] { { 1, 2 }, { 3, 4 } }];
+        if (type == typeof(char[])) return [static () => null, static () => Array.Empty<char>(), static () => new[] { 'a', 'b', '\u00df', 'b' }];
         if (type == typeof(long[])) return [static () => null, static () => Array.Empty<long>(), static () => new long[] { 1, -2, 3, 4 }];
         if (type == typeof(short[])) return [static () => null, static () => new short[] { 1, -2, 0x0102, 9, 8 }];
         if (type == typeof(byte[])) return [static () => null, static () => Array.Empty<byte>(), static () => new byte[] { 1 }, static () => Enumerable.Range(1, 40).Select(static n => (byte)n).ToArray()];

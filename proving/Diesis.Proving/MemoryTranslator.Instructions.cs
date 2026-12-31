@@ -20,6 +20,12 @@ internal sealed partial class MemoryTranslator
         foreach (CilInstruction instruction in _blocks.Instructions(block))
         {
             last = _now = instruction;
+            if (_stops.TryGetValue(instruction.Offset, out NotModeledException? why))
+            {
+                EndUnknown(instruction.Offset, why, 0, state, at!);
+                return;
+            }
+            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }]);
             Begin(_code.OriginOf(instruction).Method);
             if (!TryStep(instruction.Offset, () => Step(instruction, state, ref at))) return;
         }
@@ -92,12 +98,12 @@ internal sealed partial class MemoryTranslator
     private void Return(MemoryState state, CilInstruction instruction, StepPlace at)
     {
         ModelValue? value = null;
-        if (_returns.Leaves.Length > 0)
+        if (!_returns.Type.Is(PrimitiveTypeCode.Void))
         {
             StepPlace? there = at;
             if (For(_returns, Pop(state, instruction), state, ref there) is not { } returned) return;
             at = there!;
-            value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), instruction)]);
+            if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), instruction)]);
         }
         if (state.Stack.Count > 0) throw Refuse("values that are left on the stack", instruction);
         at.Step = new ReturnStep(_values.EndValue(_result, value, WithoutFrame(state.Memory, state)));
@@ -299,8 +305,8 @@ internal sealed partial class MemoryTranslator
             if (sameCell) return _values.Equal(a.Leaves[2]!, b.Leaves[2]!);
             if (IsNull(a)) return IsNullPlace(b);
             if (IsNull(b)) return IsNullPlace(a);
-            // Two bytes that are there are two bytes, wherever the collector has put them. Behind the end of one object another one may begin.
-            ModelValue isOneCell = InOneCell(a, b), bothAreThere = _values.And(IsByte(a), IsByte(b));
+            // Two bytes that are there are two bytes, wherever the collector has put them, and two objects or references the same. Behind the end of one object another one may begin.
+            ModelValue isOneCell = InOneCell(a, b), bothAreThere = _values.And(_values.Or(IsByte(a), HoldsReference(state, a)), _values.Or(IsByte(b), HoldsReference(state, b)));
             if (!Require(_values.Or(isOneCell, bothAreThere), ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return null;
             return _values.And(isOneCell, _values.Equal(a.Leaves[2]!, b.Leaves[2]!));
         }
@@ -311,6 +317,13 @@ internal sealed partial class MemoryTranslator
         static bool IsNull(MemorySlot place) => place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
 
         ModelValue IsByte(MemorySlot place) => Of("holds", WithoutNumbers(state.Memory), place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, Number(1));
+    }
+
+    /// <summary>Whether an object, or a reference, stands in a place.</summary>
+    private ModelValue HoldsReference(MemoryState state, MemorySlot place)
+    {
+        ModelValue memory = WithoutNumbers(state.Memory);
+        return _values.Or(Of("holdsObject", memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!), Of("holdsPlace", memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!));
     }
 
     private ModelValue InOneCell(MemorySlot a, MemorySlot b) => _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!));
@@ -514,6 +527,16 @@ internal sealed partial class MemoryTranslator
 
     private void Load(MemorySlot place, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        if (instruction.Operation == ILOpCode.Ldind_u1 && _code.Instructions.Exists(i => i.Offset == instruction.Next && i.Operation == ILOpCode.Pop))
+        {
+            // Nobody uses the byte. The compiler only asks in this way whether a reference leads anywhere, and it can lead to an object as well.
+            if (place.Variable is null && place.Safe is null)
+            {
+                if (!Require(_values.Or(Inside(state.Memory, place, layout), HoldsReference(state, place)), ref at, Lost, state)) return;
+            }
+            Push(state, OnStack(layout, Zeros(layout), instruction));
+            return;
+        }
         ModelValue?[] leaves = Read(state, place, layout, ref at);
         if (at is not null) Push(state, OnStack(layout, leaves, instruction));
     }

@@ -71,6 +71,9 @@ internal sealed class MemoryLayout
     /// <summary>Whether the parts are few enough to be values.</summary>
     public bool HasLeaves { get; init; } = true;
 
+    /// <summary>How often a struct has its only field, as with <c>[InlineArray(8)]</c>. Null for any other type.</summary>
+    public int? Times { get; init; }
+
     /// <summary>The cells: how many bytes, -1 for an object, -2 for a reference to a place.</summary>
     public required ImmutableArray<int> Cells { get; init; }
 
@@ -389,6 +392,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             Multiple = one.Multiple,
             IsStruct = true,
             IsApart = !one.IsBytes,
+            Times = times,
             Fields = { [(assembly, field)] = new MemoryField(name, 0, 0, 0, one) },
             Gaps = one.IsBytes && hasLeaves ? GapsIn(leaves, one.Size * times) : [],
         };

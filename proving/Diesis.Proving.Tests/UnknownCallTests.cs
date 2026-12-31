@@ -88,6 +88,28 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal(stays, calls[1].Untouched.Count > 0);
     }
 
+    [Fact]
+    public void An_object_of_a_method_stays_when_a_method_that_it_calls_runs_what_nobody_knows()
+    {
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.KeepsItsOwnBesideAMethod))!);
+        MemoryCallStep call = Assert.Single(MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>());
+        Assert.Null(call.Unknown);
+        Assert.Null(Assert.Single(call.Untouched).Count);
+    }
+
+    [Theory]
+    [InlineData(nameof(SystemSamples.KeepsAllBesideTheClock))]
+    [InlineData(nameof(SystemSamples.KeepsAllBesideAStopwatch))]
+    [InlineData(nameof(SystemSamples.IsOnOneThread))]
+    public void The_clock_and_the_number_of_a_thread_are_asked_without_a_change(string name)
+    {
+        MethodInfo method = typeof(SystemSamples).GetMethod(name)!;
+        MethodModel model = ModelOf(method);
+        Assert.Empty(UnknownIn(model));
+        (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded).Compare(model, new RealCall(method), [7]);
+        Assert.True(outcome == MemoryRunOutcome.Same, $"{name}: {outcome}, {about}");
+    }
+
     private static MemoryCallStep[] UnknownIn(MethodModel model) => [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.Unknown is not null).Distinct()];
 
     private MethodModel ModelOf(MethodInfo method)
@@ -108,9 +130,8 @@ public sealed class UnknownCallTests : IDisposable
 
     private static Func<object?>[] ValuesOf(Type type)
     {
-        if (type == typeof(int)) return [static () => 0, static () => 1, static () => 7];
-        if (type == typeof(double)) return [static () => 0.0, static () => -1.5, static () => double.NaN];
-        if (type == typeof(Half)) return [static () => Half.Zero, static () => (Half)(-1.5), static () => Half.NaN];
+        if (type == typeof(int)) return [static () => 0, static () => 1, static () => 3, static () => 7];
+        if (type == typeof(Half)) return [static () => Half.Zero, static () => Half.One, static () => (Half)(-1.5), static () => Half.NaN];
         if (type.IsAssignableTo(typeof(Delegate))) return [static () => null, .. OutsideFor(type)];
         if (type == typeof(IEnumerable<int>)) return [static () => null, static () => Array.Empty<int>(), static () => new List<int> { 1, 2, 3 }, static () => new HashSet<int> { 4, 5 }, static () => Enumerable.Range(1, 5).Select(static n => 12 / (4 - n))];
         if (type == typeof(IDictionary<int, int>)) return [static () => null, static () => new Dictionary<int, int> { [1] = 5 }, static () => new SortedList<int, int> { [7] = 8 }];

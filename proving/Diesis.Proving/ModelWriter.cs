@@ -376,15 +376,20 @@ internal sealed class ModelWriter
 
     // ---- which values get a name, and where -----------------------------------------------
 
+    /// <summary>So many changes of a memory stand in one another at most. Lean reads what stands in brackets by calls, and gives up after some hundred of them.</summary>
+    private const int MostChanges = 64;
+
     private void PlaceNames()
     {
         // Every use of a value: by a step, at its place, or by another value.
         var uses = new Dictionary<ModelValue, int>();
         var places = new Dictionary<ModelValue, StepPlace>();
+        // In how many others a value stands, up to one with a name.
+        var around = new Dictionary<ModelValue, int>();
         var open = new Stack<StepPlace>([_root]);
         while (open.TryPop(out StepPlace? place))
         {
-            foreach (ModelValue value in place.Step.Values) Use(value, place);
+            foreach (ModelValue value in place.Step.Values) Use(value, place, 0);
             // What rounds go to is written as a definition of its own.
             foreach (StepPlace next in place.Step is JoinStep { IsForRounds: true } join ? [join.Rest] : place.Step.Places) open.Push(next);
         }
@@ -396,21 +401,23 @@ internal sealed class ModelWriter
             waiting.Remove(value);
             StepPlace place = places[value];
             // A field is as short as a name, and so is a number.
-            if (uses[value] > 1 && value.Arguments.Count > 0 && value.Operation is not (ModelOperation.Part or ModelOperation.Real))
+            bool isNamed = value.Arguments.Count > 0 && value.Operation is not (ModelOperation.Part or ModelOperation.Real) && (uses[value] > 1 || (value.Type == ModelType.Memory && around[value] >= MostChanges));
+            if (isNamed)
             {
                 if (!_named.TryGetValue(place, out List<ModelValue>? here)) _named.Add(place, here = []);
                 here.Add(value);
             }
             foreach (ModelValue argument in value.Arguments)
             {
-                Use(argument, place);
+                Use(argument, place, isNamed ? 1 : around[value] + 1);
                 waiting.Add(argument);
             }
         }
 
-        void Use(ModelValue value, StepPlace place)
+        void Use(ModelValue value, StepPlace place, int within)
         {
             _used.Add(value);
+            around[value] = Math.Max(around.GetValueOrDefault(value), within);
             uses[value] = uses.GetValueOrDefault(value) + 1;
             places[value] = places.TryGetValue(value, out StepPlace? known) ? StepPlace.Common(known, place) : place;
         }

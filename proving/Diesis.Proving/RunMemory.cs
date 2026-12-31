@@ -406,12 +406,8 @@ internal sealed class RunMemory
             case "addBlankText": return Add(new RunObject("string", (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
-            case "addArray":
-            {
-                var one = (string)a[1];
-                Bounded(U(2) * 8);
-                return Add(new RunObject((string)a[0], (uint)U(2), [.. Enumerable.Range(0, (int)U(2)).SelectMany(_ => Cells(one))]));
-            }
+            case "addArray": return Add(ArrayOf());
+            case "pushArray": return With(new NewObject(Top, ArrayOf()), top: Top - 1);
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
             case "push": return With(new NewObject(Top, new RunObject("variables", 0, Cells((string)a[0]))), top: Top - 1);
             case "pushBytes": return With(new NewObject(Top, new RunObject("variables", 0, [new byte[Bounded(U(0))]])), top: Top - 1);
@@ -431,6 +427,8 @@ internal sealed class RunMemory
                 dimensions[(int)U(1)] = ((uint)U(2), 0);
                 return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
             }
+            // The run of the model and that of the method are on one thread.
+            case "threadNumber": return (UInt128)(uint)Environment.CurrentManagedThreadId;
             case "dimension": return (UInt128)(Find(U(0))?.Dimensions is { } counts && U(1) < (ulong)counts.Length ? counts[(int)U(1)].Count : throw Outside("a dimension"));
             case "firstIndex": return (UInt128)(Find(U(0))?.Dimensions is { } firsts && U(1) < (ulong)firsts.Length ? firsts[(int)U(1)].First : throw Outside("a dimension"));
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
@@ -458,6 +456,13 @@ internal sealed class RunMemory
         }
 
         ulong U(int i) => (ulong)(UInt128)a[i];
+
+        // Of a type, with so many elements that have these cells.
+        RunObject ArrayOf()
+        {
+            Bounded(U(2) * 8);
+            return new RunObject((string)a[0], (uint)U(2), [.. Enumerable.Range(0, (int)U(2)).SelectMany(_ => Cells((string)a[1]))]);
+        }
         string[] Names(int i) => (string[])a[i];
         // Without the zero behind the last one.
         static Span<byte> Characters(RunObject text) => ((byte[])text.Cells[0]!).AsSpan(0, 2 * (int)text.Length);
