@@ -41,6 +41,9 @@ internal sealed class ModelRunner(CodeModels models)
     /// <summary>Is told each call that the model itself makes, and not those that these make, with what they are given.</summary>
     public Action<CilMethod, object[]>? Called { get; set; }
 
+    /// <summary>Gets each place of a model that the run comes to. It shows which ways nobody has compared yet.</summary>
+    public HashSet<StepPlace>? Reached { get; init; }
+
     /// <summary>Follows a model for at most so many steps. A single step can make an array of any length, so whoever cannot know the lengths also says how many elements may be written in all, and how many one array may have.</summary>
     public ModelEnd Follow(MethodModel model, object[] given, long steps, long elements = long.MaxValue, long longest = long.MaxValue)
     {
@@ -138,6 +141,7 @@ internal sealed class ModelRunner(CodeModels models)
         while (true)
         {
             if (--_left < 0) throw new OutOfSteps();
+            Reached?.Add(place);
             switch (place.Step)
             {
                 case ReturnStep end:

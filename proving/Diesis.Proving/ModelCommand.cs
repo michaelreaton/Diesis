@@ -15,7 +15,8 @@ internal static class ModelCommand
 {
     public const string Usage =
         "       diesis --model <assembly.dll> <Type or Type.Method>... [--out FOLDER [--start FILE.lean]] [--framework FOLDER]\n"
-        + "       diesis --model <assembly.dll> --out FOLDER      (again for the methods that FOLDER has)";
+        + "       diesis --model <assembly.dll> --out FOLDER      (again for the methods that FOLDER has)\n"
+        + "       A name with the ending .inMemory asks for a model in which all objects stand in one memory.";
 
     private sealed record Options(string Assembly, List<string> Names, string? Out, string? Start, string? Framework);
 
@@ -76,9 +77,10 @@ internal static class ModelCommand
         {
             IReadOnlyList<CilMethod>? methods = null;
             int before = named.Count;
+            bool isInMemory = name.EndsWith(LeanNames.InMemory, StringComparison.Ordinal);
             try
             {
-                methods = CodeModels.Find(assembly, name);
+                methods = isInMemory ? CodeModels.FindForMemory(assembly, name[..^LeanNames.InMemory.Length]) : CodeModels.Find(assembly, name);
             }
             catch (NotModeledException problem)
             {
@@ -94,13 +96,15 @@ internal static class ModelCommand
             {
                 try
                 {
-                    models.AddWithCondition(method);
+                    if (isInMemory) models.AddInMemory(method);
+                    else models.AddWithCondition(method);
                     named.Add(method);
                     if (options.Names.Contains(name)) started.Add(method);
                 }
                 catch (NotModeledException problem)
                 {
                     Console.Error.WriteLine(SafeText.Of(problem.Message));
+                    if (!isInMemory && !method.IsOpen && CodeModels.WhyNotInMemory(method) is null) Console.Error.WriteLine(SafeText.Of($"There is a model with one memory for it: {name}{LeanNames.InMemory}"));
                     refused++;
                 }
             }

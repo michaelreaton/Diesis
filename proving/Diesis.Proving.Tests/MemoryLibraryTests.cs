@@ -15,6 +15,17 @@ namespace Diesis.Proving.Tests;
 public class MemoryLibraryTests
 {
     [Fact]
+    public void A_run_calculates_with_blocks_and_bits_what_the_library_says()
+        => CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, static export =>
+        {
+            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
+            var terms = new KernelTerms(file.Exprs, file.Names);
+            MemoryAnswer[] all = [.. MemoryHistories.Calculations(new Random(1), 8)];
+            Assert.Empty(all.Where(a => !checker.IsDefEq(terms.Of(a.Asked), terms.Of(a.Given))).Select(static a => $"{a.About}: the run gives {a.Given.Write()}"));
+            Assert.InRange(all.Length, 8 * 45, int.MaxValue);
+        });
+
+    [Fact]
     public void A_run_does_with_a_memory_what_the_library_says()
         => CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, static export =>
         {

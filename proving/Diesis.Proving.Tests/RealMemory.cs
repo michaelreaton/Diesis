@@ -274,8 +274,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         code.Emit(OpCodes.Ldflda, field);
         code.Emit(OpCodes.Call, typeof(Unsafe).GetMethod(nameof(Unsafe.ByteOffset))!.MakeGenericMethod(typeof(byte)));
         code.Emit(OpCodes.Ret);
-        object one = of.IsValueType ? Array.CreateInstance(of, 1) : RuntimeHelpers.GetUninitializedObject(s_makers[field]);
-        GC.SuppressFinalize(one);
+        object one = of.IsValueType ? Array.CreateInstance(of, 1) : RealInputs.Unfinished(s_makers[field]);
         nint offset = made.CreateDelegate<Distance>()(one);
         return s_offsets[field] = offset;
 
