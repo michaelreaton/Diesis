@@ -9,18 +9,18 @@ using System.Reflection.Metadata;
 
 namespace Diesis.Proving;
 
-/// <summary>What a static constructor puts into a <c>readonly</c> field in one place, by which every way to its end goes.</summary>
-/// <param name="Constructor">The static constructor.</param>
-/// <param name="Value">The instruction that gives the value.</param>
+/// <summary>What is known of a <c>readonly</c> static field that nobody can write when its static constructor has ended.</summary>
+/// <param name="Constructor">The static constructor. Nil when the type has none, and then the field stays empty.</param>
+/// <param name="Value">The instruction that makes what the constructor puts there, when it does that in one place by which every way to its end goes.</param>
 /// <param name="Before">The one before it, when no other way leads to the value.</param>
 /// <param name="IsAlone">Whether nothing of the program has run until then but the constructor itself, so nobody of the program can have seen the field empty.</param>
-internal sealed record OnceSet(MethodDefinitionHandle Constructor, CilInstruction Value, CilInstruction? Before, bool IsAlone);
+internal sealed record OnceSet(MethodDefinitionHandle Constructor, CilInstruction? Value, CilInstruction? Before, bool IsAlone);
 
 internal sealed partial class StaticFields
 {
     private readonly Dictionary<(CodeAssembly Home, FieldDefinitionHandle Field), OnceSet?> _once = [];
 
-    /// <summary>What a field has from the end of its static constructor on, or null when the code does not say it in a way that is easy to follow, or when somebody may write the field later.</summary>
+    /// <summary>What is known of a field that has one value from the end of its static constructor on, or null when somebody may write it later.</summary>
     /// <param name="home">The assembly with the field.</param>
     /// <param name="field">The field.</param>
     public OnceSet? OnceIn(CodeAssembly home, FieldDefinitionHandle field)
@@ -36,27 +36,52 @@ internal sealed partial class StaticFields
             || home.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) return null;
         MethodDefinitionHandle constructor = home.Metadata.GetTypeDefinition(definition.GetDeclaringType()).GetMethods()
             .FirstOrDefault(m => home.Metadata.StringComparer.Equals(home.Metadata.GetMethodDefinition(m).Name, ".cctor"));
-        if (constructor.IsNil) return null;
-        int address = home.Metadata.GetMethodDefinition(constructor).RelativeVirtualAddress;
-        if (address == 0) return null;
+        var anything = new OnceSet(constructor, null, null, constructor.IsNil);
         try
         {
+            // The runtime itself gives this one its value.
+            if (IsEmptyText(home, field) || MayBeWritten(home, field) || (home.IsPartOfDotnet && MayWrite(home, home, field))) return null;
+            if (constructor.IsNil) return anything;
+            int address = home.Metadata.GetMethodDefinition(constructor).RelativeVirtualAddress;
+            if (address == 0) return null;
             MethodBodyBlock body = home.BodyAt(address);
             // Behind a `catch` the constructor can end without the field.
-            if (body.ExceptionRegions.Length > 0) return null;
+            if (body.ExceptionRegions.Length > 0) return anything;
             List<CilInstruction> code = CilCode.Read(body.GetILReader(), "");
             int[] named = [.. Enumerable.Range(0, code.Count).Where(i => code[i].Operation is ILOpCode.Stsfld or ILOpCode.Ldsflda or ILOpCode.Stfld or ILOpCode.Ldflda && CodeTypes.OwnFieldOf(home, CilStack.TokenOf(code[i])) == field)];
-            if (named is not [var at] || at == 0 || code[at].Operation != ILOpCode.Stsfld) return null;
+            if (named is not [var at] || code[at].Operation != ILOpCode.Stsfld) return anything;
             for (int i = 0; i < at; i++)
-                if (code[i].Operation is ILOpCode.Ret or ILOpCode.Jmp or ILOpCode.Switch || (code[i].IsBranch && code[i].Operand > code[at].Offset)) return null;
-            if (IsTarget(code[at]) || MayBeWritten(home, field) || (home.IsPartOfDotnet && MayWrite(home, home, field))) return null;
-            return new OnceSet(constructor, code[at - 1], at > 1 && !IsTarget(code[at - 1]) ? code[at - 2] : null, Enumerable.Range(0, at).All(i => RunsNobody(code, i)));
-
-            bool IsTarget(CilInstruction one) => code.Any(i => (i.IsBranch && i.Operand == one.Offset) || i.Targets.Contains(one.Offset));
+                if (code[i].Operation is ILOpCode.Ret or ILOpCode.Jmp or ILOpCode.Switch || (code[i].IsBranch && code[i].Operand > code[at].Offset)) return anything;
+            if (MakerOf(code, at) is not { } maker) return anything;
+            return new OnceSet(constructor, code[maker], maker > 0 && !IsTarget(code, code[maker]) ? code[maker - 1] : null, Enumerable.Range(0, at).All(i => RunsNobody(code, i)));
         }
         // Whoever makes a model of the constructor says what is wrong there.
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
+            return null;
+        }
+
+        static bool IsTarget(List<CilInstruction> code, CilInstruction one) => code.Exists(i => (i.IsBranch && i.Operand == one.Offset) || i.Targets.Contains(one.Offset));
+
+        // Which instruction has put the value on the stack that another one takes. Between the two C# fills an array or sets the properties of an object.
+        int? MakerOf(List<CilInstruction> code, int at)
+        {
+            int above = 0;
+            for (int i = at - 1; i >= 0; i--)
+            {
+                if (IsTarget(code, code[i + 1]) || code[i].IsBranch || !code[i].FallsThrough) return null;
+                (int takes, int puts) = CilStack.Of(home, code[i]);
+                if (takes == int.MaxValue) return null;
+                if (above < puts)
+                {
+                    if (code[i].Operation != ILOpCode.Dup) return i;
+                    above = 0;
+                }
+                else
+                {
+                    above += takes - puts;
+                }
+            }
             return null;
         }
 
@@ -83,6 +108,8 @@ internal sealed partial class StaticFields
                 case ILOpCode.Call:
                 {
                     CilMethod called = CilMethod.Resolve(home, CilStack.TokenOf(instruction), CilContext.None);
+                    // A table that stands in the file.
+                    if (called is { Name: "InitializeArray", TypeName: "System.Runtime.CompilerServices.RuntimeHelpers" }) return called.Assembly.Name == "System.Private.CoreLib";
                     return called.Assembly.Name == "System.Private.CoreLib"
                         && NeverFailing.Contains($"{CodeTypes.WithoutNumbers(called.Assembly.NameOf(called.DeclaringType))}.{called.Name}({string.Join(", ", called.Signature.ParameterTypes.Select(static p => p.Text))})");
                 }

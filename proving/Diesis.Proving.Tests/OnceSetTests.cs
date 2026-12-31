@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using Xunit;
@@ -52,6 +53,11 @@ internal static class OnceSetSamples
     private static readonly object s_asObject = "abcd";
     private static readonly Func<int, int> s_twice = static n => 2 * n;
     private static readonly Voice s_voice = new Loud(3);
+    private static readonly int[] s_primes = [2, 3, 5, 7, 11];
+    private static readonly string[] s_names = ["a", "b"];
+    private static readonly ISet<int> s_set = new HashSet<int> { 3, 4 };
+    private static readonly Pair s_filled = new Triple { First = "x", Second = 8, Third = 9 };
+    private static readonly object[] s_things = [new Loud(1), "x", new Triple { Second = 1 }];
 
     public static bool IsStillTheSame(Action f)
     {
@@ -65,6 +71,15 @@ internal static class OnceSetSamples
         f();
         return s_table.Length;
     }
+
+    public static bool StaysEmpty(Action f)
+    {
+        bool wasEmpty = NotOnceSetSamples.ByAChoice.Field is null;
+        f();
+        return wasEmpty == (NotOnceSetSamples.ByAChoice.Field is null);
+    }
+
+    public static int OfTables(int n) => s_primes.Length + s_primes[n & 3] + s_names.Length + (s_set is HashSet<int> ? 1 : 0) + s_filled.Second + s_things.Length;
 
     public static long Numbers(int n) => ((n * s_most) + s_least + s_small) * (s_far + (s_below * n)) * (s_half > 0 ? 1 : 2);
 
@@ -151,7 +166,9 @@ internal static class NotOnceSetSamples
     public static class OfEachThread
     {
         [ThreadStatic]
-        public static readonly object? Field = new();
+        public static readonly object? Field;
+
+        static OfEachThread() => Field = new();
     }
 
     public static class NotReadOnly
@@ -208,23 +225,35 @@ public sealed class OnceSetTests : IDisposable
         }
     }
 
+    /// <summary>C# makes the object, writes into it, and only then puts it into the field.</summary>
+    [Theory]
+    [InlineData("s_primes", ILOpCode.Newarr)]
+    [InlineData("s_names", ILOpCode.Newarr)]
+    [InlineData("s_things", ILOpCode.Newarr)]
+    [InlineData("s_set", ILOpCode.Newobj)]
+    [InlineData("s_filled", ILOpCode.Newobj)]
+    [InlineData("s_asObject", ILOpCode.Ldstr)]
+    public void The_instruction_that_makes_the_object_is_found_behind_those_that_fill_it(string field, ILOpCode maker)
+        => Assert.Equal(maker, Once(typeof(OnceSetSamples), field)!.Value!.Value.Operation);
+
     [Theory]
     [InlineData(typeof(NotOnceSetSamples.ByAChoice))]
     [InlineData(typeof(NotOnceSetSamples.OnOneWay))]
     [InlineData(typeof(NotOnceSetSamples.BesideACatch))]
     [InlineData(typeof(NotOnceSetSamples.Twice))]
+    [InlineData(typeof(NotOnceSetSamples.ByAMethod))]
+    public void Of_a_field_that_can_be_empty_it_is_only_known_that_it_stays(Type type)
+    {
+        OnceSet known = Once(type, "Field")!;
+        Assert.False(known.Value is { Operation: ILOpCode.Newobj or ILOpCode.Newarr or ILOpCode.Ldstr });
+        Assert.False(known.IsAlone);
+    }
+
+    [Theory]
     [InlineData(typeof(NotOnceSetSamples.ThroughAReference))]
     [InlineData(typeof(NotOnceSetSamples.OfEachThread))]
     [InlineData(typeof(NotOnceSetSamples.NotReadOnly))]
-    public void Nothing_is_said_of_a_field_that_can_have_something_else(Type type) => Assert.Null(Once(type, "Field"));
-
-    /// <summary>Such a field is read from the memory, since the instruction that writes it does not tell what a method gives.</summary>
-    [Fact]
-    public void A_field_with_what_a_method_gives_is_read_from_the_memory()
-    {
-        Assert.Equal(System.Reflection.Metadata.ILOpCode.Call, Once(typeof(NotOnceSetSamples.ByAMethod), "Field")!.Value.Operation);
-        Assert.False(Once(typeof(NotOnceSetSamples.ByAMethod), "Field")!.IsAlone);
-    }
+    public void Nothing_is_said_of_a_field_that_can_be_written_later(Type type) => Assert.Null(Once(type, "Field"));
 
     /// <summary>The model says that the field has an object, and that holds only when the static constructor has come to its end. So the model asks for that.</summary>
     [Fact]
