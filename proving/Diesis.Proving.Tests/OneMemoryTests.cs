@@ -27,6 +27,13 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.ThroughTwoPointers)] = "a pointer that was in memory",
     };
 
+    /// <summary>Methods that call something of which nobody knows what it does, with the reason. A run cannot say more than that then.</summary>
+    private static readonly Dictionary<string, string> s_unknown = new()
+    {
+        [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
+        [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
+    };
+
     private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(OneMemorySamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
 
@@ -43,21 +50,23 @@ public sealed class OneMemoryTests : IDisposable
         MethodModel model = ModelOf(method);
         var call = new RealCall(method);
         var runs = new MemoryRuns(_library, _loaded);
-        (int same, int lost) = (0, 0);
+        (int same, int lost, int unknown) = (0, 0, 0);
         foreach (Func<object?>[] input in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
         {
             object?[] given = [.. input.Select(static make => make())];
             (MemoryRunOutcome outcome, string about) = runs.Compare(model, call, given);
             string shown = $"{name}({string.Join(", ", given.Select(static g => g is null ? "null" : g is Array all ? $"[{string.Join(", ", all.Cast<object>())}]" : g.ToString()))}): {about}";
             Assert.False(outcome == MemoryRunOutcome.Different, shown);
-            Assert.False(outcome == MemoryRunOutcome.NotRun, "not run: " + shown);
-            if (outcome == MemoryRunOutcome.Lost) lost++;
+            Assert.False(outcome == MemoryRunOutcome.NotRun && !s_unknown.ContainsKey(name), "not run: " + shown);
+            if (outcome == MemoryRunOutcome.NotRun) unknown++;
+            else if (outcome == MemoryRunOutcome.Lost) lost++;
             else same++;
             Assert.True(lost == 0 || s_lost.ContainsKey(name), "lost: " + shown);
         }
-        Assert.True(same > 0 || s_lost.ContainsKey(name), "no input could be compared");
+        Assert.True(same > 0 || s_lost.ContainsKey(name) || s_unknown.ContainsKey(name), "no input could be compared");
         // A reason that is not one any more leaves the list.
         Assert.True(lost > 0 || !s_lost.ContainsKey(name), "the model is lost no more");
+        Assert.True(unknown > 0 || !s_unknown.ContainsKey(name), "the model knows it now");
     }
 
     private MethodModel ModelOf(MethodInfo method)

@@ -314,7 +314,7 @@ internal sealed partial class MemoryTranslator
                 "get_Length" => TextLength,
                 "get_Chars" => Character,
                 "GetRawStringData" or "GetPinnableReference" => FirstCharacter,
-                "Equals" when called.Signature.ParameterTypes[^1].Text == "System.StringComparison" => EqualTexts,
+                "Equals" or "StartsWith" or "EndsWith" when count > 1 && called.Signature.ParameterTypes is [.., { Primitive: PrimitiveTypeCode.String }, { Text: "System.StringComparison" }] => CompareTexts,
                 "FastAllocateString" when count == 1 => BlankText,
                 "op_Equality" or "op_Inequality" or "Equals" => MeaningOfTextEquality(called),
                 "Concat" when called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String)) => SomeText,

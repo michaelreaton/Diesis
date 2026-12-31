@@ -238,24 +238,38 @@ internal sealed partial class MemoryTranslator
         }
         : null;
 
-    /// <summary>The kinds of <c>StringComparison</c>: two for the culture of the user, two for none, and two that go by the numbers of the characters.</summary>
-    private const int LastOfUser = 1, ByNumbers = 4, LastComparison = 5;
+    /// <summary>The two kinds of <c>StringComparison</c> that go by the numbers of the characters. The second takes a small and a large letter for the same.</summary>
+    private const int ByNumbers = 4, ByNumbersOfAnyCase = 5;
 
-    /// <summary><c>string.Equals</c> with a kind of comparison. What two texts are in a culture nobody knows, but a text is always equal to itself, and never to null.</summary>
-    private static void EqualTexts(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    /// <summary>
+    /// <c>Equals</c>, <c>StartsWith</c> and <c>EndsWith</c> of a text with a kind of comparison that stands in the code and goes by the numbers of the characters. What the others say is a question to a culture, and that of the user can
+    /// be a class of the program.
+    /// </summary>
+    private static void CompareTexts(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         ModelValue a = call.Given[0].Single, b = call.Given[1].Single, kind = call.Given[2].Single;
-        if (!t.Fails(t.UnsignedLess(t._values.Literal(32, LastComparison), kind), "System.ArgumentException", state, ref at)) return;
-        ModelValue byNumbers = t.Of("sameText", state.Memory, a, b), isByNumbers = t._values.Equal(kind, t._values.Literal(32, ByNumbers));
-        if (kind.IsLiteral && kind.Literal == ByNumbers)
+        if (!kind.IsLiteral || (kind.Literal != ByNumbers && kind.Literal != ByNumbersOfAnyCase))
         {
-            t.PushBool(state, byNumbers);
+            t.CallAsItIs(call, state, ref at);
             return;
         }
-        ModelValue isSame = t._values.Or(t.IsOneObject(a, b), t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), t.Says("whether two texts are equal in a culture", state)));
-        // The first question for the culture of the user leaves the answer in static fields.
-        if (!kind.IsLiteral || kind.Literal <= LastOfUser) t.ForgetStatics("System.Globalization.CultureInfo", call.Instruction, state);
-        t.PushBool(state, kind.IsLiteral ? isSame : t._values.Select(isByNumbers, byNumbers, isSame));
+        bool isWhole = call.Method.Name == "Equals", isAnyCase = kind.Literal == ByNumbersOfAnyCase;
+        if (!isWhole && (!t.AskForObject(a, state, ref at) || !t.Fails(t.IsNull(b), "System.ArgumentNullException", state, ref at))) return;
+        ModelValue result;
+        if (isWhole && !isAnyCase) result = t.Of("sameText", state.Memory, a, b);
+        else
+        {
+            // .NET fills a table of letters when it is asked for the first time.
+            if (isAnyCase) t.ForgetStatics("System.Globalization.OrdinalCasing", call.Instruction, state);
+            ModelValue lengthA = t.LengthOf(state, a), lengthB = t.LengthOf(state, b), nothing = t._values.Literal(32, 0);
+            ModelValue fits = isWhole ? t._values.Equal(lengthA, lengthB) : t._values.Not(t.UnsignedLess(lengthA, lengthB));
+            ModelValue from = call.Method.Name == "EndsWith" ? t.Times(t._values.Resize(t._values.Binary(ModelOperation.Subtract, lengthA, lengthB), 64, signed: false), 2) : t.Number(0);
+            ModelValue isThere = isAnyCase ? t._values.Or(t._values.Equal(lengthB, nothing), t.Says("whether two texts are equal but for small and large letters", state))
+                : t.Of("sameBytes", state.Memory, a, t.Number(0), from, b, t.Number(0), t.Number(0), t.Times(t._values.Resize(lengthB, 64, signed: false), 2));
+            result = t._values.And(fits, isThere);
+            if (isAnyCase) result = t._values.Or(t.IsOneObject(a, b), isWhole ? t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), result) : result);
+        }
+        t.PushBool(state, result);
     }
 
     /// <summary>Forgets the static fields of a type of .NET, also those of this thread.</summary>
