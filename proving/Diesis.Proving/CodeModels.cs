@@ -475,22 +475,31 @@ internal sealed class CodeModels
     /// </summary>
     /// <remarks>
     /// What the assembly itself does not have is looked for in those beside it that it refers to. So the assembly of the tests is enough for conditions in a test and for methods of the product.
-    /// For one of .NET, its assembly stands behind a comma: <c>System.Math.Abs(int), System.Private.CoreLib</c>.
+    /// For one of .NET, its assembly stands behind a comma: <c>System.Math.Abs(int), System.Private.CoreLib</c>. What stands for type parameters is in the name, see <see cref="MethodName"/>.
     /// </remarks>
-    public static IReadOnlyList<CilMethod> Find(CodeAssembly assembly, string name)
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="refused">Is told of each method of a type that the types in the name do not fit. Without it, the first one is an exception.</param>
+    public static IReadOnlyList<CilMethod> Find(CodeAssembly assembly, string name, Action<NotModeledException>? refused = null)
     {
-        if (name.IndexOf(", ", name.LastIndexOf(')') + 1, StringComparison.Ordinal) is > 0 and int comma) return FindIn(assembly.Library.Load(name[(comma + 2)..].Trim()), name[..comma]);
+        if (name.IndexOf(", ", Math.Max(name.LastIndexOf(')'), name.LastIndexOf('>')) + 1, StringComparison.Ordinal) is > 0 and int comma) return FindIn(assembly.Library.Load(name[(comma + 2)..].Trim()), name[..comma], refused);
         var seen = new HashSet<CodeAssembly> { assembly };
         for (List<CodeAssembly> level = [assembly]; level.Count > 0; level = [.. level.SelectMany(static a => a.ReferencesBeside()).Where(seen.Add)])
-            if (level.SelectMany(a => FindIn(a, name)).ToList() is { Count: > 0 } found) return found;
+            if (level.SelectMany(a => FindIn(a, name, refused)).ToList() is { Count: > 0 } found) return found;
         return [];
     }
 
-    private static IReadOnlyList<CilMethod> FindIn(CodeAssembly assembly, string name)
+    private static IReadOnlyList<CilMethod> FindIn(CodeAssembly assembly, string name, Action<NotModeledException>? refused)
     {
-        if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length]).SelectMany(ConditionsIn)];
-        if (assembly.TryFindType(name, out TypeDefinitionHandle whole))
-            return [.. CilMethod.OfType(assembly, whole).Where(static m => m.Name != ".cctor" && !(m.IsMadeByCompiler && m.FollowsFromOtherCode))];
+        if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length], refused).SelectMany(ConditionsIn)];
+        if (!name.EndsWith(Lambda, StringComparison.Ordinal) && MethodName.Read(name) is { HasTypes: true } types)
+        {
+            MethodName whole = types.ForWholeType();
+            bool isWhole = types.Parameters.Length == 0 && assembly.TryFindType(whole.Plain, out _);
+            return isWhole ? Chosen(whole, FindIn(assembly, whole.Plain, refused)) : [.. Chosen(types, FindIn(assembly, types.Plain, refused)).Where(types.HasParameters)];
+        }
+        if (assembly.TryFindType(name, out TypeDefinitionHandle all))
+            return [.. CilMethod.OfType(assembly, all).Where(static m => m.Name != ".cctor" && !(m.IsMadeByCompiler && m.FollowsFromOtherCode))];
         int list = name.IndexOf('(', StringComparison.Ordinal);
         string path = list < 0 ? name : name[..list];
         int dot = path.LastIndexOf('.');
@@ -502,6 +511,23 @@ internal sealed class CodeModels
         CilMethod[] named = own == ".ctor" ? [] : own == "new" ? Named(".ctor", own) : Named(own);
         if (named.Length == 0) named = Named("get_" + own, "set_" + own);
         return [.. named.Where(m => list < 0 || m.Display.Replace(" ", "", StringComparison.Ordinal) == wanted)];
+
+        List<CilMethod> Chosen(MethodName name, IReadOnlyList<CilMethod> declared)
+        {
+            var found = new List<CilMethod>();
+            foreach (CilMethod one in declared)
+            {
+                try
+                {
+                    if (name.Choose(one) is { } chosen) found.Add(chosen);
+                }
+                catch (NotModeledException problem) when (refused is not null && declared.Count > 1)
+                {
+                    refused(problem);
+                }
+            }
+            return found;
+        }
 
         CilMethod[] Named(params ReadOnlySpan<string> names)
         {

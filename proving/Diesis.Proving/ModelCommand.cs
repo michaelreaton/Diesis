@@ -14,7 +14,7 @@ namespace Diesis.Proving;
 internal static class ModelCommand
 {
     public const string Usage =
-        "       diesis --model <assembly.dll> <Type or Type.Method>... [--out FOLDER [--start FILE.lean]] [--framework FOLDER]\n"
+        "       diesis --model <assembly.dll> <Type or Type.Method>... [--memory] [--out FOLDER [--start FILE.lean]] [--framework FOLDER]\n"
         + "       diesis --model <assembly.dll> --out FOLDER      (again for the methods that FOLDER has)";
 
     private sealed record Options(string Assembly, List<string> Names, string? Out, string? Start, string? Framework);
@@ -22,6 +22,7 @@ internal static class ModelCommand
     private static Options? Parse(ReadOnlySpan<string> args)
     {
         string? to = null, start = null, framework = null;
+        bool inMemory = false;
         var plain = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -32,11 +33,13 @@ internal static class ModelCommand
                 else if (args[i] == "--start") start = args[++i];
                 else framework = args[++i];
             }
+            else if (args[i] == MethodName.InMemory.Trim()) inMemory = true;
             else if (args[i].Length == 0 || args[i].StartsWith("--", StringComparison.Ordinal)) return null;
             else plain.Add(args[i]);
         }
         if (start is not null && (to is null || !start.EndsWith(".lean", StringComparison.Ordinal) || !ProofFolder.IsModule(start[..^5]))) return null;
-        return plain.Count == 0 || (plain.Count == 1 && (to is null || start is not null)) ? null : new Options(plain[0], plain[1..], to, start, framework);
+        return plain.Count == 0 || (plain.Count == 1 && (to is null || start is not null)) ? null
+            : new Options(plain[0], inMemory ? [.. plain[1..].Select(static n => n + MethodName.InMemory)] : plain[1..], to, start, framework);
     }
 
     public static int Run(ReadOnlySpan<string> args, Func<string, Func<int>, int> guarded)
@@ -75,38 +78,47 @@ internal static class ModelCommand
         foreach (string name in known.Concat(options.Names).Distinct())
         {
             IReadOnlyList<CilMethod>? methods = null;
-            int before = named.Count;
+            int before = named.Count, refusedBefore = refused;
+            bool inMemory = name.EndsWith(MethodName.InMemory, StringComparison.Ordinal);
+            string only = inMemory ? name[..^MethodName.InMemory.Length] : name;
             try
             {
-                methods = CodeModels.Find(assembly, name);
+                methods = CodeModels.Find(assembly, only, Refused);
             }
             catch (NotModeledException problem)
             {
-                Console.Error.WriteLine(SafeText.Of(problem.Message));
-                refused++;
+                Refused(problem);
             }
-            if (methods is { Count: 0 })
+            if (methods is { Count: 0 } && refused == refusedBefore)
             {
-                Console.Error.WriteLine($"{SafeText.Of(options.Assembly)} has no {SafeText.Of(name)}.");
+                Console.Error.WriteLine($"{SafeText.Of(options.Assembly)} has no {SafeText.Of(only)}.");
                 refused++;
             }
-            foreach (CilMethod method in methods ?? [])
+            foreach (CilMethod declared in methods ?? [])
             {
                 try
                 {
-                    models.AddWithCondition(method);
+                    CilMethod method = MethodName.ForAnyClass(declared);
+                    // What holds for every class, only a model with one memory can say.
+                    if (inMemory || AnyClass.IsIn(method)) models.AddInMemory(method);
+                    else models.AddWithCondition(method);
                     named.Add(method);
                     if (options.Names.Contains(name)) started.Add(method);
                 }
                 catch (NotModeledException problem)
                 {
-                    Console.Error.WriteLine(SafeText.Of(problem.Message));
-                    refused++;
+                    Refused(problem);
                 }
             }
             if (named.Count > before) asked.Add(name);
             else if (known.Contains(name))
                 return Refuse($"{folder!.ModelFile} has {name}, so nothing was written. If no proof needs it any more, take its line out of the first lines of that file.");
+        }
+
+        void Refused(NotModeledException problem)
+        {
+            Console.Error.WriteLine(SafeText.Of(problem.Message));
+            refused++;
         }
 
         if (folder is null) Console.Write(models.Write());

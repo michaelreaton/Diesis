@@ -27,7 +27,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         typeof(string), typeof(object), typeof(int[]), typeof(string[]), typeof(object[]), typeof(List<int>), typeof(List<string>), typeof(IComparable), typeof(IEnumerable<string>), typeof(Func<int>), typeof(Version),
         typeof(Exception), typeof(ArgumentException), typeof(ArgumentNullException), typeof(InvalidOperationException),
         typeof(AnyClassSamples.IThing), typeof(AnyClassSamples.Small), typeof(AnyClassSamples.Large), typeof(AnyClassSamples.Ordered), typeof(AnyClassSamples.BelowOrdered), typeof(AnyClassSamples.Equal),
-        typeof(AnyClassSamples.EqualAsObject), typeof(AnyClassSamples.MadeHere), typeof(AnyClassSamples.CountsItself), typeof(AnyClassSamples.Restless), typeof(AnyClassSamples.Forgetful), typeof(AnyClassSamples.TwoBoxes), typeof(AnyClassSamples.TextBox), typeof(AnyClassSamples.Box<string>),
+        typeof(AnyClassSamples.SaysTwoThings), typeof(AnyClassSamples.BelowSaysTwoThings), typeof(AnyClassSamples.EqualAsObject), typeof(AnyClassSamples.MadeHere), typeof(AnyClassSamples.CountsItself), typeof(AnyClassSamples.Restless), typeof(AnyClassSamples.Forgetful), typeof(AnyClassSamples.TwoBoxes), typeof(AnyClassSamples.TextBox), typeof(AnyClassSamples.Box<string>),
         typeof(AnyClassSamples.MarkedTwice<string>), typeof(AnyClassSamples.MarkedTwice<object>),
     ];
 
@@ -147,12 +147,52 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal(1, RunFor(ModelOf(ofOther), typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!, [second], [], 1).Same);
     }
 
-    /// <summary>Such a call is known by the texts of its types. Two calls with one name would have one answer.</summary>
-    [Fact]
-    public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one()
+    /// <summary>.NET asks a type what it can do, and takes the first comparer that fits. The model has the same questions in the same order, for any class and for one that it knows.</summary>
+    [Theory]
+    [InlineData(nameof(AnyClassSamples.ComparerOf))]
+    [InlineData(nameof(AnyClassSamples.OrderOf))]
+    public void The_comparer_that_NET_chooses_is_the_first_one_that_fits(string name)
+    {
+        MethodInfo method = typeof(AnyClassSamples).GetMethod(name)!;
+        bool isForOrder = name == nameof(AnyClassSamples.OrderOf);
+        var world = new RealMemory(_library, _loaded);
+        IReadOnlyList<(CilType Class, CilType? Above)> all = ComparersOf(Assert.Single(AnyClass.Of(Declared(method), [null]).TypeArguments));
+        var chosen = new HashSet<string>();
+        foreach (Type type in (Type[])[.. s_classes, .. madeUp.Types])
+        {
+            Type real = method.MakeGenericMethod(type).Invoke(null, null)!.GetType();
+            string wanted = (real.IsGenericType ? real.GetGenericTypeDefinition() : real).FullName!, said = FirstFor(type, all);
+            Assert.Equal(wanted, said);
+            Assert.Equal(wanted, FirstFor(type, ComparersOf(world.TypeOf(type))));
+            chosen.Add(said);
+        }
+        Assert.Equal(all.Count, chosen.Count);
+
+        IReadOnlyList<(CilType Class, CilType? Above)> ComparersOf(CilType type) => MemoryCode.UsualComparersOf(type, _library.Load("System.Private.CoreLib"), isForOrder);
+
+        static string FirstFor(Type type, IReadOnlyList<(CilType Class, CilType? Above)> all)
+        {
+            CilType first = all.First(one => one.Above is null || Fits(type, (one.Above.Element ?? one.Above).Text)).Class;
+            return (first.Element ?? first).Text;
+        }
+
+        static bool Fits(Type type, string above) => above switch
+        {
+            "string" => type == typeof(string),
+            "System.IEquatable`1" => typeof(IEquatable<>).MakeGenericType(type).IsAssignableFrom(type),
+            "System.IComparable`1" => typeof(IComparable<>).MakeGenericType(type).IsAssignableFrom(type),
+            _ => throw new ArgumentException(above, nameof(above)),
+        };
+    }
+
+    /// <summary>Such a call is known by the names of its types. Two calls with one name would have one answer.</summary>
+    [Theory]
+    [InlineData(nameof(AnyClassSamples.Create))]
+    [InlineData(nameof(AnyClassSamples.IsMarked))]
+    public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one(string name)
     {
         var world = new RealMemory(_library, _loaded);
-        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Create))!);
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(name)!);
         string[] first = UnknownIn(typeof(AnyClassSamples.Small)), second = UnknownIn(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
         Assert.NotEmpty(first);
         Assert.NotEmpty(second);

@@ -81,6 +81,33 @@ internal static class AnyClassSamples
         public override int GetHashCode() => At;
     }
 
+    /// <summary>It says another thing when it is asked as an object. So it shows which of the two .NET asks.</summary>
+    public class SaysTwoThings : IEquatable<SaysTwoThings>, IComparable<SaysTwoThings>, IComparable
+    {
+        public bool Equals(SaysTwoThings? other) => true;
+
+        public override bool Equals(object? obj) => false;
+
+        public override int GetHashCode() => 1;
+
+        public int CompareTo(SaysTwoThings? other) => -2;
+
+        public int CompareTo(object? obj) => 2;
+    }
+
+    /// <summary>It has the order of its base class by the <c>in</c> of the interface, and no equality of its own.</summary>
+    public class BelowSaysTwoThings : SaysTwoThings;
+
+    /// <summary>The same for a generic class.</summary>
+    public class Ranked<T> : IComparable<Ranked<T>>, IComparable
+    {
+        public int CompareTo(Ranked<T>? other) => -3;
+
+        public int CompareTo(object? obj) => 3;
+    }
+
+    public class BelowRanked<T> : Ranked<T>;
+
     /// <summary>Something that others can change.</summary>
     public sealed class Counter
     {
@@ -435,6 +462,8 @@ internal static class AnyClassSamples
 
     public static bool AreEqualBoxes<T>(Box<T> a, Box<T> b) => EqualityComparer<Box<T>>.Default.Equals(a, b);
 
+    public static int CompareRanked<T>() => Comparer<BelowRanked<T>>.Default.Compare(new(), new());
+
     public static bool AreEqualObjects<T>(T a, T b) => Equals(a, b);
 
     public static int CompareWith<T>(T a, T b)
@@ -486,6 +515,13 @@ internal static class AnyClassSamples
     public static bool IsMarkedInNew<T>(T one)
     {
         IMarked<T> marked = one is null ? new Marked<T>() : new MarkedTwice<T>();
+        return marked.Is(one);
+    }
+
+    /// <summary>What it makes is known, and which of the two methods runs is not.</summary>
+    public static bool IsMarkedInNewTwice<T>(T one)
+    {
+        IMarked<T> marked = new MarkedTwice<T>();
         return marked.Is(one);
     }
 
