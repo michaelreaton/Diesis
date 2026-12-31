@@ -24,12 +24,7 @@ internal sealed partial class MemoryTranslator
             t._conditions.Add(ConditionKind.OneThread);
             t.PushBool(s, t.Says("whether another thread runs in between", s));
         },
-        // The runtime writes to the numbers of the new object, and to nothing else.
-        ("Initialize", 0) when !called.IsStatic => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-        {
-            t._conditions.Add(ConditionKind.OneThread);
-            t.ForgetNumbers(t.ObjectIn(c), t.ObjectLayout(MemoryCode.TypeOf(c.Method), c.Instruction), s, ref at);
-        },
+        ("Initialize", 0) when !called.IsStatic => NewThread,
         ("get_OptimalMaxSpinWaitsPerSpinIteration", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("how often a thread that waits goes around", s), 32, signed: false)),
         ("JoinInternal", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
         {
@@ -40,6 +35,30 @@ internal sealed partial class MemoryTranslator
         },
         _ => null,
     };
+
+    /// <summary>The constructors of <c>Thread</c> have the runtime make a thread for the object. It writes the address of what it has made, a number and the usual priority, and leaves the other fields as they are.</summary>
+    private static void NewThread(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        t._conditions.Add(ConditionKind.OneThread);
+        ModelValue on = t.ObjectIn(call);
+        if (!t.AskForObject(on, state, ref at)) return;
+        MemoryLayout layout = t.ObjectLayout(MemoryCode.TypeOf(call.Method), call.Instruction);
+        (MemoryField inside, MemoryField number, MemoryField priority) = (Field("_DONT_USE_InternalThread"), Field("_managedThreadId"), Field("_priority"));
+        if (t.Read(state, Place(inside), inside.Layout, ref at) is not [{ } before] || !t.Require(t._values.Equal(before, t.Number(0)), ref at, Lost, state)) return;
+        ModelValue made = t.Answer("where the runtime has what it knows of a new thread", state);
+        Write(inside, StackKind.Native, t._values.Select(t._values.Equal(made, t.Number(0)), t.Number(1), made), ref at);
+        Write(number, StackKind.Int32, t._values.Resize(t.Answer("the number of a new thread", state), 32, signed: false), ref at);
+        Write(priority, StackKind.Int32, t._values.Literal(32, 2), ref at);
+
+        MemoryField Field(string name) => layout.Fields.Values.Single(f => f.Name == name);
+
+        MemorySlot Place(MemoryField field) => PlaceAt(on, t.Number((ulong)field.Cell), t.Number(0), null);
+
+        void Write(MemoryField field, StackKind kind, ModelValue value, ref StepPlace? at)
+        {
+            if (at is not null) t.Store(Place(field), field.Layout, new MemorySlot(kind, [value]), call.Instruction, state, ref at);
+        }
+    }
 
     /// <summary>
     /// The object of this thread stands in a field as soon as anybody has asked for it. The first time the runtime looks whether it has made one before, as it has for a thread that was started by code, and makes one if not. Nobody

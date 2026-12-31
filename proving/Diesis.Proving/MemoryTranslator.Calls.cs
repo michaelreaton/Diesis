@@ -153,7 +153,8 @@ internal sealed partial class MemoryTranslator
     /// <summary>
     /// The class of the exception when a method of .NET does nothing but to throw one, as in <c>ThrowHelper</c>. What such a method does before that is to make the text of the message.
     /// </summary>
-    private static CilType? ThrownBy(CilMethod method) => method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) ? ExceptionOf(method, ILOpCode.Throw, 0) : null;
+    /// <remarks>A method that the runtime replaces has such code, too, and does something else.</remarks>
+    private static CilType? ThrownBy(CilMethod method) => method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) && !MemoryCode.IsReplaced(method) ? ExceptionOf(method, ILOpCode.Throw, 0) : null;
 
     private static CilType? ExceptionOf(CilMethod method, ILOpCode end, int depth)
     {
@@ -405,6 +406,11 @@ internal sealed partial class MemoryTranslator
                 {
                     if (t.Distance(t.PlaceIn(c, 0), t.PlaceIn(c, 1), s, ref at) is { } bytes) Push(s, StackKind.Native, bytes);
                 };
+            // An aligned address is a promise of the caller. The processor does the same without it.
+            case "CopyBlock" or "CopyBlockUnaligned" when count == 3:
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.CopyBlock(t.PlaceIn(c, 0), t.PlaceIn(c, 1), c.Given[2].Single, c.Instruction, s, ref at);
+            case "InitBlock" or "InitBlockUnaligned" when count == 3:
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.FillBlock(t.PlaceIn(c, 0), c.Given[1].Single, c.Given[2].Single, c.Instruction, s, ref at);
             case "ReadUnaligned" or "Read" when count == 1:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
             case "WriteUnaligned" or "Write" when count == 2:

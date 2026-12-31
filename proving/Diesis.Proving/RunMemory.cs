@@ -64,6 +64,9 @@ internal interface IRunWorld
     /// <param name="time">How much was asked before. The same question at the same time has the same answer.</param>
     bool Says(string question, ulong time);
 
+    /// <summary>Whether the processor has a group of instructions, by the name of the class that stands for them.</summary>
+    bool HasInstructions(string group);
+
     /// <summary>A number that only the system or the runtime knows.</summary>
     ulong Answer(string question, ulong time);
 
