@@ -163,7 +163,8 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
             terms.Of(definition.Type);
             terms.Of(definition.Value);
         }
-        Assert.Empty(terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal)));
+        string[] missing = [.. terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal))];
+        Assert.Empty(missing);
     }
 
     private static bool CallsOnlyItsAssembly(CilMethod method, HashSet<CilMethod> seen)
