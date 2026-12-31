@@ -116,8 +116,16 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
     }
 
-    /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
-    public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+    /// <summary>Whether the model has asked for a number that only the system knows, such as the time.</summary>
+    public bool HasGivenNumbers { get; private set; }
+
+    /// <summary>Another number for each seed, so that nobody compares what depends on it. The seeds below 0 give the numbers at the limits, and the time that it is, which can lead another way.</summary>
+    public ulong Answer(string question, ulong time)
+    {
+        HasGivenNumbers = true;
+        ulong any = (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+        return seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, < 0 => (Now(question) ?? any) - (ulong)seed, _ => any };
+    }
 
     /// <summary>The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Other objects get a number that no address is.</summary>
     public ulong AddressOf(ulong number, ulong cell)
@@ -147,6 +155,13 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
+
+    private static ulong? Now(string question) => question switch
+    {
+        "the time in ticks" => (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).Ticks,
+        "the time of the clock that never goes back" => (ulong)System.Diagnostics.Stopwatch.GetTimestamp(),
+        _ => null,
+    };
 
     public byte Leftover(ulong question) => (byte)((question * 0x9E3779B97F4A7C15 >> 56) ^ (ulong)(seed * 0x5B));
 

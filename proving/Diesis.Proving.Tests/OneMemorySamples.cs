@@ -858,6 +858,16 @@ internal static unsafe class OneMemorySamples
         return longest;
     }
 
+    /// <summary>Nobody uses the element, but .NET asks whether the reference leads anywhere.</summary>
+    public static int AsksForARow(object? a, bool isThere)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        ref Four<object?> at = ref isThere ? ref four : ref Unsafe.NullRef<Four<object?>>();
+        ref object? one = ref at[1];
+        return isThere && one is null ? 1 : 2;
+    }
+
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
 
     public static string? GivesOne(string? a) => LongestOf(new ReadOnlySpan<string?>(in a));
