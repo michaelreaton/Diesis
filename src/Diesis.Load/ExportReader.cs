@@ -5384,8 +5384,9 @@ public sealed class ExportReader
         if (_format32 && _asLean && !_options.IsExcerpt) _sequential = true;
         if (_options.RequireMatchingToolchain && (formatVersion != LeanProfile.ExportVersion
             || !MatchesToolchain(_metadata, _options.ArenaHeaders)))
-            throw Error(ExportErrorCode.BadHeader,
-                $"Expected Lean {LeanProfile.Version} ({LeanProfile.GitHash}) with lean4export {LeanProfile.ExportVersion}.");
+            throw Error(ExportErrorCode.BadHeader, LeanProfile.AskedFor is { } asked && asked != LeanProfile.Version
+                ? $"Expected Lean {asked}, as asked for with --lean, with lean4export {LeanProfile.ExportVersion}."
+                : $"Expected Lean {LeanProfile.Version} ({LeanProfile.GitHash}) with lean4export {LeanProfile.ExportVersion}.");
 
         if (_options.RequireKnownFormatVersion)
         {
@@ -5412,13 +5413,15 @@ public sealed class ExportReader
     private static bool MatchesToolchain(ExportMetadata m, bool arena)
     {
         bool bundled = m.ExporterName == "lean4export" && m.ExporterVersion == LeanProfile.ExportVersion;
-        if (m.LeanVersion == LeanProfile.Version) return bundled && m.LeanGitHash == LeanProfile.GitHash;
-        if (bundled && LeanProfile.HasTheRulesOf(m.LeanVersion, m.LeanGitHash)) return true;
+        if (bundled && LeanProfile.Reads(m.LeanVersion, m.LeanGitHash)) return true;
+
+        // What follows are headers of the Arena's files. Only its own command reads them.
+        if (!arena || m.LeanVersion == LeanProfile.Version || (LeanProfile.AskedFor is { } asked && asked != LeanProfile.Version)) return false;
 
         // The Arena converted hand-written inputs to format 3.2, keeping
         // the version of the exporter from which each example was derived.
         // Format and build always agree. No header can switch kernel rules.
-        if (LeanProfile.Renovated && arena && m.ExporterName is "lean4export" or "hand-crafted")
+        if (LeanProfile.Renovated && m.ExporterName is "lean4export" or "hand-crafted")
         {
             if (m.ExporterVersion == "3.2.0")
                 return m.LeanVersion == "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd"

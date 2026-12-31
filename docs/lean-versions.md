@@ -43,11 +43,11 @@ independently when using the gate.
 
 The [Arena at 83450d67](https://github.com/leanprover/lean-kernel-arena/blob/83450d67a0c9dfe19ee0a91dd9913bded3784af1/tests/lean-toolchain)
 pins 4.36.0 for generated tests. Of its 278 exports, 251 report that version.
-The default build also recognizes the historical header combinations in
+With `--arena-export` the default build also recognizes the historical header combinations in
 [ExportReader](../src/Diesis.Load/ExportReader.cs) for 4.29.1 (16), 4.34.0-rc2
 (1), 4.34.1 (5) and 4.35.0 (5), including handcrafted inputs. These run with
-4.36 rules. This exception does not certify earlier Lean releases, except 4.33.1 to 4.35.0
-(see below). Older workflows
+4.36 rules. This exception does not certify earlier Lean releases, and up to 2.2.0 it held for the
+other commands as well. For 4.33.1 to 4.35.0 see below. Older workflows
 using other metadata must regenerate with a pinned toolchain or retain their
 previous checker. Editing an input header cannot establish compatibility.
 
@@ -74,9 +74,10 @@ command, the check of a project and the library. No other answer would be right.
 `theorem t : Lean.reduceBool isSo = true := rfl`, because it runs `isSo`. The rules without that would reject it. And the
 `leanchecker` of the same release refuses it, because it has no code to run.
 
-Lean's own library declares the four names, so they are in every export of `Init`. They are let through exactly as they stand
+Lean's own library declares the four names, so they are in every export of `Init`. They are let through as they stand
 there: the two functions as opaque constants, and the two axioms word for word. In the axioms the functions stand before a
-variable. Nothing else in the file may name one of the four, so no constant ever takes the place of that variable.
+variable. Nothing else in the file may name one of the four, so no constant ever takes the place of that variable. The types of the two functions are
+checked as those of any other constant, and not compared with Lean's.
 
 Nothing else that decides changed up to 4.35.0. The only other difference in `src/kernel` is the result type of a function for diagnostics. Of Lean's
 runtime the kernel uses arithmetic, hashes and the limits on depth. One of these functions changed: `lean_nat_pow` no longer stops at 0 and 1 with

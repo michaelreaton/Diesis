@@ -4017,7 +4017,8 @@ cannot make one. When nothing says a version, or one that has no kernel, the ker
 verdict.
 
 An export names its version itself. Whoever checks an export from somebody else may not want that the file chooses the rules. `--lean VERSION` sets the kernel,
-and an export of another version is then declined.
+and an export of another version is then declined. The kernel of 4.36.0 also reads files of earlier versions, and has a rule more for some of them. So the tool
+tells the kernel which version was asked for (`LeanProfile.AskedFor`), and the kernel takes no other.
 
 Every kernel has assemblies of the same names, so each is loaded into an `AssemblyLoadContext` of its own, from its folder and from no
 other place. A missing file is an error and not a reason to look elsewhere. The kernel's digest, which manifests and reports carry, is that of the files in this folder.

@@ -8,6 +8,13 @@ The newest come first. Lines about speed are explained in [performance](performa
 for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
 ([details](lean-versions.md#lean-4331-to-4350)).
 
+**`--lean` holds a file to the version it names.** The tool `diesis` has one kernel for Lean 4.35.0 and 4.36.0, and now for 4.33.1 to 4.34.1 too. With `--lean 4.35.0`
+it still took a file that said 4.36.0, and the other way round, although the documents say that a file of another version is declined. The two have
+the same rules, so no verdict was wrong. For 4.33.1 to 4.34.1 it would matter, and now the kernel knows which version was asked for and declines every other one.
+
+**Old headers of the Arena.** The kernel of 4.36.0 took some exports with a header of 4.29.1 and of three releases without their commit, because the Lean Kernel
+Arena has such files. Now only `--arena-export` does. Make an export of 4.29.1 again with Lean 4.33.1 or later.
+
 **A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
 than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
 `no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.

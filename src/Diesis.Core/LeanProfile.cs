@@ -1,6 +1,8 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
+
 namespace Diesis;
 
 /// <summary>The upstream kernel this assembly implements. Export metadata never selects a rule.</summary>
@@ -32,12 +34,23 @@ public static class LeanProfile
     public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
 
     /// <summary>
+    /// The version that the caller asked for with <c>--lean</c>, or null. src/Diesis.Tool has a kernel for each version, and
+    /// says here which one was asked for before it starts the kernel. A build that reads the files of more than one version
+    /// then reads those of this one only.
+    /// </summary>
+    internal static string? AskedFor => AppContext.GetData("Diesis.Lean") as string;
+
+    /// <summary>Whether files of a version are read: this build has its rules, and the caller did not ask for another one.</summary>
+    internal static bool Reads(string? version, string? gitHash)
+        => (AskedFor is not { } asked || asked == version) && ((version == Version && gitHash == GitHash) || HasTheRulesOf(version, gitHash));
+
+    /// <summary>
     /// Whether an earlier release has these rules, so that this build checks its exports too. From
     /// Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called. The kernels of
     /// 4.33.1, 4.34.0 and 4.34.1 are one and the same, and have one rule more:
     /// <see cref="MayRunCompiledCode"/>. Before them other rules differ.
     /// </summary>
-    internal static bool HasTheRulesOf(string? version, string? gitHash)
+    private static bool HasTheRulesOf(string? version, string? gitHash)
         => Version == "4.36.0" && gitHash is not null && gitHash == version switch
         {
             "4.33.1" => "819816b2e0a3bf405af45ae5c7af2491d8f5bee6",

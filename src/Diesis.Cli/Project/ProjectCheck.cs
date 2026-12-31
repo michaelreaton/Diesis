@@ -172,6 +172,16 @@ internal sealed class ProjectCheck : IDisposable
             commit = first.LeanGitHash;
         }
         if (CompiledLibrary.IsForThisKernel(version, commit)) return null;
+        if (CompiledLibrary.AskedFor is { } asked && asked != version)
+        {
+            return new Answer
+            {
+                ExitCode = CheckExport.ExitDeclined,
+                LeanVersion = version,
+                Summary = $"This project uses Lean {version}, and --lean asks for {asked}.",
+                Next = "run `diesis` without --lean, and it goes by the project",
+            };
+        }
         bool known = Array.IndexOf(LeanTool.Versions, version) >= 0;
         return new Answer
         {

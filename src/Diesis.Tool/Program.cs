@@ -13,8 +13,8 @@ namespace Diesis.Tool;
 /// <c>diesis</c> for every supported version of Lean: picks the kernel for the file or the project and runs it.
 /// </summary>
 /// <remarks>
-/// <c>--lean VERSION</c> says which kernel to take, whatever the file says. Someone who checks exports from others can so
-/// make sure that the file does not choose the rules it is checked by.
+/// <c>--lean VERSION</c> says which kernel to take, whatever the file says, and the kernel then declines a file of another
+/// version. Someone who checks exports from others can so make sure that the file does not choose the rules it is checked by.
 /// </remarks>
 public static class Program
 {
@@ -56,6 +56,8 @@ public static class Program
                 Console.Error.WriteLine($"diesis: --lean needs one of {string.Join(", ", Covered.Concat(versions))}");
                 return ExitUsage;
             }
+            // One kernel serves several versions, and has a rule more for some of them. So it has to know which one is meant.
+            AppContext.SetData("Diesis.Lean", args[at + 1]);
             args = [.. args[..at], .. args[(at + 2)..]];
         }
         else

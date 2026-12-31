@@ -80,9 +80,20 @@ internal static class CompiledCode
         {
             Expr t = terms.Const(type), reduced = terms.App(terms.Const(reduce), terms.BVar(1));
             return c is Axiom { Skipped: false, Params.Length: 0 }
-                && c.Type == terms.Pi(t, terms.Pi(t, terms.Pi(Equal(reduced, terms.BVar(0)), Equal(terms.BVar(2), terms.BVar(1)))));
+                && Is(c.Type, terms.Pi(t, terms.Pi(t, terms.Pi(Equal(reduced, terms.BVar(0)), Equal(terms.BVar(2), terms.BVar(1))))));
 
             Expr Equal(Expr a, Expr b) => terms.App(terms.Const("Eq", terms.Levels.Succ(terms.Levels.Zero)), [t, a, b]);
+        }
+
+        // Annotations mean nothing to the kernel, and the first kernel does not even keep them.
+        static bool Is(Expr given, Expr wanted)
+        {
+            while (given.Kind == ExprKind.MData)
+            {
+                given = given.A;
+            }
+
+            return given == wanted || (given.Kind == wanted.Kind && given.Kind is ExprKind.App or ExprKind.Pi && Is(given.A, wanted.A) && Is(given.B, wanted.B));
         }
     }
 }

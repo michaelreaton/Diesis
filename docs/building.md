@@ -19,7 +19,7 @@ Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.
 These builds have the kernel of the NuGet tools and of the Arena.
 Each build has fixed kernel rules.
 Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
-are declined, with explicit exceptions for historical Arena inputs in the default build.
+are declined. Only `--arena-export`, the command for the Lean Kernel Arena, makes exceptions for old files there.
 See [Lean versions and releases](lean-versions.md) for exact pins and checks.
 
 A file that a [second kernel](second.md) can finish in 10 seconds is checked twice: by the fast kernel, and by this one, which shares no code with it. Only what both

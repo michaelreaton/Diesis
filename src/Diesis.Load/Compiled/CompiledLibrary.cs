@@ -42,9 +42,11 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
 
     public CompiledModule? Module(string name) => _byName.GetValueOrDefault(name);
 
-    /// <summary>Whether this kernel has the rules of a Lean version, told by the commit it was built from.</summary>
-    public static bool IsForThisKernel(string version, string commit)
-        => (version == LeanProfile.Version && commit == LeanProfile.GitHash) || LeanProfile.HasTheRulesOf(version, commit);
+    /// <summary>Whether this kernel has the rules of a Lean version, told by the commit it was built from, and may be used for it.</summary>
+    public static bool IsForThisKernel(string version, string commit) => LeanProfile.Reads(version, commit);
+
+    /// <summary>The version that the caller asked for with <c>--lean</c>, or null.</summary>
+    public static string? AskedFor => LeanProfile.AskedFor;
 
     /// <summary>
     /// Opens a module and everything it imports. The modules are kept in the order in which Lean

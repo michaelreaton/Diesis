@@ -134,6 +134,64 @@ public sealed class EarlierLeanTests : IDisposable
         }
     }
 
+    /// <summary>These headers are of files in the Lean Kernel Arena, and only its own command reads them.</summary>
+    [Theory]
+    [InlineData("4.29.1", "f72c35b3f637c8c6571d353742168ab66cc22c00")]
+    [InlineData("4.29.1", "0000000000000000000000000000000000000000")]
+    [InlineData("4.34.0-rc2", "6a10ac8c22beadecabdbb0919c2b50214762f91d")]
+    [InlineData("4.34.1", "0000000000000000000000000000000000000000")]
+    [InlineData("4.35.0", "generated")]
+    public void A_header_that_only_the_Arena_has_is_declined_elsewhere(string version, string commit)
+    {
+        string covered = Header("4.34.1"), header = covered.Replace("\"version\":\"4.34.1\"", $"\"version\":\"{version}\"", StringComparison.Ordinal)
+            .Replace(covered.Split("\"githash\":\"")[1][..40], commit, StringComparison.Ordinal);
+        string export = Write(header + Gate[Gate.IndexOf('\n', StringComparison.Ordinal)..]);
+        Assert.Equal(CheckExport.ExitDeclined, Cli.Run("--check-export", export).Exit);
+        Assert.Equal(CheckExport.ExitDeclined, Cli.Run("--changed", export).Exit);
+        Assert.Equal(CheckVerdict.Declined, ProofChecker.Check(export).Verdict);
+        if (IsCoveringBuild) Assert.Equal(CheckExport.ExitAccepted, Cli.Run("--arena-export", export).Exit);
+    }
+
+    // ---- the version that the caller asked for
+
+    /// <summary>
+    /// With <c>--lean 4.33.1</c> a file cannot leave out the rule about compiled code by saying that it is of another version.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Covered))]
+    public void A_file_of_another_version_than_the_one_asked_for_is_declined(string version)
+    {
+        if (!IsCoveringBuild) return;
+        string own = Write(As(version, Native("own"))), native = Native("bool_by_axiom");
+        Assert.Equal(CheckExport.ExitAccepted, Asked(version, "--check-export", own).Exit);
+        foreach (string other in new[] { "4.33.1", "4.34.0", "4.34.1", "4.35.0", "4.36.0" })
+        {
+            if (other == version) continue;
+            (int exit, string output) = Asked(version, "--check-export", Write(As(other, native)));
+            Assert.Equal((other, CheckExport.ExitDeclined), (other, exit));
+            Assert.Contains($"Expected Lean {version}, as asked for with --lean", output, StringComparison.Ordinal);
+        }
+        (int newer, string said) = Asked("4.36.0", "--check-export", own);
+        Assert.Equal(CheckExport.ExitDeclined, newer);
+        Assert.Contains("Expected Lean 4.36.0", said, StringComparison.Ordinal);
+        Assert.Equal(CheckExport.ExitDeclined, Asked(version, "--arena-export", Write(As("4.36.0", native))).Exit);
+
+        (int Exit, string Out) Asked(string lean, params string[] args) => OwnProcess.RunAskingFor(lean, _dir, null, args)!.Value;
+    }
+
+    [Theory]
+    [MemberData(nameof(Covered))]
+    public void A_project_of_another_version_than_the_one_asked_for_is_declined(string version)
+    {
+        if (!IsCoveringBuild) return;
+        using var fixture = new CompiledFixture(version);
+        (int right, string accepted) = OwnProcess.RunAskingFor(version, fixture.Project, fixture.Lean, CompiledFixture.Good)!.Value;
+        Assert.True(right == CheckExport.ExitAccepted, accepted);
+        (int wrong, string declined) = OwnProcess.RunAskingFor("4.36.0", fixture.Project, fixture.Lean, CompiledFixture.Good)!.Value;
+        Assert.Equal(CheckExport.ExitDeclined, wrong);
+        Assert.Contains($"This project uses Lean {version}, and --lean asks for 4.36.0", declined, StringComparison.Ordinal);
+    }
+
     // ---- what may need compiled code
 
     /// <summary>
@@ -231,10 +289,12 @@ public sealed class EarlierLeanTests : IDisposable
     public static TheoryData<string, string> Forms => new()
     {
         { "the axiom", IsTheOwn },
+        { "the axiom with annotations", IsTheOwn },
         { "the axiom for Nat", IsTheOwn },
         { "the opaque constants", IsTheOwn },
         { "names that only look alike", IsTheOwn },
         { "a constant in place of the variable", IsDeclined },
+        { "an annotated constant in place of the variable", IsDeclined },
         { "the other variable", IsDeclined },
         { "the hypothesis turned around", IsDeclined },
         { "the conclusion turned around", IsDeclined },
@@ -255,7 +315,12 @@ public sealed class EarlierLeanTests : IDisposable
         { "the name in the value of an opaque constant", IsDeclined },
         { "the name in the value of Lean.reduceBool", IsDeclined },
         { "the name in the value of a definition", IsDeclined },
-        { "the name below binders and a let", IsDeclined },
+        { "the name below binders", IsDeclined },
+        { "the name in the value of a let", IsDeclined },
+        { "the name in the type of a let", IsDeclined },
+        { "the name in the body of a let", IsDeclined },
+        { "the name in a projection", IsDeclined },
+        { "the name below an annotation", IsDeclined },
         { "the axiom used by name", IsDeclined },
     };
 
@@ -332,6 +397,11 @@ public sealed class EarlierLeanTests : IDisposable
         switch (form)
         {
             case "the axiom": b.Axiom(OfBool, Own()); break;
+            case "the axiom with annotations":
+                b.Axiom(OfBool, b.Annotated(b.Pi(boolean, b.Annotated(b.Annotated(b.Pi(b.Annotated(boolean),
+                    b.Pi(Same(b.Annotated(App(ReduceBool, b.Annotated(b.Var(1)))), b.Var(0)), b.Annotated(Same(b.Var(2), b.Var(1))))))))));
+                break;
+            case "an annotated constant in place of the variable": b.Axiom(OfBool, b.Annotated(Statement(Same(App(ReduceBool, b.Annotated(b.Const("c"))), b.Var(0)), Same(b.Var(2), b.Var(1))))); break;
             case "the axiom for Nat": b.Axiom(OfNat, Statement(Same(App(ReduceNat, b.Var(1)), b.Var(0), nat), Same(b.Var(2), b.Var(1), nat), nat)); break;
             case "the opaque constants":
                 b.Opaque(ReduceBool, b.Pi(boolean, boolean), b.Lam(boolean, b.Var(0))).Opaque(ReduceNat, b.Pi(nat, nat), b.Lam(nat, b.Var(0)));
@@ -367,7 +437,12 @@ public sealed class EarlierLeanTests : IDisposable
             case "the name in the value of an opaque constant": b.Opaque("x", boolean, App(ReduceBool, b.Const("c"))); break;
             case "the name in the value of Lean.reduceBool": b.Opaque(ReduceBool, b.Pi(boolean, boolean), b.Lam(boolean, App(ReduceBool, b.Var(0)))); break;
             case "the name in the value of a definition": b.Definition("x", boolean, App(ReduceBool, b.Const("c"))); break;
-            case "the name below binders and a let": b.Axiom("x", b.Pi(type, b.Pi(boolean, b.Pi(b.Pi(b.Const(ReduceNat), prop), prop)))); break;
+            case "the name below binders": b.Axiom("x", b.Pi(type, b.Pi(boolean, b.Pi(b.Pi(b.Const(ReduceNat), prop), prop)))); break;
+            case "the name in the value of a let": b.Opaque("x", boolean, b.Let(boolean, App(ReduceBool, b.Const("c")), b.Var(0))); break;
+            case "the name in the type of a let": b.Opaque("x", boolean, b.Let(App(ReduceBool, b.Const("c")), b.Const("c"), b.Var(0))); break;
+            case "the name in the body of a let": b.Opaque("x", boolean, b.Let(boolean, b.Const("c"), App(ReduceBool, b.Var(0)))); break;
+            case "the name in a projection": b.Opaque("x", boolean, b.Proj("Bool", 0, App(ReduceBool, b.Const("c")))); break;
+            case "the name below an annotation": b.Opaque("x", boolean, b.Annotated(App(ReduceBool, b.Annotated(b.Const("c"))))); break;
             case "the axiom used by name": b.Axiom("x", b.Pi(b.Const(OfNat), prop)); break;
             default: throw new ArgumentException(form, nameof(form));
         }
