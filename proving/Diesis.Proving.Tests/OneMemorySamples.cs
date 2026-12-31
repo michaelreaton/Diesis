@@ -429,6 +429,32 @@ internal static unsafe class OneMemorySamples
         return sum > 3;
     }
 
+    // ---- exceptions -----------------------------------------------------------------------
+
+    private static void Check(bool isClosed)
+    {
+        if (isClosed) ThrowClosed();
+    }
+
+    private static void ThrowClosed() => throw new ObjectDisposedException("closed");
+
+    public static int CatchesWhatAnotherMethodThrows(object? one, bool isClosed)
+    {
+        try
+        {
+            Check(isClosed);
+            return one!.GetHashCode() == 0 ? 1 : 2;
+        }
+        catch (OperationCanceledException)
+        {
+            return 3;
+        }
+        catch (Exception problem)
+        {
+            return problem is ObjectDisposedException ? 4 : 5;
+        }
+    }
+
     // ---- pointers and numbers -------------------------------------------------------------
 
     public struct WithPointer
