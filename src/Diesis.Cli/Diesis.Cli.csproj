@@ -15,7 +15,7 @@
     <IsPackable>true</IsPackable>
     <IsPackable Condition="'$(LeanVersion)' == '4.36.0'">false</IsPackable>
     <PackAsTool>true</PackAsTool>
-    <Version>2.1.1</Version>
+    <Version>2.2.0</Version>
     <PackageId>Diesis.Lean.$(LeanVersion)</PackageId>
     <ToolCommandName>diesis-$(LeanVersion)</ToolCommandName>
     <Authors>Diesis contributors</Authors>

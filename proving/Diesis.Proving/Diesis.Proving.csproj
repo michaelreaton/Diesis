@@ -10,7 +10,7 @@
     <RootNamespace>Diesis.Proving</RootNamespace>
     <AssemblyName>Diesis.Proving</AssemblyName>
     <IsPackable>true</IsPackable>
-    <Version>2.1.1</Version>
+    <Version>2.2.0</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageId>Diesis.Proving.Lean.$(LeanVersion)</PackageId>
     <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis.Proving</PackageId>
