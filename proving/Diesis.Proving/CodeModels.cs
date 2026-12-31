@@ -487,6 +487,10 @@ internal sealed class CodeModels
         return [];
     }
 
+    /// <summary>The methods with a name, for models with one memory. One with type parameters is there for each choice of types with which its assembly uses it.</summary>
+    public static IReadOnlyList<CilMethod> FindForMemory(CodeAssembly assembly, string name)
+        => [.. Find(assembly, name).SelectMany(static m => m.IsOpen ? m.Assembly.Uses.Generic[m.Handle] : [m])];
+
     private static IReadOnlyList<CilMethod> FindIn(CodeAssembly assembly, string name)
     {
         if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length]).SelectMany(ConditionsIn)];

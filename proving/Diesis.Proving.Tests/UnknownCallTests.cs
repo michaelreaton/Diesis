@@ -22,7 +22,7 @@ public sealed class UnknownCallTests : IDisposable
 
     public static TheoryData<string> Names => [.. Methods().Select(static m => m.Name)];
 
-    private static IEnumerable<MethodInfo> Methods() => typeof(UnknownCallSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+    private static MethodInfo[] Methods() => typeof(UnknownCallSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
     [Theory, MemberData(nameof(Names))]
     public void A_model_goes_on_with_whatever_a_call_does_that_nobody_knows(string name)
@@ -85,7 +85,7 @@ public sealed class UnknownCallTests : IDisposable
     {
         MemoryCallStep[] calls = UnknownIn(ModelOf(typeof(KeptPlaceSamples).GetMethod(name)!));
         Assert.Equal(2, calls.Length);
-        Assert.Equal(stays, calls[1].Untouched.Any());
+        Assert.Equal(stays, calls[1].Untouched.Count > 0);
     }
 
     private static MemoryCallStep[] UnknownIn(MethodModel model) => [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.Unknown is not null).Distinct()];
@@ -186,17 +186,19 @@ public sealed class UnknownCallTests : IDisposable
 
         public static object? GiveNull() => null;
 
-        public static object? GiveText() => "text";
+        public static object? GiveText() => Something(0);
 
-        public static object? GiveNumber() => 12;
+        public static object? GiveNumber() => Something(1);
 
-        public static object? GiveArray() => new[] { 1, 2 };
+        public static object? GiveArray() => Something(2);
 
-        public static object? GiveShortArray() => new int[1];
+        public static object? GiveShortArray() => Something(3);
 
-        public static object? GiveList() => new List<int>();
+        public static object? GiveList() => Something(4);
 
         public static object? GiveNothing() => throw new Carrier([1]);
+
+        private static object Something(int which) => which switch { 0 => "text", 1 => 12, 2 => new[] { 1, 2 }, 3 => new int[1], _ => new List<int>() };
 
         public static void Write(int[] all) => all[0] = 9;
 
@@ -218,7 +220,12 @@ public sealed class UnknownCallTests : IDisposable
 
         public static void Write(Memory<int> all) => all.Span[0] = 9;
 
-        public static void Take(Memory<int> all) => Kept.One = all;
+        public static void Take(Memory<int> all)
+        {
+            // It is one that can be written to.
+            all.Span[..0].Clear();
+            Kept.One = all;
+        }
 
         public static void Add(ref int n) => n += 5;
 

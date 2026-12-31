@@ -19,14 +19,12 @@ internal sealed partial class MemoryTranslator
         return types.Length is 0 or > 3 ? null : types.All(static t => t.Is(PrimitiveTypeCode.Double)) ? ModelType.Double : types.All(static t => t.Is(PrimitiveTypeCode.Single)) ? ModelType.Single : null;
     }
 
-    /// <summary>The methods that give a number for numbers, and that the library of the models has.</summary>
-    private static string? FunctionOfMath(string name, int count) => (name, count) switch
+    /// <summary>The function that a method is, with all that it is given. Null when there is none, or when it has a meaning of its own.</summary>
+    private static string? FunctionOfMath(string name, int count) => name switch
     {
-        ("Abs" or "Sqrt" or "Floor" or "Ceiling" or "Truncate" or "Round" or "Exp" or "Log" or "Log10" or "Log2" or "Cbrt", 1) => name.ToLowerInvariant(),
-        ("Sin" or "Cos" or "Tan" or "Asin" or "Acos" or "Atan" or "Sinh" or "Cosh" or "Tanh", 1) => name.ToLowerInvariant(),
-        ("Atan2" or "Max" or "Min", 2) => name.ToLowerInvariant(),
-        ("FusedMultiplyAdd", 3) => "fma",
-        _ => null,
+        "Pow" => null,
+        "FusedMultiplyAdd" when count == 3 => "fma",
+        _ => RealFunction.OfMath(name, count),
     };
 
     private static Meaning? MeaningOfMath(CilMethod called)
@@ -36,12 +34,12 @@ internal sealed partial class MemoryTranslator
         if (RealTypeOf(called) is null) return null;
         int count = called.Signature.ParameterTypes.Length;
         if (FunctionOfMath(called.Name, count) is not null && called.Signature.ReturnType.Is(called.Signature.ParameterTypes[0].Primitive))
-            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Real, t.Real(FunctionOfMath(c.Method.Name, c.Given.Length)!, [.. c.Given.Select(static g => g.Single)]));
+            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Real, t.Real(FunctionOfMath(c.Method.Name, c.Given.Length)!, [.. c.Given.Select((_, i) => t.RealIn(c, i))]));
         return (called.Name, count) switch
         {
-            ("IsFinite", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Real("isFinite", c.Given[0].Single)),
-            ("IsInfinity", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Not(t._values.Or(t.Real("isFinite", c.Given[0].Single), t.IsNoNumber(c.Given[0].Single)))),
-            ("IsNaN", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.IsNoNumber(c.Given[0].Single)),
+            ("IsFinite", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Real("isFinite", t.RealIn(c, 0))),
+            ("IsInfinity", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Not(t._values.Or(t.Real("isFinite", t.RealIn(c, 0)), t.IsNoNumber(t.RealIn(c, 0))))),
+            ("IsNaN", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.IsNoNumber(t.RealIn(c, 0))),
             ("Pow", 2) => PowerOf,
             ("CopySign", 2) => WithSignOf,
             _ => null,
@@ -55,6 +53,10 @@ internal sealed partial class MemoryTranslator
         return result.Type == ModelType.Bool && IsClosed(result) ? _values.Bool((bool)ModelRunner.OfConstant(result)) : result;
     }
 
+    /// <summary>What a method is given, as a number of the type that it takes.</summary>
+    private ModelValue RealIn(MemoryCall call, int number)
+        => Narrow(call.Given[number], LayoutOf(call.Method.Signature.ParameterTypes[number], call.Instruction), call.Instruction)[0] ?? throw Refuse("arithmetic with something that is no number", call.Instruction);
+
     private ModelValue RealNumber(ModelType type, double number)
         => _values.Real(type, type == ModelType.Double ? BitConverter.DoubleToUInt64Bits(number) : BitConverter.SingleToUInt32Bits((float)number));
 
@@ -63,7 +65,7 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     private static void PowerOf(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        (ModelValue number, ModelValue power) = (call.Given[0].Single, call.Given[1].Single);
+        (ModelValue number, ModelValue power) = (t.RealIn(call, 0), t.RealIn(call, 1));
         ModelValue isOpen = t._values.Or(t._values.And(t.IsNoNumber(number), t.Real("eq", power, t.RealNumber(power.Type, 0))), t._values.And(t.Real("eq", number, t.RealNumber(number.Type, 1)), t.IsNoNumber(power)));
         ModelValue result = t.Real("pow", number, power);
         if (isOpen != t._values.False)
@@ -77,7 +79,7 @@ internal sealed partial class MemoryTranslator
     /// <summary><c>Math.CopySign</c>. Of a value that is no number, nobody knows the sign.</summary>
     private static void WithSignOf(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        (ModelValue number, ModelValue sign) = (call.Given[0].Single, call.Given[1].Single);
+        (ModelValue number, ModelValue sign) = (t.RealIn(call, 0), t.RealIn(call, 1));
         ModelValue zero = t.RealNumber(sign.Type, 0);
         // The two zeros are equal, and one through each is not.
         ModelValue isNegative = t._values.Or(t.Real("lt", sign, zero), t._values.And(t.Real("eq", sign, zero), t.Real("lt", t.Real("div", t.RealNumber(sign.Type, 1), sign), zero)));

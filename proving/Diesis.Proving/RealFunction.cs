@@ -191,6 +191,17 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
 
     private static readonly Dictionary<string, RealFunction> ByName = All.ToDictionary(static f => f.Name);
 
+    /// <summary>The function that a method of <c>Math</c> is, when all that it is given and what it gives are real numbers of one type.</summary>
+    /// <param name="method">The name of the method.</param>
+    /// <param name="count">How many numbers it is given.</param>
+    /// <returns>Null when the library has none.</returns>
+    public static string? OfMath(string method, int count) => (method, count) switch
+    {
+        ("Abs" or "Sqrt" or "Floor" or "Ceiling" or "Truncate" or "Round" or "Exp" or "Log" or "Log10" or "Log2" or "Cbrt" or "Sin" or "Cos" or "Tan" or "Asin" or "Acos" or "Atan" or "Sinh" or "Cosh" or "Tanh", 1)
+            or ("Pow" or "Atan2" or "Max" or "Min", 2) => method.ToLowerInvariant(),
+        _ => null,
+    };
+
     /// <param name="type">Which kind of number it is about.</param>
     /// <param name="name">Its name in Lean without that of the type.</param>
     public static RealFunction Of(ModelType type, string name) => ByName[$"{type.Name}.{name}"];

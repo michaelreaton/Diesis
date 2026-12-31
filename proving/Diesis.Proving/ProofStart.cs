@@ -19,14 +19,14 @@ internal static class ProofStart
         var text = new StringBuilder("import Compiled\nimport DotnetPatterns\nopen Dotnet\n");
         foreach ((MethodModel model, string name) in models.Methods.Where(m => named.Contains(m.Model.Method)))
         {
-            LeanDefinition definition = models.Definitions.First(d => d.Name == name + (model.HasConditions ? LeanNames.When : ""));
+            LeanDefinition definition = models.Definitions.FirstOrDefault(d => d.Name == name + LeanNames.When) ?? models.Definitions.First(d => d.Name == name);
             string call = definition.Parameters.Count == 0 ? name : $"({definition.Name} {string.Join(' ', definition.Parameters.Select(static p => p.Name))})";
             string result = definition.Result.Write();
             text.Append($"""
 
                 /-- Say here in words what {definition.About.Replace("-/", "- /", StringComparison.Ordinal)} gives, for all arguments. -/
                 theorem {name[(LeanNames.Models.Length + 1)..]}_is_right{definition.WriteParameters()} :
-                    {call}.returns fun r => sorry := by
+                    {call}.{(model.IsInMemory ? "gives fun r after" : "returns fun r")} => sorry := by
                   -- The model gives: {result}{(model.Written.Count > 0 ? ", which is what the call returns and then what is in each place that it may change: r.1, r.2" : "")}{(model.HasConditions ? $"\n  -- It says nothing about a call without what `{definition.Name}` asks for: that may do something else. `simp only [{definition.Name}]` takes the condition away." : "")}
                   -- Write what holds of `r` in place of the first `sorry`. What has to be true before the call goes before the colon: (h : ...){OfNull(model, definition)}
                   -- {Hint(models, model, name)}

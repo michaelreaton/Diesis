@@ -355,6 +355,10 @@ A `private` field to which no code of its assembly makes a reference is asked fo
 `Span<int> few = stackalloc int[4]` is a span over a new array of zeros, for whole numbers, `char`, `bool`, `double` and `float`, when the size is a number in the code. Refused are a size that is calculated, a list of values
 behind `stackalloc`, a `stackalloc` in a loop, a pointer to the memory, and a method with `SkipLocalsInit`, in which the memory begins with anything.
 
+### All objects in one memory
+
+Two names for one array, an object that leads back to itself, a pointer: a usual model has no place for these. [Models with one memory](one-memory.md) do.
+
 ### Two places and not one
 
 `static void Swap(ref int a, ref int b) { a ^= b; b ^= a; a ^= b; }` exchanges two numbers, and `Swap(ref x, ref x)` makes a zero. A model has the content of each place, and does not know whether they are one. So the model of

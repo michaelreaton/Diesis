@@ -49,6 +49,12 @@ internal sealed partial class MemoryTranslator
                 EndUnknown(offset, problem, 0, before, here);
                 return false;
             }
+            catch (NeedsPlace need) when (WhyWithoutLayout(need.Variable) is not null)
+            {
+                // Nobody knows how much place it needs.
+                EndUnknown(offset, WhyWithoutLayout(need.Variable)!, 0, before, here);
+                return false;
+            }
         }
     }
 
@@ -299,17 +305,25 @@ internal sealed partial class MemoryTranslator
             if (sameCell) return _values.Equal(a.Leaves[2]!, b.Leaves[2]!);
             if (IsNull(a)) return IsNullPlace(b);
             if (IsNull(b)) return IsNullPlace(a);
+            // Two bytes that are there are two bytes, wherever the collector has put them. Behind the end of one object another one may begin.
+            ModelValue isOneCell = InOneCell(a, b), bothAreThere = _values.And(IsByte(a), IsByte(b));
+            if (!Require(_values.Or(isOneCell, bothAreThere), ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return null;
+            return _values.And(isOneCell, _values.Equal(a.Leaves[2]!, b.Leaves[2]!));
         }
         if (question is not (ILOpCode.Ceq or ILOpCode.Clt_un or ILOpCode.Cgt_un)) throw Refuse("a comparison of references with a sign", instruction);
         if (!sameCell && !AskForOneCell(a, b, state, ref at)) return null;
         return question == ILOpCode.Ceq ? _values.Equal(a.Leaves[2]!, b.Leaves[2]!) : question == ILOpCode.Clt_un ? UnsignedLess(a.Leaves[2]!, b.Leaves[2]!) : UnsignedLess(b.Leaves[2]!, a.Leaves[2]!);
 
         static bool IsNull(MemorySlot place) => place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
+
+        ModelValue IsByte(MemorySlot place) => Of("holds", WithoutNumbers(state.Memory), place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, Number(1));
     }
+
+    private ModelValue InOneCell(MemorySlot a, MemorySlot b) => _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!));
 
     /// <summary>Goes on only where two references lead into one cell.</summary>
     private bool AskForOneCell(MemorySlot a, MemorySlot b, MemoryState state, ref StepPlace? at)
-        => Require(_values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!)), ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state);
+        => Require(InOneCell(a, b), ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state);
 
     /// <summary>Two numbers for one calculation. With an <c>int</c> and a native number, the first is made longer.</summary>
     private (ModelValue A, ModelValue B, StackKind Kind) Pair(MemorySlot a, MemorySlot b, CilInstruction instruction)

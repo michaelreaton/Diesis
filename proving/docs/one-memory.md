@@ -1,0 +1,94 @@
+# Models with one memory
+
+The [usual model](compiled-code.md#what-a-model-is) of a method gives each parameter a content of its own: an array is a list of numbers, an object is a record. That is short and easy to prove something about, and it is wrong as soon as two
+names lead to one thing. So Diesis refuses such methods, or asks for a condition.
+
+There is a second kind of model for them. It has **one memory in which all objects stand**, and an object is a number. Two names for one object are then two equal numbers, and what is written through one is read through the other. Nobody has to
+know who else has an object. The price is that a statement speaks about a memory, so it is longer.
+
+```bash
+diesis --model Shop.dll Shop.Cart.Add.inMemory --out Shop.Tests/Proofs
+```
+
+The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters gets one model for each choice of types with which its own assembly uses it.
+
+```lean
+def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (item : BitVec 64) : Dotnet.Outcome (Dotnet.End Unit) := …
+```
+
+**So far Diesis writes these models, and Lean can prove something about them.** A test cannot name one yet: `Verify` and `diesis --prove` know the usual kind only, and refuse a claim about the other.
+
+## The memory
+
+`Dotnet.Memory` says for each number which object it is. An object has its type, its length when it is an array or a text, and its **cells**:
+
+| In C# | In the memory |
+|---|---|
+| a field of a class | a cell of its own. The fields of the class below come first |
+| an array of numbers, or of structs without references | one cell with all bytes, the lowest first, as x64 and Arm64 have it |
+| an array of objects, or of structs with references | the cells of each element, one element after the other |
+| a struct without references | bytes, each field where .NET puts it |
+| a text | one cell with two bytes for each character, and a zero behind the last |
+| a number, an enum or a `bool` in a field | a cell with its bytes |
+| a delegate | the object that it calls the method on, and the method |
+| the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
+| `ref`, a span, a pointer | an object, one of its cells, and how many bytes behind the beginning of that |
+
+Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnaligned` and a struct laid over others need no rule of their own.
+
+## How a call ends
+
+`Dotnet.End` has three ways, and each but the last has the memory as it is then:
+
+- `.value r m'`: the call returns `r`.
+- `.throws e m'`: it throws the exception with the number `e`. What was written before the exception is in `m'`, and `catch` and `finally` see it.
+- `.lost`: the call reads or writes outside of an object, through a pointer or by `Unsafe`. .NET does not look there, and may read anything or end the program. **Every claim about a result is false of it.** Whoever proves one has to prove that no way
+  leads there, and that is memory safety. The model also ends so where a virtual call meets a class whose method has no model: it says nothing there and names the method.
+
+## What nobody knows
+
+Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread. The model asks an opaque function for them. Nothing can be proved
+about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the
+characters, and the model does not say that they are one text. For this it writes the question into the memory first, as in `(m.tellNumber n).giveText`.
+
+## Where a model stops
+
+Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, a type in an assembly that is not there. The model follows the method up to such an instruction, and says of the
+rest only that nobody knows it:
+
+```lean
+let v1 : BitVec 32 := m.length all
+if v1.slt 100#32 then .value (.value v1 m)
+else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because of a vector that is as long as the processor has it" all none
+```
+
+Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
+object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
+
+## What the model assumes
+
+Of the memory at the beginning:
+
+- It is one that .NET can have: each field and element has a value of its type in it, or null, and an object of .NET itself is one that .NET has made.
+- The program runs on a computer with 64 bits that has the lowest byte first, with the `System.Private.CoreLib` that Diesis has read. Its own code is a part of the models, so another version of .NET can give another model, and a proof is checked again then.
+- **The static constructors have run.** .NET runs one at the first use of a type. Where the code does not tell that it ends, and that nobody else sees what it does, the condition `Dotnet.StartedType "Shop.Prices"` says that it has.
+- A pointer that the method is given leads into an object, or right behind it, or is null.
+- There is enough memory and enough stack.
+
+Of what happens beside the call, by conditions that a theorem has to name:
+
+- `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended.
+- `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
+
+A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
+
+## What it leaves out
+
+- The order in which the collector moves objects. A comparison of two references into different objects is lost, except whether they are the same.
+- How long anything takes, and what other programs see.
+- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.
+
+## How it is tested
+
+Each model of the samples runs beside its method, for a build with optimization and one without it, on objects that nobody chose: how the call ends, what it returns or throws, and all objects that it can reach have to be the same afterwards. That memory of the
+tests, written in C#, is compared with the one in Lean on random rows of writes and questions. The translation itself is [tested and not proved](compiled-code.md#what-you-trust).

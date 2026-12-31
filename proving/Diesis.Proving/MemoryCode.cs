@@ -465,6 +465,18 @@ internal sealed partial class MemoryCode
 
     public NotModeledException RefusalAt(CilInstruction instruction) => _refusals[instruction.Offset];
 
+    /// <summary>Ends every way that leads to an instruction.</summary>
+    public void EndAt(int offset, NotModeledException why)
+    {
+        int at = _code.FindIndex(i => i.Offset == offset);
+        _next = Math.Max(_next, _code.Max(static i => i.Next));
+        _code[at] = new CilInstruction(offset, _code[at].Next, ILOpCode.Br, _next, []);
+        _place = null;
+        _refusals.Add(_next, why);
+        Write(_origins[offset], ILOpCode.Ckfinite, IsRefused);
+        Write(_origins[offset], ILOpCode.Ret, 0);
+    }
+
     private void Call(CilMethod method, CilInstruction instruction, CilType? constrained, CilType? loaded, List<CilMethod> around)
     {
         int before = _next, depth = around.Count;

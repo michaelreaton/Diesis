@@ -61,11 +61,7 @@ internal static class MadeOnTwoWaysSamples
     public static int CountsAnArrayAndThenAList(int number)
     {
         int count = 0;
-        for (int i = 0; i < 3; i++)
-        {
-            IReadOnlyList<int> array = new int[2];
-            count += array.Count;
-        }
+        for (int i = 0; i < 3; i++) count += ((IReadOnlyList<int>)new int[2]).Count;
         var list = new List<int> { number, 1, 2 };
         return (count * 10) + list.Count;
     }
@@ -101,7 +97,7 @@ public sealed class MadeOnTwoWaysTests : IDisposable
 
     public static TheoryData<string> Names => [.. Methods().Select(static m => m.Name)];
 
-    private static IEnumerable<MethodInfo> Methods() => typeof(MadeOnTwoWaysSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+    private static MethodInfo[] Methods() => typeof(MadeOnTwoWaysSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
     [Theory, MemberData(nameof(Names))]
     public void An_object_is_of_the_class_that_its_own_way_has_made(string name)

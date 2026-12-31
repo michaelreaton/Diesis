@@ -258,10 +258,16 @@ internal sealed partial class MemoryTranslator
         if (blocks.JumpIntoLoop is not null)
         {
             var copiedFrom = new Dictionary<int, int>();
-            if (!new LoopEntries(code.Instructions, copiedFrom, Handlers).MakeSingle()) throw new NotModeledException("a jump into the middle of a loop", method.Display);
-            code.Copied(copiedFrom);
-            blocks = Read();
-            if (blocks.JumpIntoLoop is not null) throw new NotModeledException("a jump into the middle of a loop", method.Display);
+            // When there are too many ways into it, a model ends where they meet.
+            if (new LoopEntries(code.Instructions, copiedFrom, Handlers).MakeSingle()) code.Copied(copiedFrom);
+            else code = MemoryCode.Read(method, HasMeaning);
+            var ended = new HashSet<int>();
+            for (blocks = Read(); blocks.JumpIntoLoop is { } entry; blocks = Read())
+            {
+                var why = new NotModeledException("a jump into the middle of a loop", method.Display);
+                if (!method.Assembly.Library.IsOfProgram(method.Assembly) || !ended.Add(entry)) throw why;
+                code.EndAt(entry, why);
+            }
         }
         // Of what has very many parts there is only the place.
         var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => IsOnlyPlace(code.Variables[v].Type)));
@@ -403,16 +409,19 @@ internal sealed partial class MemoryTranslator
 
     private readonly Dictionary<int, MemoryLayout> _variableLayouts = [];
 
-    private bool HasLayout(int variable)
+    private bool HasLayout(int variable) => WhyWithoutLayout(variable) is null;
+
+    /// <summary>Why nobody knows how a variable stands in memory. Null when it is known.</summary>
+    private NotModeledException? WhyWithoutLayout(int variable)
     {
         try
         {
             LayoutOf(variable);
-            return true;
+            return null;
         }
-        catch (NotModeledException)
+        catch (NotModeledException problem)
         {
-            return false;
+            return problem;
         }
     }
 
@@ -829,6 +838,8 @@ internal sealed partial class MemoryTranslator
             if (caught is null && handlers[i..].TakeWhile(h => h.Type is null || type is null || !IsBelow(type, h.Type)).FirstOrDefault(static h => h.Refusal is not null).Refusal is { } why)
             {
                 if (_ends is null) throw why;
+                // The exception can come out of a call in which a `finally` has run.
+                if (!_begin.HasFlag(Beginning.IsTold)) throw new NeedsBegin(Beginning.IsTold);
                 EndUnknown(_now.Offset, why, 0, there, at);
                 return;
             }

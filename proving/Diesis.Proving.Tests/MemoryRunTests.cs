@@ -1,0 +1,95 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>Models with one memory beside the methods that .NET has compiled: how each call ends, what it returns or throws, and every object that is another one afterwards.</summary>
+public class MemoryRunTests
+{
+    /// <summary>The methods that are not compared, each with the reason: those without a model, and those that nobody can run here.</summary>
+    private static readonly Dictionary<string, string> s_notCompared = new()
+    {
+        // The model asks that the static constructor has ended, and this one never does.
+        ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
+        ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
+        // A class of another project can have the interface, too.
+        ["Calls.Area(Diesis.Samples.Memory.IShape)"] = "a call through an interface",
+        ["Layouts.Sizes(int)"] = "the number of bytes of System.DateTime",
+        ["Layouts.HighOf(Diesis.Samples.Memory.Overlaid)"] = "a field of a struct with fields over each other",
+        ["Layouts.WithTop(Diesis.Samples.Memory.Overlaid, byte)"] = "a field of a struct with fields over each other",
+        ["Layouts.Bits(double)"] = "a double that is written to memory",
+        ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type",
+        ["Pointers.Overlap(byte[], int, int, int)"] = "a type with a layout of its own that has a reference",
+        ["Pointers.Pinned(int[])"] = "a type with a layout of its own that has a reference",
+    };
+
+    /// <summary>The same for the build without optimization, where the compiler writes them in a way that the model does not know.</summary>
+    private static readonly Dictionary<string, string> s_notComparedPlain = new() { ["Ends.When(int, int)"] = "a catch with a condition" };
+
+    public static TheoryData<bool, string> Types()
+    {
+        var data = new TheoryData<bool, string>();
+        foreach (bool optimized in new[] { true, false })
+            foreach (string type in new[] { "Layouts", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "OfDotnet", "Shared", "Pools", "Lanes", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void A_model_with_one_memory_ends_as_the_compiled_method_does(bool optimized, string type)
+    {
+        var wrong = new List<string>();
+        int compared = 0;
+        WithSamples("Diesis.Samples.Memory", optimized, (library, assembly, loaded) =>
+        {
+            foreach (CilMethod method in MethodsOf(assembly, type))
+            {
+                string name = method.Display[(type.LastIndexOf('.') + 1)..];
+                string? reason = s_notCompared.GetValueOrDefault(name) ?? (optimized ? null : s_notComparedPlain.GetValueOrDefault(name));
+                try
+                {
+                    CodeModels.InMemoryWithCallees(method);
+                    var make = new RealInputs(new Random(1), loaded);
+                    MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
+                    compared += check.Same;
+                    if (check.Difference is { } difference) wrong.Add($"{name}: {difference}");
+                    else if (check.Same == 0 ? check.Why != reason || reason is null : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                }
+                catch (Exception problem) when (problem is NotModeledException or NotSupportedException)
+                {
+                    string why = problem is NotModeledException { Construct: var construct } ? construct : problem.Message;
+                    if (why != reason) wrong.Add($"{name}: {why}");
+                }
+            }
+        });
+        Assert.Empty(wrong);
+        // Most inputs lead to something that can be compared.
+        Assert.InRange(compared, 60, int.MaxValue);
+    }
+
+    private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
+        => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)
+            .SelectMany(m => m.IsOpen ? assembly.Uses.Generic[m.Handle] : [m])];
+
+    private static void WithSamples(string name, bool optimized, Action<CodeLibrary, CodeAssembly, Assembly> run)
+    {
+        string path = System.IO.Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll");
+        var context = new AssemblyLoadContext(name, isCollectible: true);
+        try
+        {
+            using CodeLibrary library = CodeLibrary.Beside(path);
+            run(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+}
