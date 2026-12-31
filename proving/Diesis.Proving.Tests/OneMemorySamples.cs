@@ -799,6 +799,27 @@ internal static unsafe class OneMemorySamples
         return memory.Span.Length > 0 && memory.Span[0] == 1;
     }
 
+    // ---- values without a field -------------------------------------------------------------
+
+    public struct Nothing
+    {
+        public readonly int After(int number) => number + 1;
+    }
+
+    private static Nothing Given(int[] log)
+    {
+        log[0]++;
+        return default;
+    }
+
+    public static int CallsOnNothing(int[] log)
+    {
+        Nothing first = Given(log), second = Given(log);
+        return first.After(second.After(log[0]));
+    }
+
+    public static Nothing GivesNothing(int[] log) => log.Length > 1 ? Given(log) : new Nothing();
+
     // ---- rows of objects on the stack -------------------------------------------------------
 
     [InlineArray(4)]

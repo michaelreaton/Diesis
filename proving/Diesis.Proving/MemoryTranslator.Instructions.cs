@@ -98,12 +98,12 @@ internal sealed partial class MemoryTranslator
     private void Return(MemoryState state, CilInstruction instruction, StepPlace at)
     {
         ModelValue? value = null;
-        if (_returns.Leaves.Length > 0)
+        if (!_returns.Type.Is(PrimitiveTypeCode.Void))
         {
             StepPlace? there = at;
             if (For(_returns, Pop(state, instruction), state, ref there) is not { } returned) return;
             at = there!;
-            value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), instruction)]);
+            if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), instruction)]);
         }
         if (state.Stack.Count > 0) throw Refuse("values that are left on the stack", instruction);
         at.Step = new ReturnStep(_values.EndValue(_result, value, WithoutFrame(state.Memory, state)));

@@ -184,7 +184,7 @@ public sealed class RealCalculationTests : IDisposable
 
     public static TheoryData<string> Names => [.. MethodsOf(typeof(RealCalculationSamples)).Select(static m => m.Name)];
 
-    private static IEnumerable<MethodInfo> MethodsOf(Type samples) => samples.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+    private static MethodInfo[] MethodsOf(Type samples) => samples.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
     [Theory, MemberData(nameof(Names))]
     public void A_calculation_gives_what_dotnet_gives(string name)
@@ -194,7 +194,7 @@ public sealed class RealCalculationTests : IDisposable
         Assert.Empty(UnknownIn(model));
         var runs = new MemoryRuns(_library, _loaded);
         var call = new RealCall(method);
-        foreach (object[] given in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
+        foreach (object?[] given in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
         {
             (MemoryRunOutcome outcome, string about) = runs.Compare(model, call, given);
             Assert.True(outcome == MemoryRunOutcome.Same, $"{name}({string.Join(", ", given)}): {outcome} {about}");

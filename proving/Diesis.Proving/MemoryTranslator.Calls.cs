@@ -130,7 +130,8 @@ internal sealed partial class MemoryTranslator
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
-        if (returns.Leaves.Length > 0) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction));
+        // A struct without a field is a value as well.
+        if (!returns.Type.Is(PrimitiveTypeCode.Void)) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction));
         return result;
     }
 
