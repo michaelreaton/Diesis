@@ -102,7 +102,7 @@ as a proposition could then prove it with a numeral (F-016 in
 admitted only if it is Lean's, checked as Lean4Lean checks it, and the kernel uses it only after
 that. Lean's own kernel does not check these names, so a file that declares one of them some other
 way, which cannot import Lean's `Init`, is accepted by Lean and rejected by Diesis. The default
-build admits the built-ins used in the Arena's 4.34 and 4.36 libraries. Both 4.37 builds
+build admits all 24 in the `Init` exports of Lean 4.33.1, 4.34.0, 4.34.1 and 4.36.0. Both 4.37 builds
 admit all 24 built-ins in their respective `Init` exports.
 
 **Universe levels.** Level inequality is decided completely, where Lean's comparison is

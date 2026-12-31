@@ -56,6 +56,10 @@ Diesis did not find them: for several of these methods it has no model.
 | BigDecimal | [Equal values have different hash codes](https://github.com/AdamWhiteHat/BigDecimal/issues/98) | 27 Dec 2026 | [released](https://www.nuget.org/packages/ExtendedNumerics.BigDecimal/3005.0.0.362) in 3005.0.0.362 on 29 Dec |
 | Atc | [The last days of December are in week 53 in years that have 52](https://github.com/atc-net/atc/issues/386) | 27 Dec 2026 | [released](https://github.com/atc-net/atc/releases/tag/Atc%40v4.7.0) in 4.7.0 the same day |
 
+## Did you find one with Diesis?
+
+Please [name it in your report](../../README.md#credit) if you can. That is a request and not a condition.
+
 ## What this list does not say
 
 - A NO of Diesis is about the claim that we wrote, and a claim can be wrong as well. So nothing is listed that a person or an AI agent has

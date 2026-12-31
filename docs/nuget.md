@@ -16,7 +16,7 @@ diesis                                # in the folder of a built Lean project
 diesis --check-export proof.ndjson    # a file that leanexport wrote
 ```
 
-It has the kernels for Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, and takes the one that the project or the file
+It has the kernels for Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, and takes the one that the project or the file
 asks for. With `--lean 4.37.1` you say which one, whatever the file says. Do this for files from others, so
 that a file does not choose the rules it is checked by. A file of another version is then declined.
 
@@ -26,7 +26,7 @@ earlier versions 3.1.0.
 
 **New in 2.2:**
 
-- A repair: 2.0.0 to 2.1.1 can accept a proof of `False` from a large file that was made by hand, when more than one worker checks it.
+- A repair: 2.0.0 to 2.1.1 can accept a proof of `False` from a large file that was made for it, when more than one worker checks it.
   [What was wrong](https://github.com/michaelreaton/Diesis/blob/main/docs/changes.md#changes-in-220). Some models of C# methods were wrong, too.
 - `diesis --model` reads more C#: `float`, more of texts, objects that keep an array, loops in static constructors and more.
   [How much it can read](https://github.com/michaelreaton/Diesis/blob/main/proving/docs/progress.md).

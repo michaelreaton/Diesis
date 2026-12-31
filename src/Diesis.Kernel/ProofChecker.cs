@@ -88,7 +88,7 @@ public static class ProofChecker
         return exit switch
         {
             CheckExport.ExitAccepted when host.WasAccepted
-                => new CheckResult(CheckVerdict.Accepted, "Every declaration was checked.", null, host.CheckedTwice, host.SecondOpinion, host.Axioms, host.Declarations),
+                => new CheckResult(CheckVerdict.Accepted, CheckExport.WhatWasCheckedSentence(host.DeclarationCount), null, host.CheckedTwice, host.SecondOpinion, host.Axioms, host.Declarations),
             CheckExport.ExitRejected => Failed(CheckVerdict.Rejected, host),
             CheckExport.ExitDeclined => Failed(CheckVerdict.Declined, host),
             _ => throw new CheckerFaultException($"The checker ended without a verdict (status {exit})."),

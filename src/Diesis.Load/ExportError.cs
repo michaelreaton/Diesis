@@ -69,6 +69,12 @@ public enum ExportErrorCode
 
     /// <summary>An object of a record has the same property twice.</summary>
     DuplicateProperty,
+
+    /// <summary>
+    /// The export is from a version of Lean whose kernel may run compiled code to check one of its
+    /// declarations. This checker does not do that.
+    /// </summary>
+    NeedsNativeCode,
 }
 
 /// <summary>Raised when an export file fails validation.</summary>
@@ -80,7 +86,7 @@ public sealed class ExportFormatException : Exception
     public long Line { get; }
 
     public ExportFormatException(ExportErrorCode code, long line, string message)
-        : base($"{code} at line {line}: {message}")
+        : base(line == 0 ? $"{code}: {message}" : $"{code} at line {line}: {message}")
     {
         Code = code;
         Line = line;

@@ -139,8 +139,9 @@ internal static class SecondOpinion
             case SecondVerdict.CannotFinish:
                 return None($"came to no verdict: {said}");
             case SecondVerdict.Accepted when accepted:
-                host.Second(true, string.Create(CultureInfo.InvariantCulture,
-                    $"accepted too: a second kernel, written apart from the first, checked all {answer.Declarations:N0} declarations"));
+                host.Second(true, "accepted too: a second kernel, written apart from the first, " + (answer.Declarations == 0
+                    ? "found no declaration either"
+                    : string.Create(CultureInfo.InvariantCulture, $"checked all {answer.Declarations:N0} declarations")));
                 return (exit, line);
             case SecondVerdict.Rejected when !accepted:
                 host.Second(true, $"rejected too: {said}");
@@ -151,7 +152,7 @@ internal static class SecondOpinion
             default:
                 host.Second(false, "the two kernels of Diesis do not agree:");
                 host.Out.WriteLine($"  first     {Spoken(line)}");
-                host.Out.WriteLine($"  second    {(accepted ? "rejected: " + said : "accepted: every declaration was checked")}");
+                host.Out.WriteLine($"  second    {(accepted ? "rejected: " + said : "accepted: " + CheckExport.WhatWasChecked(answer.Declarations))}");
                 host.Out.WriteLine("  One of them has a fault, so there is no verdict on this file. Please report it with the file:");
                 host.Out.WriteLine("  https://github.com/michaelreaton/Diesis/issues");
                 host.Disagreement(answer.Declaration, accepted

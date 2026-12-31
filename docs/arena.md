@@ -8,7 +8,7 @@ Mathlib on Lean 4.38.0-rc1 in **13.32 seconds** using eight workers.
 **Please update from any earlier version.** Up to 1.7.0, Diesis gives a wrong verdict on some tests that
 the Arena added on 24 December 2026: it accepts four invalid files, three of which prove `False`.
 See [what was wrong](changes.md#changes-in-171). 1.7.1 to 1.7.3 still accept some other invalid files made by
-hand, which [1.7.4 refuses](changes.md#changes-in-174). 2.0.0 to 2.1.1 accept a proof of `False` from a large file made by hand when several
+hand, which [1.7.4 refuses](changes.md#changes-in-174). 2.0.0 to 2.1.1 accept a proof of `False` from a large file made for it when several
 workers check it, which [2.2.0 refuses](changes.md#changes-in-220). No test of the Arena is such a file.
 
 ## Published Mathlib results

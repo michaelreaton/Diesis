@@ -85,6 +85,14 @@ internal sealed class ExportBuilder
 
     public int Pi(int type, int body) => Binder("forallE", type, body);
 
+    public int Let(int type, int value, int body)
+        => Term($$$""""letE":{"body":{{{body}}},"name":{{{Name("x")}}},"nondep":false,"type":{{{type}}},"value":{{{value}}}}"""");
+
+    public int Proj(string structure, int field, int of) => Term($$$""""proj":{"idx":{{{field}}},"struct":{{{of}}},"typeName":{{{Name(structure)}}}}"""");
+
+    /// <summary>A term with an annotation, which means nothing to a kernel.</summary>
+    public int Annotated(int term) => Term($$$""""mdata":{"data":{},"expr":{{{term}}}}"""");
+
     /// <summary><c>@Eq.{1} type left right</c>.</summary>
     public int Equal(int type, int left, int right) => App(Const("Eq", One), type, left, right);
 

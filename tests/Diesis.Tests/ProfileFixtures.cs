@@ -11,8 +11,10 @@ internal static class ProfileFixtures
 {
     public static string DirectoryPath => Path.Combine(AppContext.BaseDirectory, "fixtures", "profiles");
 
-    public static string Header { get; } =
-        File.ReadAllText(Path.Combine(DirectoryPath, LeanProfile.Version + ".json")).TrimEnd();
+    public static string Header { get; } = HeaderOf(LeanProfile.Version);
+
+    /// <summary>The first line of an export from a version of Lean.</summary>
+    public static string HeaderOf(string version) => File.ReadAllText(Path.Combine(DirectoryPath, version + ".json")).TrimEnd();
 
     internal static string Read438(string name)
     {

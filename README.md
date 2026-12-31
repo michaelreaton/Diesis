@@ -7,7 +7,7 @@
 
 [![NuGet](docs/images/badge-nuget.svg)](https://www.nuget.org/packages/Diesis)
 [![CI](https://github.com/michaelreaton/Diesis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/michaelreaton/Diesis/actions/workflows/ci.yml)
-[![Lean 4.35 to 4.38](docs/images/badge-lean.svg)](docs/lean-versions.md)
+[![Lean 4.33.1 to 4.38](docs/images/badge-lean.svg)](docs/lean-versions.md)
 [![Licence: Apache-2.0](docs/images/badge-licence.svg)](LICENSE)
 [![AI and agents welcome](docs/images/badge-agents.svg)](#ai-is-welcome-here)
 [![Sponsor Diesis](docs/images/badge-sponsor.svg)](https://github.com/sponsors/michaelreaton)
@@ -41,7 +41,7 @@ Diesis is two things in one tool: **a prover for C# methods**, and the **indepen
 [Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 13 seconds.
 
 > [!IMPORTANT]
-> Please update to 2.2.0. Versions 2.0.0 to 2.1.1 can accept a proof of `False` from a large file made by hand, [when several workers check it](docs/changes.md#changes-in-220),
+> Please update to 2.2.0. Versions 2.0.0 to 2.1.1 can accept a proof of `False` from a large file made for it, [when several workers check it](docs/changes.md#changes-in-220),
 > and some of their models of C# methods did not say what .NET does. Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
 
 <a id="is-your-c-method-right-for-every-input"></a>
@@ -199,8 +199,8 @@ PASS  4 theorems in Demo, Demo.Basic and Demo.Thms: two kernels checked them and
 rest on, 2,296 declarations. Only Lean's own axioms: Classical.choice, Quot.sound, propext.
 ```
 
-It refuses to say PASS when a file was edited after the build or a proof is unfinished. It has a kernel for
-each of Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1 and takes the one your project uses.
+It refuses to say PASS when a file was edited after the build or a proof is unfinished. It checks
+projects of Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, each by the rules of its version.
 
 <a id="check-every-pull-request"></a>**On every pull request**, with the [GitHub Action](docs/github-action.md), also on the
 [Marketplace](https://github.com/marketplace/actions/check-lean-proofs-with-diesis).
@@ -319,3 +319,23 @@ accordingly: the [measurements](docs/arena.md) are the evidence there is.
 
 Apache-2.0. See [LICENSE](LICENSE). Whoever passes on Diesis or parts of it keeps the text of
 [NOTICE](NOTICE) with it, as section 4 of the licence asks.
+
+<a id="credit"></a>
+
+### Did Diesis help you find a bug?
+
+Then please name it in your report, advisory or commit, whether a person or an agent writes it. We would be grateful. **It is a request and not a
+condition:** the licence does not ask for it, and you may use Diesis for all your work and never mention it. One line is enough:
+
+> Found with [Diesis](https://github.com/michaelreaton/Diesis), which proves what a compiled C# method does, for every input.
+
+It does good beyond the thanks:
+
+- **Your report gets stronger.** With the claim and the command beside that line, the maintainers can see the bug for themselves, and ask again
+  when they have repaired it.
+- **The next bug is found before it ships.** Whoever reads the line learns that their own code can be checked like this.
+- **Diesis gets better.** It is free and made by a small project. People can find it through reports like yours, and their questions show us what it has to learn next.
+
+Please write it only where Diesis did help, and keep to the rules of the project you report to. A security hole is reported in private first, and
+the public hears of it when the repair is out. We would love to hear of your find then, in the
+[Discussions](https://github.com/michaelreaton/Diesis/discussions).

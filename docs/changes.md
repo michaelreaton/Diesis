@@ -30,6 +30,26 @@ known. We and our reviewers found the others beside them, and no user has report
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
 
+**Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
+for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
+([details](lean-versions.md#lean-4331-to-4350)).
+
+**`--lean` holds a file to the version it names.** The tool `diesis` has one kernel for Lean 4.35.0 and 4.36.0, and now for 4.33.1 to 4.34.1 too. With `--lean 4.35.0`
+it still took a file that said 4.36.0, and the other way round, although the documents say that a file of another version is declined. The two have
+the same rules, so no verdict was wrong. For 4.33.1 to 4.34.1 it would matter, and now the kernel knows which version was asked for and declines every other one. That holds for `--changed` too,
+which has a record of an earlier run. Only `--arena-export` and `--show` still [read other versions](design.md#17-one-tool-for-all-lean-versions).
+
+**In a project, every module has to come from the project's own Lean.** `diesis` compared the compiled modules with each other, and Lean's own `Init.olean` only with the versions that it knows.
+
+**`diesis --why` and `diesis --seal`** find the version of an export by themselves now, as the other commands do. Before, they declined an export of Lean 4.37 or 4.38 unless `--lean` named the version.
+
+**Old headers of the Arena.** The kernel of 4.36.0 took some exports of 4.29.1 and 4.34.0-rc2, and of 4.34.1 and 4.35.0 without their commit, because the Lean Kernel
+Arena has such files. Now only `--arena-export` does. Make an export of 4.29.1 again with Lean 4.33.1 or later.
+
+**A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
+than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
+`no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
+
 ## Changes in 2.2.0
 
 This version is about [proofs of C# methods](../proving/docs/compiled-code.md): more methods have a model, more claims are proved without help, and the
@@ -38,11 +58,14 @@ models that 2.1.1 had wrong are refused. The kernel does the same checks with [f
 **Please update, whatever you use Diesis for.** This version repairs a wrong verdict of the kernel, and models of C# methods that did not say what .NET does.
 
 **Several workers could accept a proof of `False`.** When more than one worker checks an exported file, 2.0.0, 2.1.0 and 2.1.1 can accept a false theorem without
-naming an axiom. Several workers check with `--jobs`, and with `--changed`, which takes up to eight by itself. The file has to be made by hand: with 1.4 million terms or more, none of them in
-its last 64 KB. Diesis gives every loaded term a number, so that it knows quickly which terms are the same. Without a term near the end it guesses from the size of the file how
-many there are. It guessed too many here, and the places that were left over stood for terms that it made later, all with one number.
+naming an axiom. Several workers check with `--jobs`, with `--changed`, in the [GitHub Action](github-action.md), and in the library with `Threads`. `--changed` and
+the action take up to eight by themselves. The file has to be made for it: with 1.4 million terms or more, and none of them in its last 64 KB. Diesis gives every
+loaded term a number, so that it knows quickly which terms are the same. Without a term near the end it guesses from the size of the file how many there are. It
+guessed too many here, and the places that were left over stood for terms that it made later, all with one number.
 
-- Lean and `lean4export` write no such file that we know of. For `Init` and for the first 100,000 declarations of Mathlib every number belongs to a loaded term.
+- Lean's own exporter can write a file that ends like that, if its last declaration is a type with several hundred constructors: with 900 of them, the last 133 KB had no term. So somebody who
+  wants to mislead you may get there with a Lean project as well. We have not built one. The verdict on an honest file was right all the same: where every proof is right, there is nothing
+  wrong to accept. For `Init` and for the first 100,000 declarations of Mathlib every number belongs to a loaded term.
 - One worker refuses the file, and so does 1.7.4, the version before 2.0.0. The second kernel refuses it too, but 2.1.1 asks it about a file of this size only with `--second all`.
 - `diesis` in a project folder is not affected. It reads what Lean has compiled, without these numbers.
 

@@ -95,7 +95,8 @@ with one. `--manifest`, `--write-manifest` and `--memory-limit` keep the check o
 
 Every JSON report identifies the build in `kernel`. The `reason` field distinguishes a
 `malformed-export` from a `kernel-rejected` declaration (exit 1) and a `manifest-refused`
-run from a `policy-refused` target (exit 3). To admit a certificate, require exit 0,
+run from a `policy-refused` target (exit 3). An export without a declaration is accepted with the reason
+`no-declarations`. To admit a certificate, require exit 0,
 `verdict: accepted`, `policyJudged: true`, the expected passing target, and the expected
 export and build digests. See [the report contract](design.md#94-exit-status).
 
@@ -357,9 +358,9 @@ exit code follows the Lean Kernel Arena's convention. Every other outcome has a 
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Accepted: every declaration was checked. |
+| 0 | Accepted: every declaration was checked. A file without a declaration is accepted too, because nothing in it is wrong. Then the last line says `VERDICT   accepted: the file has no declaration, so nothing was checked`. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
-| 2 | Declined: no verdict. The two kernels of Diesis contradict each other ([the second kernel](second.md)), or a declaration ran into a limit the caller set or the stack, or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
+| 2 | Declined: no verdict. The two kernels of Diesis contradict each other ([the second kernel](second.md)), or a declaration ran into a limit the caller set or the stack, or the file is not in a format this checker reads (unknown format version, no header), or it is from Lean 4.34.1 or older and Lean could [run compiled code](lean-versions.md#lean-4331-to-4350) for it, or it has more distinct terms than the term table holds (2^30 − 1). |
 | 3 | Refused: only with gate options, `--compare`, `--why` or `--seal`. The kernel accepted every declaration. A target broke the policy or is missing, a theorem lost its meaning, the manifest or old export cannot be used, or an opacity trial failed or could not finish. |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
