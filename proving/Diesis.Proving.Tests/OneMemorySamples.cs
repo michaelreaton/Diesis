@@ -802,6 +802,14 @@ internal static unsafe class OneMemorySamples
     /// <summary>Two references to objects lead to one place only when it is the same element of the same array.</summary>
     public static bool AreOnePlace(object?[] all, object?[] others, int i, int k) => Unsafe.AreSame(ref all[i], ref others[k]);
 
+    /// <summary>Which of two elements comes first, and how many bytes lie between them.</summary>
+    public static nint OrderOfElements(object?[] all, int i, int k)
+    {
+        ref object? one = ref all[i], other = ref all[k];
+        nint order = Unsafe.IsAddressLessThan(ref one, ref other) ? 1 : Unsafe.IsAddressGreaterThan(ref one, ref other) ? 2 : 3;
+        return order + (Unsafe.ByteOffset(ref one, ref other) * 4) + (Unsafe.IsAddressLessThan(ref one, ref Unsafe.Add(ref all[0], all.Length)) ? 1000 : 0);
+    }
+
     // ---- values without a field -------------------------------------------------------------
 
     public interface IFollows

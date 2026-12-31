@@ -223,7 +223,7 @@ internal sealed partial class MemoryTranslator
     private static bool IsNumber(ModelValue value) => value.Operation is ModelOperation.Literal or ModelOperation.CellNumber;
 
     /// <returns>Null when the way ends here.</returns>
-    private ModelValue? Compare(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private ModelValue? Compare(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at, ModelValue? array = null)
     {
         if (Sure(a, state, ref at) is not { } sureA || Sure(b, state, ref at) is not { } sureB) return null;
         (a, b) = (sureA, sureB);
@@ -238,7 +238,7 @@ internal sealed partial class MemoryTranslator
             if (question != ILOpCode.Ceq) throw Refuse("a comparison of objects", instruction);
             return IsOneObject(a.Single, b.Single);
         }
-        if (a.Kind == StackKind.Place && b.Kind == StackKind.Place) return ComparePlaces(question, a, b, instruction, state, ref at);
+        if (a.Kind == StackKind.Place && b.Kind == StackKind.Place) return ComparePlaces(question, a, b, instruction, state, ref at, array);
         if (a.Kind == StackKind.Place && b.Kind != StackKind.Place && IsWhole(b.Kind) && b.Single.IsLiteral && b.Single.Literal == 0)
         {
             if (question == ILOpCode.Ceq) return _values.Not(IsNotZero(a, instruction));
@@ -294,7 +294,7 @@ internal sealed partial class MemoryTranslator
     /// Two references. Those to one cell are as far apart as their offsets say. How two cells or two objects stand to each other nobody knows: the collector moves them, and behind the end of one the next can begin. So the model
     /// asks whether it is one cell.
     /// </summary>
-    private ModelValue? ComparePlaces(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private ModelValue? ComparePlaces(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at, ModelValue? array)
     {
         if (a.Variable is { } x && b.Variable is { } y && question == ILOpCode.Ceq && a.Variable.Layout.Leaves.Length > 0 && b.Variable.Layout.Leaves.Length > 0)
             return _values.Bool(x.Variable == y.Variable && x.First == y.First);
@@ -311,12 +311,32 @@ internal sealed partial class MemoryTranslator
             return _values.And(isOneCell, _values.Equal(a.Leaves[2]!, b.Leaves[2]!));
         }
         if (question is not (ILOpCode.Ceq or ILOpCode.Clt_un or ILOpCode.Cgt_un)) throw Refuse("a comparison of references with a sign", instruction);
+        if (question == ILOpCode.Cgt_un) (a, b) = (b, a);
+        if (!sameCell && array is not null)
+        {
+            if (!AskForOneArray(a, b, array, state, ref at)) return null;
+            return _values.Select(EqualCells(a.Leaves[1]!, b.Leaves[1]!), UnsignedLess(a.Leaves[2]!, b.Leaves[2]!), UnsignedLess(a.Leaves[1]!, b.Leaves[1]!));
+        }
         if (!sameCell && !AskForOneCell(a, b, state, ref at)) return null;
-        return question == ILOpCode.Ceq ? _values.Equal(a.Leaves[2]!, b.Leaves[2]!) : question == ILOpCode.Clt_un ? UnsignedLess(a.Leaves[2]!, b.Leaves[2]!) : UnsignedLess(b.Leaves[2]!, a.Leaves[2]!);
+        return UnsignedLess(a.Leaves[2]!, b.Leaves[2]!);
 
         static bool IsNull(MemorySlot place) => place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
 
         ModelValue IsByte(MemorySlot place) => Of("holds", WithoutNumbers(state.Memory), place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, Number(1));
+    }
+
+    /// <summary>The type of an array when each of its elements is one cell with an object. Such elements stand one behind the other, so the order of the cells is that of the addresses.</summary>
+    /// <returns>Null for elements of another kind.</returns>
+    private ModelValue? ArrayOfObjects(CilType element, CilInstruction instruction)
+        => LayoutOf(element, instruction) is { IsBytes: false, Cells: [MemoryLayout.ObjectCell] } ? NameIn(_method.Assembly.Types.GetSZArrayType(element), instruction) : null;
+
+    /// <summary>Goes on only where two references lead into one cell, or both to elements of one array of this type or right behind the last one.</summary>
+    private bool AskForOneArray(MemorySlot a, MemorySlot b, ModelValue array, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue memory = WithoutWrites(state.Memory);
+        return Require(_values.Or(InOneCell(a, b), _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), _values.And(IsElement(a), IsElement(b)))), ref at, Lost, state);
+
+        ModelValue IsElement(MemorySlot place) => Of("holdsCells", memory, place.Leaves[0]!, array, place.Leaves[1]!, place.Leaves[2]!, Number(0), Number(1));
     }
 
     /// <summary>Whether an object, or a reference, stands in a place.</summary>
