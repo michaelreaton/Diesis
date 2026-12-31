@@ -82,9 +82,9 @@ The order of the declarations needs no trust. If it leaves out a declaration, or
 
 ### One condition without a proof
 
-In .NET 10 and 11, a shift can make a `BigInteger` of more than 2,147,483,584 bits, and the model knows none that large. So `diesis --model` writes a second name that ends in `.when` for the methods that can come to a shift, and asks there for the condition `BigIntegersFit`: no shift makes such a number. Lean can't prove it. **Our proofs use the names without it**, so this reason is ours, from reading the code:
+A `BigInteger` has at most 2,147,483,584 bits, and .NET throws where another one would need more. But a shift in .NET 11, and in .NET 10 and 11 a long array of bytes, can make a larger one, and the model knows none that large. So `diesis --model` writes a second name that ends in `.when` for the methods that can come to a shift or to such bytes, and asks there for the condition `BigIntegersFit`: neither of them makes such a number. Lean can't prove it. **Our proofs use the names without it**, so this reason is ours, from reading the code:
 
-Two methods shift a `BigInteger`, and both look at its size first. `Calculate` in [Calculator.cs](Diesis.Largo.Machine/Calculator.cs) refuses numbers of more than 2^29 bits, and doesn't shift by more than 2^29. `Result` in [Rules.cs](Diesis.Largo.Machine/Rules.cs) shifts left only numbers of at most 2^29 bits, by at most 2^24. So a shifted number has at most 2^30 bits, and a right shift only makes a number smaller. What `Calculate` refuses throws an exception, and the checker then doesn't accept the file. What `Result` refuses is no step.
+The machine makes no number from bytes. Two methods shift a `BigInteger`, and both look at its size first. `Calculate` in [Calculator.cs](Diesis.Largo.Machine/Calculator.cs) refuses numbers of more than 2^29 bits, and doesn't shift by more than 2^29. `Result` in [Rules.cs](Diesis.Largo.Machine/Rules.cs) shifts left only numbers of at most 2^29 bits, by at most 2^24. So a shifted number has at most 2^30 bits, and a right shift only makes a number smaller. What `Calculate` refuses throws an exception, and the checker then doesn't accept the file. What `Result` refuses is no step.
 
 ### Wrong models that were found, and this machine
 
