@@ -153,8 +153,11 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 
     public StepPlace Next { get; } = next;
 
-    /// <summary>Whether the method runs only for objects of one class. When it has no model, nothing is said about these.</summary>
+    /// <summary>Whether the method runs only for objects of one class. When it has no model, nobody knows what the call does for these.</summary>
     public bool IsForOneClass { get; init; }
+
+    /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
+    public string? Unknown { get; set; }
 
     /// <summary>The variable for the number of the exception that it throws.</summary>
     public ModelValue Exception { get; } = exception;

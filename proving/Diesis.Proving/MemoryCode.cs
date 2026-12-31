@@ -82,6 +82,7 @@ internal sealed partial class MemoryCode
             if (_forOneClass.Contains(from)) _forOneClass.Add(copy);
             if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
             if (_readOnly.Contains(from)) _readOnly.Add(copy);
+            if (_unknown.TryGetValue(from, out bool isOfAnyClass)) _unknown.Add(copy, isOfAnyClass);
             if (_places.TryGetValue(from, out (Copy Copy, int Offset, int From) place)) _places.Add(copy, place);
         }
     }
@@ -469,6 +470,11 @@ internal sealed partial class MemoryCode
         if (constrained is not null)
         {
             // The method that a type has for a call of an interface or of a virtual method. For a class it is asked for at the call.
+            if (!called.IsStatic && CodeTypes.IsStruct(constrained) && called.IsVirtual && MethodOf(called, constrained) is null)
+            {
+                CallBoxed(called, constrained, origin);
+                return;
+            }
             if (called.IsStatic || CodeTypes.IsStruct(constrained)) (called, isVirtual) = (Constrained(called, constrained, origin), false);
         }
         if (!isNew && called.Name == "Invoke" && CodeTypes.IsDelegate(called.Assembly, called.DeclaringType))
@@ -483,6 +489,12 @@ internal sealed partial class MemoryCode
         }
         if (constrained is not null && !CodeTypes.IsStruct(constrained) && !called.IsStatic) throw new NotModeledException("a call on a type parameter that is a class", method.Display, instruction.Offset);
         if (isNew && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName == "System.String") (called, isNew, instruction) = (MakerOfText(called, origin), false, instruction with { Operation = ILOpCode.Call });
+        // A delegate and an exception of .NET are made here.
+        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called))
+        {
+            WriteUnknown(called, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, isOfAnyClass: false, origin);
+            return;
+        }
         bool isStruct = isNew && CodeTypes.IsStruct(called.Assembly, called.DeclaringType);
         bool isPutIn = !isVirtual && (!isNew || isStruct) && !_hasMeaning(called) && IsSmall(called, around);
         if (isPutIn && !isStruct)
@@ -584,8 +596,10 @@ internal sealed partial class MemoryCode
 
     /// <summary>The method of a struct that a call names by the method of an interface or of <c>object</c>.</summary>
     private static CilMethod Constrained(CilMethod called, CilType on, CodeOrigin origin)
-        // An enum has the hash code of its number.
-        => CilMethod.InsteadOf(called, called.Name == "GetHashCode" && !called.IsStatic ? CodeTypes.Underlying(on) : on) ?? throw new NotModeledException("a call on a type parameter", origin.Method.Display, origin.Offset);
+        => MethodOf(called, on) ?? throw new NotModeledException("a call on a type parameter", origin.Method.Display, origin.Offset);
+
+    // An enum has the hash code of its number.
+    private static CilMethod? MethodOf(CilMethod called, CilType on) => CilMethod.InsteadOf(called, called.Name == "GetHashCode" && !called.IsStatic ? CodeTypes.Underlying(on) : on);
 
     /// <summary>Whether a method is short and simple enough to stand in the place of its call.</summary>
     private static bool IsSmall(CilMethod method, List<CilMethod> around)

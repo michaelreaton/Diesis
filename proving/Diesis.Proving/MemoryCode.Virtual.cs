@@ -11,7 +11,7 @@ namespace Diesis.Proving;
 
 /// <remarks>
 /// A call of a virtual method or through an interface runs the method that the class of the object has. The code asks here for one class after the other whether the object is exactly of it, and calls the method of that class. The
-/// classes are those that the code of the caller knows: of its assembly, and of those that stand for type parameters, and some usual ones of .NET. For an object of any other class the model is lost, so it says nothing.
+/// classes are those that the code of the caller knows: of its assembly, and of those that stand for type parameters, and some usual ones of .NET. For an object of any other class nobody knows what the call does.
 /// </remarks>
 internal sealed partial class MemoryCode
 {
@@ -21,16 +21,10 @@ internal sealed partial class MemoryCode
     /// <summary>The question whether the object on the stack is exactly of the type that is noted for the instruction.</summary>
     public const long AskForClass = -9;
 
-    /// <summary>Nothing is known of how it goes on here.</summary>
-    public const long IsLost = -10;
-
-    /// <summary>The calls that run only for an object of one class. When such a method has no model, the model of the caller is lost there.</summary>
+    /// <summary>The calls that run only for an object of one class. When such a method has no model, nobody knows what the call does for that class.</summary>
     private readonly HashSet<int> _forOneClass = [];
 
     public bool IsForOneClass(CilInstruction call) => _forOneClass.Contains(call.Offset);
-
-    /// <summary>The first call for which no class is known. When the method always comes there, a model of it would say nothing.</summary>
-    public NotModeledException? WithoutClasses { get; private set; }
 
     /// <summary>A class that an object can have, and what it runs then.</summary>
     private sealed record KnownClass(CilType Class, CilMethod Runs);
@@ -44,8 +38,8 @@ internal sealed partial class MemoryCode
     private void CallVirtual(CilMethod called, CilType? constrained, CilType? loaded, CodeOrigin origin, List<CilMethod> around)
     {
         CilType on = constrained ?? loaded ?? TypeOf(called);
-        KnownClass[] classes = [.. ClassesFor(called, on, origin, out NotModeledException? tooMany)];
-        bool isOnlyOne = MemoryTranslator.IsSealed(on);
+        KnownClass[] classes = [.. ClassesFor(called, on, origin)];
+        bool isOnlyOne = MemoryTranslator.IsSealed(on) && classes.Length == 1;
         int self = _variables.Count, first = self + 1, count = called.Signature.ParameterTypes.Length;
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(called.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
@@ -70,12 +64,11 @@ internal sealed partial class MemoryCode
                 ways.Add(_code.Count);
                 Write(origin, ILOpCode.Brtrue, 0);
             }
-            if (tooMany is not null)
-            {
-                _refusals.Add(_next, tooMany);
-                _forOneClass.Add(_next);
-            }
-            Write(origin, ILOpCode.Ckfinite, tooMany is null ? IsLost : IsRefused);
+            Write(origin, ILOpCode.Ldloc, self);
+            for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
+            WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
+            ends.Add(_code.Count);
+            Write(origin, ILOpCode.Br, 0);
         }
         for (int k = 0; k < classes.Length; k++)
         {
@@ -114,15 +107,14 @@ internal sealed partial class MemoryCode
     }
 
     /// <summary>The classes that an object behind a type can have, as far as the code knows them, with the method of each.</summary>
-    private List<KnownClass> ClassesFor(CilMethod called, CilType on, CodeOrigin origin, out NotModeledException? tooMany)
+    private List<KnownClass> ClassesFor(CilMethod called, CilType on, CodeOrigin origin)
     {
-        tooMany = null;
         var found = new List<KnownClass>();
         var seen = new HashSet<string>();
         if (MemoryTranslator.IsSealed(on))
         {
             Try(on);
-            return found.Count == 1 ? found : throw Refused("a virtual call");
+            return found;
         }
         foreach (CilType one in UsualClassesOfNet(on, origin.Method)) Try(one);
         var assemblies = new HashSet<CodeAssembly> { origin.Method.Assembly, called.Assembly };
@@ -131,21 +123,12 @@ internal sealed partial class MemoryCode
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
             foreach (CilType one in ClassesOf(assembly))
                 if (MemoryTranslator.IsBelow(one, on)) Try(one);
-        if (found.Count > MostClasses)
-        {
-            // Of none of them anything is said then, and the model names the call.
-            tooMany = Refused("a virtual call of a method that many classes have");
-            WithoutClasses ??= tooMany;
-            return [];
-        }
-        if (found.Count == 0) WithoutClasses ??= Refused(CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? "a call through an interface" : "a virtual call");
-        return found;
-
-        NotModeledException Refused(string what) => new(what, origin.Method.Display, origin.Offset);
+        return found.Count > MostClasses ? [] : found;
 
         void Try(CilType one)
         {
-            if (!seen.Add(one.Text) || RunBy(called, one) is not { } runs) return;
+            // Of a class whose method nobody knows, there is no more to say than of any other.
+            if (!seen.Add(one.Text) || RunBy(called, one) is not { } runs || IsUnknown(runs)) return;
             if (found.Count > MostClasses) return;
             found.Add(new KnownClass(one, runs));
         }
@@ -313,8 +296,7 @@ internal sealed partial class MemoryCode
         CilType on = TypeOf(invoke);
         int count = invoke.Signature.ParameterTypes.Length, self = _variables.Count, first = self + 1;
         CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
-        if (known.Length > MostClasses) throw new NotModeledException("a call of a delegate for which there are many methods", origin.Method.Display, origin.Offset);
-        if (known.Length == 0) WithoutClasses ??= new NotModeledException("a call of a delegate", origin.Method.Display, origin.Offset);
+        if (known.Length > MostClasses) known = [];
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
         for (int i = count - 1; i >= 0; i--) Write(origin, ILOpCode.Stloc, first + i);
@@ -331,7 +313,11 @@ internal sealed partial class MemoryCode
             ways.Add(_code.Count);
             Write(origin, ILOpCode.Brtrue, 0);
         }
-        Write(origin, ILOpCode.Ckfinite, IsLost);
+        Write(origin, ILOpCode.Ldloc, self);
+        for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
+        WriteUnknown(invoke, ILOpCode.Call, isOfAnyClass: true, origin);
+        ends.Add(_code.Count);
+        Write(origin, ILOpCode.Br, 0);
         for (int k = 0; k < known.Length; k++)
         {
             _code[ways[k]] = _code[ways[k]] with { Operand = _next };

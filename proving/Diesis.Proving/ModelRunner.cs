@@ -166,6 +166,7 @@ internal sealed class ModelRunner(CodeModels models)
                 {
                     object[] given = [.. call.Arguments.Select(values.Of)];
                     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
+                    if (call.Unknown is { } unknown) throw new NotSupportedException($"Nobody knows what {unknown} does.");
                     var end = (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)!;
                     if (end.Memory is not { } memory) return new Left(end);
                     values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());

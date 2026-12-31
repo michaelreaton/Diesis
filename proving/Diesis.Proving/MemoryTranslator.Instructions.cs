@@ -600,12 +600,7 @@ internal sealed partial class MemoryTranslator
             }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsRefused:
                 if (!_code.IsForOneClass(instruction)) throw _code.RefusalAt(instruction);
-                _silentAbout.Add(_code.RefusalAt(instruction).Message);
-                Lost(this, state, at!);
-                at = null;
-                return;
-            case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsLost:
-                Lost(this, state, at!);
+                EndUnknown(instruction, state, at!);
                 at = null;
                 return;
 

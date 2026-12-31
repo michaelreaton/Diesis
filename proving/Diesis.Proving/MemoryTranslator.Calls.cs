@@ -26,6 +26,11 @@ internal sealed partial class MemoryTranslator
         if (called.Signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a method with a variable number of arguments", instruction);
         var given = new MemorySlot[called.Signature.ParameterTypes.Length + (called.IsStatic || isNew ? 0 : 1)];
         for (int i = given.Length - 1; i >= 0; i--) given[i] = Pop(state, instruction);
+        if (_code.NameOfUnknown(instruction) is { } unknown)
+        {
+            CallUnknown(unknown, called, given, instruction, state, ref at);
+            return;
+        }
         // The constructor of `object` does nothing, but with `new` it is an object.
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
@@ -67,25 +72,46 @@ internal sealed partial class MemoryTranslator
             at = null;
             return;
         }
-        MemoryLayout[] parameters = [.. MemoryCode.ParametersOf(called).Select(p => LayoutOf(p.Type, instruction))];
+        if (ArgumentsOf([.. MemoryCode.ParametersOf(called).Select(static p => p.Type)], given, instruction, state, ref at) is not { } arguments) return;
+        AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+    }
+
+    /// <summary>What a call is given, the memory first.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private List<ModelValue>? ArgumentsOf(CilType[] types, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout[] parameters = [.. types.Select(t => LayoutOf(t, instruction))];
         for (int i = 0; i < given.Length; i++)
         {
-            if (For(parameters[i], given[i], state, ref at) is not { } sure) return;
+            if (For(parameters[i], given[i], state, ref at) is not { } sure) return null;
             given[i] = sure;
         }
         var arguments = new List<ModelValue> { state.Memory };
         for (int i = 0; i < given.Length; i++) arguments.AddRange(Written(Narrow(given[i], parameters[i], instruction), instruction));
-        MemoryLayout returns = LayoutOf(called.Signature.ReturnType, instruction);
+        return arguments;
+    }
+
+    /// <summary>Writes a call and goes on behind it.</summary>
+    /// <param name="called">The method.</param>
+    /// <param name="arguments">What it is given.</param>
+    /// <param name="returns">What it gives.</param>
+    /// <param name="unknown">Its name when nobody knows what it does.</param>
+    /// <param name="instruction">Where it is.</param>
+    /// <param name="state">What there is before it.</param>
+    /// <param name="at">Where steps are written.</param>
+    /// <returns>The variable with what it gives.</returns>
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
         _exceptions.Add(exception);
         StepPlace next = at!.Below(), failed = at.Below();
-        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) };
+        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
-        if (returns.Leaves.Length == 0) return;
-        Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction));
+        if (returns.Leaves.Length > 0) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction));
+        return result;
     }
 
     private void NewObject(MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -143,7 +169,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether a type is a class of exceptions that comes with .NET.</summary>
-    private static bool IsExceptionOfNet(CilType type)
+    public static bool IsExceptionOfNet(CilType type)
     {
         if (type.Kind != CilTypeKind.Named) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);

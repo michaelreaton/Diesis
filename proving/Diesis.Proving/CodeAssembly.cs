@@ -564,6 +564,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
 
+    /// <summary>Whether methods of .NET have a model with one memory, with all of .NET that they call.</summary>
+    public Dictionary<CilMethod, bool> KnownOfDotnet { get; } = [];
+
+    /// <summary>Whether an assembly belongs to the program: it is none of .NET, or it is the one that somebody asks about.</summary>
+    public bool IsOfProgram(CodeAssembly assembly) => !assembly.IsPartOfDotnet || _opened.Contains(assembly);
+
     /// <summary>
     /// Why methods have no model, or null when that is not kept. Whoever asks about many methods that call the same ones wants it. A method in a circle of calls may be told another place
     /// in the circle than without it.
