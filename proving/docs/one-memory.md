@@ -10,13 +10,13 @@ know who else has an object. The price is that a statement speaks about a memory
 diesis --model Shop.dll Shop.Cart.Add.inMemory --out Shop.Tests/Proofs
 ```
 
-The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters gets one model for each choice of types with which its own assembly uses it.
+The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters always gets one, [for every class at once](generic-methods.md), or for the types that you name: `Shop.Box<int>.Has.inMemory`.
 
 ```lean
 def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (item : BitVec 64) : Dotnet.Outcome (Dotnet.End Unit) := …
 ```
 
-**So far Diesis writes these models, and Lean can prove something about them.** A test cannot name one yet: `Verify` and `diesis --prove` know the usual kind only, and refuse a claim about the other.
+`diesis --prove` and the claims of a test know both kinds. A theorem about a model with one memory names the memory before the call, and says with `gives` or `ifGives` what holds of the result and of the memory after it.
 
 ## The memory
 

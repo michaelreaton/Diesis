@@ -14,6 +14,7 @@ diesis --model Shop.dll "Shop.Box<T>.Has" --out Shop.Tests/Proofs --start BoxPro
 | `Shop.Pair<T, int>.Swap` | every class for the first, `int` for the second |
 | `Shop.Box<T>`, `Shop.Box<int>` | all methods of the type |
 | `Shop.Sorter.Sort` | every class, as `Sort<T>` |
+| `Shop.Box<int>.Has.inMemory` | `int` alone, with [one memory](one-memory.md) as the models for every class have it |
 
 A type is written as in C#, with its namespace: `int?`, `(int, string)`, `System.Collections.Generic.List<int>`, `Shop.Order[]`. Where `where T : struct` leaves no class, the command says so and asks for a struct.
 
