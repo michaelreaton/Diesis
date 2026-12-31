@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -148,9 +149,11 @@ internal static partial class CodeTypes
         return ModelType.Of(RecordOf(method.Assembly, method.DeclaringType, method.Context.OfType));
     }
 
+    /// <summary>The types that a signature writes in a single byte, by their names.</summary>
+    private static readonly FrozenDictionary<string, PrimitiveTypeCode> ShortForms = Enum.GetValues<PrimitiveTypeCode>().ToFrozenDictionary(static c => $"System.{c}");
+
     private static PrimitiveTypeCode? PrimitiveOf(CodeAssembly assembly, string type)
-        => assembly.Name == "System.Private.CoreLib" && type.StartsWith("System.", StringComparison.Ordinal)
-            && Enum.TryParse(type["System.".Length..], out PrimitiveTypeCode code) && code.ToString() == type["System.".Length..] ? code : null;
+        => assembly.Name == "System.Private.CoreLib" && ShortForms.TryGetValue(type, out PrimitiveTypeCode code) ? code : null;
 
     /// <summary>Whether a signature writes a type of .NET in a single byte, as <c>int</c> for <c>System.Int32</c>.</summary>
     /// <param name="from">The assembly with the signature.</param>
@@ -158,7 +161,7 @@ internal static partial class CodeTypes
     /// <param name="name">The name of that.</param>
     /// <exception cref="NotModeledException">Its library is missing.</exception>
     public static bool HasShortForm(CodeAssembly from, EntityHandle type, string name)
-        => name.StartsWith("System.", StringComparison.Ordinal) && Enum.TryParse(name["System.".Length..], out PrimitiveTypeCode code) && code.ToString() == name["System.".Length..] && PrimitiveOf(from.Resolve(type).Assembly, name) is not null;
+        => ShortForms.ContainsKey(name) && PrimitiveOf(from.Resolve(type).Assembly, name) is not null;
 
     /// <summary>The type that an instruction names, as a signature would have it. An instruction does not say whether it is a struct, and <c>int</c> is <c>System.Int32</c> there.</summary>
     public static CilType AsInSignature(CilType type)
