@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -116,8 +117,26 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
     }
 
-    /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
-    public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+    /// <summary>
+    /// Another number for each seed, so that nobody compares what depends on it. A clock says the time itself to one of them: a method that throws at each time that there will ever be does that in one run of its model, too.
+    /// </summary>
+    public ulong Answer(string question, ulong time)
+    {
+        if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
+        answer = (seed == 0 ? TimeOf(question) : null) ?? (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+        _answers.Add((question, time), answer);
+        return answer;
+    }
+
+    private readonly Dictionary<(string Question, ulong Time), ulong> _answers = [];
+
+    private static ulong? TimeOf(string clock) => clock switch
+    {
+        "the time in milliseconds" => (ulong)Environment.TickCount64,
+        "the time in ticks" => (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).Ticks,
+        "the time of the clock that never goes back" => (ulong)Stopwatch.GetTimestamp(),
+        _ => null,
+    };
 
     /// <summary>The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Other objects get a number that no address is.</summary>
     public ulong AddressOf(ulong number, ulong cell)

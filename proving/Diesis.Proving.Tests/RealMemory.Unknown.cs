@@ -146,7 +146,7 @@ internal sealed partial class RealMemory
                     {
                         all.TryAdd(NameOf(method), method);
                     }
-                    catch (NotSupportedException)
+                    catch (Exception problem) when (problem is NotSupportedException or NotModeledException)
                     {
                         // Nobody asks for it by this name.
                     }

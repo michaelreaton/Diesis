@@ -9,7 +9,9 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving.Tests;
@@ -451,6 +453,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 // The model may not need it.
                 continue;
             }
+            // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
+            if (of.TryFind(next, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);
             foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
         }
     }

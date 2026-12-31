@@ -31,7 +31,7 @@ internal sealed class CodeUses
         _assembly = assembly;
         _isForAnyClass = forAnyClass;
         foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
-            foreach (CilMethod method in CilMethod.OfType(assembly, type))
+            foreach (CilMethod method in CilMethod.ReadableOf(assembly, type))
             {
                 if (!forAnyClass && !method.IsOpen) Reach(method);
                 if (forAnyClass && method.IsOpen && AnyClass.ParametersIn(method).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) Reach(AnyClass.Of(method, [.. AnyClass.ParametersIn(method).Select(static _ => (CilType?)null)]));
@@ -74,7 +74,7 @@ internal sealed class CodeUses
             return;
         }
         // An object is asked for its methods through an interface as well.
-        foreach (CilMethod method in CilMethod.OfType(assembly, handle)) Reach(new CilMethod(assembly, method.Handle, new CilContext(type.Arguments, [])));
+        foreach (CilMethod method in CilMethod.ReadableOf(assembly, handle)) Reach(new CilMethod(assembly, method.Handle, new CilContext(type.Arguments, [])));
     }
 
     private void Follow(CilMethod method)
