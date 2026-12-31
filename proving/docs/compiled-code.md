@@ -50,7 +50,7 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
 
 So a proof about an example that somebody copied from the product is not taken for one about the product, and nobody can leave a method out without a trace. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
-Properties without a body need no mention. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
+Properties without a body need no mention, unless they are `static` or the structure of their object leaves their field out: then no theorem says what a method did to them. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
@@ -575,7 +575,9 @@ Also assumed:
 - Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan` or an expression tree, and does not rely on the field if there is one.
   It looks in the assembly with the field and, where others can name the field, in all that belong to the program: the one that you give to `diesis` or that has the method of your claim, and those beside it that these refer to.
   An assembly that uses yours and that Diesis does not hear of, such as a program of one of your customers, is not asked.
-- Nobody calls an `init` setter of an object that is finished. C# does not allow it, and reflection and other languages do. Diesis looks for constructors that are called in such a way, and not for setters.
+- Nobody works out where a `readonly` field lies from its distance to another place, which `Unsafe.ByteOffset` gives. .NET can move the object at any moment, and the distance is wrong then.
+- Nobody calls an `init` setter of an object that is finished, or a constructor by reflection. C# does not allow the first, and reflection and other languages do. Diesis looks for constructors that are called in such a way,
+  also through `[UnsafeAccessor]`, and not for setters.
 - Nobody writes into a `string`. .NET forbids it, and a program can do it all the same, with a reference that `MemoryMarshal` gives or with `unsafe` code.
 - Nobody makes a `ref` to a private field of your program by reflection or `[UnsafeAccessor]`. Diesis looks for every ordinary `ref` to it in the assembly.
 

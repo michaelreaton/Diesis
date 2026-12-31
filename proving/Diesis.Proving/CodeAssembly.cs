@@ -351,7 +351,7 @@ internal sealed partial class CodeAssembly : IDisposable
         return (home, found);
     }
 
-    private static NotModeledException OneOfTwo(string name) => new($"one of two types with the name {name}");
+    private static NotModeledException OneOfTwo(string name) => new($"{OneOf}types with the name {name}");
 
     /// <summary>The same, also for one of two types whose names are written in one way: <c>N.A</c> in a namespace and <c>N.A</c> in a class.</summary>
     private (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
@@ -370,10 +370,10 @@ internal sealed partial class CodeAssembly : IDisposable
 
     private void RequireOneVersion(string library)
     {
-        if (LibrariesInTwoVersions.Contains(library)) throw new NotModeledException($"{OneOf}libraries with the name {library}");
+        if (LibrariesInTwoVersions.Contains(library)) throw new NotModeledException($"a type of {OneOf}libraries with the name {library}");
     }
 
-    private const string OneOf = "a type of one of two ";
+    private const string OneOf = "one of two ";
 
     private EntityHandle ScopeOf(EntityHandle type)
     {
@@ -416,16 +416,13 @@ internal sealed partial class CodeAssembly : IDisposable
     private static string Written(string path) => path.TrimStart('\0').Replace('\0', '.');
 
     /// <summary>The own type that a token would name if the library in which it says to look had sent the question on to here.</summary>
-    public TypeDefinitionHandle? OwnTypeLike(EntityHandle type) => OwnTypeLike(this, type);
-
-    /// <summary>The same for a token of another assembly.</summary>
-    public TypeDefinitionHandle? OwnTypeLike(CodeAssembly from, EntityHandle type)
+    public TypeDefinitionHandle? OwnTypeLike(EntityHandle type)
     {
         if (type.Kind == HandleKind.TypeSpecification)
         {
             try
             {
-                CilType named = CilMethod.TypeAt(from, type, CilContext.None);
+                CilType named = CilMethod.TypeAt(this, type, CilContext.None);
                 type = (named.Kind == CilTypeKind.Generic ? named.Element! : named).Handle;
             }
             catch (NotModeledException)
@@ -433,7 +430,7 @@ internal sealed partial class CodeAssembly : IDisposable
                 return null;
             }
         }
-        return type.Kind == HandleKind.TypeReference ? FindAt(from.PathOf(type)) : null;
+        return type.Kind == HandleKind.TypeReference ? FindAt(PathOf(type)) : null;
     }
 
     /// <summary>The names under which this assembly refers to two different libraries, other than those of .NET.</summary>
@@ -453,7 +450,7 @@ internal sealed partial class CodeAssembly : IDisposable
         {
             (home, found) = Locate(type);
         }
-        catch (NotModeledException problem) when (!problem.Construct.StartsWith(OneOf, StringComparison.Ordinal))
+        catch (NotModeledException problem) when (!problem.Construct.Contains(OneOf, StringComparison.Ordinal))
         {
             throw new NotModeledException($"a type with the name {NameOf(type)} that is not found");
         }

@@ -28,45 +28,13 @@ internal sealed partial class StaticFields
     public bool MayBeWritten(CodeAssembly home, FieldDefinitionHandle field)
         => (!home.IsPartOfDotnet && MayWrite(home, home, field)) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field))) || MayBeMadeAgain(home, field);
 
-    /// <summary>Whether a constructor that gives a field its value may run while others have the object, or for a static field once more.</summary>
+    /// <summary>Whether a constructor that gives a field its value may run while others have the object, or for a static field once more. One such call in the program is enough: it can come here by way of a derived class.</summary>
     private static bool MayBeMadeAgain(CodeAssembly home, FieldDefinitionHandle field)
     {
-        FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
-        TypeDefinitionHandle type = definition.GetDeclaringType();
-        bool isStatic = (definition.Attributes & FieldAttributes.Static) != 0;
-        return (!home.IsPartOfDotnet && IsMadeAgainIn(home)) || home.Library.Program.Any(from => from != home && IsMadeAgainIn(from));
+        bool isStatic = (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0;
+        return (!home.IsPartOfDotnet && Makes(home)) || home.Library.Program.Any(from => from != home && Makes(from));
 
-        bool IsMadeAgainIn(CodeAssembly from) => from.MadeAgain.Any(made => made.IsStatic == isStatic && IsOrHas(from, made.Type));
-
-        // The constructor of a class calls those of its base classes.
-        bool IsOrHas(CodeAssembly from, EntityHandle made)
-        {
-            CodeAssembly assembly;
-            TypeDefinitionHandle at;
-            try
-            {
-                (assembly, at) = CilMethod.DefinitionOf(CilMethod.TypeAt(from, made, CilContext.None), from);
-            }
-            catch (NotModeledException)
-            {
-                // The library that is missing can say that the type has moved to where the field is.
-                return home.OwnTypeLike(from, made) == type;
-            }
-            while (true)
-            {
-                if (assembly == home && at == type) return true;
-                EntityHandle below = assembly.Metadata.GetTypeDefinition(at).BaseType;
-                if (isStatic || below.IsNil) return false;
-                try
-                {
-                    (assembly, at) = CilMethod.DefinitionOf(CilMethod.TypeAt(assembly, below, CilContext.None), assembly);
-                }
-                catch (NotModeledException)
-                {
-                    return true;
-                }
-            }
-        }
+        bool Makes(CodeAssembly from) => isStatic ? from.MakesAgain.OfTypes : from.MakesAgain.OfObjects;
     }
 
     /// <summary>Whether a constructor of a class calls another one only as C# does: for its own object, and before anybody else can have that.</summary>

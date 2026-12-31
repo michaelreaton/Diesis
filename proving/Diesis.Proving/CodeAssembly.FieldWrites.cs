@@ -9,6 +9,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Proving;
 
@@ -50,15 +51,17 @@ internal sealed partial class CodeAssembly
     }
 
     /// <summary>
-    /// The types of which a constructor may run for an object that others have already, and those of which a static constructor may run once more. In C# neither can be. In CIL a constructor is a method that can be called
-    /// at any time, and the one of a derived class can give the object away before it calls this one.
+    /// Whether the code here calls a constructor of a class, or a static constructor, as C# does not. In CIL both are methods that can be called at any time: for an object that others have already, and for a type that is
+    /// ready. A <c>readonly</c> field can change then. Which one does not matter here, since no compiler writes such a call.
     /// </summary>
-    public IReadOnlyList<(EntityHandle Type, bool IsStatic)> MadeAgain => field ??= FindMadeAgain();
+    public (bool OfObjects, bool OfTypes) MakesAgain => _makesAgain ??= FindMadeAgain();
+
+    private (bool, bool)? _makesAgain;
 
     /// <summary><c>jmp</c>, <c>call</c> and <c>callvirt</c>, and the second bytes of <c>ldftn</c> and <c>ldvirtftn</c>, each with the name of a method behind it.</summary>
     private static readonly SearchValues<byte> Calls = SearchValues.Create([(byte)ILOpCode.Jmp, (byte)ILOpCode.Call, (byte)ILOpCode.Callvirt, (byte)((int)ILOpCode.Ldftn & 0xFF), (byte)((int)ILOpCode.Ldvirtftn & 0xFF)]);
 
-    private List<(EntityHandle Type, bool IsStatic)> FindMadeAgain()
+    private (bool OfObjects, bool OfTypes) FindMadeAgain()
     {
         var constructors = new Dictionary<int, (EntityHandle Type, bool IsStatic)>();
         foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
@@ -67,21 +70,42 @@ internal sealed partial class CodeAssembly
             if (Metadata.GetMemberReference(handle) is var reference && IsStaticOne(reference.Name) is { } isStatic) constructors.Add(MetadataTokens.GetToken(handle), (reference.Parent, isStatic));
         // The constructor of `object` does nothing, and for a struct the question is where the call writes, as with any other value.
         var counts = new Dictionary<EntityHandle, bool>();
-        var found = new HashSet<(EntityHandle, bool)>();
+        bool ofObjects = false, ofTypes = false;
+        foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
+        {
+            // Under the name of a method of an interface.
+            foreach (MethodImplementationHandle handle in Metadata.GetTypeDefinition(type).GetMethodImplementations())
+                if (constructors.TryGetValue(MetadataTokens.GetToken(Metadata.GetMethodImplementation(handle).MethodBody), out (EntityHandle, bool IsStatic) made)) Note(made.IsStatic);
+        }
         foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
         {
-            int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
-            if (address != 0 && MayCallOne(CodeAt(address))) FindIn(handle, address);
+            MethodDefinition method = Metadata.GetMethodDefinition(handle);
+            if (method.RelativeVirtualAddress == 0)
+            {
+                if (IsAccessorOfOne(method)) ofObjects = ofTypes = true;
+            }
+            else if (MayCallOne(CodeAt(method.RelativeVirtualAddress)))
+            {
+                FindIn(handle, method.RelativeVirtualAddress);
+            }
         }
-        return [.. found];
+        return (ofObjects, ofTypes);
+
+        void Note(bool isStatic)
+        {
+            if (isStatic) ofTypes = true;
+            else ofObjects = true;
+        }
 
         bool? IsStaticOne(StringHandle name) => Metadata.StringComparer.Equals(name, ".ctor") ? false : Metadata.StringComparer.Equals(name, ".cctor") ? true : null;
 
-        bool Counts(int token, out (EntityHandle Type, bool IsStatic) made)
+        bool Counts(int token, out bool isStatic)
         {
-            if (!constructors.TryGetValue(token, out made)) return false;
-            if (made.IsStatic) return true;
-            if (!counts.TryGetValue(made.Type, out bool isAsked)) counts.Add(made.Type, isAsked = MayBeOtherClass(made.Type));
+            isStatic = false;
+            if (!constructors.TryGetValue(token, out (EntityHandle Type, bool IsStatic) made)) return false;
+            isStatic = made.IsStatic;
+            if (isStatic) return true;
+            if (!counts.TryGetValue(made.Type, out bool isAsked)) counts.Add(made.Type, isAsked = !IsStructOrObject(made.Type));
             return isAsked;
         }
 
@@ -94,37 +118,75 @@ internal sealed partial class CodeAssembly
 
         void FindIn(MethodDefinitionHandle handle, int address)
         {
+            MethodBodyBlock body = BodyAt(address);
             List<CilInstruction> code;
             try
             {
-                code = CilCode.Read(BodyAt(address).GetILReader(), "");
+                code = CilCode.Read(body.GetILReader(), "");
             }
             catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
             {
                 // .NET does not run it.
                 return;
             }
-            var calls = new List<(int At, EntityHandle Type, bool IsStatic)>();
+            var calls = new List<(int At, bool IsStatic)>();
             for (int i = 0; i < code.Count; i++)
-                if (code[i].Operation is ILOpCode.Jmp or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn or ILOpCode.Ldvirtftn && Counts((int)code[i].Operand, out (EntityHandle Type, bool IsStatic) made)) calls.Add((i, made.Type, made.IsStatic));
-            if (calls is not [{ IsStatic: false, At: var only }] || !Declared(handle).IsConstructor || !StaticFields.BeginsItsObject(this, code, only)) found.UnionWith(calls.Select(static c => (c.Type, c.IsStatic)));
+                if (code[i].Operation is ILOpCode.Jmp or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn or ILOpCode.Ldvirtftn && Counts((int)code[i].Operand, out bool isStatic)) calls.Add((i, isStatic));
+            // After an exception a method goes on where it handles that, and from there it can come back.
+            if (calls is [{ IsStatic: false, At: var only }] && Declared(handle).IsConstructor && StaticFields.BeginsItsObject(this, code, only)
+                && body.ExceptionRegions.All(r => r.HandlerOffset > code[only].Offset && (r.Kind != ExceptionRegionKind.Filter || r.FilterOffset > code[only].Offset))) return;
+            foreach ((int _, bool isStatic) in calls) Note(isStatic);
         }
     }
 
-    /// <summary>Whether a type in the name of a constructor can be a class other than <c>object</c>.</summary>
-    private bool MayBeOtherClass(EntityHandle type)
+    /// <summary>Whether <c>[UnsafeAccessor]</c> makes a method out of a constructor, with which it can be called for an object that is finished. To make a new object with it is another thing.</summary>
+    private bool IsAccessorOfOne(MethodDefinition method)
+    {
+        foreach (CustomAttributeHandle handle in method.GetCustomAttributes())
+        {
+            if (AttributeName(handle) != "System.Runtime.CompilerServices.UnsafeAccessorAttribute") continue;
+            // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
+            BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(handle).Value);
+            try
+            {
+                _ = value.ReadUInt16();
+                if (value.ReadInt32() == (int)UnsafeAccessorKind.Constructor) continue;
+                string? name = Metadata.GetString(method.Name);
+                if (value.ReadUInt16() > 0)
+                {
+                    _ = value.ReadUInt16();
+                    _ = value.ReadSerializedString();
+                    name = value.ReadSerializedString();
+                }
+                if (name is null or ".ctor" or ".cctor") return true;
+            }
+            catch (BadImageFormatException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Whether the type in the name of a constructor is a struct, or <c>object</c> itself. When its library is missing, nobody knows.</summary>
+    private bool IsStructOrObject(EntityHandle type)
     {
         try
         {
-            (CodeAssembly assembly, TypeDefinitionHandle found) = CilMethod.DefinitionOf(CilMethod.TypeAt(this, type, CilContext.None), this);
-            return !CodeTypes.IsStruct(assembly, found) && !(assembly.Name == "System.Private.CoreLib" && assembly.NameOf(found) == "System.Object");
+            if (type.Kind == HandleKind.TypeSpecification)
+            {
+                // Which types stand for its type parameters does not matter.
+                BlobReader signature = Metadata.GetBlobReader(Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+                if (signature.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) return false;
+                _ = signature.ReadCompressedInteger();
+                type = signature.ReadTypeHandle();
+            }
+            (CodeAssembly assembly, TypeDefinitionHandle found) = Resolve(type);
+            return CodeTypes.IsStruct(assembly, found) || (assembly.Name == "System.Private.CoreLib" && assembly.NameOf(found) == "System.Object");
         }
-        catch (NotModeledException)
+        catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
-            // Its library is missing, or it is an array: one of several dimensions has a constructor without code.
-            if (type.Kind != HandleKind.TypeSpecification) return true;
-            BlobReader signature = Metadata.GetBlobReader(Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
-            return signature.ReadSignatureTypeCode() == SignatureTypeCode.GenericTypeInstance && signature.ReadCompressedInteger() != (int)SignatureTypeKind.ValueType;
+            return false;
         }
     }
 
