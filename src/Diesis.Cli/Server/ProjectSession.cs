@@ -243,7 +243,7 @@ internal sealed class ProjectSession(int jobs, double secondLimit)
         int exit = CheckExport.RunFor(host, "the compiled modules", jobs, null);
         if (exit == CheckExport.ExitAccepted && host.WasAccepted && kept is not null)
         {
-            verdict = new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = "Every declaration was checked." };
+            verdict = new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = CheckExport.WhatWasCheckedSentence(kept.Count) };
             return kept;
         }
         if (exit is not (CheckExport.ExitRejected or CheckExport.ExitDeclined)) throw new InvalidOperationException($"The check ended with status {exit}.");

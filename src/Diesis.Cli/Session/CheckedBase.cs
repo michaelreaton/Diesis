@@ -351,6 +351,7 @@ internal sealed class CheckedBase
             admission.Commit();
         }
 
+        // The question has only what is new in it. What is stated can also be of the base, where it was checked.
         private SessionAnswer Accepted(ExportFile question, List<ExportedDeclaration> stated, IReadOnlyCollection<string> names, Action<CheckedDeclarations>? inspect)
         {
             var axioms = new AxiomSets(_base._axioms, question.Declarations, _checker.Environment, _checker.Arena, ThrowIfStopped);
@@ -362,7 +363,7 @@ internal sealed class CheckedBase
                     name => Statement(name, _base._statements.Value, statedOnes), name => Statement(name, _base._meanings.Value, meanings),
                     name => IsOfBase(name) ? _base._meanings.Value.OfBaseDeclaration(name, ThrowIfStopped)
                         : meanings.Value.TryGetDeclaration(name, out Fingerprint found) ? found : null));
-                return new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = "Every declaration was checked." };
+                return new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = CheckExport.WhatWasCheckedSentence(stated.Count) };
             }
             Fingerprinter own = _base._statements.Value.OfQuestion(question, ThrowIfStopped);
             Func<ConstantInfo, Fingerprint> statements = constant => own.OfStatement(constant.LevelParams, constant.Type);
@@ -373,7 +374,7 @@ internal sealed class CheckedBase
             return new SessionAnswer
             {
                 Verdict = QuestionVerdict.Accepted,
-                Reason = "Every declaration was checked.",
+                Reason = CheckExport.WhatWasCheckedSentence(stated.Count),
                 Declared = declared,
                 Named = Named(names, axioms, statements),
             };

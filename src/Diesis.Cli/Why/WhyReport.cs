@@ -176,7 +176,7 @@ internal sealed class WhyReport
         if (EntryCount > 0 || Targets.Count > 0 || Failures.Count > 0) o.WriteLine();
         foreach (string f in Failures) o.WriteLine($"REFUSED    {f}");
         o.WriteLine(Accepted
-            ? "VERDICT   accepted: every declaration was checked"
+            ? "VERDICT   accepted: " + CheckExport.WhatWasChecked(Declarations)
             : $"VERDICT   refused: the kernel accepted the export, and {Count(Failures.Count, "target")} asked about {(Failures.Count == 1 ? "is" : "are")} not in it");
     }
 

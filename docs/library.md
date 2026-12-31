@@ -120,7 +120,7 @@ foreach (string attempt in Directory.EnumerateFiles("attempts", "*.ndjson"))
 
 | Result | Meaning |
 |---|---|
-| `Accepted` | Every declaration was checked. |
+| `Accepted` | Every declaration was checked. If the file has none, `Reason` says so: "The file has no declaration, so nothing was checked." |
 | `Rejected` | A declaration is not valid, or the file is not a well-formed export. |
 | `Declined` | No verdict: the file is for another Lean version, the two kernels of Diesis contradict each other, or the check ran out of stack or memory. Treat it as not verified. |
 

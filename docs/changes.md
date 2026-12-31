@@ -181,6 +181,10 @@ a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now 
 for 551 of 564 tests of the Lean Kernel Arena, up from 542. The other 13 are declined, and none is wrong. The rules of con-leche stand as methods in C# now, each
 one proved, and a search without a proof asks for one after the other. The claim is about what a theorem says, not about which proof of it was checked.
 
+**A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
+than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
+`no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
+
 **New commands and tools:**
 
 - `diesis --changed-tests` runs only [the tests that a change can reach](../proving/docs/changed-tests.md). It needs no proofs.

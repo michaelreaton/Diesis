@@ -489,6 +489,17 @@ public static class CheckExport
         return ExitNoInput;
     }
 
+    /// <summary>
+    /// What the verdict on an accepted file rests on. A file without a declaration has nothing wrong in it and is
+    /// accepted, and whoever expects a proof there has to be told.
+    /// </summary>
+    internal static string WhatWasChecked(int declarations)
+        => declarations == 0 ? "the file has no declaration, so nothing was checked" : "every declaration was checked";
+
+    /// <summary>The same as a sentence of its own.</summary>
+    internal static string WhatWasCheckedSentence(int declarations)
+        => declarations == 0 ? "The file has no declaration, so nothing was checked." : "Every declaration was checked.";
+
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
@@ -2797,7 +2808,7 @@ public static class CheckExport
         report.WriteLine();
         string verdictLine = exitCode switch
         {
-            ExitAccepted => "VERDICT   accepted: every declaration was checked",
+            ExitAccepted => "VERDICT   accepted: " + WhatWasChecked(file.Declarations.Count),
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {

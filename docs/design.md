@@ -2258,7 +2258,8 @@ with the type former's index binder `a`.
 A check that runs to its end prints a last line `VERDICT accepted|rejected|declined`. A file the
 reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason. Either way it exits:
 
-- **0, accepted.** Every declaration was checked and accepted.
+- **0, accepted.** Every declaration was checked and accepted. A file without a declaration is accepted as well, as Lean
+  does it, and in place of "every declaration was checked" the report of each command says "the file has no declaration, so nothing was checked".
 - **1, rejected.** A declaration was found invalid while everything before it had been checked, or
   the file is not a well-formed export (malformed JSON, a record cut short). "Invalid" means the
   kernel answered with `TypeCheckException` or `InductiveException`, its two ways of saying a
@@ -2635,7 +2636,7 @@ target policy, on a kernel failure, and on any stop before the gate.
 
 | Exit | Reason |
 |---|---|
-| 0 | `accepted` |
+| 0 | `accepted`, or `no-declarations` for an export that has none |
 | 1 | `malformed-export` for a reader rejection, `kernel-rejected` for an invalid declaration |
 | 2 | `declined` |
 | 3 | `manifest-refused` before checking, `policy-refused` after checking |
