@@ -20,7 +20,6 @@ public sealed class FastReaderTests
 {
     private const string Header = ReaderTests.Header;
 
-#if DIESIS_V5
     [Fact]
     public void Numbers_read_by_the_digit_parse_are_the_numbers_written()
     {
@@ -67,7 +66,6 @@ public sealed class FastReaderTests
         Assert.Equal(one, Assert.Single(a.ConstLevels(replacement).ToArray()));
         Assert.Equal(zero, Assert.Single(a.ConstLevels(again).ToArray()));
     }
-#endif
 
     // ---- inline 12-bit support mask & overflow --------------------------
 
@@ -229,7 +227,6 @@ public sealed class FastReaderTests
         Assert.Equal((1u << 17) | 1u, a.SupportMask(second));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Bulk_binding_drops_the_wide_marker_when_the_last_variable_is_bound()
     {
@@ -248,7 +245,6 @@ public sealed class FastReaderTests
         Assert.Equal(0u, a.SupportMask(closed));
         Assert.Equal(1u << 11, a.SupportMask(open));
     }
-#endif
 
     [Fact]
     public void Packed_support_preserves_every_mask_across_groups_blocks_and_forks()
@@ -638,7 +634,6 @@ public sealed class FastReaderTests
         Assert.Equal(reference.Declarations.Count, parTiny.Declarations.Count);
     }
 
-#if DIESIS_V5
     [Fact]
     public void Paired_and_triple_digit_conversions_match_all_digit_widths()
     {
@@ -763,5 +758,4 @@ public sealed class FastReaderTests
         Assert.Equal(1u << 24, nextFork.SupportMask(forkWide));
         arena.Thaw();
     }
-#endif
 }

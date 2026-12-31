@@ -358,7 +358,6 @@ public sealed class Round31Slot238Tests
         }
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -577,5 +576,4 @@ public sealed class Round31Slot238Tests
     {
         public void Check(string phase, long progress) { }
     }
-#endif
 }

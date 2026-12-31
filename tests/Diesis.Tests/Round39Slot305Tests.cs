@@ -181,7 +181,6 @@ public sealed class Round39Slot305Tests
         w.Expect(false, WithLevel);
     }
 
-#if DIESIS_V5
     // The value checker alone, where a test chooses what is visible and when a session ends.
     private sealed class Rig
     {
@@ -322,5 +321,4 @@ public sealed class Round39Slot305Tests
         Assert.Equal(1, r.Judgments);
         Rig.Refuse(() => r.Check(0, innermost: "B"));
     }
-#endif
 }

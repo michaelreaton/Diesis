@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System.Runtime.Intrinsics.X86;
 
 namespace Diesis.Tests;
@@ -23,4 +22,3 @@ internal static class ProcessorParts
     /// <summary>The reader's loop for the plain records of large files.</summary>
     internal static bool ReaderByBlocks => Avx2.IsSupported && Bmi2.X64.IsSupported;
 }
-#endif

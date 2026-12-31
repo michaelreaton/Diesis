@@ -36,13 +36,11 @@ public sealed class Round34LevelRangeTests
         ("IMax", (a, l) => a.IMax(l, LevelArena.Zero)),
         ("Normalize", (a, l) => a.Normalize(l)),
         ("Equiv", (a, l) => a.Equiv(l, LevelArena.Zero)),
-#if DIESIS_V5
         ("Inspect", (a, l) => a.Inspect(l, out _, out _, out _)),
         ("TryGetParamName", (a, l) => a.TryGetParamName(l, out _)),
         ("TryGetParamOrSuccParam", (a, l) => a.TryGetParamOrSuccParam(l, out _, out _)),
         ("IsSuccOf", (a, l) => a.IsSuccOf(l, LevelArena.Zero)),
         ("IsAlwaysPositive", (a, l) => a.IsAlwaysPositive(l)),
-#endif
     ];
 
     private static void Refuses(LevelArena arena, params int[] ids)

@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Linq;
 using System.Reflection;
@@ -59,4 +58,3 @@ public sealed class Round39Slot313LookupTests
                 Assert.Equal(!sets[i].Except(sets[j]).Any(), subset(ids[i], ids[j]));
     }
 }
-#endif

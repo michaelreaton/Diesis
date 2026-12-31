@@ -255,7 +255,6 @@ public static class ResourceGuard
         }
     }
 
-#if DIESIS_V5
     /// <summary>Reads what Linux can still give to processes without swapping. False on other systems.</summary>
     internal static bool TryReadMachineAvailableBytes(out long bytes)
     {
@@ -286,7 +285,6 @@ public static class ResourceGuard
         bytes = units * 1024;
         return true;
     }
-#endif
 
     /// <summary>
     /// Computes the POSIX address-space ceiling from the current virtual footprint and the

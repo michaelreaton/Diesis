@@ -54,3 +54,6 @@ bash.exe.stackdump
 
 # Lean projects
 .lake/
+
+# Python
+__pycache__/

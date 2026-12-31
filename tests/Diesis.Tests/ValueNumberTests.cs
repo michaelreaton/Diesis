@@ -36,10 +36,8 @@ public sealed class ValueNumberTests
         Assert.True(Unsafe.AreSame(ref store.Nodes[before], ref ValNodes.At(ref store.NodeUnits[0], (nint)before)));
         Assert.True(Unsafe.AreSame(ref store.Nodes[before - ValNodes.Step], ref Unsafe.Subtract(ref store.Nodes[before], 1)));
         Assert.True(Unsafe.AreSame(ref store.Nodes[before], ref store.Nodes[(int)before]));
-#if DIESIS_V5
         Assert.True(Unsafe.AreSame(ref store.Nodes[before].Memo, ref store.Memos[before]));
         Assert.True(Unsafe.AreSame(ref store.Nodes[before].Memo, ref store.Memos[(int)before]));
-#endif
     }
 
     [Fact]
@@ -149,11 +147,7 @@ public sealed class ValueNumberTests
         for (int count = 1; count <= args.Length; count++)
         {
             args[0] = Fresh(store.MkNatSmall(100UL + (ulong)count), "a small number");
-#if DIESIS_V5
             Fresh(store.ConstantApplication(head, args.AsSpan(0, count)), $"a constant with {count} arguments");
-#else
-            Fresh(store.MkApp(head, args.AsSpan(0, count)), $"a constant with {count} arguments");
-#endif
             args[0] = open;
             Fresh(store.MkApp(head, args.AsSpan(0, count)), $"an open application to {count}");
         }
@@ -174,7 +168,7 @@ public sealed class ValueNumberTests
         Assert.Equal(next / ValNodes.Step, (uint)store.ValueCount);
     }
 
-    // The type stands beside the kind of a local. 0x4000_0000 is a number that a large store of V5 gives.
+    // The type stands beside the kind of a local. 0x4000_0000 is a number that a large store gives.
     [Fact]
     public void A_local_of_a_type_is_no_loose_variable_and_no_external_one()
     {
@@ -198,7 +192,6 @@ public sealed class ValueNumberTests
         }
     }
 
-#if DIESIS_V5
     // What is known of a type has a place for each value and question while the table is large enough.
     [Fact]
     public void Facts_of_neighbours_have_places_of_their_own()
@@ -233,5 +226,4 @@ public sealed class ValueNumberTests
         while (store.ValueCount < 8_300) store.MkMVar((uint)store.ValueCount);
         Assert.Equal((65_536, 32_768), (Slots(), store.Nodes.Length));
     }
-#endif
 }

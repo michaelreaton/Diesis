@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -488,4 +487,3 @@ public sealed class ReaderDirectRecordTests
         Assert.Equal(PrefixDirect + 8, direct);
     }
 }
-#endif

@@ -158,12 +158,10 @@ public sealed class LevelNormalFormTests
         LevelId one = a.Literal(1);
         void Same(LevelId x, LevelId y)
         {
-            // All kernels must preserve meaning. Only V5 distributes successors
-            // and removes bounded imax operands to intern identical level ids.
+            // The arena distributes successors and removes bounded imax operands,
+            // so that levels with one meaning get one id.
             Assert.True(a.Equiv(a.Normalize(x), a.Normalize(y)));
-#if DIESIS_V5
             Assert.Equal(a.Normalize(x), a.Normalize(y));
-#endif
             Assert.True(a.Equiv(x, y));
         }
 

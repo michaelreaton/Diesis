@@ -62,22 +62,6 @@ public sealed partial class LevelArena
     internal const int MaxLevelsPerSpace = ForkBit;
 
     private readonly int _maxLevels;
-#if !DIESIS_V5
-    private readonly record struct Key(LevelKind Kind, int A, int B);
-
-    private readonly List<LNode> _nodes = new();
-    private readonly Dictionary<Key, LevelId> _intern = new();
-    private readonly Dictionary<int, LevelId> _normalCache = new();
-
-    /// <summary>
-    /// For an arena made by <see cref="Fork"/>: the list and the two tables of the arena it
-    /// was made from, which hold every level the fork started with. They are read here and
-    /// never written; this arena's own hold only what it has made since. Null otherwise.
-    /// </summary>
-    private readonly List<LNode>? _baseNodes;
-    private readonly Dictionary<Key, LevelId>? _baseIntern;
-    private readonly Dictionary<int, LevelId>? _baseNormalCache;
-#endif
 
     /// <summary>
     /// For a fork, how many levels the parent arena held when this fork was made. Parent ids
@@ -91,19 +75,6 @@ public sealed partial class LevelArena
     private LevelArena? _reusedFrom;
     private bool _spent;
 
-#if !DIESIS_V5
-    private LNode Node(int id)
-    {
-        if (_baseNodes is not null)
-        {
-            if (_useForkBit)
-                return (id & ForkBit) != 0 ? _nodes[id & ~ForkBit] : _baseNodes[id];
-            return id < _forkBase ? _baseNodes[id] : _nodes[id - _forkBase];
-        }
-        return _nodes[id];
-    }
-
-#endif
     private bool _frozen;
 
     /// <summary>
@@ -117,52 +88,6 @@ public sealed partial class LevelArena
 
     public LevelArena() : this(MaxLevelsPerSpace) { }
 
-#if !DIESIS_V5
-    internal LevelArena(int maxLevels)
-    {
-        if (maxLevels is < 2 or > MaxLevelsPerSpace)
-            throw new ArgumentOutOfRangeException(nameof(maxLevels), maxLevels,
-                $"Level capacity must be in 2..{MaxLevelsPerSpace}.");
-        _maxLevels = maxLevels;
-        _nodes.Add(new LNode(LevelKind.Zero, LevelTraits.None, 0, 0, Zero, positive: false));
-        _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
-    }
-
-    private LevelArena(LevelArena source, bool fork, bool useForkBit = false, int? maxLevels = null)
-    {
-        _maxLevels = maxLevels ?? source._maxLevels;
-        if (fork)
-        {
-            _baseNodes = source._nodes;
-            _forkBase = source._nodes.Count;
-            _useForkBit = useForkBit;
-            _baseIntern = source._intern;
-            _baseNormalCache = source._normalCache;
-        }
-        else
-        {
-            _nodes = new List<LNode>(source._nodes);
-            _intern = new Dictionary<Key, LevelId>(source._intern);
-            _normalCache = new Dictionary<int, LevelId>(source._normalCache);
-        }
-    }
-
-    private LevelArena(LevelArena source, LevelArena spent, int? maxLevels = null)
-    {
-        _maxLevels = maxLevels ?? source._maxLevels;
-        _baseNodes = source._nodes;
-        _forkBase = source._nodes.Count;
-        _useForkBit = true;
-        _baseIntern = source._intern;
-        _baseNormalCache = source._normalCache;
-        _nodes = spent._nodes;
-        _intern = spent._intern;
-        _normalCache = spent._normalCache;
-        spent._spent = true;
-        _reusedFrom = spent;
-    }
-
-#endif
     /// <summary>
     /// A copy that shares nothing with this arena: every level here has the same id there, and
     /// levels made in either afterwards are unknown to the other.
@@ -228,20 +153,11 @@ public sealed partial class LevelArena
             throw new InvalidOperationException("A forked level arena cannot be forked again.");
         if (spent is not null)
         {
-#if DIESIS_V5
             if (!ReferenceEquals(spent._base, this) || !spent._useForkBit || spent._spent)
-#else
-            if (spent._baseIntern is null || !spent._useForkBit || spent._spent
-                || !ReferenceEquals(spent._baseNodes, _nodes))
-#endif
             {
                 throw new ArgumentException("Only an unspent reusable fork of this level arena can be reused.", nameof(spent));
             }
-#if DIESIS_V5
             if (spent._nodeCount >= maxForkLevels || HasParentOverlap(spent))
-#else
-            if (spent._nodes.Count >= maxForkLevels || HasParentOverlap(spent))
-#endif
             {
                 spent._spent = true;
                 return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
@@ -251,41 +167,10 @@ public sealed partial class LevelArena
         return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
     }
 
-#if !DIESIS_V5
-    /// <summary>
-    /// Returns true if any level added to the parent since <paramref name="spent"/> was forked
-    /// has the same structural key as a fork-local level in <paramref name="spent"/>. When false,
-    /// parent and fork-local trees are strictly disjoint by induction on index, so hash-consing
-    /// uniqueness holds across the combined arena.
-    /// </summary>
-    private bool HasParentOverlap(LevelArena spent)
-    {
-        for (int i = spent._forkBase; i < _nodes.Count; i++)
-        {
-            LNode n = _nodes[i];
-            if (spent._intern.ContainsKey(new Key(n.Kind, n.A, n.B)))
-                return true;
-        }
-        return false;
-    }
-
-    internal bool IsCompatibleForkOf(LevelArena parent)
-    {
-        if (ReferenceEquals(this, parent)) return false;
-        if (_baseNodes is not null)
-            return ReferenceEquals(_baseNodes, parent._nodes) && _forkBase == parent._nodes.Count;
-        return Count == parent.Count;
-    }
-
-#endif
     internal bool ReusedForkLevelsFrom(LevelArena spent) => ReferenceEquals(_reusedFrom, spent);
 
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
-#if DIESIS_V5
     public bool IsFork => _base is not null;
-#else
-    public bool IsFork => _baseIntern is not null;
-#endif
 
     private void RequireWritable()
     {
@@ -294,84 +179,7 @@ public sealed partial class LevelArena
                 "The level arena is frozen while other threads read it; nothing can be added.");
     }
 
-#if !DIESIS_V5
-    /// <summary>Cached properties of a level, computed once at construction.</summary>
-    public LevelTraits Flags(LevelId l)
-    {
-        // Same bounds as Check followed by Node for the two common layouts, read in place.
-        int v = l.Value;
-        List<LNode>? baseNodes = _baseNodes;
-        if (baseNodes is null)
-        {
-            Span<LNode> own = CollectionsMarshal.AsSpan(_nodes);
-            if ((uint)v < (uint)own.Length) return own[v].Flags;
-        }
-        else if ((uint)v < (uint)_forkBase)
-        {
-            Span<LNode> shared = CollectionsMarshal.AsSpan(baseNodes);
-            if ((uint)v < (uint)shared.Length) return shared[v].Flags;
-        }
-        return Node(Check(l)).Flags;
-    }
 
-    public bool HasParam(LevelId l) => (Flags(l) & LevelTraits.HasParam) != 0;
-
-    public bool HasMVar(LevelId l) => (Flags(l) & LevelTraits.HasMVar) != 0;
-
-    public int Count => _forkBase + _nodes.Count;
-
-    // ---- accessors -------------------------------------------------------
-
-    public LevelKind Kind(LevelId l) => Node(Check(l)).Kind;
-
-    /// <summary>First child of <c>Succ</c>/<c>Max</c>/<c>IMax</c>.</summary>
-    public LevelId ChildA(LevelId l)
-    {
-        LNode n = Node(Check(l));
-        if (n.Kind is not (LevelKind.Succ or LevelKind.Max or LevelKind.IMax))
-            throw new InvalidOperationException($"Level of kind {n.Kind} has no child A.");
-        return new LevelId(n.A);
-    }
-
-    /// <summary>Second child of <c>Max</c>/<c>IMax</c>.</summary>
-    public LevelId ChildB(LevelId l)
-    {
-        LNode n = Node(Check(l));
-        if (n.Kind is not (LevelKind.Max or LevelKind.IMax))
-            throw new InvalidOperationException($"Level of kind {n.Kind} has no child B.");
-        return new LevelId(n.B);
-    }
-
-    public NameId ParamName(LevelId l)
-    {
-        LNode n = Node(Check(l));
-        if (n.Kind != LevelKind.Param)
-            throw new InvalidOperationException($"Level of kind {n.Kind} is not a parameter.");
-        return new NameId(n.A);
-    }
-
-    public int MVarId(LevelId l)
-    {
-        LNode n = Node(Check(l));
-        if (n.Kind != LevelKind.MVar)
-            throw new InvalidOperationException($"Level of kind {n.Kind} is not a metavariable.");
-        return n.A;
-    }
-
-    public bool IsZero(LevelId l) => Kind(l) == LevelKind.Zero;
-
-    internal bool IsAlwaysPositive(LevelId l) => Node(Check(l)).Positive;
-
-    /// <summary>True for <c>Param</c> and <c>MVar</c> — the levels an imax must case-split on.</summary>
-    public bool IsAtomicNonZero(LevelId l) => Kind(l) is LevelKind.Param or LevelKind.MVar;
-
-    // ---- constructors ----------------------------------------------------
-#endif
-
-#if !DIESIS_V5
-    public LevelId Succ(LevelId a) => Mk(LevelKind.Succ, Check(a), 0);
-
-#endif
     public LevelId Param(NameId name) => Mk(LevelKind.Param, name.Value, 0);
 
     public LevelId MVar(int id) => Mk(LevelKind.MVar, id, 0);
@@ -390,18 +198,12 @@ public sealed partial class LevelArena
     /// <summary>Builds <c>imax a b</c>: zero when <paramref name="b"/> is zero, else <c>max a b</c>.</summary>
     public LevelId IMax(LevelId a, LevelId b)
     {
-#if DIESIS_V5
         // Check, whose call for any other level would have both outlive it, stands at the end.
         if ((uint)a.Value >= (uint)_lowCount || (uint)b.Value >= (uint)_lowCount) goto Other;
-#else
-        Check(a);
-        Check(b);
-#endif
         if (b == Zero) return Zero;                       // imax a 0 = 0
         if (a == b) return a;                             // imax a a = a
         if (a == Zero) return b;                          // imax 0 b = b
         return IMaxOther(a, b);
-#if DIESIS_V5
     Other:
         return IMaxChecked(a, b);
     }
@@ -415,7 +217,6 @@ public sealed partial class LevelArena
         if (a == b) return a;
         if (a == Zero) return b;
         return IMaxOther(a, b);
-#endif
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -482,106 +283,6 @@ public sealed partial class LevelArena
         return l;
     }
 
-#if !DIESIS_V5
-    private LevelId Mk(LevelKind kind, int a, int b)
-    {
-        var key = new Key(kind, a, b);
-        if (_intern.TryGetValue(key, out LevelId existing))
-            return existing;
-        if (_baseIntern is not null && _baseIntern.TryGetValue(key, out LevelId shared))
-            return shared;
-
-        RequireWritable();
-        if (_spent)
-            throw new InvalidOperationException("A spent forked level arena cannot be written to.");
-
-        if (_baseIntern is not null)
-        {
-            if (_useForkBit)
-            {
-                if (_nodes.Count >= _maxLevels)
-                    throw new BudgetExceededException(
-                        $"The forked level arena reached its capacity of {_maxLevels:N0} fork-local levels.");
-            }
-            else if (_nodes.Count >= _maxLevels || (long)_forkBase + _nodes.Count >= int.MaxValue)
-            {
-                throw new BudgetExceededException(
-                    $"The forked level arena reached its capacity of {_maxLevels:N0} levels.");
-            }
-        }
-        else if (_nodes.Count >= _maxLevels)
-        {
-            throw new BudgetExceededException(
-                $"The level arena reached its capacity of {_maxLevels:N0} levels.");
-        }
-
-        // Read the children once. A split in the left branch takes precedence
-        // over one in the right, and an imax takes precedence over its children.
-        LevelTraits flags;
-        LevelId split = Zero;
-        bool positive = false;
-        switch (kind)
-        {
-            case LevelKind.Param:
-                flags = LevelTraits.HasParam;
-                break;
-            case LevelKind.MVar:
-                flags = LevelTraits.HasMVar;
-                break;
-            case LevelKind.Succ:
-                LNode child = Node(a);
-                flags = child.Flags;
-                split = child.Split;
-                positive = true;
-                break;
-            case LevelKind.Max:
-            case LevelKind.IMax:
-                LNode left = Node(a), right = Node(b);
-                flags = left.Flags | right.Flags;
-                // imax a b is zero whenever b is zero, regardless of a.
-                positive = right.Positive || (kind == LevelKind.Max && left.Positive);
-                split = kind == LevelKind.IMax ? new LevelId(b)
-                    : left.Split != Zero ? left.Split : right.Split;
-                break;
-            default:
-                throw new InvalidOperationException($"Unhandled level kind {kind}.");
-        }
-
-        var id = _baseIntern is not null
-            ? (_useForkBit ? new LevelId(ForkBit | _nodes.Count) : new LevelId(_forkBase + _nodes.Count))
-            : new LevelId(_nodes.Count);
-        _nodes.Add(new LNode(kind, flags, a, b, split, positive));
-        _intern.Add(key, id);
-        return id;
-    }
-
-    private int Check(LevelId l)
-    {
-        int v = l.Value;
-        if (_baseNodes is not null)
-        {
-            if (_useForkBit)
-            {
-                if ((v & ForkBit) != 0)
-                {
-                    if ((uint)(v & ~ForkBit) >= (uint)_nodes.Count)
-                        throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
-                    return v;
-                }
-                if ((uint)v >= (uint)_forkBase)
-                    throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
-                return v;
-            }
-            if ((uint)v >= (uint)(_forkBase + _nodes.Count))
-                throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
-            return v;
-        }
-        if ((uint)v >= (uint)_nodes.Count)
-            throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
-        return v;
-    }
-
-#endif
     // ---- normalization ---------------------------------------------------
 
     /// <summary>
@@ -593,7 +294,6 @@ public sealed partial class LevelArena
     /// <param name="step">Charged once per step, when given.</param>
     public LevelId Normalize(LevelId l, Action? step = null)
     {
-#if DIESIS_V5
         if (_base is null)
         {
             int v = l.Value;
@@ -609,29 +309,12 @@ public sealed partial class LevelArena
             if ((uint)l.Value < (uint)known.Length && known[l.Value] is var found && found != 0)
                 return new LevelId(unchecked(found - 1));
         }
-#endif
         Action? outer = _step;
         _step = outer ?? step;
         try { return NormalizeCached(l); }
         finally { _step = outer; }
     }
 
-#if !DIESIS_V5
-    private LevelId NormalizeCached(LevelId l)
-    {
-        Check(l);
-        if (_baseNormalCache is not null && _baseNormalCache.TryGetValue(l.Value, out LevelId shared))
-            return shared;
-        if (_normalCache.TryGetValue(l.Value, out LevelId cached))
-            return cached;
-
-        LevelId result = NormalizeCore(l);
-        RequireWritable();
-        _normalCache[l.Value] = result;
-        return result;
-    }
-
-#endif
     /// <summary>
     /// Every recursion over a level's structure comes through here, as <c>Burn</c> does in the
     /// type checker: the stack bounds the depth, and running out of it declines.
@@ -664,7 +347,6 @@ public sealed partial class LevelArena
             case LevelKind.Succ:
             {
                 LevelId inner = NormalizeCached(ChildA(l));
-#if DIESIS_V5
                 // succ (max a b) = max (succ a) (succ b). A maximum already keeps
                 // its offsets on the operands, so spell the successor of one the
                 // same way and equal sorts intern as one value.
@@ -673,7 +355,6 @@ public sealed partial class LevelArena
                     LevelId raised = Succ(inner);
                     return MaxNormalized(raised, raised);
                 }
-#endif
                 return Succ(inner);
             }
 
@@ -706,14 +387,10 @@ public sealed partial class LevelArena
                 }
 
                 // b is Param or MVar: nothing more to do without a case split.
-#if DIESIS_V5
                 LevelId na = NormalizeCached(a);
                 // imax 1 b = b: zero when b is zero, and otherwise b is at least one.
                 if (Kind(na) == LevelKind.Succ && IsZero(ChildA(na))) return b;
                 return IMax(na, b);
-#else
-                return IMax(NormalizeCached(a), b);
-#endif
             }
 
             default:
@@ -721,86 +398,6 @@ public sealed partial class LevelArena
         }
     }
 
-#if !DIESIS_V5
-    /// <summary>
-    /// Normalizing <c>max</c>: flatten, decompose each operand into base + offset, keep the
-    /// largest offset per base, drop numerals dominated by another operand's offset, and
-    /// rebuild in a canonical order.
-    /// </summary>
-    private LevelId MaxNormalized(LevelId a, LevelId b)
-    {
-        var parts = new List<(LevelId Base, int Off)>();
-        Flatten(a, 0, parts);
-        Flatten(b, 0, parts);
-
-        // Largest offset wins per distinct base.
-        var best = new Dictionary<int, int>();
-        foreach ((LevelId bas, int off) in parts)
-        {
-            if (!best.TryGetValue(bas.Value, out int cur) || off > cur)
-                best[bas.Value] = off;
-        }
-
-        AbsorbBoundedIMax(best);
-
-        // A numeral k is subsumed by any non-zero base with offset >= k, since every level
-        // is at least zero and so base+off >= off >= k.
-        if (best.TryGetValue(Zero.Value, out int numeral))
-        {
-            foreach (KeyValuePair<int, int> kv in best)
-            {
-                if (kv.Key != Zero.Value && kv.Value >= numeral)
-                {
-                    best.Remove(Zero.Value);
-                    break;
-                }
-            }
-        }
-
-        if (best.Count == 0)
-            return Zero;
-
-        // Canonical order so that structurally equal maxima intern to one node.
-        var keys = new List<int>(best.Keys);
-        keys.Sort();
-
-        LevelId result = default;
-        bool first = true;
-        foreach (int baseVal in keys)
-        {
-            LevelId term = AddOffset(new LevelId(baseVal), best[baseVal]);
-            result = first ? term : Mk(LevelKind.Max, result.Value, term.Value);
-            first = false;
-        }
-
-        return result;
-    }
-
-    private void Flatten(LevelId l, int extra, List<(LevelId Base, int Off)> acc)
-    {
-        Step();
-        LevelId cur = l;
-        int off = extra;
-
-        while (Kind(cur) == LevelKind.Succ)
-        {
-            off++;
-            cur = ChildA(cur);
-        }
-
-        if (Kind(cur) == LevelKind.Max)
-        {
-            // (max x y) + off = max (x + off) (y + off)
-            Flatten(ChildA(cur), off, acc);
-            Flatten(ChildB(cur), off, acc);
-        }
-        else
-        {
-            acc.Add((cur, off));
-        }
-    }
-
-#endif
     // max(S, imax a p + k) = max(S, p + k) when S already bounds a + k.
     // With p zero the operand is k, and p + k is k. Otherwise it is
     // max(a + k, p + k), whose first part S absorbs. Each rewrite removes
@@ -968,7 +565,6 @@ public sealed partial class LevelArena
         if (ps.Length != args.Length)
             throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
 
-#if DIESIS_V5
         var by = new ParamArguments { Params = ps, Args = args };
         return InstantiateNode(l, in by);
     }
@@ -1117,95 +713,6 @@ public sealed partial class LevelArena
             : kind == LevelKind.Max ? MaxInstantiated(na, nb) : IMaxInstantiated(na, nb);
         memo[l.Value] = result;
         return result;
-#else
-        return InstantiateParamsCore(l, ps, args, 4);
-    }
-
-    private LevelId InstantiateParamsCore(
-        LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args, int depth)
-    {
-        Check(l);
-        Step();
-        if (!HasParam(l)) return l;
-        switch (Kind(l))
-        {
-            case LevelKind.Zero:
-            case LevelKind.MVar:
-                return l;
-            case LevelKind.Param:
-            {
-                NameId n = ParamName(l);
-                for (int i = 0; i < ps.Length; i++)
-                    if (ps[i] == n) return args[i];
-                return l;
-            }
-            case LevelKind.Succ:
-            {
-                LevelId ca = ChildA(l);
-                LevelId next = InstantiateParamsCore(ca, ps, args, depth);
-                return next == ca ? l : Succ(next);
-            }
-            case LevelKind.Max:
-            case LevelKind.IMax:
-            {
-                if (depth == 0)
-                    return InstantiateParamsMemo(l, ps, args, new Dictionary<int, LevelId>());
-                LevelId a = ChildA(l), b = ChildB(l);
-                int nextDepth = depth - 1;
-                LevelId na = InstantiateParamsCore(a, ps, args, nextDepth);
-                LevelId nb = b == a ? na : InstantiateParamsCore(b, ps, args, nextDepth);
-                if (na == a && nb == b) return l;
-                return Kind(l) == LevelKind.Max ? MaxInstantiated(na, nb) : IMaxInstantiated(na, nb);
-            }
-            default:
-                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
-        }
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private LevelId InstantiateParamsMemo(
-        LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args, Dictionary<int, LevelId> memo)
-    {
-        if (memo.TryGetValue(l.Value, out LevelId cached)) return cached;
-        Check(l);
-        Step();
-        if (!HasParam(l)) return l;
-        switch (Kind(l))
-        {
-            case LevelKind.Zero:
-            case LevelKind.MVar:
-                return l;
-            case LevelKind.Param:
-            {
-                NameId n = ParamName(l);
-                for (int i = 0; i < ps.Length; i++)
-                    if (ps[i] == n) return args[i];
-                return l;
-            }
-            case LevelKind.Succ:
-            {
-                LevelId ca = ChildA(l);
-                LevelId next = InstantiateParamsMemo(ca, ps, args, memo);
-                LevelId succRes = next == ca ? l : Succ(next);
-                memo[l.Value] = succRes;
-                return succRes;
-            }
-            case LevelKind.Max:
-            case LevelKind.IMax:
-            {
-                LevelId a = ChildA(l), b = ChildB(l);
-                LevelId na = InstantiateParamsMemo(a, ps, args, memo);
-                LevelId nb = b == a ? na : InstantiateParamsMemo(b, ps, args, memo);
-                LevelId res = na == a && nb == b
-                    ? l
-                    : Kind(l) == LevelKind.Max ? MaxInstantiated(na, nb) : IMaxInstantiated(na, nb);
-                memo[l.Value] = res;
-                return res;
-            }
-            default:
-                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
-        }
-#endif
     }
 
     // ---- comparison ------------------------------------------------------
@@ -1229,7 +736,6 @@ public sealed partial class LevelArena
     }
 
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
-#if DIESIS_V5
     public bool Equiv(LevelId a, LevelId b, Action? step = null)
     {
         if (a == b)
@@ -1248,9 +754,6 @@ public sealed partial class LevelArena
         }
         finally { _step = outer; }
     }
-#else
-    public bool Equiv(LevelId a, LevelId b, Action? step = null) => Leq(a, b, step) && Leq(b, a, step);
-#endif
 
     /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
     private bool LeqCore(LevelId l, LevelId r, int diff)

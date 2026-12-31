@@ -245,7 +245,6 @@ public sealed class DemandedSpineAndPrefixCopyTests
         }
     }
 
-#if DIESIS_V5 && DIESIS_GRAPH
     [Fact]
     public void Environment_binding_copy_and_lookups_preserve_exact_order_across_flat_frame_and_sparse_paths()
     {
@@ -382,5 +381,4 @@ public sealed class DemandedSpineAndPrefixCopyTests
         Assert.False(store.TryEnvLookup2(sparse, 1, (uint)EnvNode.SparseWidth + 1, out _, out _));
         Assert.False(store.TryEnvLookup2(sparse, 2, (uint)EnvNode.SparseWidth, out _, out _));
     }
-#endif
 }

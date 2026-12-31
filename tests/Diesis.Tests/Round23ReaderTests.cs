@@ -37,11 +37,7 @@ public sealed class Round23ReaderTests
         NameId xName = names.FromParts("x");
         NameId cName = names.FromParts("C");
 
-#if DIESIS_V5
         arenaBulk.BeginBulkLoad(expectedNodes: 262_144);
-#else
-        arenaBulk.BeginBulkLoad();
-#endif
         LevelId u0 = levelsBulk.Literal(0);
         LevelId u0Ref = levelsRef.Literal(0);
 
@@ -356,11 +352,7 @@ public sealed class Round23ReaderTests
         var names = new NameTable();
         NameId InternUtf8(byte[] bytes)
         {
-#if DIESIS_V5
             return names.StrUtf8(NameId.Anonymous, bytes);
-#else
-            return names.Str(NameId.Anonymous, Encoding.UTF8.GetString(bytes));
-#endif
         }
 
         int[] lengths = [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 24, 32, 64];

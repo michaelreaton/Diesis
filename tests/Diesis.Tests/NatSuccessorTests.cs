@@ -196,7 +196,6 @@ public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualK
         Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), f.Arena.NatLit(5UL)));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Adding_a_computed_one_is_a_successor_but_adding_two_is_not()
     {
@@ -231,7 +230,6 @@ public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualK
                 f.Arena.App(succ, f.Add(x, f.Arena.NatLit(498UL)))));
         });
     }
-#endif
 
     /// <summary>Different literal tails on an opaque sum are different terms.</summary>
     /// <remarks>

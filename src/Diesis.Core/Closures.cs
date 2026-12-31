@@ -1,11 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
-#if DIESIS_GRAPH
-#if DIESIS_V5
 global using ClosureUnit = System.UInt64;
-#else
-global using ClosureUnit = Diesis.ValueStore.Closure;
-#endif
 
 using System;
 using System.Runtime.CompilerServices;
@@ -15,15 +10,11 @@ namespace Diesis;
 /// <summary>
 /// The closures of a store by their numbers.
 /// </summary>
-/// <remarks>In V5 the numbers count in steps of four, for the reason that <see cref="ValNodes"/> gives.</remarks>
+/// <remarks>The numbers count in steps of four, for the reason that <see cref="ValNodes"/> gives.</remarks>
 internal readonly struct Closures(ClosureUnit[] units)
 {
     /// <summary>How far apart the numbers of two neighbours are.</summary>
-#if DIESIS_V5
     internal const int Step = 4;
-#else
-    internal const int Step = 1;
-#endif
 
     /// <summary>How many records an array can have.</summary>
     internal static int Most { get; } = Math.Min(ValueStore.MaxTableSlots / 2, Array.MaxLength / Step);
@@ -62,4 +53,3 @@ internal readonly struct Closures(ClosureUnit[] units)
     internal static ref ValueStore.Closure After(ref ClosureUnit before, nint number)
         => ref Unsafe.As<ClosureUnit, ValueStore.Closure>(ref Unsafe.Add(ref Table.After(ref before, 0), number));
 }
-#endif

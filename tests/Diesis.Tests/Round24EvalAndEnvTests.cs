@@ -302,7 +302,6 @@ public sealed class Round24EvalAndEnvTests
         Assert.False(store.EnvsAgreeOnSupport(frame1, frame2, 0b0010u));
         Assert.False(store.EnvsAgreeOnSupport(frame1, frameShort, 0b0100u));
 
-#if DIESIS_V5
         // TryEnvLookup2 and support comparisons with the operands reversed
         Assert.True(store.TryEnvLookup2(envA, 0, 9, out uint v0, out uint v9));
         Assert.Equal(vals[9], v0);
@@ -314,6 +313,5 @@ public sealed class Round24EvalAndEnvTests
         Assert.True(store.EnvsAgreeOnSupport(frame2, frame1, 0b1101u));
         Assert.False(store.EnvsAgreeOnSupport(frame2, frame1, 0b0010u));
         Assert.False(store.EnvsAgreeOnSupport(frameShort, frame1, 0b0100u));
-#endif
     }
 }

@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -658,4 +657,3 @@ public sealed class ShortWaysAgreeTests
     public void A_table_grows_when_half_of_it_is_used_and_it_still_can(int count, int slots, bool grows)
         => Assert.Equal(grows, typeof(ValueStore).GetMethod("NeedsGrowth", Hidden)!.Invoke(null, [count, slots]));
 }
-#endif

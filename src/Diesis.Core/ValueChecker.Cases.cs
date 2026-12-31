@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Buffers;
 using System.Collections.Generic;
@@ -214,11 +213,7 @@ internal sealed partial class ValueChecker
     private static bool IsPlainSlot(int slot) => (uint)slot < (uint)ExprArgTag;
     // Names can be sparse and very large. A collision evicts only a
     // decoded shape. The declaration identity is always verified.
-#if DIESIS_V5
     private readonly CasesEntry[] _cases;
-#else
-    private readonly CasesEntry[] _cases = new CasesEntry[4096];
-#endif
     private int _casesDecodeDepth;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2231,11 +2226,7 @@ internal sealed partial class ValueChecker
         internal readonly RecProjCode? Rec = rec;
     }
 
-#if DIESIS_V5
     private readonly DefProjEntry[] _defProjs;
-#else
-    private readonly DefProjEntry[] _defProjs = new DefProjEntry[2048];
-#endif
     private bool _defProjsDirty;
 
     private void ClearRecProjs()
@@ -2263,13 +2254,8 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly DefProjEntry DefProjFor(ConstantInfo info)
     {
-#if DIESIS_V5
         int slot = info.Name.Value & (int)_defProjMask;
         ref readonly DefProjEntry cached = ref Table.AtField(in _defProjs, slot);
-#else
-        int slot = info.Name.Value & (_defProjs.Length - 1);
-        ref readonly DefProjEntry cached = ref _defProjs[slot];
-#endif
         if (ReferenceEquals(cached.Owner, info))
             return ref cached;
         return ref DefProjForSlow(info, slot);
@@ -2781,4 +2767,3 @@ internal sealed partial class ValueChecker
         }
     }
 }
-#endif

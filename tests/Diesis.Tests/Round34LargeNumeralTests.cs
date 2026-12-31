@@ -153,7 +153,6 @@ public sealed class Round34LargeNumeralTests
         }
     }
 
-#if DIESIS_V5
     /// <summary>
     /// The hash of a numeral reads all of it, however it was made. One that skipped a part
     /// would give no wrong answer, but numerals that differ there only would share a bucket.
@@ -213,5 +212,4 @@ public sealed class Round34LargeNumeralTests
             Assert.Equal(new HashSet<BigInteger>(known.Values).Count, known.Count);
         }
     }
-#endif
 }

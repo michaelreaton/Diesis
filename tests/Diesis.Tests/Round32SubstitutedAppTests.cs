@@ -173,7 +173,6 @@ public sealed class Round32SubstitutedAppTests
         }
     }
 
-#if DIESIS_V5
     private static object? Read(object owner, string name) => (owner.GetType().GetField(name, Hidden) ?? typeof(ValueStore).GetField(name, Hidden))!.GetValue(owner);
     private static void Write(object owner, string name, object value) => (owner.GetType().GetField(name, Hidden) ?? typeof(ValueStore).GetField(name, Hidden))!.SetValue(owner, value);
     private static object? Run(ValueChecker checker, string name, params object[] args)
@@ -467,5 +466,4 @@ public sealed class Round32SubstitutedAppTests
         for (int i = 0; i < 200; i++) plain = b.Eval(shared, b.Store.EnvPush(ValueStore.EmptyEnv, plain), 0);
         Assert.Equal(plain, value);
     }
-#endif
 }

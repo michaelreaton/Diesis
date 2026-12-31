@@ -7,7 +7,7 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// Adversarial and regression tests for V5 conversion fast paths, stronger
+/// Adversarial and regression tests for the conversion fast paths, stronger
 /// static non-proof detection, multi-argument lambda body matching, fused
 /// projection unfolding, decision-tree/general-leaf cases reduction, and
 /// fused projection over recursor-returning definitions (e.g. brecOn.go).

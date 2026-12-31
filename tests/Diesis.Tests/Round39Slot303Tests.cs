@@ -238,9 +238,7 @@ public sealed class Round39Slot303Tests
                 .Read(new MemoryStream(Encoding.UTF8.GetBytes(text.ToString())));
             Assert.Equal(ExprKind.BVar, file.Exprs.Kind(Nth(count)));
             bool numbered = more >= 1 << 19;
-#if DIESIS_V5
             Assert.Equal(numbered && ShapeNumbers.IsSupported, file.Exprs.LoadedShapes.Length != 0);
-#endif
             return new Terms(file.Exprs, file.Names, numbered ? "numbered" : "loaded");
         }
     }
@@ -813,7 +811,6 @@ public sealed class Round39Slot303Tests
         }
     }
 
-#if DIESIS_V5
     /// <summary>
     /// Without this the cases above could pass because nothing is ever taken over. A term that is
     /// met for the first time is checked without a closure, so two scopes come before the one that
@@ -892,5 +889,4 @@ public sealed class Round39Slot303Tests
                 new Scope().Add(of).Add(w.S).Add(w.U, 2).Add(w.S).Let(type, at(4)),
                 new Scope().Add(of).Add(w.S, 2).Add(w.U, 2).Add(w.S).Let(type, at(5)));
         });
-#endif
 }

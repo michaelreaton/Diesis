@@ -36,7 +36,6 @@ public sealed class NumbersFromCallersTests
         for (uint number = uint.MaxValue; number > uint.MaxValue - 10_000; number--) Assert.Equal(number % TermNodes.Step == 0, TermNodes.Begins(number));
     }
 
-#if DIESIS_V5
     // The last words of such a term lie behind the array.
     [Fact]
     public void A_number_inside_of_the_last_loaded_term_is_refused_and_nothing_behind_the_table_is_read()
@@ -148,7 +147,6 @@ public sealed class NumbersFromCallersTests
         Assert.Equal(most, names.Count);
         Assert.Equal(made, Fill(names, most - 1));
     }
-#endif
 
     [Theory]
     [InlineData(false)]
@@ -226,10 +224,8 @@ public sealed class NumbersFromCallersTests
             for (uint i = 0; arena.Count < 1024; i++) arena.BVar(i);
             arena.EndBulkLoad();
             Assert.True(arena.CompactLoadedBlocks());
-#if DIESIS_V5
             // Without these instructions no term has a number.
             if (ShapeNumbers.IsSupported) WideWords.Give(arena);
-#endif
         }
         var checker = new TypeChecker(new Env(), arena) { UseValueChecker = useValueChecker };
         Assert.True(arena.StructurallyEqual(type, checker.Infer(prop)));

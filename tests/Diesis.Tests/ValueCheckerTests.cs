@@ -19,7 +19,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class ValueCheckerTests
 {
-#if DIESIS_V5
     [Theory]
     [InlineData(2u)]
     [InlineData(31u)]
@@ -79,11 +78,9 @@ public sealed class ValueCheckerTests
         // Direct lookup on deepest env, then multi-level ancestor pops (72 -> 40 -> 5).
         Assert.Equal(vals[71], store.EnvLookup(chainA[72], 0));
         Assert.Equal(vals[0], store.EnvLookup(chainA[72], 71));
-#if DIESIS_V5
         Assert.True(store.TryEnvLookup2(chainA[72], 3, 70, out uint v0, out uint v1));
         Assert.Equal(vals[68], v0);
         Assert.Equal(vals[1], v1);
-#endif
         Assert.False(store.TryEnvLookup(chainA[72], 72, out _));
         Assert.Throws<TypeCheckException>(() => store.EnvLookup(chainA[72], 72));
 
@@ -114,11 +111,9 @@ public sealed class ValueCheckerTests
         Assert.Equal(vals[10], store.EnvLookup(push1, 1));
         Assert.Equal(vals[13], store.EnvLookup(push1, 4));
         Assert.False(store.TryEnvLookup(push1, 5, out _));
-#if DIESIS_V5
         Assert.True(store.TryEnvLookup2(push1, 1, 4, out uint fp0, out uint fp1));
         Assert.Equal(vals[10], fp0);
         Assert.Equal(vals[13], fp1);
-#endif
 
         uint push3 = store.EnvPush(store.EnvPush(push1, vals[21]), vals[22]);
         Assert.Equal(vals[22], store.EnvLookup(push3, 0));
@@ -126,11 +121,9 @@ public sealed class ValueCheckerTests
         Assert.Equal(vals[10], store.EnvLookup(push3, 3));
         Assert.Equal(vals[13], store.EnvLookup(push3, 6));
         Assert.False(store.TryEnvLookup(push3, 7, out _));
-#if DIESIS_V5
         Assert.True(store.TryEnvLookup2(push3, 0, 6, out uint fp2, out uint fp3));
         Assert.Equal(vals[22], fp2);
         Assert.Equal(vals[13], fp3);
-#endif
 
         // Session reset clears flat env caches cleanly.
         store.ResetSession();
@@ -344,9 +337,7 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], Goal(right), Body(right)));
     }
-#endif
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -405,9 +396,7 @@ public sealed class ValueCheckerTests
         for (uint id = 1; id < limit; id++)
             Assert.Equal(id * ValNodes.Step, store.MkNatSmall(id));
     }
-#endif
 
-#if DIESIS_V5
     [Fact]
     public void Sparse_rank_handles_holes_and_indices_outside_the_inline_mask()
     {
@@ -428,7 +417,6 @@ public sealed class ValueCheckerTests
         }
     }
 
-#endif
 
     private sealed class Fixture
     {
@@ -452,7 +440,6 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -718,9 +705,7 @@ public sealed class ValueCheckerTests
         Assert.Throws<OperationCanceledException>(() => Check(new CheckCancellation()));
         Check(null);
     }
-#endif
 
-#if DIESIS_V5
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -798,9 +783,7 @@ public sealed class ValueCheckerTests
             Assert.NotEqual(whole, store.MkApp(head, args));
         }
     }
-#endif
 
-#if DIESIS_V3
     [Theory]
     [InlineData(2, 0)]
     [InlineData(3, 1)]
@@ -1001,7 +984,6 @@ public sealed class ValueCheckerTests
         Assert.Equal(target, Make(3));
         Assert.Equal(0u, store.Nodes[target].Meta & ValNode.ProjectedBit);
     }
-#endif
 
     [Theory]
     [InlineData(0u)]
@@ -1207,7 +1189,6 @@ public sealed class ValueCheckerTests
         Assert.False(vc.ConstStaticallyNotProof(name, arity + 1));
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1398,7 +1379,6 @@ public sealed class ValueCheckerTests
         Assert.True(store.TryEnvLookup(first, 1023, out uint near));
         Assert.Equal(b, near);
     }
-#endif
 
     [Fact]
     public void Colliding_deep_reads_compare_both_the_frame_and_the_index()
@@ -1640,7 +1620,6 @@ public sealed class ValueCheckerTests
             ConstantKind.Theorem, f.N("bad"), [u], type, Proof(LevelArena.Zero)));
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false, 0, 18)]
     [InlineData(true, 0, 18)]
@@ -1703,9 +1682,7 @@ public sealed class ValueCheckerTests
         store.ResetSession();
         Assert.False(store.HasDefEqPos(b, c));
     }
-#endif
 
-#if DIESIS_V5
     [Theory]
     [InlineData(0, 2097153u, 262145u)]
     [InlineData(1, 65537u, 8193u)]
@@ -1716,21 +1693,6 @@ public sealed class ValueCheckerTests
         // A place is the term plus eight times the substitution. Both triples share place 9, the
         // first in its 21 low bits and the second in its 16, of which the lowest does not count.
         var other = Nth(otherId);
-#else
-    [Fact]
-    public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision()
-    {
-        var store = new ValueStore();
-#if DIESIS_V3
-        // All three keys use place 2791 with the multiply-high index, whose lowest bit does not count.
-        var other = Nth(4926);
-        const uint differentSub = 2107;
-#else
-        // All three keys use place 3504 with the original index, whose lowest bit does not count.
-        var other = Nth(624);
-        const uint differentSub = 8262;
-#endif
-#endif
         var expr = Nth(1);
         const uint sub = 1;
         uint value = store.MkConstMono(new NameId(1));
@@ -1969,7 +1931,6 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() => Check("hidden", 4, late.Order, wrapped));
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -2015,9 +1976,7 @@ public sealed class ValueCheckerTests
         Assert.Equal(0, store.RecentClosure(key.Expr, key.Sub));
         Assert.Equal(0, store.FindClosure(key.Expr, key.Env, key.Sub, out _));
     }
-#endif
 
-#if DIESIS_V5
     [Theory]
     [InlineData(0u, 0u)]
     [InlineData(2u, 2u)]
@@ -2092,9 +2051,7 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
             ConstantKind.Definition, f.N("bad"), [], f.Prop, a.App(a.App(f.C("op"), good), bad)));
     }
-#endif
 
-#if DIESIS_GRAPH
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -2148,7 +2105,6 @@ public sealed class ValueCheckerTests
         Assert.Equal(0u, store.Graph[fresh].CheckedType);
         Assert.Equal(0u, store.Graph[fresh].Value);
     }
-#endif
 
     [Theory]
     [InlineData(1)]
@@ -3064,18 +3020,13 @@ public sealed class ValueCheckerTests
         Assert.Equal(0u, store.Memos[fn].DeltaOrDomain);
     }
 
-#if DIESIS_V3
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Conversion_requires_the_full_pair_and_the_correct_generation(bool compact)
     {
-#if DIESIS_V5
-        // V5 keeps each value's memo inside its node.
+        // The store keeps each value's memo inside its node.
         Assert.Equal(32, System.Runtime.InteropServices.Marshal.SizeOf<ValNode>());
-#else
-        Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValNode>());
-#endif
         Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValMemo>());
         var store = new ValueStore(cacheShift: 5);
         uint a = store.MkNatSmall(0);
@@ -3104,7 +3055,6 @@ public sealed class ValueCheckerTests
             Assert.False(store.HasDefEqPos(b, c));
         }
     }
-#endif
 
     [Fact]
     public void Value_session_does_not_carry_negative_defeq_across_declarations()
@@ -3165,7 +3115,6 @@ public sealed class ValueCheckerTests
         Assert.Equal(1, vc.DeclarationsContinuingARun);
     }
 
-#if DIESIS_V5
     [Fact]
     public void Application_program_follows_the_new_head_after_an_arena_rollback()
     {
@@ -3373,7 +3322,6 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], t, f.Arena.App(second, arg)));
     }
-#endif
 
     [Fact]
     public void Value_session_invalidates_on_arena_rollback_below_cached_expr()
@@ -3594,7 +3542,7 @@ public sealed class ValueCheckerTests
         ExprId Pair(ExprId x, ExprId y) => a.App(a.App(b, x), y);
 
         // At equal argument counts, matching the low ten id bits forces
-        // a collision in both the 1024-slot V5 memo and the 256-slot memo.
+        // a collision in both the 1024-slot memo and the 256-slot memo.
         // Arrange for each layer and its left child to collide with x.
         const int mask = 1023;
         ExprId x = a.BVar(0);
@@ -3943,7 +3891,6 @@ public sealed class ValueCheckerTests
         Assert.True(f.Env.Contains(f.N("lamDag")));
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(8)]
     [InlineData(9)]
@@ -4042,7 +3989,6 @@ public sealed class ValueCheckerTests
         Assert.Equal(pair, reused);
         Assert.False(store.AgreeOnCaptures(reused.First, reused.Second, high));
     }
-#endif
 
     [Fact]
     public void Mixed_environment_comparison_agrees_with_individual_lookups()

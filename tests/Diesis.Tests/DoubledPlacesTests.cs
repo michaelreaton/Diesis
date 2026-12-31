@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -122,4 +121,3 @@ public sealed class DoubledPlacesTests
         Assert.InRange(found, places * 3 / 2, places * 3);
     }
 }
-#endif

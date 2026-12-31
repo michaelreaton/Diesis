@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using Xunit;
 
@@ -55,4 +54,3 @@ public sealed class ComparisonDoesNotChainTests
         Assert.Throws<TypeCheckException>(() => tc.AddDeclaration(ConstantKind.Theorem, N("stated"), [], App(C("Q"), C("two")), C("given")));
     }
 }
-#endif

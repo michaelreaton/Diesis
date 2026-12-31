@@ -280,8 +280,6 @@ public sealed class Round29Slot225PlanCompileTests
             f.Rejects(name, G(left, right, B(Y), B(Y)));
         }
 
-#if DIESIS_V5
         if (useValueChecker) Assert.True(f.Tc.ValueCheckerForTesting!.CompiledPlanCountForTesting > 60);
-#endif
     }
 }

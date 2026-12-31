@@ -11,7 +11,6 @@ namespace Diesis;
 
 internal sealed partial class ValueChecker
 {
-#if DIESIS_V5
     private readonly struct VerifyMode { }
     [InlineArray(Width)]
     private struct Words
@@ -93,11 +92,9 @@ internal sealed partial class ValueChecker
     {
         private ExprId _first;
     }
-#endif
 
     // ---- syntax-directed type checking & inference -----------------------
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Infer(ExprId expr, uint envId, uint subId, bool checkMode)
         => checkMode
@@ -105,13 +102,8 @@ internal sealed partial class ValueChecker
             : InferSpecialized<TypeOnlyMode>(expr, envId, subId);
 
     private uint InferSpecialized<TMode>(ExprId expr, uint envId, uint subId) where TMode : struct
-#else
-    private uint Infer(ExprId expr, uint envId, uint subId, bool checkMode)
-#endif
     {
-#if DIESIS_V5
         bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
-#endif
         ref readonly Node node = ref TermAt(expr);
         ExprKind tag = node.Tag;
         const int Leaves = (1 << (int)ExprKind.BVar) | (1 << (int)ExprKind.Sort) | (1 << (int)ExprKind.Lit) | (1 << (int)ExprKind.FVar);
@@ -123,52 +115,7 @@ internal sealed partial class ValueChecker
         {
             if (checkMode)
             {
-#if DIESIS_V5
                 return CheckClosed<VerifyMode>(expr, in node);
-#else
-                ref readonly ValueStore.CheckedExprSlot cached = ref base.CheckedExprSlotAt(expr);
-                if (cached.Epoch == base.CheckedExprEpoch && cached.ExprId == expr.Value
-                    && Sees(cached.MaxConstOrder)
-                    && UParamSetIsSubset(cached.UParamSetId, _currentUParamSetId))
-                {
-                    NoteRead(cached.MaxConstOrder);
-                    return cached.TypeVal;
-                }
-
-                int outerMax = _subtreeMaxOrder;
-                _subtreeMaxOrder = -1;
-                bool outerAbsent = _absentRead;
-                _absentRead = false;
-                uint savedDepthClosed = _depth;
-                // A nested closed term starts with no live locals. Keep the
-                // suspended scope intact until we restore its depth below.
-                int outerScope = _binderBase;
-                _binderBase += (int)Math.Min(savedDepthClosed, OrdinalDepth);
-                _depth = 0;
-                uint result;
-                try
-                {
-                    result = InferCore(expr, ValueStore.EmptyEnv, subId, checkMode: true);
-                }
-                finally
-                {
-                    _depth = savedDepthClosed;
-                    _binderBase = outerScope;
-                    if (_absentRead) outerAbsent = true;
-                }
-
-                int myMax = _subtreeMaxOrder;
-                _subtreeMaxOrder = Math.Max(outerMax, myMax);
-                bool hadAbsent = _absentRead;
-                _absentRead = outerAbsent;
-
-                if (!hadAbsent)
-                {
-                    uint upSet = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
-                    base.PutCheckedExpr(expr, result, myMax, upSet);
-                }
-                return result;
-#endif
             }
             else
             {
@@ -205,10 +152,8 @@ internal sealed partial class ValueChecker
             uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
             if (checkMode)
             {
-#if DIESIS_V5
                 if (tag == ExprKind.App && subId == ValueStore.EmptySub)
                     return (uint)VerifyOpenAppNoDemand<AnySyntax>(expr, in node, envId, ref Unsafe.NullRef<TermUnit>(), ref Unsafe.NullRef<uint>());
-#endif
                 return VerifyClosure(expr, in node, envId, subId, out _);
             }
             else
@@ -242,7 +187,6 @@ internal sealed partial class ValueChecker
         return InferCore(expr, envId, subId, checkMode);
     }
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure, bool demand = false)
         => VerifyClosure(expr, in node, envId, subId, out closure, out _, demand);
@@ -755,23 +699,12 @@ internal sealed partial class ValueChecker
     }
 
     private uint VerifyClosureResolve(ExprId expr, in Node node, uint envId, uint subId, out int closure, out uint available, bool demand)
-#elif DIESIS_V2
-    private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure, bool demand = false)
-#else
-    private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure)
-#endif
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-#if DIESIS_GRAPH
-#if DIESIS_V5
         available = ValueStore.DummyVal;
         closure = DemandNode(expr, in node, envId, effSub, create: true);
         if (subId == ValueStore.EmptySub) base.RememberExactClosure(expr, envId, closure);
-#else
-        closure = OpenClosure(expr, envId, effSub, create: true);
-#endif
         ref readonly ValueStore.Closure entry = ref base.ClosureAt(closure);
-#if DIESIS_V5
         if (entry.Expr != expr.Value) base.MarkCheckedOpen(expr);
         else if (expr.Value >= (uint)_shapeLoaded.Length && entry.CheckedType == 0
             && node.Tag == ExprKind.App && subId == ValueStore.EmptySub)
@@ -779,34 +712,17 @@ internal sealed partial class ValueChecker
         if (entry.CheckedType != 0 && Sees(entry.MaxOrder)
             && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId)
                 || (subId == ValueStore.EmptySub && AdoptClosure(expr, closure))))
-#else
-        if (entry.CheckedType != 0 && Sees(entry.MaxOrder)
-            && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
-#endif
         {
             NoteRead(entry.MaxOrder);
-#if DIESIS_V5
             // A verified hit already has its graph entry in hand. Pass the value
             // through without forcing an erased argument or retaining a graph ref.
             available = entry.Value;
-#endif
             return entry.CheckedType;
         }
-#else
-        closure = 0;
-        if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot hit)
-            && Sees(hit.MaxConstOrder)
-            && UParamSetIsSubset(hit.UParamSetId, _currentUParamSetId))
-        {
-            NoteRead(hit.MaxConstOrder);
-            return hit.TypeVal;
-        }
-#endif
         int outerMax = _subtreeMaxOrder;
         _subtreeMaxOrder = -1;
         bool outerAbsent = _absentRead;
         _absentRead = false;
-#if DIESIS_V5
         uint res;
         if (node.Tag == ExprKind.App)
         {
@@ -821,13 +737,6 @@ internal sealed partial class ValueChecker
         else res = InferCore(expr, envId, subId, checkMode: true);
 
     Checked:
-#elif DIESIS_V2
-        uint res = demand && node.Tag == ExprKind.App && entry.Value == 0
-            ? InferApp(expr, envId, subId, checkMode: true, demand: closure)
-            : InferCore(expr, envId, subId, checkMode: true);
-#else
-        uint res = InferCore(expr, envId, subId, checkMode: true);
-#endif
 
         int myMax = _subtreeMaxOrder;
         _subtreeMaxOrder = Math.Max(outerMax, myMax);
@@ -839,23 +748,14 @@ internal sealed partial class ValueChecker
             uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
                 ? _currentUParamSetId
                 : 0u;
-#if DIESIS_GRAPH
             // Recursive verification can move the node array. Resolve the id again.
             base.CheckClosure(closure, res, myMax, upSet);
-#if DIESIS_V5
             if (node.Tag == ExprKind.App && subId == ValueStore.EmptySub) RememberShapeCheck(closure);
-#endif
-#else
-            base.PutInferCheckOpen(expr, envId, effSub, res, myMax, upSet);
-#endif
         }
-#if DIESIS_V5
         if (demand) available = base.ClosureAt(closure).Value;
-#endif
         return res;
     }
 
-#if DIESIS_V5
     // Requests the closed evaluation memo as InferApp's demand target.
     private const int ClosedDemand = -1;
 
@@ -1230,9 +1130,7 @@ internal sealed partial class ValueChecker
             (left, right) = Unsafe.Add(ref pendBase, --count);
         }
     }
-#endif
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
         => checkMode
@@ -1240,13 +1138,8 @@ internal sealed partial class ValueChecker
             : InferCoreSpecialized<TypeOnlyMode>(expr, envId, subId);
 
     private uint InferCoreSpecialized<TMode>(ExprId expr, uint envId, uint subId) where TMode : struct
-#else
-    private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
-#endif
     {
-#if DIESIS_V5
         bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
-#endif
         ref readonly Node node = ref TermAt(expr);
         switch (node.Tag)
         {
@@ -1268,29 +1161,12 @@ internal sealed partial class ValueChecker
 
             case ExprKind.Const:
             {
-#if DIESIS_V5
                 int arity = UniverseArity(in node, checkMode && subId == ValueStore.EmptySub);
                 ConstantInfo info = RequireConstant(new NameId((int)node.A));
                 if (arity != info.LevelParams.Length)
                     ThrowUniverseArity(info, arity);
-#else
-                ReadOnlySpan<LevelId> us = _a.ConstLevels(expr);
-                if (checkMode && subId == ValueStore.EmptySub)
-                {
-                    for (int i = 0; i < us.Length; i++) CheckLevelDeclared(us[i]);
-                }
 
-                ConstantInfo info = RequireConstant(new NameId((int)node.A));
-                if (us.Length != info.LevelParams.Length)
-                    throw new TypeCheckException(
-                        $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
-#endif
-
-#if DIESIS_V5
                 uint listId = EvalList(node.B, subId);
-#else
-                uint listId = EvalConstLevelList(expr, subId);
-#endif
                 return GetConstType(info, listId);
             }
 
@@ -1311,11 +1187,7 @@ internal sealed partial class ValueChecker
             }
 
             case ExprKind.App:
-#if DIESIS_V5
                 return InferApp(expr, in node, envId, subId, checkMode);
-#else
-                return InferApp(expr, envId, subId, checkMode);
-#endif
 
             case ExprKind.Lam:
                 return InferLam(expr, envId, subId, checkMode);
@@ -1330,16 +1202,11 @@ internal sealed partial class ValueChecker
                 return InferProj(new NameId((int)node.A), node.B, new ExprId(node.C), envId, subId, checkMode);
 
             default:
-#if DIESIS_V5
                 ThrowCannotInfer(node.Tag);
                 return 0;
-#else
-                throw new TypeCheckException($"Cannot infer the type of kind {node.Tag}.");
-#endif
         }
     }
 
-#if DIESIS_V5
     // Messages are formatted in helpers the JIT knows never return. Inline,
     // each interpolation's handler is a local with references that every
     // call zeroes in its prolog, on the success path too.
@@ -2105,244 +1972,8 @@ internal sealed partial class ValueChecker
         uint envId, uint subId, bool checkMode)
     {
         int count = args.Length;
-#else
-#if DIESIS_V2
-    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
-#else
-    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
-#endif
-    {
-        ref readonly Node rootNode = ref TermAt(expr);
-        bool rootClosed = rootNode.Loose == 0 && subId == ValueStore.EmptySub;
-        // Collect the suffix as we search for a checked prefix. A prefix
-        // that supplies the function type contributes no arguments here.
-        Span<ExprId> suffix = stackalloc ExprId[32];
-        suffix[^1] = new ExprId(rootNode.B);
-        int count = 1;
-        ExprId cur = new ExprId(rootNode.A);
-        uint prefixType = 0;
-        bool hasPrefixType = false;
-#if DIESIS_V3
-        int checkedPrefix = 0;
-#endif
-        while (true)
-        {
-            ref readonly Node cn = ref TermAt(cur);
-            if (cn.Tag != ExprKind.App) break;
-            if (!rootClosed)
-            {
-                if (cn.Loose == 0 && subId == ValueStore.EmptySub)
-                {
-#if DIESIS_V3
-                    ExprId head = new ExprId(cn.C);
-                    if (checkMode && count < suffix.Length && _a.Kind(head) == ExprKind.Const)
-                    {
-                        ExprId walk = cur;
-                        int total = count;
-                        while (walk != head && total < suffix.Length)
-                        {
-                            ref readonly Node app = ref TermAt(walk);
-                            total++;
-                            suffix[^total] = new ExprId(app.B);
-                            walk = new ExprId(app.A);
-                        }
-                        if (walk == head)
-                        {
-                            Infer(cur, envId, subId, checkMode: true);
-                            checkedPrefix = total - count;
-                            count = total;
-                            cur = head;
-                        }
-                    }
-#endif
-                    break;
-                }
-                if ((!checkMode || base.MayHaveCheckedOpen(cur))
-                    && TryLookupCachedInfer(cur, envId, subId, checkMode, out prefixType))
-                {
-                    hasPrefixType = true;
-                    break;
-                }
-            }
-            if (count < suffix.Length)
-                suffix[suffix.Length - 1 - count] = new ExprId(cn.B);
-            count++;
-            cur = new ExprId(cn.A);
-        }
-
-        if (count > suffix.Length)
-            return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
-
-        Span<ExprId> args = suffix[^count..];
-
-        uint fnType;
-        int i = 0;
-
-        // Fast path: Const head -> peel leading ForallE binders directly on a stack array
-        // without calling GetConstType, Whnf, MkForall, EnvPush, or EnvFrame.
-        if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
-        {
-            ref readonly Node cNode = ref TermAt(cur);
-#if DIESIS_V2
-            if (TryLink(cur, in cNode, subId, checkMode, out ExprId piExpr, out uint piSub, out fnType))
-            {
-#else
-            ReadOnlySpan<LevelId> us = _a.ConstLevels(cur);
-            if (checkMode && subId == ValueStore.EmptySub)
-            {
-                for (int u = 0; u < us.Length; u++) CheckLevelDeclared(us[u]);
-            }
-
-            ConstantInfo info = RequireConstant(new NameId((int)cNode.A));
-            if (us.Length != info.LevelParams.Length)
-                throw new TypeCheckException(
-                    $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
-
-            uint listId = EvalConstLevelList(cur, subId);
-            ExprId piExpr = info.Type;
-            ref readonly Node piRoot = ref TermAt(piExpr);
-
-            if (piRoot.Tag == ExprKind.ForallE)
-            {
-                uint piSub = (piRoot.Flags & ExprTraits.HasLevelParam) != 0
-                    ? base.InternSubForConst(info.Name, info.LevelParams, listId)
-                    : ValueStore.EmptySub;
-#endif
-                uint revEpoch = NextRevEpoch();
-                Span<uint> revEnv = stackalloc uint[count];
-                while (i < count)
-                {
-#if DIESIS_V2
-                    BinderCode instruction = Binder(piExpr);
-                    if (instruction.Key == 0) break;
-                    ExprId domExpr = instruction.Domain;
-                    ExprId bodyExpr = instruction.Body;
-                    bool needsValue = instruction.NeedsValue;
-#else
-                    ref readonly Node pn = ref TermAt(piExpr);
-                    if (pn.Tag != ExprKind.ForallE) break;
-
-                    ExprId domExpr = new ExprId(pn.A);
-                    ExprId bodyExpr = new ExprId(pn.B);
-#endif
-                    uint argValue = ValueStore.DummyVal;
-#if DIESIS_GRAPH
-                    int child = 0;
-#endif
-#if DIESIS_V3
-                    if (checkMode && i >= checkedPrefix)
-#else
-                    if (checkMode)
-#endif
-                    {
-                        ExprId argExpr = args[i];
-                        ref readonly Node argNode = ref TermAt(argExpr);
-                        {
-                            uint actualVal;
-                            if (argNode.Tag == ExprKind.BVar)
-                            {
-                                argValue = base.EnvLookup(envId, argNode.A);
-                                actualVal = TypeOf(argValue);
-                            }
-#if DIESIS_GRAPH
-                            else if (argNode.Tag == ExprKind.App && argNode.Loose != 0)
-                            {
-                                Burn();
-#if DIESIS_V2
-                                actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child, needsValue);
-#else
-                                actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child);
-#endif
-                            }
-#endif
-                            else actualVal = Infer(argExpr, envId, subId, checkMode: true);
-#if DIESIS_V2
-                            if (instruction.Register >= (uint)i || actualVal != revEnv[i - 1 - (int)instruction.Register])
-#endif
-                            {
-                                uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
-                                if (actualVal != domVal)
-                                {
-                                    bool setEager = IsEagerReduceApp(argExpr);
-                                    bool equal;
-                                    if (setEager && !_eagerReduce)
-                                    {
-                                        _eagerReduce = true;
-                                        try { equal = IsDefEq(actualVal, domVal); }
-                                        finally { _eagerReduce = false; }
-                                    }
-                                    else
-                                    {
-                                        equal = IsDefEq(actualVal, domVal);
-                                    }
-                                    if (!equal)
-                                        throw new TypeCheckException($"Argument {i} has the wrong type.");
-                                }
-                            }
-                        }
-                    }
-
-#if DIESIS_V2
-                    if (!needsValue)
-                    {
-                        revEnv[i] = ValueStore.DummyVal;
-                        demand = 0;
-                    }
-#else
-                    if (!_a.UsesBVar0(bodyExpr)) revEnv[i] = ValueStore.DummyVal;
-#endif
-                    else if (argValue != ValueStore.DummyVal)
-                    {
-                        CountStep();
-                        revEnv[i] = argValue;
-                    }
-#if DIESIS_GRAPH
-                    else if (child != 0)
-                    {
-#if DIESIS_V4
-                        revEnv[i] = ForceApplication(child, args[i], envId, subId);
-#else
-                        CountStep();
-                        uint forced = base.ClosureAt(child).Value;
-                        revEnv[i] = forced == 0
-                            ? EvalCompound(args[i], in TermAt(args[i]), envId, subId, child)
-                            : forced;
-#endif
-                    }
-#endif
-                    else revEnv[i] = Eval(args[i], envId, subId);
-                    piExpr = bodyExpr;
-                    i++;
-                }
-
-                fnType = EvalRev(piExpr, revEnv[..i], piSub, revEpoch);
-#if DIESIS_V2
-                // Every argument was checked and materialized in source order.
-                // With a neutral constant head this is exactly the value that
-                // the caller would reconstruct by walking the spine again.
-                if (demand != 0 && i == count)
-                {
-                    CountStep();
-                    uint head = EvalConst(cur, in cNode, subId);
-                    base.ForceClosure(demand, base.MkApp(head, revEnv));
-                }
-#endif
-            }
-#if !DIESIS_V2
-            else
-            {
-                fnType = GetConstType(info, listId);
-            }
-#endif
-        }
-        else
-        {
-            fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
-        }
-#endif
         while (i < count)
         {
-#if DIESIS_V5
             ref readonly ValNode fnNode = ref base.ValueAt(fnType);
             ValKind fk = fnNode.Kind;
             if (!IsForallKind(fk))
@@ -2451,54 +2082,12 @@ internal sealed partial class ValueChecker
                 else argVal = EvalApart(args[i], envId, subId);
                 fnType = InstForallApart(fnType, argVal);
             }
-#else
-            fnType = Whnf(fnType);
-            if (!IsForallKind(base.ValueAt(fnType).Kind))
-                throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
-
-            uint domVal = ForallDomain(fnType);
-            if (checkMode)
-            {
-                ExprId argExpr = args[i];
-                uint actualVal = _a.Kind(argExpr) == ExprKind.BVar
-                    ? TypeOf(base.EnvLookup(envId, TermAt(argExpr).A))
-                    : Infer(argExpr, envId, subId, checkMode: true);
-                if (actualVal != domVal)
-                {
-                    bool setEager = IsEagerReduceApp(argExpr);
-                    bool equal;
-                    if (setEager && !_eagerReduce)
-                    {
-                        _eagerReduce = true;
-                        try { equal = IsDefEq(actualVal, domVal); }
-                        finally { _eagerReduce = false; }
-                    }
-                    else
-                    {
-                        equal = IsDefEq(actualVal, domVal);
-                    }
-                    if (!equal)
-                        throw new TypeCheckException($"Argument {(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i)} has the wrong type.");
-                }
-            }
-
-            if (!ForallUsesArg(fnType))
-            {
-                fnType = InstForall(fnType, ValueStore.DummyVal);
-            }
-            else
-            {
-                uint argVal = Eval(args[i], envId, subId);
-                fnType = InstForall(fnType, argVal);
-            }
-#endif
             i++;
         }
 
         return fnType;
     }
 
-#if DIESIS_V5
     // The type of the value that an environment gives to a variable, which is left in _outVal.
     [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint TypeOfVariable(uint env, uint index)
@@ -2573,7 +2162,6 @@ internal sealed partial class ValueChecker
         _outArity = i;
         return type;
     }
-#endif
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint InferAppLarge(
@@ -2659,11 +2247,7 @@ internal sealed partial class ValueChecker
                                         equal = IsDefEq(actualVal, domVal);
                                     }
                                     if (!equal)
-#if DIESIS_V5
                                         ThrowArgumentType(i);
-#else
-                                        throw new TypeCheckException($"Argument {i} has the wrong type.");
-#endif
                                 }
                             }
 
@@ -2695,11 +2279,7 @@ internal sealed partial class ValueChecker
             {
                 fnType = Whnf(fnType);
                 if (!IsForallKind(base.ValueAt(fnType).Kind))
-#if DIESIS_V5
                     ThrowNotFunction(FullArgIndex(cur, i));
-#else
-                    throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
-#endif
 
                 uint domVal = ForallDomain(fnType);
                 if (checkMode)
@@ -2723,11 +2303,7 @@ internal sealed partial class ValueChecker
                             equal = IsDefEq(actualVal, domVal);
                         }
                         if (!equal)
-#if DIESIS_V5
                             ThrowArgumentType(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
-#else
-                            throw new TypeCheckException($"Argument {(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i)} has the wrong type.");
-#endif
                     }
                 }
 
@@ -2781,7 +2357,6 @@ internal sealed partial class ValueChecker
         uint effSub = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         if (checkMode)
         {
-#if DIESIS_V5
             // An open function is nearly always checked against an expected
             // type, which leaves no judgment of its own. Fewer than one search
             // in fifty found one, so the caller checks the function instead.
@@ -2790,7 +2365,6 @@ internal sealed partial class ValueChecker
                 typeVal = 0;
                 return false;
             }
-#endif
             if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot openHit)
                 && Sees(openHit.MaxConstOrder)
                 && UParamSetIsSubset(openHit.UParamSetId, _currentUParamSetId))
@@ -2818,12 +2392,7 @@ internal sealed partial class ValueChecker
     {
         ExprId domExpr = _a.BindingDomain(expr);
         ExprId bodyExpr = _a.BindingBody(expr);
-#if DIESIS_V4
         uint domVal = EvaluateDomain(domExpr, envId, subId, checkMode);
-#else
-        if (checkMode) EnsureSort(domExpr, envId, subId, checkMode: true);
-        uint domVal = Eval(domExpr, envId, subId);
-#endif
 
         if (checkMode)
         {
@@ -2882,7 +2451,6 @@ internal sealed partial class ValueChecker
             for (int i = 0; i < count; i++)
             {
                 ExprId domExpr = _a.BindingDomain(cur);
-#if DIESIS_V4
                 uint domVal;
                 if (checkMode)
                 {
@@ -2894,17 +2462,12 @@ internal sealed partial class ValueChecker
                     domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode: false);
                     domVal = Eval(domExpr, envId, subId);
                 }
-#else
-                domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode);
-                uint domVal = Eval(domExpr, envId, subId);
-#endif
                 cur = _a.BindingBody(cur);
                 uint loc = OpenNamedLocal(domVal, cur);
                 envId = base.EnvPush(envId, loc);
             }
 
             LevelId bodyLevel = EnsureSort(cur, envId, subId, checkMode);
-#if DIESIS_V5
             // For a long telescope, cache each suffix before constructing
             // its parent. Normalizing the final sort must not recurse down
             // the entire telescope we just traversed iteratively.
@@ -2914,7 +2477,6 @@ internal sealed partial class ValueChecker
                     bodyLevel = _lv.Normalize(_lv.IMax(domLevels[i], bodyLevel), _levelStep);
                 return MkSort(bodyLevel);
             }
-#endif
             for (int i = count - 1; i >= 0; i--)
                 bodyLevel = _lv.IMax(domLevels[i], bodyLevel);
             return MkSort(bodyLevel);
@@ -3008,13 +2570,7 @@ internal sealed partial class ValueChecker
             uint written = 0;
             if (checkMode)
             {
-#if DIESIS_V4
                 uint tyVal = EvaluateDomain(tyExpr, envId, subId, true);
-#else
-                EnsureSort(tyExpr, envId, subId, checkMode: true);
-                uint tyVal = Eval(tyExpr, envId, subId);
-#endif
-#if DIESIS_V5
                 // A body that reads the binding needs the value next. Keep
                 // the one the application check materializes.
                 ref readonly Node valNode = ref TermAt(valExpr);
@@ -3042,13 +2598,6 @@ internal sealed partial class ValueChecker
                     expr = _a.LetBody(expr);
                     continue;
                 }
-#else
-                uint actualVal = _a.Kind(valExpr) == ExprKind.BVar
-                    ? TypeOf(base.EnvLookup(envId, TermAt(valExpr).A))
-                    : Infer(valExpr, envId, subId, checkMode: true);
-                if (actualVal != tyVal && !IsDefEq(actualVal, tyVal))
-                    throw new TypeCheckException("A let binding's value does not match its declared type.");
-#endif
                 written = tyVal;
             }
             ExprId bodyExpr = _a.LetBody(expr);
@@ -3098,7 +2647,6 @@ internal sealed partial class ValueChecker
         return prefix + suffixIndex;
     }
 
-#if DIESIS_V5
     // The declaration's own value is checked against its declared type with
     // this marker in place of a message, so a successful check formats nothing.
     private const string DeclaredValueMismatch = "\0declared value";
@@ -3111,15 +2659,9 @@ internal sealed partial class ValueChecker
             ReferenceEquals(mismatchMessage, DeclaredValueMismatch)
                 ? $"The value of #{_checkedName.Value} does not have its declared type."
                 : mismatchMessage ?? $"Argument {argIndex} has the wrong type.");
-#else
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowMismatch(string? mismatchMessage, int argIndex)
-        => throw new TypeCheckException(mismatchMessage ?? $"Argument {argIndex} has the wrong type.");
-#endif
 
     private const string LetValueMismatch = "A let binding's value does not match its declared type.";
 
-#if DIESIS_V5
     // While a declaration's value is checked, the body of a let whose variable
     // is a proof is checked with a local in place of that proof, as the body of
     // a function is. If b : E holds for every h : P, where E does not mention h,
@@ -3144,7 +2686,6 @@ internal sealed partial class ValueChecker
         Unsafe.Add(ref regs, index) = ValueStore.DummyVal;
         return expected;
     }
-#endif
 
     private void CheckTerm(
         ExprId term,
@@ -3160,12 +2701,8 @@ internal sealed partial class ValueChecker
             uint effSub = (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
             if (base.TryGetLamCheck(term, envId, effSub, expectedTypeVal, out ValueStore.LamCheckSlot lamHit)
                 && Sees(lamHit.MaxConstOrder)
-#if DIESIS_V5
                 && (UParamSetIsSubset(lamHit.UParamSetId, _currentUParamSetId)
                     || (subId == ValueStore.EmptySub && LevelsDeclared(term))))
-#else
-                && UParamSetIsSubset(lamHit.UParamSetId, _currentUParamSetId))
-#endif
             {
                 NoteRead(lamHit.MaxConstOrder);
                 return;
@@ -3242,12 +2779,10 @@ internal sealed partial class ValueChecker
         int argIndex)
     {
         uint savedDepth = _depth;
-#if DIESIS_V5
         bool hasPi = false;
         ExprId piExpr = default;
         uint piEnv = 0;
         uint piSub = 0;
-#endif
         try
         {
             while (true)
@@ -3256,9 +2791,7 @@ internal sealed partial class ValueChecker
                 ExprKind k = tn.Tag;
                 if (k == ExprKind.BVar)
                 {
-#if DIESIS_V5
                     if (hasPi) { expectedTypeVal = Eval(piExpr, piEnv, piSub); hasPi = false; }
-#endif
                     uint actualBVar = TypeOf(base.EnvLookup(envId, tn.A));
                     if (actualBVar != expectedTypeVal && !IsDefEq(actualBVar, expectedTypeVal))
                         ThrowMismatch(mismatchMessage, argIndex);
@@ -3270,7 +2803,6 @@ internal sealed partial class ValueChecker
                     Burn();
                     ExprId tyExpr = new ExprId(tn.A);
                     ExprId valExpr = new ExprId(tn.B);
-#if DIESIS_V5
                     uint tyVal = EvaluateDomain(tyExpr, envId, subId, true);
                     LevelId tyLevel = _outLevel;
                     ExprId letBody = new ExprId(tn.C);
@@ -3302,12 +2834,6 @@ internal sealed partial class ValueChecker
                         term = letBody;
                         continue;
                     }
-#elif DIESIS_V4
-                    uint tyVal = EvaluateDomain(tyExpr, envId, subId, true);
-#else
-                    EnsureSort(tyExpr, envId, subId, checkMode: true);
-                    uint tyVal = Eval(tyExpr, envId, subId);
-#endif
                     CheckLetValue(valExpr, envId, subId, tyVal);
                     uint valVal = Eval(valExpr, envId, subId);
                     term = new ExprId(tn.C);
@@ -3319,7 +2845,6 @@ internal sealed partial class ValueChecker
                 if (k == ExprKind.Lam)
                 {
                     Burn();
-#if DIESIS_V5
                     if (hasPi)
                     {
                         ref readonly Node pn = ref TermAt(piExpr);
@@ -3350,11 +2875,7 @@ internal sealed partial class ValueChecker
                         hasPi = false;
                     }
 
-#if DIESIS_V5
                     if (tn.Loose == 0 && subId == ValueStore.EmptySub
-#else
-                    if ((tn.Loose == 0 || base.MayHaveCheckedOpen(term))
-#endif
                         && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
                     {
                         if (cachedLamType != expectedTypeVal && !IsDefEq(cachedLamType, expectedTypeVal))
@@ -3401,46 +2922,10 @@ internal sealed partial class ValueChecker
                         allowEagerReduce = false;
                         continue;
                     }
-#else
-                    if (TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
-                    {
-                        if (cachedLamType != expectedTypeVal && !IsDefEq(cachedLamType, expectedTypeVal))
-                            ThrowMismatch(mismatchMessage, argIndex);
-                        return;
-                    }
-
-                    uint expW = Whnf(expectedTypeVal);
-                    if (IsForallKind(base.ValueAt(expW).Kind))
-                    {
-                        ExprId domExpr = new ExprId(tn.A);
-#if DIESIS_V4
-                        uint domVal = EvaluateDomain(domExpr, envId, subId, true);
-#else
-                        EnsureSort(domExpr, envId, subId, checkMode: true);
-                        uint domVal = Eval(domExpr, envId, subId);
-#endif
-                        uint expDom = ForallDomain(expW);
-                        if (domVal != expDom && !IsDefEq(domVal, expDom))
-                            ThrowMismatch(mismatchMessage, argIndex);
-
-                        uint loc = OpenLocal(domVal);
-                        expectedTypeVal = InstForall(expW, loc);
-                        envId = base.EnvPush(envId, loc);
-                        term = new ExprId(tn.B);
-                        allowEagerReduce = false;
-                        continue;
-                    }
-#endif
                 }
 
-#if DIESIS_V5
                 if (hasPi) { expectedTypeVal = Eval(piExpr, piEnv, piSub); hasPi = false; }
-#endif
-#if DIESIS_V5
                 uint actualVal = CheckBody(term, in tn, envId, subId);
-#else
-                uint actualVal = Infer(term, envId, subId, checkMode: true);
-#endif
                 if (actualVal == expectedTypeVal) return;
 
                 bool setEager = allowEagerReduce && IsEagerReduceApp(term);
@@ -3467,7 +2952,6 @@ internal sealed partial class ValueChecker
         }
     }
 
-#if DIESIS_V5
     // Wrappers such as outParam, semiOutParam, optParam and autoParam are
     // definitions that return one of their arguments. An application of one
     // unfolds to that argument by delta and beta, so a type equal to the
@@ -3522,7 +3006,6 @@ internal sealed partial class ValueChecker
         else equal = IsDefEq(actual, expected);
         if (!equal) ThrowArgumentType(index);
     }
-#endif
 
     [MethodImpl(NativeCode.Inline)]
     private bool IsEagerReduceApp(ExprId term)
@@ -3539,13 +3022,11 @@ internal sealed partial class ValueChecker
         return fn.Tag == ExprKind.App && fn.A == node.C;
     }
 
-#if DIESIS_V4
     // A domain needs a sort judgment and its value. Keep the handle returned
     // by verification across reduction, even if the graph moves in between.
     private uint EvaluateDomain(ExprId expr, uint env, uint sub, bool check)
     {
         ref readonly Node node = ref TermAt(expr);
-#if DIESIS_V5
         if (node.Tag == ExprKind.BVar)
         {
             CountStep();
@@ -3568,10 +3049,8 @@ internal sealed partial class ValueChecker
             _outLevel = check ? _lv.Succ(ev) : default;
             return ev == LevelArena.Zero ? PropVal() : MkSort(ev);
         }
-#endif
         if (check && node.Tag == ExprKind.App && node.Loose != 0)
         {
-#if DIESIS_V5
             BurnOnly();
             uint type = sub == ValueStore.EmptySub
                 ? VerifyOpenAppDemandOut(expr, in node, env)
@@ -3594,19 +3073,7 @@ internal sealed partial class ValueChecker
             }
             _outLevel = lvl;
             return val;
-#else
-            Burn();
-            uint type = VerifyClosure(expr, in node, env, sub, out int child, demand: true);
-            uint sort = Whnf(type);
-            if (base.ValueAt(sort).Kind != ValKind.Sort)
-                throw new TypeCheckException("Expected a type.");
-            LevelId lvl = new LevelId((int)base.ValueAt(sort).A);
-            uint val = ForceApplication(child, expr, env, sub);
-            _outLevel = lvl;
-            return val;
-#endif
         }
-#if DIESIS_V5
         if (check && node.Tag == ExprKind.App && sub == ValueStore.EmptySub)
         {
             uint type = VerifyClosedApplication(expr, in node);
@@ -3615,7 +3082,6 @@ internal sealed partial class ValueChecker
             _outLevel = lvl;
             return val;
         }
-#endif
         LevelId resLvl = check ? EnsureSort(expr, env, sub, checkMode: true) : default;
         uint resVal = Eval(expr, env, sub);
         _outLevel = resLvl;
@@ -3626,15 +3092,9 @@ internal sealed partial class ValueChecker
     {
         CountStep();
         uint forced = base.ClosureAt(child).Value;
-#if DIESIS_V5
         return forced == 0 ? EvalApp(expr, in TermAt(expr), env, sub, child) : forced;
-#else
-        return forced == 0 ? EvalCompound(expr, in TermAt(expr), env, sub, child) : forced;
-#endif
     }
-#endif
 
-#if DIESIS_V5
     // The level of a type that is a sort, or reduces to one.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private LevelId SortLevel(uint type)
@@ -3653,24 +3113,14 @@ internal sealed partial class ValueChecker
             throw new TypeCheckException("Expected a type.");
         return new LevelId((int)node.A);
     }
-#endif
 
     private LevelId EnsureSort(ExprId expr, uint envId, uint subId, bool checkMode)
     {
-#if DIESIS_V5
         return SortLevel(Infer(expr, envId, subId, checkMode));
-#else
-        uint ty = Whnf(Infer(expr, envId, subId, checkMode));
-        ref readonly ValNode n = ref base.ValueAt(ty);
-        if (n.Kind != ValKind.Sort)
-            throw new TypeCheckException("Expected a type.");
-        return new LevelId((int)n.A);
-#endif
     }
 
     // ---- value-level TypeOf & projection typing --------------------------
 
-#if DIESIS_V5
     // Nearly every request reads the memo.
     private uint TypeOf(uint val)
     {
@@ -3687,13 +3137,6 @@ internal sealed partial class ValueChecker
 
     private uint TypeOfUnknown(uint val)
     {
-#else
-    private uint TypeOf(uint val)
-    {
-        uint cached = base.MemoAt(val).Type;
-        if (cached != 0) return cached;
-
-#endif
         uint res = TypeOfCore(val);
         if (!_absentRead) base.MemoAt(val).Type = res;
         return res;
@@ -3709,17 +3152,9 @@ internal sealed partial class ValueChecker
                 if (n.B == ValueStore.DummyVal)
                 {
                     if (_externalFVarByLocalId.TryGetValue(n.A, out uint fvarId))
-#if DIESIS_V5
                         ThrowNotInContext(fvarId);
-#else
-                        throw new TypeCheckException($"Free variable {fvarId} is not in the local context.");
-#endif
                     if (_looseBVarByLocalId.TryGetValue(n.A, out uint looseIdx))
-#if DIESIS_V5
                         LooseArgument(looseIdx);
-#else
-                        throw new TypeCheckException($"Loose bound variable #{looseIdx} reached inference; the term is not closed.");
-#endif
                 }
                 return n.B;
 
@@ -3750,12 +3185,7 @@ internal sealed partial class ValueChecker
             {
                 ConstantInfo info = RequireConstant(new NameId((int)n.A));
                 if (base.LevelListLen[n.B] != info.LevelParams.Length)
-#if DIESIS_V5
                     ThrowUniverseArity(info, base.LevelListLen[n.B]);
-#else
-                    throw new TypeCheckException(
-                        $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {base.LevelListLen[n.B]}.");
-#endif
                 return GetConstType(info, n.B);
             }
 
@@ -3810,21 +3240,15 @@ internal sealed partial class ValueChecker
                 int spineLen = (int)n.C;
                 int consumed = 0;
                 uint headType;
-#if DIESIS_V3
                 if (base.ValueAt(n.A).Kind == ValKind.NeuConst)
                     headType = ConstantSpineType(n.A, base.SpinePool.AsSpan(spineStart, spineLen), out consumed);
                 else
-#endif
                     headType = TypeOf(n.A);
                 for (int i = consumed; i < spineLen; i++)
                 {
                     headType = Whnf(headType);
                     if (!IsForallKind(base.ValueAt(headType).Kind))
-#if DIESIS_V5
                         ThrowNotFunction(i);
-#else
-                        throw new TypeCheckException($"Applied a term of non-function type at argument {i}.");
-#endif
                     headType = InstForall(headType, base.SpinePool[spineStart + i]);
                 }
                 return headType;
@@ -3840,16 +3264,11 @@ internal sealed partial class ValueChecker
             }
 
             default:
-#if DIESIS_V5
                 ThrowCannotInferValue(n.Kind);
                 return default;
-#else
-                throw new TypeCheckException($"Cannot infer the type of value kind {n.Kind}.");
-#endif
         }
     }
 
-#if DIESIS_V3
     // TypeOf runs on values. Argument verification stays in InferApp. For
     // an explicit telescope, substitution into the result needs no domains.
     // The spine is already in EvalRev order (last argument is variable zero).
@@ -3864,7 +3283,6 @@ internal sealed partial class ValueChecker
             return TypeOf(head);
 
         ExprId tail = info.Type;
-#if DIESIS_V5
         if (_a.Kind(tail) == ExprKind.ForallE)
         {
             int teleIndex = GetOrCompileTelescope(tail);
@@ -3880,7 +3298,6 @@ internal sealed partial class ValueChecker
                 return EvalTelescopeReturn(teleIndex, args[..arity], teleSub, revEpoch: 0);
             }
         }
-#endif
         while (consumed < args.Length && _a.Kind(tail) == ExprKind.ForallE)
         {
             CountTraverse();
@@ -3894,22 +3311,12 @@ internal sealed partial class ValueChecker
             : ValueStore.EmptySub;
         return EvalRev(tail, args[..consumed], sub, NextRevEpoch());
     }
-#endif
 
     private LevelId EnsureSortVal(uint typeVal)
     {
-#if DIESIS_V5
         return SortLevel(TypeOf(typeVal));
-#else
-        uint s = Whnf(TypeOf(typeVal));
-        ref readonly ValNode n = ref base.ValueAt(s);
-        if (n.Kind != ValKind.Sort)
-            throw new TypeCheckException("Expected a type.");
-        return new LevelId((int)n.A);
-#endif
     }
 
-#if DIESIS_V5
     // A type's propositional status is fixed for the session. Keep only a
     // complete answer, never one that read an absent constant or followed a
     // failed inference. An exception passes through without a record.
@@ -3936,10 +3343,6 @@ internal sealed partial class ValueChecker
     private bool IsPropValCore(uint typeVal, out bool complete)
     {
         complete = false;
-#else
-    private bool IsPropVal(uint typeVal)
-    {
-#endif
         try
         {
             uint cur = typeVal;
@@ -3965,15 +3368,11 @@ internal sealed partial class ValueChecker
 
                 uint s = Whnf(TypeOf(cur));
                 ref readonly ValNode sn = ref base.ValueAt(s);
-#if DIESIS_V5
                 // Max drops zero operands, IMax(_, Zero) constructs Zero and
                 // every other level can be positive with all parameters positive.
                 // The sort therefore denotes Prop exactly when its level id is zero.
                 complete = true;
                 return sn.Kind == ValKind.Sort && sn.A == 0;
-#else
-                return sn.Kind == ValKind.Sort && _lv.IsZero(_lv.Normalize(new LevelId((int)sn.A), _levelStep));
-#endif
             }
             finally
             {
@@ -4014,38 +3413,21 @@ internal sealed partial class ValueChecker
         }
         else
         {
-#if DIESIS_V5
             ThrowProjectionTarget(structName);
             return 0;
-#else
-            throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
-#endif
         }
 
         ref readonly ValNode hn = ref base.ValueAt(head);
         if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != structName)
-#if DIESIS_V5
             ThrowProjectionTarget(structName);
-#else
-            throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
-#endif
 
         if (!TryVisibleStructureConstructor(structName, out NameId ctorName))
-#if DIESIS_V5
             ThrowNotStructure(structName);
-#else
-            throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
-#endif
 
         ConstantInfo ctor = RequireConstant(ctorName);
-#if DIESIS_V5
         ConstructorMeta? found = FindVisibleConstructor(ctorName);
         if (found is null) ThrowNotStructure(structName);
         ConstructorMeta meta = found;
-#else
-        ConstructorMeta meta = FindVisibleConstructor(ctorName)
-            ?? throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
-#endif
 
         if (spineLen < (int)meta.NumParams)
             throw new TypeCheckException("the structure type is not fully applied to its parameters");
@@ -4054,11 +3436,7 @@ internal sealed partial class ValueChecker
         if (base.LevelListLen[structLevels] != ctor.LevelParams.Length)
             throw new TypeCheckException("structure universe argument count mismatch");
 
-#if DIESIS_V5
         bool structIsProp = EnsureSortVal(targetType) == LevelArena.Zero;
-#else
-        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSortVal(targetType), _levelStep));
-#endif
         if (!structIsProp)
         {
             ExprId fieldBinder = ctor.Type;
@@ -4074,21 +3452,13 @@ internal sealed partial class ValueChecker
             for (uint j = 0; j < fieldIdx; j++)
             {
                 if (_a.Kind(fieldBinder) != ExprKind.ForallE)
-#if DIESIS_V5
                     ThrowNoField(fieldIdx);
-#else
-                    throw new TypeCheckException($"the structure has no field {fieldIdx}");
-#endif
                 pEnv = base.EnvPush(pEnv, base.MkProj(structName, j, targetVal));
                 fieldBinder = _a.BindingBody(fieldBinder);
             }
 
             if (_a.Kind(fieldBinder) != ExprKind.ForallE)
-#if DIESIS_V5
                 ThrowNoField(fieldIdx);
-#else
-                throw new TypeCheckException($"the structure has no field {fieldIdx}");
-#endif
 
             uint ctorSub = base.InternSub(ctor.LevelParams, structLevels);
             return Eval(_a.BindingDomain(fieldBinder), pEnv, ctorSub);
@@ -4107,25 +3477,12 @@ internal sealed partial class ValueChecker
         {
             uint w = Whnf(ctorType);
             if (!IsForallKind(base.ValueAt(w).Kind))
-#if DIESIS_V5
                 ThrowNoField(fieldIdx);
-#else
-                throw new TypeCheckException($"the structure has no field {fieldIdx}");
-#endif
 
             if (ForallUsesArg(w))
             {
-#if DIESIS_V5
                 if (EnsureSortVal(ForallDomain(w)) != LevelArena.Zero)
-#else
-                if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(ForallDomain(w)), _levelStep)))
-#endif
-#if DIESIS_V5
                     ThrowFieldDependsOnData(fieldIdx, j);
-#else
-                    throw new TypeCheckException(
-                        $"field {fieldIdx} of a proposition depends on field {j}, which is not a proof");
-#endif
                 ctorType = InstForall(w, base.MkProj(structName, j, targetVal));
             }
             else
@@ -4136,29 +3493,15 @@ internal sealed partial class ValueChecker
 
         uint fieldPi = Whnf(ctorType);
         if (!IsForallKind(base.ValueAt(fieldPi).Kind))
-#if DIESIS_V5
             ThrowNoField(fieldIdx);
-#else
-            throw new TypeCheckException($"the structure has no field {fieldIdx}");
-#endif
 
         uint fieldType = ForallDomain(fieldPi);
-#if DIESIS_V5
         if (EnsureSortVal(fieldType) != LevelArena.Zero)
-#else
-        if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(fieldType), _levelStep)))
-#endif
-#if DIESIS_V5
             ThrowFieldNotProof(fieldIdx);
-#else
-            throw new TypeCheckException(
-                $"field {fieldIdx} of a proposition is not a proof and cannot be projected");
-#endif
 
         return fieldType;
     }
 
-#if DIESIS_V5
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowProjectionTarget(NameId structName)
         => throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
@@ -4178,5 +3521,4 @@ internal sealed partial class ValueChecker
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowFieldNotProof(uint fieldIdx)
         => throw new TypeCheckException($"field {fieldIdx} of a proposition is not a proof and cannot be projected");
-#endif
 }

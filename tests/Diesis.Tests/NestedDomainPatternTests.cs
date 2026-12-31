@@ -107,7 +107,6 @@ public sealed class NestedDomainPatternTests
         Assert.True(refused > 300, $"{refused}");
     }
 
-#if DIESIS_V5
     private delegate uint Writer(ExprId pattern, ReadOnlySpan<uint> registers, uint sub, uint epoch);
 
     /// <summary>
@@ -157,5 +156,4 @@ public sealed class NestedDomainPatternTests
                 }
             }
     }
-#endif
 }

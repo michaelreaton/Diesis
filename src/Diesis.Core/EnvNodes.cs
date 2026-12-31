@@ -1,11 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 global using EnvUnit = System.UInt64;
-#else
-global using EnvUnit = Diesis.EnvNode;
-#endif
 
 using System;
 using System.Runtime.CompilerServices;
@@ -15,15 +11,11 @@ namespace Diesis;
 /// <summary>
 /// The environments of a store by their numbers.
 /// </summary>
-/// <remarks>In V5 the numbers count in steps of two, for the reason that <see cref="ValNodes"/> gives.</remarks>
+/// <remarks>The numbers count in steps of two, for the reason that <see cref="ValNodes"/> gives.</remarks>
 internal readonly struct EnvNodes(EnvUnit[] units)
 {
     /// <summary>How far apart the numbers of two neighbours are.</summary>
-#if DIESIS_V5
     internal const int Step = 2;
-#else
-    internal const int Step = 1;
-#endif
 
     /// <summary>How many records an array can have.</summary>
     internal static int Most { get; } = Array.MaxLength / Step;

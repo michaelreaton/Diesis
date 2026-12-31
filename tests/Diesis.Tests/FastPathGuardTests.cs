@@ -2,16 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-#if DIESIS_V5
 using System.Collections.Generic;
 using System.IO;
-#endif
 using System.Linq;
-#if DIESIS_V5
 using System.Reflection;
 using System.Text;
 using Diesis.Load;
-#endif
 using Xunit;
 using static Diesis.Tests.TermArrays;
 
@@ -421,7 +417,6 @@ public sealed class FastPathGuardTests
             w.Tc.AddDeclaration(ConstantKind.Theorem, w.N("projWideBad0"), [], w.App(w.C("Eq0"), t, pw0, b), w.App(w.C("refl0"), t, a), ReducibilityKind.Opaque));
     }
 
-#if DIESIS_V5
     private delegate uint EvalRevDelegate(ExprId expr, ReadOnlySpan<uint> registers, uint sub, uint epoch);
 
     [Fact]
@@ -513,5 +508,4 @@ public sealed class FastPathGuardTests
             Assert.True(ids.Add(id), $"Duplicate closure id {id} returned for distinct captures at iteration {i}");
         }
     }
-#endif
 }

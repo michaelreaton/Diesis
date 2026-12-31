@@ -12,7 +12,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class AppendedArgumentsTests
 {
-#if DIESIS_V5
     private static void Holds(ValueStore store, uint id, uint head, ReadOnlySpan<uint> args, bool open)
     {
         ref readonly ValNode n = ref store.Nodes[id];
@@ -120,5 +119,4 @@ public sealed class AppendedArgumentsTests
             (one, two) = (a, b);
         }
     }
-#endif
 }

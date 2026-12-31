@@ -98,7 +98,6 @@ public class SessionConditionTests
         Assert.Equal(C("b"), _tc.Whnf(second));
     }
 
-#if DIESIS_V5
     /// <summary>
     /// That each declaration names earlier ones only was found, and then came one that does not: either it
     /// was registered afterwards, or the constant it names was taken back and declared again.
@@ -173,5 +172,4 @@ public class SessionConditionTests
         fork.CheckRegistered(last);
         Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
     }
-#endif
 }

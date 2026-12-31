@@ -139,7 +139,6 @@ public sealed class Round35Slot263Tests
     }
 }
 
-#if DIESIS_V5
 /// <summary>
 /// The function that a loaded term gives under some registers is remembered by the name of the
 /// term's shape and the values it captures. It has to be the function the long way makes.
@@ -467,4 +466,3 @@ public sealed class Round35RevLambdaTests
         }
     }
 }
-#endif

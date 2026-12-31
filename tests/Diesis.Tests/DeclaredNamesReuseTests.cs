@@ -176,7 +176,6 @@ public sealed class DeclaredNamesReuseTests
         w.Expect(true, "a", a, "a");
     }
 
-#if DIESIS_V5
     // With one slot every list takes the slot of the one before.
     [Theory]
     [InlineData("graph")]
@@ -200,7 +199,6 @@ public sealed class DeclaredNamesReuseTests
         }
         Assert.True(((Array)table.GetValue(w.Checker)!).Length == 1);
     }
-#endif
 
     // Two binders are one local only when they are the same binder: P x y has a proof r x exactly
     // where x is y. The binders before, between and behind them have T or S as their domain.

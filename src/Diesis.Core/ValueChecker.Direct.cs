@@ -17,10 +17,8 @@ internal sealed partial class ValueChecker
         set
         {
             _checkDeclaredLevels = value;
-#if DIESIS_V5
             RefreshOrdinary();
             RefreshPlainBelow();
-#endif
         }
     }
     private bool _lastWasDirect;
@@ -53,13 +51,11 @@ internal sealed partial class ValueChecker
         NameId stringName,
         long currentFuel)
     {
-#if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
         _lastRevAppMark = _revAppMark + RevAppsOfDeclaration;
         base.ReleaseRetired();
         _retired.Release();
-#endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {
@@ -115,18 +111,14 @@ internal sealed partial class ValueChecker
         // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
         _traverseSteps = 0;
-#if DIESIS_V5
         _burnsCounted = _fuelBurned;
         _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
-#endif
         _fuel = currentFuel;
         _earlyStepsSpent = _owner.EarlyStepsSpent;
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;
         _depth = 0;
-#if DIESIS_V5
         _chainTop = 0;
-#endif
         _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
         _currentLevelParams = [];
@@ -482,12 +474,8 @@ internal sealed partial class ValueChecker
             }
 
             default:
-#if DIESIS_V5
                 ThrowReadbackValue(n.Kind);
                 return default;
-#else
-                throw new InvalidOperationException($"Cannot read back value kind {n.Kind}.");
-#endif
         }
     }
 
@@ -566,12 +554,8 @@ internal sealed partial class ValueChecker
             }
 
             default:
-#if DIESIS_V5
                 ThrowReadbackExpr(node.Tag);
                 return default;
-#else
-                throw new InvalidOperationException($"Cannot read back expression kind {node.Tag}.");
-#endif
         }
     }
 

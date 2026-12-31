@@ -51,7 +51,6 @@ public sealed class InductiveBVarGenerationTests
         public ExprId RecursorType(string name) => Env.Find(N(name))!.Type;
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(2147483647u, 0u)]
     [InlineData(0u, 2147483647u)]
@@ -66,7 +65,6 @@ public sealed class InductiveBVarGenerationTests
         Assert.Equal(InductiveErrorCode.BadTelescope, error.Code);
         Assert.Null(w.Env.Find(name));
     }
-#endif
 
     [Theory]
     [InlineData(true)]
@@ -307,7 +305,6 @@ public sealed class InductiveBVarGenerationTests
         Assert.Equal(InductiveErrorCode.BadTelescope, ex.Code);
     }
 
-#if DIESIS_V5
     [Fact]
     public void LiftAt_shifts_only_indices_at_or_above_cutoff_and_preserves_identity_below()
     {
@@ -334,5 +331,4 @@ public sealed class InductiveBVarGenerationTests
             a.App(a.App(a.App(c, a.BVar(0)), a.BVar(1)), a.BVar(4)));
         Assert.Equal(expectedNested, liftedNested);
     }
-#endif
 }

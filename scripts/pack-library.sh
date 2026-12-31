@@ -27,7 +27,7 @@ fi
 # The kernel of the command-line packages.
 pids=()
 for v in "${versions[@]}"; do
-    dotnet pack src/Diesis.Kernel -c Release -p:LeanVersion="$v" -p:DiesisV5=true -warnaserror -o "$feed" \
+    dotnet pack src/Diesis.Kernel -c Release -p:LeanVersion="$v" -warnaserror -o "$feed" \
         > "$tmp/$v.log" 2>&1 &
     pids+=("$!")
 done

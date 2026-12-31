@@ -179,8 +179,6 @@ public sealed class Round35DecisionTests
                 Certify(Head.Stuck, 4, claim: true, useValueChecker: useValueChecker, useMachine: useMachine, inside: true));
         });
 
-#if DIESIS_V5
-    // The other builds give such a decision to the machine on terms first, which computes both.
     [Fact]
     public void A_decision_compared_as_an_argument_shares_what_it_computes_twice()
         => DriverStack.Run(() =>
@@ -190,7 +188,6 @@ public sealed class Round35DecisionTests
             Assert.True(inside < 2 * alone, $"{alone} steps for the decision alone and {inside} as an argument.");
             Assert.Throws<TypeCheckException>(() => Certify(Head.Twice, 60, claim: false, inside: true));
         });
-#endif
 
     [Theory]
     [InlineData(true)]

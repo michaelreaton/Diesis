@@ -241,7 +241,6 @@ public sealed class Round38Slot293ProjectionTests
         }
     }
 
-#if DIESIS_V5
     private static ProjectionCode Find(World w, ConstantInfo info)
         => (ProjectionCode)typeof(ValueChecker).GetMethod("FindProjection", Hidden)!.Invoke(Checker(w), [info])!;
     private static ValueChecker Checker(World w)
@@ -306,5 +305,4 @@ public sealed class Round38Slot293ProjectionTests
         foreach (Thread t in all) t.Join();
         Assert.Equal(0, wrong);
     }
-#endif
 }

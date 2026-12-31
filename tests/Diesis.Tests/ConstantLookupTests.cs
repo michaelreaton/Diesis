@@ -14,7 +14,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class ConstantLookupTests
 {
-#if DIESIS_V5
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
     private sealed class World
@@ -173,5 +172,4 @@ public sealed class ConstantLookupTests
         checker.SetVisibilityForTesting(w.Place("mk"));
         Assert.Null(Field(w, checker, made, "Pair", 0));
     }
-#endif
 }

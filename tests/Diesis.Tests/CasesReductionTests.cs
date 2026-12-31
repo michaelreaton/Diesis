@@ -84,7 +84,6 @@ public sealed class CasesReductionTests
             => Assert.Throws<TypeCheckException>(() => Accept(name, goal, proof));
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -131,7 +130,6 @@ public sealed class CasesReductionTests
         Assert.False(vc.DirectIsDefEq(call, f.C("Q"), f.Env.NextOrder, 0, null, 0,
             null, null, null, null, NameId.Anonymous, NameId.Anonymous, ref fuel));
     }
-#endif
 
     [Fact]
     public void Cases_selects_the_constructor_alternative_and_its_fields()

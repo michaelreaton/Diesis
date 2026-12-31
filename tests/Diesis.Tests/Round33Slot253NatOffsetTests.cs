@@ -5,9 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
-#if DIESIS_V5
 using System.Reflection;
-#endif
 using Diesis.Cli;
 using Xunit;
 
@@ -392,7 +390,6 @@ public sealed class Round33Slot253NatOffsetTests(ValueKernelClassGuard guard) : 
 {
     protected override bool UseValueChecker => true;
 
-#if DIESIS_V5
     /// <summary>The same deep inside nested chains of projections, where no further one is followed.</summary>
     [Fact]
     public void A_call_equals_only_its_recursor_past_the_last_chain_followed()
@@ -402,7 +399,6 @@ public sealed class Round33Slot253NatOffsetTests(ValueKernelClassGuard guard) : 
             object checker = typeof(TypeChecker).GetField("_directChecker", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tc)!;
             typeof(ValueChecker).GetField("_followDepth", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(checker, 1_000);
         });
-#endif
 }
 
 public sealed class Round33Slot253NatOffsetTests_TermKernel(ValueKernelClassGuard guard) : Round33Slot253NatOffsetTestsBase(guard)

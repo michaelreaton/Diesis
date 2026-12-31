@@ -17,14 +17,6 @@
   </Target>
 
   <PropertyGroup>
-    <!-- V5 is the kernel of the packages and of the Arena. -p:DiesisV5=false builds the first one, and the
-         other switches the steps between them. -->
-    <DiesisV5 Condition="'$(DiesisV5)$(DiesisV4)$(DiesisV3)$(DiesisV2)$(DiesisGraph)' == ''">true</DiesisV5>
-    <DefineConstants Condition="'$(DiesisGraph)' == 'true'">$(DefineConstants);DIESIS_GRAPH</DefineConstants>
-    <DefineConstants Condition="'$(DiesisV2)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2</DefineConstants>
-    <DefineConstants Condition="'$(DiesisV3)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3</DefineConstants>
-    <DefineConstants Condition="'$(DiesisV4)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3;DIESIS_V4</DefineConstants>
-    <DefineConstants Condition="'$(DiesisV5)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3;DIESIS_V4;DIESIS_V5</DefineConstants>
     <!-- Notes the latest constant each kept answer has read, and counts reuses that may not see it (Places.cs). -->
     <DefineConstants Condition="'$(DiesisPlaces)' == 'true'">$(DefineConstants);DIESIS_PLACES</DefineConstants>
     <TargetFramework>net$(NetVersion)</TargetFramework>

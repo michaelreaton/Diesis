@@ -43,13 +43,9 @@ public sealed class Round35Slot268Tests
         ulong[] wide = LargePages.NewArray<ulong>(10_625);
         byte[] narrow = LargePages.NewArray<byte>(10_625);
         for (int i = 0; i < wide.Length; i++) { wide[i] = (ulong)i * 3; narrow[i] = (byte)i; }
-#if DIESIS_V5
         long before = Marshal.UnsafeAddrOfPinnedArrayElement(wide, 0);
         CollectAll();
         Assert.Equal(before, (long)Marshal.UnsafeAddrOfPinnedArrayElement(wide, 0));
-#else
-        CollectAll();
-#endif
         for (int i = 0; i < wide.Length; i++)
         {
             Assert.Equal((ulong)i * 3, wide[i]);
@@ -61,12 +57,9 @@ public sealed class Round35Slot268Tests
     public void A_length_no_array_can_have_is_refused()
     {
         Assert.ThrowsAny<Exception>(() => LargePages.NewArray<uint>(-1));
-#if DIESIS_V5
         Assert.ThrowsAny<Exception>(() => LargePages.NewUninitializedArray<uint>(-1));
-#endif
     }
 
-#if DIESIS_V5
     private static byte[]? Room
         => (byte[]?)typeof(LargePages).GetField("_pinnedRoom", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null);
 
@@ -140,5 +133,4 @@ public sealed class Round35Slot268Tests
             if (round != 1) CollectAll();
         }
     }
-#endif
 }

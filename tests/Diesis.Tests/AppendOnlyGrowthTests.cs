@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using Xunit;
 using static Diesis.Tests.TermArrays;
@@ -9,7 +8,7 @@ using static Diesis.Tests.TermArrays;
 namespace Diesis.Tests;
 
 /// <summary>
-/// The V5 store grows its append-only pools without zeroing the new tail, and the arena copies
+/// The store grows its append-only pools without zeroing the new tail, and the arena copies
 /// its loaded blocks into an uninitialised array. These tests fill memory with garbage first,
 /// so that a slot read before it is written would show up as a wrong answer.
 /// </summary>
@@ -142,4 +141,3 @@ public sealed class AppendOnlyGrowthTests
         }
     }
 }
-#endif

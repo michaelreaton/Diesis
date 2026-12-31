@@ -256,9 +256,7 @@ internal sealed class CheckedBase
             {
                 ThrowIfStopped();
                 var copy = new TermCopy(from, _names, _checker.Arena, ThrowIfStopped);
-#if DIESIS_V5
                 _checker.ShortChecks = from.Exprs.Count < ManyTerms;
-#endif
                 var declarations = new List<ExportedDeclaration>(from.Declarations.Count);
                 foreach (ExportedDeclaration declaration in from.Declarations) declarations.Add(copy.Copied(declaration));
 

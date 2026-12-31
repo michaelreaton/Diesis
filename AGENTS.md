@@ -16,7 +16,7 @@
 dotnet build Diesis.slnx -c Release        # needs exactly the SDK of global.json
 bash scripts/run-tests.sh                  # about 10,000 tests, in several processes
 dotnet test tests/Diesis.Tests -c Release --no-build --filter "Name~large_elimination"
-dotnet test proving/Diesis.Proving.Tests -c Release -p:DiesisV5=true
+dotnet test proving/Diesis.Proving.Tests -c Release
 ```
 
 Rules that are not up for a shortcut:

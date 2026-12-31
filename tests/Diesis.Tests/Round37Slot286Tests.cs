@@ -160,7 +160,6 @@ public sealed class Round37Slot286Tests
         }
     }
 
-#if DIESIS_V5
     private static readonly BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
 
     private static NameId[] Params(int count) => [.. Enumerable.Range(1, count).Select(i => new NameId(i))];
@@ -322,5 +321,4 @@ public sealed class Round37Slot286Tests
         Right();
         Assert.NotEqual(stamp, Stamp());
     }
-#endif
 }

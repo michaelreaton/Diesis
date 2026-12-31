@@ -60,20 +60,12 @@ public sealed class Round33RepeatedDeclarationTests
             Assert.False(Env.Contains(N(name)));
         }
 
-#if DIESIS_V5
         public long Repeats => Tc.RepeatedDeclarations;
-#else
-        public long Repeats { get; }
-#endif
     }
 
     private static void AssertRepeats(long expected, Kernel k)
     {
-#if DIESIS_V5
         Assert.Equal(expected, k.Repeats);
-#else
-        Assert.Equal(0, k.Repeats);
-#endif
     }
 
     [Theory]
@@ -416,7 +408,6 @@ public sealed class Round33RepeatedDeclarationTests
                 catch (TypeCheckException) { return false; }
             }
 
-#if DIESIS_V5
             if (crowded)
             {
                 FieldInfo table = typeof(TypeChecker).GetField("_checkedNames", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -424,7 +415,6 @@ public sealed class Round33RepeatedDeclarationTests
                 typeof(TypeChecker).GetField("_checkedParams", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shared.Tc, new int[2]);
                 typeof(TypeChecker).GetField("_checkedNamesCount", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(shared.Tc, 0);
             }
-#endif
             if (!s_alone.TryGetValue((t, v, levels, kind), out bool alone))
                 s_alone[(t, v, levels, kind)] = alone = Ask(new Kernel(), "x", t, v, levels, kind);
             (int T, int V, int Levels, ConstantKind Kind)[] near = [.. good.Where(g => g.T == t || g.V == v)];
@@ -464,9 +454,5 @@ public sealed class Round33RepeatedDeclarationTests
         }
     }
 
-#if DIESIS_V5
     private static bool HasTable => true;
-#else
-    private static bool HasTable => false;
-#endif
 }

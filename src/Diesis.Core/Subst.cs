@@ -234,7 +234,6 @@ public static class Subst
         }
     }
 
-#if DIESIS_V5
     /// <summary>Shifts loose bvars at or above <paramref name="cutoff"/> up by <paramref name="amount"/>.</summary>
     private readonly struct CutoffLifter(int cutoff, int amount) : INodeMap
     {
@@ -250,7 +249,6 @@ public static class Subst
         }
     }
 
-#endif
 
     /// <summary>Replaces the given free variables with bound variables.</summary>
     private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar, Counters counters) : INodeMap
@@ -526,7 +524,6 @@ public static class Subst
         return r;
     }
 
-#if DIESIS_V5
     /// <summary>Shifts loose bound variables at or above <paramref name="cutoff"/> up by <paramref name="amount"/>.</summary>
     internal static ExprId LiftAt(ExprArena a, ExprId e, int cutoff, int amount)
     {
@@ -548,7 +545,6 @@ public static class Subst
         c.LiftMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
-#endif
 
     /// <summary>
     /// Replaces the loose variable 0 of <paramref name="body"/> with <paramref name="to"/>, a term under the
@@ -581,11 +577,7 @@ public static class Subst
             c,
             e,
             new Abstractor(fvarIds, minFVar, c),
-#if DIESIS_V5
             memoizeAfterVisits: fvarIds.Length >= 2 ? 32 : AdaptiveMemoVisitThreshold);
-#else
-            memoizeAfterVisits: AdaptiveMemoVisitThreshold);
-#endif
         c.StepsAbstract += c.TraverseSteps - before;
         c.AbstractMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
@@ -595,14 +587,12 @@ public static class Subst
     // Second are its result slots, each zero until filled, then one plus the child id.
     // Every valid id is below the arena's int-sized count, so even term zero is distinct
     // from an empty slot. The last child is always in the running result.
-#if DIESIS_V5
     // Formatted out of line so the traversal loops carry no interpolation
     // handler local, which the JIT would zero on every call.
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static ExprId CannotRebuild(ExprKind tag)
         => throw new InvalidOperationException($"Cannot rebuild kind {tag}.");
 
-#endif
     private struct Frame
     {
         public ExprId Parent;
@@ -831,11 +821,7 @@ public static class Subst
                     ExprKind.Proj => result.Value == p.C
                         ? parent
                         : a.Proj(new NameId((int)p.A), p.B, result),
-#if DIESIS_V5
                     _ => CannotRebuild(pTag)
-#else
-                    _ => throw new InvalidOperationException($"Cannot rebuild kind {pTag}.")
-#endif
                 };
                 memo?.Set(parent, f.Depth, result);
             }

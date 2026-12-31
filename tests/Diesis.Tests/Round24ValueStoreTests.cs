@@ -8,7 +8,6 @@ namespace Diesis.Tests;
 
 public sealed class Round24ValueStoreTests
 {
-#if DIESIS_V5
     [Fact]
     public void Fixed_arity_insertions_survive_node_and_spine_growth_without_aliasing()
     {
@@ -274,7 +273,6 @@ public sealed class Round24ValueStoreTests
                 tiny.MkConstMono(new NameId(i + 1));
         });
     }
-#endif
 
     [Fact]
     public void Shifted_open_application_reuse_typechecks_equivalent_terms_and_rejects_mismatched_args()

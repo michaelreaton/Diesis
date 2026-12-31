@@ -18,8 +18,8 @@ if grep -rnIE 'proving/|Diesis\.Proving|CodeProofs|CompiledCode|compiled-code|pr
     echo "Diesis names the framework in these places." >&2
     exit 1
 fi
-dotnet build Diesis.slnx -c Release -p:LeanVersion="$lean" -p:DiesisV5=true -warnaserror --nologo -v:q
-dotnet pack src/Diesis.Kernel -c Release -p:LeanVersion="$lean" -p:DiesisV5=true -o packages --nologo -v:q
-if [[ "$lean" != 4.36.0 ]]; then dotnet pack src/Diesis.Cli -c Release -p:LeanVersion="$lean" -p:DiesisV5=true --no-build -o packages --nologo -v:q; fi
+dotnet build Diesis.slnx -c Release -p:LeanVersion="$lean" -warnaserror --nologo -v:q
+dotnet pack src/Diesis.Kernel -c Release -p:LeanVersion="$lean" -o packages --nologo -v:q
+if [[ "$lean" != 4.36.0 ]]; then dotnet pack src/Diesis.Cli -c Release -p:LeanVersion="$lean" --no-build -o packages --nologo -v:q; fi
 ls packages
-dotnet test tests/Diesis.Tests -c Release -p:LeanVersion="$lean" -p:DiesisV5=true --no-build --nologo ${3:+--filter "$3"}
+dotnet test tests/Diesis.Tests -c Release -p:LeanVersion="$lean" --no-build --nologo ${3:+--filter "$3"}

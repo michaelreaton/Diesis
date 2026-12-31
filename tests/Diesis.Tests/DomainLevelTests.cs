@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -76,4 +75,3 @@ public sealed class DomainLevelTests
             Assert.True(c.Good == w.Accepts(c.Goal, c.Value, "u", "v"), $"{c.Shape}: {(c.Good ? "refused" : "accepted")}");
     }
 }
-#endif

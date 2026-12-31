@@ -29,11 +29,11 @@ done
 pack_for() {
     local v="$1" output="../artifacts/lean-$1/bin/Diesis.Proving/release" project
     if [[ $v == 4.36.0 ]]; then output=Diesis.Proving/bin/Release/net11.0; fi
-    dotnet build Diesis.Proving -c Release -p:LeanVersion="$v" -p:DiesisV5=true -warnaserror --nologo -v:q
+    dotnet build Diesis.Proving -c Release -p:LeanVersion="$v" -warnaserror --nologo -v:q
     mkdir -p "$tmp/kernels/$v"
     cp "$output"/diesis.{dll,pdb} "$output"/Diesis.*.{dll,pdb} "$tmp/kernels/$v/"
     for project in ../src/Diesis.Kernel Diesis.Proving; do
-        dotnet pack "$project" -c Release -p:LeanVersion="$v" -p:DiesisV5=true -warnaserror -o "$feed" --nologo -v:q
+        dotnet pack "$project" -c Release -p:LeanVersion="$v" -warnaserror -o "$feed" --nologo -v:q
     done
 }
 pids=()

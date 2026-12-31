@@ -58,9 +58,7 @@ public sealed partial class TypeChecker
         DiscardAllTermCaches();
         DropKeptCaches();
         ReleaseIdleCheckers();
-#if DIESIS_V5
         _a.DropShapeNumbers();
-#endif
         _env.Freeze();
         _a.Freeze();
         _closed = true;
@@ -122,10 +120,8 @@ public sealed partial class TypeChecker
         _reservedNames = below._reservedNames;
         _validatedAt = (int[])below._validatedAt.Clone();
         for (int b = 0; b < BuiltinCount; b++) _validated[b] = _validatedAt[b] != int.MaxValue;
-#if DIESIS_V5
         _reservedMaxRaw = below._reservedMaxRaw;
         _currentBuiltinsMask = below._currentBuiltinsMask;
-#endif
         RefreshTrustedBuiltins();
 
         EagerReduce = below.EagerReduce;

@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using Xunit;
 
@@ -288,4 +287,3 @@ public sealed class ProjectionParametersNotComparedTests
         Assert.Equal(unread <= 64 ? unread : 0, PassedOver(Call("a", "s"), Call("b", "same")));
     }
 }
-#endif

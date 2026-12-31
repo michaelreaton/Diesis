@@ -12,7 +12,6 @@ namespace Diesis.Tests;
 
 public sealed class Round23OptimizationTests
 {
-#if DIESIS_V5
     [Fact]
     public void TryProjectSparseFrame_matches_EnvFrameSparse_across_push_flat_dense_and_sparse_sources()
     {
@@ -125,7 +124,6 @@ public sealed class Round23OptimizationTests
         store.ResetSession();
         Assert.False(store.TryGetTrimCache(env, maskClosed, out _));
     }
-#endif
 
     [Fact]
     public void Deep_wide_sparse_binders_and_open_applications_typecheck_and_reject_ill_typed_or_loose_terms()

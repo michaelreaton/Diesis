@@ -21,19 +21,13 @@ TIMED = PASS + "SCREEN 42.100 50.200 1234\n"
 
 
 class ScreenTests(unittest.TestCase):
-    def test_build_selects_the_same_kernel_for_driver_and_trial(self):
+    def test_a_trial_builds_only_the_kernel(self):
         build = screen["build"]
-        for kernel in ("v3", "v4", "v5"):
-            commands = []
-            with (self.subTest(kernel=kernel), patch("shutil.copyfile"),
-                  patch.dict(build.__globals__, run_logged=lambda args, log: commands.append(args))):
-                for init in (True, False):
-                    build(Path("work"), Path("log"), init, kernel)
-                self.assertEqual(len(commands), 2)
-                for command in commands:
-                    self.assertIn(f"-p:Diesis{kernel.upper()}=true", command)
-        with self.assertRaisesRegex(ValueError, "Unknown kernel"):
-            build(Path("work"), Path("log"), False, "unknown")
+        commands = []
+        with patch("shutil.copyfile"), patch.dict(build.__globals__, run_logged=lambda args, log: commands.append(args)):
+            for init in (True, False):
+                build(Path("work"), Path("log"), init)
+        self.assertEqual([c[2] for c in commands], ["bench/Diesis.Bench", "src/Diesis.Core"])
 
     def test_pin_both_arms_to_an_allowed_cpu(self):
         allowed = os.sched_getaffinity(0)

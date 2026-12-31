@@ -8,7 +8,7 @@ namespace Diesis.Tests;
 
 /// <summary>
 /// The type an admission generates for a recursor is checked to be a type. With the value
-/// checker, V5 makes that judgment there instead of in the classic checker. Both kernels must
+/// checker, the kernel makes that judgment there instead of in the classic checker. Both kernels must
 /// keep one step budget for the admission and leave nothing behind a withdrawal.
 /// </summary>
 public sealed class GeneratedRecursorTypeTests

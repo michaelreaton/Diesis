@@ -59,12 +59,7 @@ public sealed class Round33ForkRepeatTests
 
     private static void AssertRepeats(long expected, TypeChecker tc)
     {
-#if DIESIS_V5
         Assert.Equal(expected, tc.RepeatedDeclarations);
-#else
-        Assert.NotNull(tc);
-        Assert.True(expected >= 0);
-#endif
     }
 
     private static void Refuses(TypeChecker tc, ConstantInfo info)
@@ -331,9 +326,7 @@ public sealed class Round33ForkRepeatTests
             good.Add(info);
         }
         Assert.InRange(taken, 20, all.Count - 20);
-#if DIESIS_V5
         Assert.True(!inOrder || shared.RepeatedDeclarations > 5, $"{shared.RepeatedDeclarations} repeats");
-#endif
     }
 
     // ---- through the driver ----------------------------------------------

@@ -4,10 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-#if DIESIS_V5
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
-#endif
 using System.Threading;
 
 namespace Diesis;
@@ -52,13 +50,11 @@ public sealed class CheckCancellation
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
 }
 
-#if DIESIS_V5
 /// <summary>
 /// A check on a fork took more steps than it was given (<see cref="TypeChecker.TryCheckRegistered"/>).
 /// It says nothing about the declaration.
 /// </summary>
 internal sealed class CheckPostponedException() : Exception("The check was put off until the others of its round are finished.");
-#endif
 
 // Checking declarations on several threads.
 //
@@ -220,7 +216,6 @@ public sealed partial class TypeChecker
     /// <summary>Whether something is being admitted ahead of the checks of what it can read.</summary>
     private bool AdmitsAhead => !_isFork && _readableState == StatePending;
 
-#if DIESIS_V5
     // On a fork, the place from which on every built-in admitted so far is trusted, and
     // whether it last looked from there. None is admitted while forks are in use. On the
     // checker that admits, where one may be at any time, no place but the end of all.
@@ -234,7 +229,6 @@ public sealed partial class TypeChecker
     // What a fork's value checker is given to refuse unscheduled constants with. Nothing when
     // there are none: the environment is frozen, so none is registered while the fork is used.
     private readonly bool _nothingPending;
-#endif
 
     /// <summary>How many registered constants have not been checked yet.</summary>
     public int UncheckedCount { get; private set; }
@@ -299,13 +293,11 @@ public sealed partial class TypeChecker
     private void ViewAsOf(int order)
     {
         _visibleBelow = order;
-#if DIESIS_V5
         // Most of a file lies after the last built-in, where a fork's view is that of the
         // declaration before.
         bool all = _isFork && order >= _builtinsBefore;
         if (all && _trustsAll) return;
         _trustsAll = all;
-#endif
         bool changed = false;
         for (int b = 0; b < BuiltinCount; b++)
         {
@@ -320,9 +312,7 @@ public sealed partial class TypeChecker
 
     internal uint BuiltinsMaskAsOf(int order)
     {
-#if DIESIS_V5
         if (order >= _builtinsBefore) return _currentBuiltinsMask;
-#endif
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
             if (_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order) mask |= 1u << b;
@@ -337,9 +327,7 @@ public sealed partial class TypeChecker
     {
         if (_isFork && _runIdle) EndRun();
         _valueChecker?.TrimIfOversized();
-#if DIESIS_V5
         _directChecker?.TrimIfOversized();
-#endif
     }
     /// <see cref="CheckRegistered"/> to check later, on any thread.
     /// </summary>
@@ -394,9 +382,7 @@ public sealed partial class TypeChecker
         if (_checkState is null || info.Order >= _checkState.Length)
             Array.Resize(ref _checkState, Math.Max(checked((info.Order + 1) * 2), 1024));
         _checkState[info.Order] = StatePending;
-#if DIESIS_V5
         _pendingAtMost++;
-#endif
         _registered.Add(info);
         if (awaited) _awaited.Add(info);
         UncheckedCount++;
@@ -477,9 +463,7 @@ public sealed partial class TypeChecker
         if (AdmitsAhead)
             throw new InvalidOperationException("Nothing is scheduled during an admission ahead of the checks.");
         if (_runIdle) EndRun();
-#if DIESIS_V5
         _setRepeatsAside = false;
-#endif
 
         var found = new List<ConstantInfo>();
         if (_checkState is null || UncheckedCount == 0) return found;
@@ -566,9 +550,7 @@ public sealed partial class TypeChecker
         // One large declaration does not keep its storage for the rest of the run.
         _coneWaiting = waiting.Length <= LevelSubstMemoRetainedSlots ? waiting : new uint[256];
         if (found.Count != awaited) found.Sort(static (x, y) => x.Order.CompareTo(y.Order));
-#if DIESIS_V5
         if (found.Count != 0) _sharedChecks?.Prepare(_a, _env, found);
-#endif
         return found;
     }
 
@@ -578,9 +560,7 @@ public sealed partial class TypeChecker
         ConstantInfo? c = name.IsNone ? null : _env.Find(name);
         if (c is null || c.Order >= _checkState!.Length || _checkState[c.Order] != StatePending) return null;
         _checkState[c.Order] = StateScheduled;
-#if DIESIS_V5
         _pendingAtMost--;
-#endif
         return c;
     }
 
@@ -595,9 +575,7 @@ public sealed partial class TypeChecker
     /// </param>
     public List<ConstantInfo> ScheduleRest(bool releaseCheckers = true)
     {
-#if DIESIS_V5
         _setRepeatsAside = false;
-#endif
         return ScheduleAllThatIsLeft(releaseCheckers);
     }
 
@@ -614,16 +592,12 @@ public sealed partial class TypeChecker
             ConstantInfo c = _registered[i];
             if (_checkState![c.Order] != StatePending) continue;
             _checkState[c.Order] = StateScheduled;
-#if DIESIS_V5
             _pendingAtMost--;
-#endif
             found.Add(c);
         }
 
         _registeredScheduledUpTo = _registered.Count;
-#if DIESIS_V5
         if (found.Count != 0 && !_setRepeatsAside) _sharedChecks?.Prepare(_a, _env, found);
-#endif
         if (releaseCheckers && found.Count > 0) ReleaseIdleCheckers();
         return found;
     }
@@ -648,7 +622,6 @@ public sealed partial class TypeChecker
         bool releaseCheckers = true, Action<Action<int>>? onThreads = null, Action? scheduled = null)
     {
         _repeatsAside.Clear();
-#if DIESIS_V5
         if (!_isFork && MayAnswerRepeats)
         {
             _setRepeatsAside = true;
@@ -729,7 +702,6 @@ public sealed partial class TypeChecker
             all.RemoveRange(kept + round.Length - upTo, upTo - kept);
             return all;
         }
-#endif
         return ScheduleRest(releaseCheckers);
     }
 
@@ -752,9 +724,7 @@ public sealed partial class TypeChecker
                 throw new InvalidOperationException($"Constant #{repeat.Name.Value} repeats no declaration that was checked.");
             _checkState[repeat.Order] = StateChecked;
             UncheckedCount--;
-#if DIESIS_V5
             RepeatedDeclarations++;
-#endif
         }
 
         _repeatsAside.Clear();
@@ -769,10 +739,8 @@ public sealed partial class TypeChecker
 
     private readonly List<(ConstantInfo Repeat, ConstantInfo Original)> _repeatsAside = [];
 
-#if DIESIS_V5
     // Whether the declarations scheduled last are without repeats. A fork has it from its parent.
     private bool _setRepeatsAside;
-#endif
 
     /// <summary>
     /// Drops the idle value checkers of this checker, for when all admissions are finished
@@ -784,12 +752,10 @@ public sealed partial class TypeChecker
         if (_isFork)
             throw new InvalidOperationException("The checkers of a fork go with its storage to the next one.");
         if (_runIdle) EndRun();
-#if DIESIS_V5
         _valueChecker?.Abandon();
         _valueChecker = null;
         _directChecker?.Abandon();
         _directChecker = null;
-#endif
     }
 
     /// <summary>
@@ -900,7 +866,6 @@ public sealed partial class TypeChecker
         UncheckedCount--;
     }
 
-#if DIESIS_V5
     /// <summary>
     /// <see cref="CheckRegistered"/> on a fork, for a round that is not in file order. False when the check
     /// took more than this many steps: then nothing is known about the declaration, and the
@@ -1091,14 +1056,12 @@ public sealed partial class TypeChecker
             return last;
         }
     }
-#endif
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
         if (UseValueChecker)
         {
             if (_runIdle) EndRun();
-#if DIESIS_V5
             int place = -1;
             long seen = 0;
             SharedChecks? shared = _sharedChecks;
@@ -1111,7 +1074,6 @@ public sealed partial class TypeChecker
                 _lastUsedValueChecker = true;
                 return;
             }
-#endif
             ViewAsOf(info.Order);
             ValueChecker vc = GetValueChecker();
             long prevFuel = vc.FuelBurned;
@@ -1126,11 +1088,7 @@ public sealed partial class TypeChecker
                     order: info.Order,
                     visibleBelow: info.Order,
                     builtinsMask: BuiltinsMaskAsOf(info.Order),
-#if DIESIS_V5
                     checkState: _nothingPending ? null : _checkState,
-#else
-                    checkState: _checkState,
-#endif
                     readableState: _readableState,
                     cancellation: _cancellation,
                     resourceBudget: _resourceBudget,
@@ -1139,14 +1097,12 @@ public sealed partial class TypeChecker
                     natName: NatName,
                     stringName: StringName);
             }
-#if DIESIS_V5
             catch
             {
                 ForgetCheckedTerms();
                 shared?.Fail();
                 throw;
             }
-#endif
             finally
             {
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
@@ -1155,13 +1111,11 @@ public sealed partial class TypeChecker
                 RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }
-#if DIESIS_V5
             if (place >= 0)
             {
                 if (shared is null) EnterCheckedTerms(place, info.Name, info.LevelParams, info.Type, info.Value.GetValueOrDefault());
                 else shared.Enter(place, seen, info, info.LevelParams);
             }
-#endif
             RecordAcceptedWork(info.Name);
             return;
         }
@@ -1467,7 +1421,6 @@ public sealed partial class TypeChecker
         if (spent._valueChecker is { } spentVc)
         {
             spent._valueChecker = null;
-#if DIESIS_V5
             if (spent.ShortRounds != ShortRounds)
             {
                 // Its tables have the size for the other kind of round. A new checker is made
@@ -1475,7 +1428,6 @@ public sealed partial class TypeChecker
                 spentVc.Abandon();
             }
             else
-#endif
             if (_lv.ReusedForkLevelsFrom(spent._lv))
             {
                 spentVc.RebindForNextRound(this, _a, _lv);
@@ -1518,7 +1470,6 @@ public sealed partial class TypeChecker
         _reservedNames = parent._reservedNames;
         _builtinNames = parent._builtinNames;
         _validatedAt = parent._validatedAt;
-#if DIESIS_V5
         _reservedMaxRaw = parent._reservedMaxRaw;
         _currentBuiltinsMask = parent._currentBuiltinsMask;
         _sharedChecks = parent._sharedChecks;
@@ -1527,7 +1478,6 @@ public sealed partial class TypeChecker
         _builtinsBefore = 0;
         foreach (int at in parent._validatedAt)
             if (at != int.MaxValue) _builtinsBefore = Math.Max(_builtinsBefore, at);
-#endif
 
         // Which built-ins are trusted is the fork's own, set for each declaration it checks
         // (ViewAsOf). Until then none is.
@@ -1558,11 +1508,9 @@ public sealed partial class TypeChecker
         PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
-#if DIESIS_V5
         ValueRoom = parent.ValueRoom;
         ShortRounds = parent.ShortRounds;
         MakingRoomForTesting = parent.MakingRoomForTesting;
-#endif
         UseValueChecker = parent.UseValueChecker;
         UseClosedBoolMachine = parent.UseClosedBoolMachine;
         ValueSessionBudget = parent.ForkRunTerms > 0
@@ -1623,9 +1571,7 @@ public sealed partial class TypeChecker
         ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
         SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
         ValueCheckerDeclarationsChecked += fork.ValueCheckerDeclarationsChecked;
-#if DIESIS_V5
         RepeatedDeclarations += fork.RepeatedDeclarations;
-#endif
         ValueCheckerDirectCalls += fork.ValueCheckerDirectCalls;
         if (!_isFork) RecordThreadValueCheckerOperations(fork.ValueCheckerOperations);
         SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;

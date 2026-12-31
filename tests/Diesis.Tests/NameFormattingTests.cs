@@ -14,7 +14,7 @@ public sealed class NameFormattingTests
     {
         var table = new NameTable();
         NameId prefix = table.Str(default, "n");
-        // The V5 numeric hash mixes the prefix seed into the low word.
+        // The numeric hash mixes the prefix seed into the low word.
         // These two distinct keys therefore start in the same bucket.
         NameId root = table.Num(default, 0);
         NameId nested = table.Num(prefix, 0x9E3779B1L);
@@ -70,7 +70,6 @@ public sealed class NameFormattingTests
         Assert.Equal("[anonymous]", names.Format(default));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Numeric_components_are_independent_of_the_callers_negative_sign()
     {
@@ -88,5 +87,4 @@ public sealed class NameFormattingTests
             System.Globalization.CultureInfo.CurrentCulture = previous;
         }
     }
-#endif
 }

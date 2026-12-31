@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using Xunit;
 using static Diesis.Tests.TermArrays;
@@ -9,7 +8,7 @@ using static Diesis.Tests.TermArrays;
 namespace Diesis.Tests;
 
 /// <summary>
-/// V5 lets the JIT see that its throw helpers never return, and moves the growth of the
+/// The JIT can see that its throw helpers never return, and moves the growth of the
 /// environment pools out of every inlined push. The compiled hot paths change shape; the
 /// checks on those paths must not. Each test reaches a cold path from the hot code that
 /// guards it and asserts the exact failure or the exact data that comes back.
@@ -189,4 +188,3 @@ public sealed class ColdPathTests
         Assert.Contains("wrong type", mismatch.Message, StringComparison.Ordinal);
     }
 }
-#endif

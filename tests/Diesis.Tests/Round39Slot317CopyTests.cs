@@ -115,7 +115,6 @@ public sealed class Round39Slot317CopyTests
             }
     }
 
-#if DIESIS_V5
     // Lists of one length with one hash are rare, so the comparison is asked directly.
     [Fact]
     public void One_differing_word_is_always_seen()
@@ -133,5 +132,4 @@ public sealed class Round39Slot317CopyTests
                 }
         }
     }
-#endif
 }

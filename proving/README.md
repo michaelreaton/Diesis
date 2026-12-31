@@ -23,8 +23,8 @@ Everything about it is in this folder. It stands on Diesis and uses its public t
 passes its tests without it (`scripts/check-separate.sh`).
 
 ```bash
-dotnet build proving/Diesis.Proving.slnx -c Release -p:DiesisV5=true
-dotnet test proving/Diesis.Proving.Tests -c Release -p:DiesisV5=true --no-build
+dotnet build proving/Diesis.Proving.slnx -c Release
+dotnet test proving/Diesis.Proving.Tests -c Release --no-build
 dotnet run --project proving/Diesis.Proving -c Release -- --model Shop.dll Shop.Pricing
 ```
 

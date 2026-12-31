@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -214,4 +213,3 @@ public sealed class LargePagesOfTablesTests
             .Read(new MemoryStream(Encoding.UTF8.GetBytes(text.ToString())));
     }
 }
-#endif

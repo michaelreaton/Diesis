@@ -10004,18 +10004,16 @@ the specified declaration. Omit it for an already prepared input.
 
 ```sh
 lab=$(mktemp -d)
-python3 scripts/screen-kernels.py "$lab/v3" --init "$export" --prefix 25000
+python3 scripts/screen-kernels.py "$lab/screen" --init "$export" --prefix 25000
 # Edit src/Diesis.Core, then repeat this command for each experiment.
-python3 scripts/screen-kernels.py "$lab/v3"
+python3 scripts/screen-kernels.py "$lab/screen"
 # For a promising trial, warm up once and report medians of three new checks.
-python3 scripts/screen-kernels.py "$lab/v3" --repeats 3
+python3 scripts/screen-kernels.py "$lab/screen" --repeats 3
 # If the two CPUs see uneven contention, time-share one allowed logical CPU.
 cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
-python3 scripts/screen-kernels.py "$lab/v3" --repeats 3 --cpu "$cpu"
+python3 scripts/screen-kernels.py "$lab/screen" --repeats 3 --cpu "$cpu"
 ```
 
-The screen builds Release V3 by default. Pass `--kernel v4` or `--kernel v5`
-with `--init` to use that kernel for the control and every subsequent trial.
 Both builds use analyzers and warnings as errors. The screen
 rebuilds only Core after setup, running the same benchmark driver against
 each assembly. Use it for compatible internal changes. Initialize again

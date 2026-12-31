@@ -138,7 +138,6 @@ public sealed class StructuralEqualityTests
         Assert.True(a.StructurallyEqual(left, right));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Ignoring_binder_annotations_changes_nothing_else_and_still_shares_work()
     {
@@ -186,7 +185,6 @@ public sealed class StructuralEqualityTests
         Assert.False(a.StructurallyEqualIgnoringBinderInfo(same, different));
         Assert.False(a.StructurallyEqualIgnoringBinderInfo(respelled, different));
     }
-#endif
 
     private sealed class Fixture
     {
@@ -226,7 +224,6 @@ public sealed class StructuralEqualityTests
             => Tc.AddDeclaration(ConstantKind.Definition, N(name), [], type, value);
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -268,7 +265,6 @@ public sealed class StructuralEqualityTests
         ConstantInfo evenZero = f.Def("evenZero", even, f.C(f.Sub("Even", "zero")));
         Assert.Equal(1u, evenZero.Height);
     }
-#endif
 
     [Fact]
     public void The_axiom_closure_follows_names_inside_terms_that_constants_share()

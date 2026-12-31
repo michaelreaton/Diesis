@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Threading;
 using Xunit;
@@ -9,7 +8,7 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// Regression tests for V5 evaluator context shortcuts: repeated closed-prefix
+/// Regression tests for the evaluator context shortcuts: repeated closed-prefix
 /// reuse, direct single- and multi-binder body evaluation, reverse evaluation
 /// of function/product shapes, fast environment lookups and stack checks.
 /// </summary>
@@ -303,4 +302,3 @@ public sealed class EvaluatorContextTests
         Assert.Contains("stack", thrown.Message, StringComparison.OrdinalIgnoreCase);
     }
 }
-#endif

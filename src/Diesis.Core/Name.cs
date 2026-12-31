@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-#if DIESIS_V5
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
@@ -14,11 +13,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Unicode;
-#else
-using System.Globalization;
-using System.Numerics;
-using System.Text;
-#endif
 
 namespace Diesis;
 
@@ -59,7 +53,6 @@ public sealed class NameTable
     internal readonly struct Entry
     {
         public readonly NameId Prefix;
-#if DIESIS_V5
         public readonly uint Hash;
         // >= 0: UTF-8 byte length in _slabs (Data is global slab offset).
         // -1: numeric component (Data is Num).
@@ -76,20 +69,8 @@ public sealed class NameTable
             StrLen = strLen;
             Data = data;
         }
-#else
-        public readonly string? Str;   // null iff this is a numeric component below 2^63
-        public readonly long Num;      // 1 with a string: Str is the digits of a number of 2^63 or more
-
-        public Entry(NameId prefix, string? str, long num)
-        {
-            Prefix = prefix;
-            Str = str;
-            Num = num;
-        }
-#endif
     }
 
-#if DIESIS_V5
     private const int SlabShift = 18;
     private const int SlabSize = 1 << SlabShift;
     private const int SlabMask = SlabSize - 1;
@@ -105,21 +86,12 @@ public sealed class NameTable
     private int _slabIndex = -1;
     private int _slabPos;
     private List<string>? _extraStrings;
-#else
-    private readonly List<Entry> _entries = new();
-    private readonly record struct Key(int Prefix, string? Str, long Num);
-    private readonly Dictionary<Key, NameId> _intern = new();
-#endif
 
     public NameTable()
     {
         // Index 0 is the anonymous root; it has no component of its own.
-#if DIESIS_V5
         _entries[0] = new Entry(default, 0, -1, 0);
         _entryCount = 1;
-#else
-        _entries.Add(new Entry(default, null, 0));
-#endif
     }
 
     // In a branch, the table it lies over and how many names that one has. The entries of a
@@ -154,7 +126,6 @@ public sealed class NameTable
     private static NameId Known(NameId found)
         => found.IsNone ? throw new InvalidOperationException("The table of names has branches and takes no new name.") : found;
 
-#if DIESIS_V5
     public int Count => _below is null ? _entryCount : _from + _entryCount - 1;
 
     // How many entries there can be, the anonymous name among them. Only tests give a smaller number.
@@ -192,9 +163,6 @@ public sealed class NameTable
             _slabPos = 0;
         }
     }
-#else
-    public int Count => _below is null ? _entries.Count : _from + _entries.Count - 1;
-#endif
 
     /// <summary>Appends a string component: <c>prefix.s</c>.</summary>
     public NameId Str(NameId prefix, string s)
@@ -203,14 +171,9 @@ public sealed class NameTable
         CheckId(prefix);
         if (_hasBranches) return Known(Find(prefix, s));
         if (_below is not null && prefix.Value < _from && _below.Find(prefix, s) is { IsNone: false } there) return there;
-#if DIESIS_V5
         return Numbered(InternString(prefix, s));
-#else
-        return Numbered(Intern(new Key(prefix.Value, s, 0), new Entry(prefix, s, 0)));
-#endif
     }
 
-#if DIESIS_V5
     /// <summary>
     /// Appends a string component from validated UTF-8 bytes without allocating a managed string.
     /// Equivalent to <see cref="Str(NameId, string)"/> on the decoded text.
@@ -304,7 +267,6 @@ public sealed class NameTable
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal NameId NumUnchecked(NameId prefix, long n) => InternNum(prefix, n);
-#endif
 
     /// <summary>Appends a numeric component of any size: a component is a natural number in Lean.</summary>
     public NameId Num(NameId prefix, BigInteger n)
@@ -315,21 +277,13 @@ public sealed class NameTable
         string digits = n.ToString(CultureInfo.InvariantCulture);
         if (_hasBranches) return Known(FindLargeNumber(prefix, digits));
         if (_below is not null && prefix.Value < _from && _below.FindLargeNumber(prefix, digits) is { IsNone: false } there) return there;
-#if DIESIS_V5
         return Numbered(InternExtraString(prefix, digits, -4));
-#else
-        return Numbered(Intern(new Key(prefix.Value, digits, 1), new Entry(prefix, digits, 1)));
-#endif
     }
 
     // The name prefix.n for a number of 2^63 or more, given by its digits, as Find.
     private NameId FindLargeNumber(NameId prefix, string digits)
     {
-#if DIESIS_V5
         return Find(prefix, CharHash(Seed(prefix), digits), -4, default, digits, 0);
-#else
-        return _intern.TryGetValue(new Key(prefix.Value, digits, 1), out NameId id) ? id : NameId.None;
-#endif
     }
 
     /// <summary>
@@ -342,13 +296,8 @@ public sealed class NameTable
         CheckId(id);
         if (_below is not null && id.Value < _from) return _below.TryGetLargeNumber(id, out digits);
         Entry e = _entries[_below is null ? id.Value : id.Value - _from + 1];
-#if DIESIS_V5
         bool large = e.StrLen == -4;
         digits = large ? _extraStrings![(int)e.Data] : "";
-#else
-        bool large = e.Str is not null && e.Num == 1;
-        digits = large ? e.Str! : "";
-#endif
         return large;
     }
 
@@ -358,18 +307,13 @@ public sealed class NameTable
         CheckId(prefix);
         if (_hasBranches) return Known(Find(prefix, n));
         if (_below is not null && prefix.Value < _from && _below.Find(prefix, n) is { IsNone: false } there) return there;
-#if DIESIS_V5
         return Numbered(InternNum(prefix, n));
-#else
-        return Numbered(Intern(new Key(prefix.Value, null, n), new Entry(prefix, null, n)));
-#endif
     }
 
     /// <summary>The name <c>prefix.s</c>, or <see cref="NameId.None"/> when it is not in this table. Enters nothing.</summary>
     /// <remarks>Of a table that is no branch.</remarks>
     internal NameId Find(NameId prefix, string s)
     {
-#if DIESIS_V5
         byte[] utf8;
         try
         {
@@ -382,23 +326,15 @@ public sealed class NameTable
         return utf8.Length > SlabSize
             ? Find(prefix, ByteHash(Seed(prefix), utf8), -2, default, s, 0)
             : Find(prefix, ByteHash(Seed(prefix), utf8), utf8.Length, utf8, null, 0);
-#else
-        return _intern.TryGetValue(new Key(prefix.Value, s, 0), out NameId id) ? id : NameId.None;
-#endif
     }
 
     /// <summary>The name <c>prefix.n</c>, or <see cref="NameId.None"/> when it is not in this table. Enters nothing.</summary>
     /// <remarks>Of a table that is no branch.</remarks>
     internal NameId Find(NameId prefix, long n)
     {
-#if DIESIS_V5
         return Find(prefix, BitOperations.Crc32C(Seed(prefix), unchecked((ulong)n)), -1, default, null, n);
-#else
-        return _intern.TryGetValue(new Key(prefix.Value, null, n), out NameId id) ? id : NameId.None;
-#endif
     }
 
-#if DIESIS_V5
     // A string that is no valid UTF-16 has no UTF-8 text, and is kept as it is.
     private static readonly UTF8Encoding Strict = new(false, throwOnInvalidBytes: true);
 
@@ -419,7 +355,6 @@ public sealed class NameTable
         }
         return NameId.None;
     }
-#endif
 
     /// <summary>Builds a dotted name from string components, rooted at anonymous.</summary>
     public NameId FromParts(params string[] parts)
@@ -431,7 +366,6 @@ public sealed class NameTable
         return id;
     }
 
-#if DIESIS_V5
     // Scale into the actual array length when the table grows to Array.MaxLength (non-power-of-two).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Bucket(uint hash, uint mask, int length)
@@ -802,18 +736,6 @@ public sealed class NameTable
         _slots = next;
         _slotMask = mask;
     }
-#else
-    private NameId Intern(Key key, Entry entry)
-    {
-        if (_intern.TryGetValue(key, out NameId existing))
-            return existing;
-
-        var id = new NameId(_entries.Count);
-        _entries.Add(entry);
-        _intern.Add(key, id);
-        return id;
-    }
-#endif
 
     /// <summary>
     /// The last component of a name and the name it extends: a string component in
@@ -830,7 +752,6 @@ public sealed class NameTable
         if (_below is not null && id.Value < _from) return _below.TryDecompose(id, out prefix, out str, out num);
         Entry e = _entries[_below is null ? id.Value : id.Value - _from + 1];
         prefix = e.Prefix;
-#if DIESIS_V5
         if (e.StrLen >= 0)
         {
             str = Encoding.UTF8.GetString(SlabSpan(e.Data, e.StrLen));
@@ -846,21 +767,14 @@ public sealed class NameTable
             str = e.StrLen == -4 ? null : _extraStrings![(int)e.Data];
             num = e.StrLen == -4 ? -1 : 0;
         }
-#else
-        bool large = e.Str is not null && e.Num == 1;
-        str = large ? null : e.Str;
-        num = large ? -1 : e.Num;
-#endif
         return !id.IsAnonymous;
     }
 
-#if DIESIS_V5
     /// <summary>The name this one extends. It was entered before it. The root's is the root.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public NameId PrefixOf(NameId id)
         => _below is null ? _entries[id.Value].Prefix
             : id.Value < _from ? _below.PrefixOf(id) : _entries[id.Value - _from + 1].Prefix;
-#endif
 
     private string FormatOfBranch(NameId id)
     {
@@ -881,7 +795,6 @@ public sealed class NameTable
             return "[anonymous]";
         if (_below is not null) return FormatOfBranch(id);
 
-#if DIESIS_V5
         // Measure, then write each component once into a string of exactly that length,
         // last component first.
         int length = -1;
@@ -933,32 +846,7 @@ public sealed class NameTable
         num.TryFormat(digits, out int written, default, CultureInfo.InvariantCulture);
         return written;
     }
-#else
-        var sb = new StringBuilder();
-        Render(id, sb);
-        return sb.ToString();
-    }
 
-    private void Render(NameId id, StringBuilder sb)
-    {
-        if (id.IsAnonymous)
-            return;
-
-        Entry e = _entries[id.Value];
-        if (!e.Prefix.IsAnonymous)
-        {
-            Render(e.Prefix, sb);
-            sb.Append('.');
-        }
-
-        if (e.Str is { } s)
-            sb.Append(s);
-        else
-            sb.Append(e.Num);
-    }
-#endif
-
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CheckId(NameId id)
     {
@@ -976,11 +864,4 @@ public sealed class NameTable
     [DoesNotReturn]
     private static void ThrowInvalidNameId(int value)
         => throw new ArgumentOutOfRangeException(nameof(value), value, "NameId is not in this table.");
-#else
-    private void CheckId(NameId id)
-    {
-        if ((uint)id.Value >= (uint)Count)
-            throw new ArgumentOutOfRangeException(nameof(id), id.Value, "NameId is not in this table.");
-    }
-#endif
 }

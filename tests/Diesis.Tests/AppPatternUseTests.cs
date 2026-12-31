@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Linq;
 using System.Reflection;
@@ -75,4 +74,3 @@ public sealed class AppPatternUseTests
         Assert.True(uses.Zip(found, (u, x) => x - u).Distinct().Count() == 1, seen);
     }
 }
-#endif

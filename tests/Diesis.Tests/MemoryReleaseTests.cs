@@ -106,7 +106,6 @@ public sealed class MemoryReleaseTests
         for (int i = 0; i < small.Length; i++) Assert.Equal((uint)i + 1, small[i]);
     }
 
-#if DIESIS_V5
     /// <summary>
     /// An application is evaluated from a span over the spine pool, and evaluating it can grow
     /// the pool. Giving the old pool back as it is replaced would turn the arguments not yet
@@ -331,9 +330,7 @@ public sealed class MemoryReleaseTests
     private static int Size<T>(T[] array) => RuntimeHelpers.IsReferenceOrContainsReferences<T>() ? 0 : checked(array.Length * Unsafe.SizeOf<T>());
 
     private static Span<byte> Content(Array array, int bytes) => MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(array), bytes);
-#endif
 
-#if DIESIS_V5
     /// <summary>What is dead and not collected yet counts as taken at first. How a file is loaded must not depend on when the collector ran last.</summary>
     [Theory]
     [InlineData(true)]
@@ -357,7 +354,6 @@ public sealed class MemoryReleaseTests
         }
         finally { ExprArena.FreeMemory = usual; }
     }
-#endif
 
     [Theory]
     [InlineData(1 << 18, (2 << 18) + 123)]
@@ -366,12 +362,7 @@ public sealed class MemoryReleaseTests
     public void Every_loaded_term_survives_the_move_to_one_array(int expected, int actual)
     {
         var a = new ExprArena(new LevelArena(), blockShift: 18);
-#if DIESIS_V5
         a.BeginBulkLoad(expected);
-#else
-        _ = expected;
-        a.BeginBulkLoad();
-#endif
         for (int i = 0; i < actual; i++) a.BVar((uint)(i % 4_093));
         a.EndBulkLoad();
         Assert.True(a.CompactLoadedBlocks());

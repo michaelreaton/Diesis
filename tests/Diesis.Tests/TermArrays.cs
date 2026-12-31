@@ -1,11 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 global using TermUnit = System.UInt64;
-#else
-global using TermUnit = Diesis.Node;
-#endif
 
 using System;
 using System.Runtime.InteropServices;
@@ -14,7 +10,7 @@ namespace Diesis.Tests;
 
 /// <summary>
 /// Terms by their place, for tests that write down which term they mean. The numbers that an
-/// arena gives out have gaps in V5 (see <see cref="TermNodes"/>), and places have none.
+/// arena gives out have gaps (see <see cref="TermNodes"/>), and places have none.
 /// </summary>
 internal static class TermArrays
 {
@@ -50,7 +46,7 @@ internal static class TermArrays
         return MemoryMarshal.Cast<Node, TermUnit>(terms).ToArray();
     }
 
-    /// <summary>How many terms begin in so many blocks. A block of 2^shift terms has twice as many words in V5.</summary>
+    /// <summary>How many terms begin in so many blocks. A block of 2^shift terms has twice as many words.</summary>
     internal static int TermsIn(int blocks, int shift = 8) => TermNodes.From((long)blocks << (shift + TermNodes.BlockShift)) / TermNodes.Step;
 
     /// <summary>Whether the next term begins a block.</summary>
@@ -83,7 +79,6 @@ internal static class TermArrays
 
     private static Node Like(ref readonly Node n, uint a, uint b, uint c) => new(n.Tag, n.Binder, n.Flags, n.LooseBVars, n.Reads, a, b, c);
 
-#if DIESIS_V5
     /// <summary><see cref="ShapeNumbers.Number"/> for terms with places for parts, and the names it gives as places.</summary>
     internal static uint[] Number(ReadOnlySpan<Node> terms, int slots, out ShapeNumbers.WideNames wide)
     {
@@ -116,5 +111,4 @@ internal static class TermArrays
             if (entries[i].Name is not (ShapeNumbers.Named or ShapeNumbers.BareVar)) entries[i].Name = Place(entries[i].Name);
         return new ShapeNumbers.WideNames { Entries = entries, Far = wide.Far, Count = wide.Count, FarCount = wide.FarCount, Closed = wide.Closed };
     }
-#endif
 }

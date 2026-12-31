@@ -53,7 +53,6 @@ public sealed class UnnamedVariableTests
         public void Def(string name, ExprId type, ExprId value)
             => Tc.AddDeclaration(ConstantKind.Definition, N(name), [], type, value);
 
-#if DIESIS_V5
         public int VariablesOf(string type)
         {
             ValueStore store = Tc.ValueCheckerForTesting!.StoreForTesting;
@@ -63,10 +62,8 @@ public sealed class UnnamedVariableTests
                 if (store.Nodes[i].Kind == ValKind.NeuLocal && store.Nodes[i].B == wanted) found++;
             return found;
         }
-#endif
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData("function")]
     [InlineData("type")]
@@ -130,7 +127,6 @@ public sealed class UnnamedVariableTests
             Assert.Equal(named ? 1 : 0, f.VariablesOf("Odd"));
         }
     }
-#endif
 
     // R z x is R z u because U has one value, and to see that takes the type of the variable x.
     [Theory]

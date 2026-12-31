@@ -32,7 +32,7 @@ fi
 version=4.38.0-rc1
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-dotnet publish src/Diesis.Cli --disable-build-servers -c Release -p:DiesisV5=true \
+dotnet publish src/Diesis.Cli --disable-build-servers -c Release \
     -p:LeanVersion="$version" -r linux-x64 -p:PackAsTool=false \
     -p:PublishAot=true -p:OptimizationPreference=Speed -p:DiesisNativeProfile=false \
     --artifacts-path "$tmp/build" -o "$tmp/native"

@@ -15,7 +15,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class Round29Slot221EvalTests
 {
-#if DIESIS_V5
     private const int Hot = 40;
     private delegate uint Evaluate(ExprId expr, uint env, uint sub);
 
@@ -155,5 +154,4 @@ public sealed class Round29Slot221EvalTests
         Allow(cold - 1);
         Assert.Throws<BudgetExceededException>(() => { Run(Hot + 1); CheckerWays.CompareTraverseCeiling(f.Checker); });
     }
-#endif
 }

@@ -14,7 +14,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class Round37Slot284SubstitutionTests
 {
-#if DIESIS_V5
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
 
     private sealed class Rig
@@ -202,7 +201,6 @@ public sealed class Round37Slot284SubstitutionTests
             else Assert.Equal(r.Eval(e, env, ValueStore.EmptySub), r.Eval(e, env, full));
         }
     }
-#endif
 
     private sealed class File
     {

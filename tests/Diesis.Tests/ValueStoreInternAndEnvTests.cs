@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -12,7 +11,7 @@ namespace Diesis.Tests;
 
 /// <summary>
 /// Collision, stale-ID, reset/compaction, rollback, sparse-graph-clear, and
-/// Myers skew-binary jump-pointer tests for V5 <see cref="ValueStore"/> interning
+/// Myers skew-binary jump-pointer tests for <see cref="ValueStore"/> interning
 /// tables and environment lookups.
 /// </summary>
 public sealed class ValueStoreInternAndEnvTests
@@ -826,4 +825,3 @@ public sealed class ValueStoreInternAndEnvTests
         return baseMap.TryGetValue(idx - (uint)pushed.Count, out value);
     }
 }
-#endif

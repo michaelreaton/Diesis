@@ -9,7 +9,7 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// A comparison that failed answers in later declarations of its session (V5 only), and
+/// A comparison that failed answers in later declarations of its session, and
 /// what followed from it can be stored there without it. The comparison is not complete, so neither
 /// may be the reason for a refusal: then the declaration is checked again from an empty session.
 /// </summary>
@@ -89,11 +89,7 @@ public sealed class Round39Slot315FailureTests
         internal ValueChecker Checker => Tc.ValueCheckerForTesting!;
         internal ValueStore Store => StoreOf(Checker);
         // The checker that answers questions from outside a declaration.
-#if DIESIS_V5
         internal ValueChecker Asked => (ValueChecker)typeof(TypeChecker).GetField("_directChecker", Hidden)!.GetValue(Tc)!;
-#else
-        internal ValueChecker Asked => Checker;
-#endif
         internal static ValueChecker StoreOf(ValueChecker checker)
             => checker;
 
@@ -109,7 +105,6 @@ public sealed class Round39Slot315FailureTests
         }
     }
 
-#if DIESIS_V5
     [Fact]
     public void A_wrong_failure_of_an_earlier_declaration_refuses_nothing()
     {
@@ -129,9 +124,7 @@ public sealed class Round39Slot315FailureTests
             Assert.Equal(runs + 1, w.Checker.RunsOfDeclarations);
         }
     }
-#endif
 
-#if DIESIS_V5
     // Neither a declaration in between nor an accepted one takes the mark away, and an empty session has none.
     [Fact]
     public void The_mark_of_a_failure_lasts_as_long_as_what_followed_from_it()
@@ -149,9 +142,7 @@ public sealed class Round39Slot315FailureTests
         Assert.Throws<TypeCheckException>(() => w.Prove("wrong", "a2", "pb", 1));
         Assert.Equal(runs + 1, w.Checker.RunsOfDeclarations);
     }
-#endif
 
-#if DIESIS_V5
     // The failure itself is not met again: only the recursor that stayed stuck is.
     [Theory]
     [InlineData(false)]
@@ -169,7 +160,6 @@ public sealed class Round39Slot315FailureTests
         World.Stick(w.Checker, w, earlier);
         Assert.Throws<TypeCheckException>(() => w.Tc.AddDeclaration(ConstantKind.Theorem, w.N("wrong"), [], w.A.App(w.C("P"), w.Taken()), w.C("pa")));
     }
-#endif
 
     [Fact]
     public void What_followed_from_a_failure_answers_no_later_question()
@@ -282,7 +272,6 @@ public sealed class Round39Slot315FailureTests
         Expect(false, pb, pa);
     }
 
-#if DIESIS_V5
     [Fact]
     public void Every_declaration_and_question_may_make_new_entries()
     {
@@ -301,7 +290,6 @@ public sealed class Round39Slot315FailureTests
         w.Tc.IsDefEq(w.P("a2"), w.P("b"));
         Assert.InRange(Left(direct), 1u << 23, 1u << 24);
     }
-#endif
 
     // A question from outside a declaration is answered once, so nothing may come from the one before.
     [Fact]
@@ -320,7 +308,6 @@ public sealed class Round39Slot315FailureTests
         }
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -355,9 +342,7 @@ public sealed class Round39Slot315FailureTests
             Gone();
         }
     }
-#endif
 
-#if DIESIS_V5
     // The place found by the lookup takes the answer with the same stamps.
     [Fact]
     public void An_answer_put_at_its_place_lasts_as_long()
@@ -380,9 +365,7 @@ public sealed class Round39Slot315FailureTests
         store.ResetSession();
         Assert.Equal(ValueStore.Conversion.Unknown, store.LookupConversion(equal, out _));
     }
-#endif
 
-#if DIESIS_V5
     // Both counters start over below the bit that tells failures from equalities.
     [Fact]
     public void Stamps_start_over_without_an_old_answer()
@@ -414,5 +397,4 @@ public sealed class Round39Slot315FailureTests
         Assert.False(store.HasDefEqPos(5, 6));
         Assert.False(store.HasDefEqPos(7, 8));
     }
-#endif
 }

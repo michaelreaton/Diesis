@@ -70,7 +70,6 @@ public sealed class Round31CopiedLambdaTests_TermKernel(ValueKernelClassGuard gu
     protected override bool UseValueChecker => false;
 }
 
-#if DIESIS_V5
 public sealed class Round31CopiedLambdaStoreTests
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -302,4 +301,3 @@ public sealed class Round31CopiedLambdaStoreTests
         }
     }
 }
-#endif

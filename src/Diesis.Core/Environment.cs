@@ -37,7 +37,6 @@ public enum ReducibilityKind : byte
     Regular = 2,
 }
 
-#if DIESIS_V5
 /// <summary>
 /// A definition <c>fun x₁ … xₙ => xᵢ.f</c> that only projects one of its arguments: how many it takes,
 /// which one it reads, and the field. The arity is zero for any other value.
@@ -55,7 +54,6 @@ internal sealed class ProjectionCode(int arity, int source, NameId structure, ui
     // There they count.
     internal readonly ulong Unread = (arity >= 64 ? ulong.MaxValue : (1UL << arity) - 1) & ~(source >= 64 ? 0 : 1UL << source);
 }
-#endif
 
 /// <summary>A constant admitted to the environment.</summary>
 public sealed class ConstantInfo
@@ -120,7 +118,6 @@ public sealed class ConstantInfo
     /// </remarks>
     public int Order { get; internal set; } = -1;
 
-#if DIESIS_V5
     // What the value projects, null until someone asks. It is a function of the
     // value alone and never changes, so threads that work it out at the same
     // time store equal objects. All its fields are written before it is stored.
@@ -143,7 +140,6 @@ public sealed class ConstantInfo
     // only once ProofArgumentsKnown is set, which is written after it.
     internal ulong ProofArguments;
     internal bool ProofArgumentsKnown;
-#endif
 
     public bool IsDeltaCandidate { get; }
 
@@ -185,10 +181,8 @@ public sealed class Env
     // dictionary, and every other name is looked up in that one.
     private readonly Env? _below;
     private bool _hasBranches;
-#if DIESIS_V5
     // Whether Add has more to look at than its own array: frozen, or a branch.
     private bool _addsWithCare;
-#endif
     private volatile bool _looksIntoProofs;
     private int _checkers, _openAdmissions;
 
@@ -200,9 +194,7 @@ public sealed class Env
     {
         _below = below;
         _dense = [];
-#if DIESIS_V5
         _addsWithCare = true;
-#endif
         _count = below._count;
         _nextOrder = below._nextOrder;
         _looksIntoProofs = below._looksIntoProofs;
@@ -284,9 +276,7 @@ public sealed class Env
     {
         if (_frozen) return;
         _frozen = true;
-#if DIESIS_V5
         _addsWithCare = true;
-#endif
         Freezes++;
     }
 
@@ -303,9 +293,7 @@ public sealed class Env
         if (_hasBranches)
             throw new InvalidOperationException("The environment has branches that read it, and stays frozen.");
         _frozen = false;
-#if DIESIS_V5
         _addsWithCare = _below is not null;
-#endif
     }
 
     /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
@@ -352,7 +340,6 @@ public sealed class Env
         uint id = (uint)name.Value;
         ConstantInfo?[] dense = _dense;
         if (id < (uint)dense.Length) return dense[id];
-#if DIESIS_V5
         return FindSparse(name);
     }
 
@@ -361,7 +348,6 @@ public sealed class Env
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ConstantInfo? FindSparse(NameId name)
     {
-#endif
         return _sparse is not null && _sparse.TryGetValue(name.Value, out ConstantInfo? c) ? c : _below?.Find(name);
     }
 
@@ -389,7 +375,6 @@ public sealed class Env
     /// </summary>
     public void Add(ConstantInfo info)
     {
-#if DIESIS_V5
         // A new constant with a place in the array, and nothing to refuse.
         ConstantInfo?[] dense = _dense;
         if (info is not null && !_addsWithCare && info.Order < 0)
@@ -409,7 +394,6 @@ public sealed class Env
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddSlow(ConstantInfo info)
     {
-#endif
         ArgumentNullException.ThrowIfNull(info);
         RequireWritable();
         if (Find(info.Name) is not null)
@@ -573,12 +557,10 @@ public sealed class Env
         var axioms = new SortedSet<int>();
         var stack = new Stack<NameId>();
         stack.Push(root);
-#if DIESIS_V5
         // Only the union of the names matters, so one walk over all the terms reached
         // visits each shared subterm once, however many constants mention it.
         var seenTerms = new HashSet<uint>();
         var terms = new Stack<ExprId>();
-#endif
 
         // A walk that reaches a constant which has not been admitted has not established the
         // closure — it has only established a lower bound on it. Such a result is still
@@ -611,15 +593,9 @@ public sealed class Env
             // Assuming `imp : A -> B` assumes A and B as well, so a closure that reported
             // only `imp` would understate what the proof rests on — which is the one thing
             // this feature exists to get right.
-#if DIESIS_V5
             PushReferencedConstants(a, c.Type, seenTerms, terms, stack);
             if (c.Value is { } v)
                 PushReferencedConstants(a, v, seenTerms, terms, stack);
-#else
-            foreach (NameId dep in ReferencedConstants(a, c.Type)) stack.Push(dep);
-            if (c.Value is { } v)
-                foreach (NameId dep in ReferencedConstants(a, v)) stack.Push(dep);
-#endif
         }
 
         var result = new NameId[axioms.Count];
@@ -630,7 +606,6 @@ public sealed class Env
         return result;
     }
 
-#if DIESIS_V5
     // What ReferencedConstants finds, pushed straight onto the walk over constants. A
     // subterm already in seenTerms was walked for an earlier term of the same closure.
     private static void PushReferencedConstants(
@@ -667,5 +642,4 @@ public sealed class Env
             }
         }
     }
-#endif
 }

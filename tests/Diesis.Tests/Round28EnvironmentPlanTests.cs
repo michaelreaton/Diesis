@@ -14,7 +14,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class Round28EnvironmentPlanTests
 {
-#if DIESIS_V5
     private const int Hot = 24;
     private delegate uint Evaluate(ExprId expr, uint env, uint sub);
 
@@ -312,5 +311,4 @@ public sealed class Round28EnvironmentPlanTests
         Assert.Equal(f.Store.MkApp(f.Const("P"), [f.Store.MkApp(f.Const("g"), [outer])]),
             f.Eval(second, f.Push(outer, inner), ValueStore.EmptySub));
     }
-#endif
 }

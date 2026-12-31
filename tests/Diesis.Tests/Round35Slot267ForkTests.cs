@@ -95,7 +95,6 @@ public sealed class Round35Slot267ForkTests
         Assert.Equal(normal, fork.Normalize(l));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Many_threads_enter_parameter_lists_that_share_a_place_and_none_is_mixed_up()
     {
@@ -132,5 +131,4 @@ public sealed class Round35Slot267ForkTests
         // Same parameters: answered. Other parameters: checked.
         Assert.Equal(Lists / 2, last.RepeatedDeclarations);
     }
-#endif
 }

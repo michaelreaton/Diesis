@@ -75,7 +75,6 @@ public static class CheckExport
     /// </summary>
     internal static Action<string>? BeforeDeclarationForTesting { get; set; }
 
-#if DIESIS_V5
     /// <summary>
     /// Called before each round on several threads: whether it is the last, and the checker whose
     /// forks do the work.
@@ -84,7 +83,6 @@ public static class CheckExport
 
     /// <summary>The room of a worker, when set, in place of the one that follows from the size of the file.</summary>
     internal static int? ValueRoomForTesting { get; set; }
-#endif
 
     /// <summary>
     /// The largest the reader's term table may grow, when set. Tests use a small table to reach
@@ -620,7 +618,6 @@ public static class CheckExport
     // longer is begun again after those checks, without a limit.
     private const long AheadMs = 3_000;
 
-#if DIESIS_V5
     // How many steps a check may take in a last round that is not in file order, before it is
     // put off to the end of the round. In all of Mathlib none takes that many, and two take a quarter.
     internal const long DefaultStepsBeforePostponed = 1 << 20;
@@ -689,7 +686,6 @@ public static class CheckExport
         return ResourceGuard.TryReadMachineAvailableBytes(out long available)
             ? Math.Max(used, last.TotalAvailableMemoryBytes - available) : used;
     }
-#endif
 
     // Up to this many terms a file is swept for what its admissions can reach, and begins on the
     // first thread. A larger one needs the threads, so its admissions do not wait for checks.
@@ -1121,7 +1117,6 @@ public static class CheckExport
     /// </summary>
     private sealed class OrderAhead
     {
-#if DIESIS_V5
         public OrderAhead(ExportFile file)
         {
             int known = file.Names.Count;
@@ -1133,7 +1128,6 @@ public static class CheckExport
 
         /// <summary><see cref="TypeChecker.NamesOnlyEarlierConstants"/>, once all is registered.</summary>
         public Ahead<bool>? GoesBack { get; set; }
-#endif
     }
 
     /// <summary>Holds the threads of one check on several threads, so that they end with it
@@ -1271,7 +1265,6 @@ public static class CheckExport
         // The value kernel keeps what it finds over a long run of declarations.
         // The last round of the Arena's mode is cut as rarely as it can be.
         uint[]? work = null;
-#if DIESIS_V5
         long stepsEach = long.MaxValue;
         bool anyPlace = false;
         // Related declarations together, and then not in file order.
@@ -1285,7 +1278,6 @@ public static class CheckExport
         var postponed = new List<ConstantInfo>();
         // Freezing is the next that writes to what this reads.
         ahead?.GoesBack?.Wait();
-#endif
         RoundPieces pieces = last && fewCuts
             ? new RoundPieces(work ?? TermsUpTo(round), jobs)
             : new RoundPieces(round.Count, jobs, maxChunk, tc.UseValueChecker, halve: last && tc.UseValueChecker);
@@ -1306,7 +1298,6 @@ public static class CheckExport
         try
         {
             CheckPieces(round);
-#if DIESIS_V5
             // What took too long is checked now, without a limit and in file order. All
             // else has passed, so what comes before the earliest invalid one is valid here
             // too, and that one is reached.
@@ -1317,7 +1308,6 @@ public static class CheckExport
                 pieces = new RoundPieces(postponed.Count, jobs, int.MaxValue, wholeShares: true, halve: true);
                 CheckPieces(postponed);
             }
-#endif
         }
         finally
         {
@@ -1353,7 +1343,6 @@ public static class CheckExport
                 {
                     ConstantInfo info = toCheck[i];
                     long startMs = endMs;
-#if DIESIS_V5
                     if (stepsEach != long.MaxValue)
                     {
                         if (!fork.TryCheckRegistered(info, stepsEach, anyPlace))
@@ -1364,7 +1353,6 @@ public static class CheckExport
                         }
                     }
                     else
-#endif
                         fork.CheckRegistered(info);
                     endMs = Environment.TickCount64;
                     long ms = endMs - startMs;
@@ -1609,9 +1597,7 @@ public static class CheckExport
         // Consecutive declarations keep their terms and memos for one another up to this many
         // terms (TypeChecker.RunTerms). It chooses what is remembered and no answer.
         int defaultTerms = DefaultRunTerms;
-#if DIESIS_V5
         if (useValueChecker) defaultTerms *= 7;
-#endif
         tc.RunTerms = defaultTerms;
         if (limits.RunTerms is long runValue)
         {
@@ -1627,9 +1613,7 @@ public static class CheckExport
             report.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
-#if DIESIS_V5
         if (jobs > 1 && useValueChecker) tc.ShareFinishedChecks();
-#endif
         int forkChunk = useValueChecker ? int.MaxValue : TermKernelForkChunk;
         if (jobs > 1)
         {
@@ -1638,7 +1622,6 @@ public static class CheckExport
             tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
                 ? (int)forkRunValue
                 : useValueChecker && limits.RunTerms is null ? defaultTerms : tc.RunTerms / jobs;
-#if DIESIS_V5
             // A session ends at seven eighths of its room, so that the room is enough for it. A
             // ceiling on memory or a length somebody asked for leaves it as it is.
             if (useValueChecker && resourceBudget is null && limits.RunTerms is null && limits.ForkRunTerms is null)
@@ -1649,7 +1632,6 @@ public static class CheckExport
                     ?? LongSessionRoom(file.Exprs.Count, jobs, memory.TotalAvailableMemoryBytes, memory.HighMemoryLoadThresholdBytes, used);
                 if (tc.ValueRoom != 0) tc.ForkRunTerms = 7 * tc.ValueRoom;
             }
-#endif
             if (limits.ForkRunTerms is long explicitForkRun)
             {
                 report.WriteLine(explicitForkRun == 0
@@ -1836,22 +1818,18 @@ public static class CheckExport
         // share them in file order. A small file never gets there.
         bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
         bool largeFile = file.Exprs.Count > SweptTerms;
-#if DIESIS_V5
         // The Arena's mode has no round before the last on a large file. Where no session is longer
         // than the default one, all rounds go on in the same tables.
         tc.ShortRounds = onThreads && !arena && tc.ValueRoom != 0;
-#endif
         OrderAhead? orderAhead = null;
         if (mayAdmitAhead && largeFile)
         {
             threadsStarted = true;
             tc.MakeRoomToRegister(file.Declarations.Count, file.Names.Count);
             declarationOfOrder = new int[(int)Math.Min(file.Names.Count, 2L * file.Declarations.Count)];
-#if DIESIS_V5
             // Not where the last round may be too short to be ordered: that is known only when it begins.
             if (forkChunk == int.MaxValue && file.Exprs.Count >= 2 * RelatedOrder.FewestChunks * RelatedChunkTerms(tc.ForkRunTerms))
                 orderAhead = new OrderAhead(file);
-#endif
         }
 
         // One round of scheduled declarations. A round of fewer declarations than there are
@@ -1905,10 +1883,8 @@ public static class CheckExport
                 if (last) tc.ReleaseIdleCheckers();
             }
 
-#if DIESIS_V5
             if (last) tc.ShortRounds = false;
             BeforeRoundForTesting?.Invoke(last, tc);
-#endif
             if (!CheckRoundOnThreads(
                     file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, StartedThreads(), jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds, host, last ? orderAhead : null))
@@ -2655,9 +2631,7 @@ public static class CheckExport
                 {
                     CheckRound(tc.ScheduleRestWithoutRepeats(onThreads: work => StartedThreads().Run(work), scheduled: () =>
                     {
-#if DIESIS_V5
                         if (orderAhead is not null) orderAhead.GoesBack = new(tc.NamesOnlyEarlierConstants);
-#endif
                     }), last: true, onForksOnly: true);
                     tc.ConfirmRepeats();
                 }

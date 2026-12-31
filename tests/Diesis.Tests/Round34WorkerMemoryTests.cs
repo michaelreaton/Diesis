@@ -53,7 +53,6 @@ public sealed class Round34WorkerMemoryTests
         for (int i = 0; i < array.Length; i++) Assert.Equal((uint)i + 1, array[i]);
     }
 
-#if DIESIS_V5
     /// <summary>
     /// The tables of constants and of closed terms move to larger arrays. Every id must be the
     /// same before and after the old array goes, and a new session must find none of them.
@@ -152,5 +151,4 @@ public sealed class Round34WorkerMemoryTests
         }
         Assert.True(replaced > 0, "no round replaced the checker of its worker");
     }
-#endif
 }

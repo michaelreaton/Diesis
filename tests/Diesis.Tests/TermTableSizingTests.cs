@@ -138,7 +138,6 @@ public sealed class TermTableSizingTests
     public void A_negative_expectation_is_refused()
         => Assert.Throws<ArgumentOutOfRangeException>(() => Arena().ExpectTerms(-1));
 
-#if DIESIS_V5
     [Fact]
     public void Bulk_scratch_transfer_preserves_ids_across_growth_and_rollback()
     {
@@ -178,7 +177,6 @@ public sealed class TermTableSizingTests
         arena.RollbackTo(loaded);
         Assert.Equal(Nth(1), arena.BVar(1));
     }
-#endif
 
     // ---- the reader's projection ------------------------------------------
 

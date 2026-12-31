@@ -176,7 +176,6 @@ public sealed class TermNumberTests
         for (int i = 0; i < keep + gone; i++) Same(a, i);
     }
 
-#if DIESIS_V5
     // The reader's array becomes blocks when the load ends, and the last of them is filled up afterwards.
     [Theory]
     [InlineData(0, 100)]
@@ -194,7 +193,6 @@ public sealed class TermNumberTests
         for (int i = loaded; i < all; i++) Assert.Equal(Nth(i), a.App(Nth(i - 1), Nth(i - 2 - i % 2)));
         for (int i = 0; i < all; i++) Same(a, i);
     }
-#endif
 
     [Fact]
     public void A_mark_counts_terms_and_one_ahead_is_refused()
@@ -223,7 +221,6 @@ public sealed class TermNumberTests
         Assert.Equal(gone, branch.App(kept, kept));
     }
 
-#if DIESIS_V5
     // Without what the arena noted while it was loaded, all terms are looked through: those in the one array
     // together, the others one by one.
     [Fact]
@@ -282,7 +279,6 @@ public sealed class TermNumberTests
         Assert.Equal(6L * a.LoadedCount, Buffer.ByteLength(numbers));
         Assert.Equal(Buffer.ByteLength(numbers) + 11L * ShapeNumbers.SlotsFor(a.LoadedCount), ShapeNumbers.BytesFor(a.LoadedCount));
     }
-#endif
 
     [Fact]
     public void A_fork_begins_with_a_block_of_its_own()
@@ -322,13 +318,10 @@ public sealed class TermNumberTests
         shift += TermNodes.BlockShift;
         Assert.True(TermNodes.From((long)a.MostBlocks << shift) > 0);
         Assert.Throws<OverflowException>(() => TermNodes.From((long)(a.MostBlocks + 1) << shift));
-#if DIESIS_V5
         // The reader's own array ends before that.
         if (shift == ExprArena.BulkBlockShift) Assert.True(Array.MaxLength >> shift <= a.MostBlocks);
-#endif
     }
 
-#if DIESIS_V5
     // The first number of the block behind the last one does not fit in 31 bits. So there is no place to write to: the
     // reader takes the ordinary way, which refuses the term. The arena only claims to be full, it would be 17 GB.
     [Fact]
@@ -341,7 +334,6 @@ public sealed class TermNumberTests
         Assert.True(a.CanAppendBulkLean);
         Assert.Null(a.GetBulkCursor().CurNodes);
     }
-#endif
 
     [Theory]
     [InlineData(false)]

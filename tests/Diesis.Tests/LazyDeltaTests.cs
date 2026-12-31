@@ -327,7 +327,6 @@ public abstract class LazyDeltaTestsBase(ValueKernelClassGuard guard) : DualKern
 public sealed class LazyDeltaTests(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
-#if DIESIS_V5
 
     /// <summary>
     /// Both applications have the same cached unfolding, even though their arguments differ.
@@ -382,7 +381,6 @@ public sealed class LazyDeltaTests(ValueKernelClassGuard guard) : LazyDeltaTests
         Assert.False(f.Tc.IsDefEq(f.App(f.C("same"), one), two));
         Assert.True(f.Tc.IsDefEq(f.App(f.C("other"), one), f.App(f.C("same"), one)));
     }
-#endif
 }
 
 public sealed class LazyDeltaTests_TermKernel(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)

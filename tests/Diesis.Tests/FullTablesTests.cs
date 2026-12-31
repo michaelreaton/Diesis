@@ -15,7 +15,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class FullTablesTests
 {
-#if DIESIS_V5
     private const int Kinds = 6;
 
     // One value by each constructor that starts again when something is full.
@@ -214,5 +213,4 @@ public sealed class FullTablesTests
     [Fact]
     public void The_largest_table_is_the_largest_power_of_two_an_array_can_have()
         => Assert.Equal(ValueStore.MaxTableSlots, 1 << BitOperations.Log2((uint)Array.MaxLength));
-#endif
 }

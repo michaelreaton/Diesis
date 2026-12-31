@@ -32,7 +32,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 # own output and intermediate directories, so they can be built together.
 pids=()
 for v in "${builds[@]}"; do
-    dotnet build src/Diesis.Cli -c Release -p:LeanVersion="$v" -p:DiesisV5=true -warnaserror \
+    dotnet build src/Diesis.Cli -c Release -p:LeanVersion="$v" -warnaserror \
         > "$tmp/$v.log" 2>&1 &
     pids+=("$!")
 done
@@ -47,7 +47,7 @@ done
 if (( failed )); then exit 1; fi
 
 for v in "${single[@]}"; do
-    dotnet pack src/Diesis.Cli -c Release --no-build -p:LeanVersion="$v" -p:DiesisV5=true -warnaserror -o "$feed"
+    dotnet pack src/Diesis.Cli -c Release --no-build -p:LeanVersion="$v" -warnaserror -o "$feed"
 done
 if (( joint )); then
     for v in "${kernels[@]}"; do

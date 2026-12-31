@@ -7,7 +7,7 @@ namespace Diesis.Tests;
 
 /// <summary>
 /// Conversion of binder bodies and codomains under different captured
-/// environments, universe substitutions and bound variables. V5 evaluates
+/// environments, universe substitutions and bound variables. The kernel evaluates
 /// these bodies instead of matching their syntax first, so each acceptance
 /// has a rejection beside it that differs in one captured value, one level,
 /// one bound variable or one head.

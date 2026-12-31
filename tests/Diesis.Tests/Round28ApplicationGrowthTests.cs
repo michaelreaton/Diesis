@@ -9,7 +9,6 @@ namespace Diesis.Tests;
 /// <summary>Growth, reset and refusal on the shared fixed-arity insertion path.</summary>
 public sealed class Round28ApplicationGrowthTests
 {
-#if DIESIS_V5
     private static uint Make(ValueStore store, uint head, int i, uint last)
     {
         int arity = i % 8 + 1;
@@ -83,5 +82,4 @@ public sealed class Round28ApplicationGrowthTests
         Assert.Throws<BudgetExceededException>(() => store.ConstantApplication(head, args));
         Assert.Equal(full, store.ValueCount);
     }
-#endif
 }

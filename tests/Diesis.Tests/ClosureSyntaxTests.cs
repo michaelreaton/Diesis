@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using Xunit;
 
@@ -85,4 +84,3 @@ public sealed class ClosureSyntaxTests
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("t"), [], type, value);
     }
 }
-#endif

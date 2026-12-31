@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System.Numerics;
 using Xunit;
 
@@ -32,4 +31,3 @@ public sealed class InternFingerprintTests
         Assert.Equal(b, store.MkNatSmall(second));
     }
 }
-#endif

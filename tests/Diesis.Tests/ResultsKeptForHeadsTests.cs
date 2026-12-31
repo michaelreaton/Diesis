@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -191,10 +190,8 @@ public sealed class ResultsKeptForHeadsTests
             // A check sets the limits. Here nothing is checked, so they are set by hand.
             Set("_boundLimit", long.MaxValue / 2);
             Set("_burnLimit", long.MaxValue / 2);
-#if DIESIS_V5
             // So is the reference to the loaded terms, which every entry renews.
             Call("SyncShapeLoaded");
-#endif
         }
 
         private static CheckerMember Field(string name) => new(name);
@@ -291,4 +288,3 @@ public sealed class ResultsKeptForHeadsTests
         Assert.NotEqual(one, table.SortAsked(head, 2));
     }
 }
-#endif

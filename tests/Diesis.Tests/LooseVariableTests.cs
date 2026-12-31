@@ -148,12 +148,10 @@ public sealed class LooseVariableTests
                 ref readonly Node one = ref general[Nth(id)], other = ref a[Nth(id)];
                 if (!one.Equals(other)) Assert.Fail($"{id}, {one.Tag}: {one.LooseBVars} {one.Reads:x} and {other.LooseBVars} {other.Reads:x}");
             }
-#if DIESIS_V5
             if (a.LoadedShapes.Length == 0) continue;
             var plain = new WideWords(a.PlacedTerms());
             plain.Near(a.PlacedShapes(), a.PlacedWideShapes());
             Assert.True(plain.Wide > 100, $"{plain.Wide} far terms");
-#endif
         }
     }
 }

@@ -8,7 +8,6 @@ namespace Diesis.Tests;
 
 public sealed class LevelV5Tests
 {
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -172,7 +171,6 @@ public sealed class LevelV5Tests
         }
         parent.Thaw();
     }
-#endif
 
     [Theory]
     [InlineData(false)]

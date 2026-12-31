@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -293,4 +292,3 @@ public sealed class Round37Slot284FrameTests
             yield return (places >> i & 1) != 0 ? store.EnvLookup(env, (uint)i) : ValueStore.DummyVal;
     }
 }
-#endif

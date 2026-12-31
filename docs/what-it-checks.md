@@ -146,7 +146,7 @@ has not had an independent review.
   that thread; the closure machine and the lazy type checks cannot. Several measured
   numbers steer how much work is saved and bound nothing that can be checked: 131,072 steps of
   early comparison per declaration, 1,048,576 terms kept by a run of declarations
-  (7,340,032 for the opt-in V5 value kernel), the ones
+  (7,340,032 with the value kernel), the ones
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
   ([docs/design.md](design.md), section 5), the collector's young generation of 32 MB a
   heap, and the eight batches of 4,096 lines between the two reading threads.

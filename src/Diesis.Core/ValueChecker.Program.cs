@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V2
 using System;
 using System.Diagnostics;
 using System.Numerics;
@@ -20,19 +19,16 @@ internal sealed partial class ValueChecker
     private struct CallLink
     {
         internal uint Generation, Expr, Parameters, Sub;
-#if DIESIS_V5
         internal int Order, TeleIndex;
 
         // Bits of every universe parameter set this link was validated
         // under, intersected. The parameters its levels mention all lie
         // in each of those sets, so they lie in this mask as well.
         internal ulong Proven;
-#endif
     }
 
     private uint _generation = 1;
 
-#if DIESIS_V5
     // The generation of the slots while an ordinary check runs on the main store, and zero
     // while levels need not be declared or a scratch store is in use. No slot is ever
     // written with zero, and no expression has the id zero that an empty slot has.
@@ -53,14 +49,8 @@ internal sealed partial class ValueChecker
         _mainGeneration = _scratchDepth == 0 ? _generation : 0;
         _stageLimit = ordinary ? TypeChecker.NoLimit : -1;
     }
-#endif
-#if DIESIS_V5
     private readonly CallLink[] _links;
-#else
-    private readonly CallLink[] _links = new CallLink[4096];
-#endif
 
-#if DIESIS_V5
     // Operand tag layout in TelescopeBinder.Operand:
     //   0 .. AppDomainBase - 1            : BVar register index, always that of an earlier binder
     //   AppDomainBase .. PatDomainBase - 1: place in _teleApps, in words (flat App(Const, BVar..))
@@ -1470,11 +1460,7 @@ internal sealed partial class ValueChecker
     {
         ValKind kind = base.ValueAt(headVal).Kind;
         if (kind == ValKind.Lam) return ApplyPlanVal1(headVal, a0);
-#if DIESIS_V5
         return kind == ValKind.NeuApp ? base.ExtendApp1(headVal, a0) : base.InternApp1(headVal, a0);
-#else
-        return base.MkApp1(headVal, a0);
-#endif
     }
 
     private uint ApplyPlanVal1(uint headVal, uint a0)
@@ -4423,9 +4409,7 @@ internal sealed partial class ValueChecker
         }
         return new ResolvedPrefix((int)Infer(prefixExpr, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true), 0, 0);
     }
-#endif
 
-#if DIESIS_V5
     // The binder, application, call and projection codes hold syntax ids
     // only. Track one past the highest id stored so rollbacks that discard
     // only newer scratch terms preserve all compiled telescopes and plans.
@@ -4439,14 +4423,10 @@ internal sealed partial class ValueChecker
         uint next = id.Value + 1;
         if (next > _codeTop) _codeTop = next;
     }
-#endif
 
-#if DIESIS_V5
     internal int CompiledTelescopeCountForTesting => _telescopeCount;
     internal int CompiledPlanCountForTesting => _telePlanCount;
-#endif
 
-#if DIESIS_V5
     // The compiled code this checker has outgrown, given back between declarations.
     private readonly RetiredArrays _retired = new();
 
@@ -4503,14 +4483,12 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_shapeChecks);
         LargePages.Discard(_familySlots);
     }
-#endif
 
     private void ResetPrograms()
     {
         if (++_generation == 0)
         {
             Array.Clear(_links);
-#if DIESIS_V5
             Array.Clear(_closedPrefixes);
             Array.Clear(_headResults);
             Array.Clear(_checkedLists);
@@ -4521,10 +4499,8 @@ internal sealed partial class ValueChecker
             Array.Clear(_wideRevApps);
             Array.Clear(_fieldReads);
             Array.Clear(_chainEnds);
-#endif
             _generation = 1;
         }
-#if DIESIS_V5
         RefreshOrdinary();
         if (ReferenceEquals(_codeArena, _a))
         {
@@ -4577,28 +4553,14 @@ internal sealed partial class ValueChecker
         Array.Clear(_planMemo);
         Array.Clear(_patternMemo);
         Array.Clear(_envPlans);
-#endif
-#if DIESIS_V3 && !DIESIS_V5
-        Array.Clear(_projections);
-#endif
-#if !DIESIS_V5
-        Array.Clear(_binders);
-#endif
-#if DIESIS_V5
         if (++_programStamp > _mask18)
         {
             Array.Clear(_programs);
             _programStamp = 1;
         }
-#else
-        Array.Clear(_programs);
-#endif
-#if DIESIS_V4
         Array.Clear(_calls);
-#endif
     }
 
-#if DIESIS_V5
     // Drops exactly the codes whose root a rollback discarded. The plan,
     // binder and pattern pools are append-only. What a dropped code owned
     // there stays unreachable until the next complete reset.
@@ -4786,56 +4748,7 @@ internal sealed partial class ValueChecker
         _outType = 0;
         return true;
     }
-#else
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryLink(ExprId head, in Node node, uint sub, bool check,
-        out ExprId type, out uint piSub, out uint fallback)
-    {
-        bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;
-        uint parameters = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0;
-        ref CallLink slot = ref _links[head.Value & (uint)(_links.Length - 1)];
-        if (link && slot.Generation == _generation && slot.Expr == head.Value && slot.Parameters == parameters)
-        {
-            type = RequireConstant(new NameId((int)node.A)).Type;
-            piSub = slot.Sub;
-            fallback = 0;
-            return true;
-        }
-        return LinkSlow(head, new NameId((int)node.A), sub, check, link, parameters, ref slot,
-            out type, out piSub, out fallback);
-    }
 
-    private bool LinkSlow(ExprId head, NameId name, uint sub, bool check, bool link, uint parameters, ref CallLink slot,
-        out ExprId type, out uint piSub, out uint fallback)
-    {
-        ReadOnlySpan<LevelId> levels = _a.ConstLevels(head);
-        if (check && sub == ValueStore.EmptySub)
-            foreach (LevelId level in levels) CheckLevelDeclared(level);
-        ConstantInfo info = RequireConstant(name);
-        if (levels.Length != info.LevelParams.Length)
-            throw new TypeCheckException(
-                $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {levels.Length}.");
-
-        uint list = EvalConstLevelList(head, sub);
-        type = info.Type;
-        ref readonly Node root = ref TermAt(type);
-        if (root.Tag != ExprKind.ForallE)
-        {
-            piSub = ValueStore.EmptySub;
-            fallback = GetConstType(info, list);
-            return false;
-        }
-        fallback = 0;
-        piSub = (root.Flags & ExprTraits.HasLevelParam) != 0
-            ? base.InternSubForConst(name, info.LevelParams, list)
-            : ValueStore.EmptySub;
-        if (link)
-            slot = new CallLink { Generation = _generation, Expr = head.Value, Parameters = parameters, Sub = piSub };
-        return true;
-    }
-#endif
-
-#if DIESIS_V4
     // Decode the lambda prefix once per source and supplied arity. No value
     // ids live in the code, so substitution and scratch stores stay separate.
     private struct CallCode(uint source, int arity, ExprId body, int count, uint reads)
@@ -4845,17 +4758,10 @@ internal sealed partial class ValueChecker
         internal readonly ExprId Body = body;
         internal readonly int Count = count;
         internal readonly uint Reads = reads;
-#if DIESIS_V5
         internal uint Plan = 0;
-#endif
     }
-#if DIESIS_V5
     private readonly CallCode[] _calls;
-#else
-    private readonly CallCode[] _calls = LargePages.NewArray<CallCode>(1 << 17);
-#endif
 
-#if DIESIS_V5
     [MethodImpl(NativeCode.Inline)]
     private uint EvalUnfoldBody(ExprId source, CallCode code, ReadOnlySpan<uint> revEnv, uint sub)
     {
@@ -4917,7 +4823,6 @@ internal sealed partial class ValueChecker
         if (compiled > 0) RecordCodeId(expr);
         return compiled > 0 ? (uint)compiled : 0;
     }
-#endif
 
     private CallCode Call(ExprId source, int arity)
     {
@@ -4940,15 +4845,11 @@ internal sealed partial class ValueChecker
             count++;
         }
         CallCode compiled = new(source.Value, arity, body, count, reads);
-#if DIESIS_V5
         if (source.Value < (uint)_a.ScratchStart)
         {
             RecordCodeId(source);
             code = compiled;
         }
-#else
-        code = compiled;
-#endif
         return compiled;
     }
 
@@ -4956,63 +4857,22 @@ internal sealed partial class ValueChecker
     {
         // Intern a complete environment so the normal closure graph can
         // share the body, even after the stack arguments have gone away.
-#if DIESIS_V5
         uint frame = base.TryRegisterFrame(args[..code.Count], code.Reads);
         return frame != ValueStore.EmptyEnv ? frame : BindCallSlow(code, args);
     }
 
     private uint BindCallSlow(CallCode code, ReadOnlySpan<uint> args)
     {
-#endif
         Span<uint> frame = stackalloc uint[code.Count];
         for (int i = 0; i < frame.Length; i++)
             frame[i] = ((code.Reads >> i) & 1) != 0 ? args[frame.Length - 1 - i] : ValueStore.DummyVal;
         return base.EnvFrame(frame);
     }
-#endif
 
-#if DIESIS_V5
     // Keep small register indices unchanged. Larger indices and level
     // ids that need the tag bits still use the general syntax matcher.
     private const uint SortDomain = 1u << 30;
     private const uint MonoDomain = 1u << 31;
-#else
-    // Code is shared between calls with different substitutions and captures.
-    // It contains syntax ids and register positions only. Compile a binder at
-    // a time, so a partial application never scans the unused telescope.
-    private readonly struct BinderCode(uint key, ExprId domain, uint next, uint register)
-    {
-        internal readonly uint Key = key;
-        internal readonly ExprId Domain = domain;
-        // ExprArena indexes with int. The high bit records whether the tail
-        // reads the just-checked argument.
-        private readonly uint _next = next;
-        internal ExprId Body => new(_next & int.MaxValue);
-        internal bool NeedsValue => (_next >> 31) != 0;
-        internal readonly uint Register = register;
-    }
-
-    private readonly BinderCode[] _binders = new BinderCode[4096];
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private BinderCode Binder(ExprId pi)
-    {
-        ref BinderCode slot = ref _binders[pi.Value & (uint)(_binders.Length - 1)];
-        if (slot.Key != pi.Value + 1) slot = CompileBinder(pi);
-        return slot;
-    }
-
-    private BinderCode CompileBinder(ExprId pi)
-    {
-        ref readonly Node node = ref TermAt(pi);
-        if (node.Tag != ExprKind.ForallE) return default;
-        ExprId domain = new(node.A);
-        ref readonly Node d = ref TermAt(domain);
-        uint next = node.B;
-        if (_a.UsesBVar0(new ExprId(next))) next |= 1u << 31;
-        return new BinderCode(pi.Value + 1, domain, next, d.Tag == ExprKind.BVar ? d.A : uint.MaxValue);
-    }
-#endif
 
     // A constant applied to bound variables is a gather from the caller's
     // registers followed by one neutral application. One byte per operand,
@@ -5026,41 +4886,24 @@ internal sealed partial class ValueChecker
         internal int Arity => sizeof(ulong) - (BitOperations.LeadingZeroCount(Operands) >> 3);
     }
 
-#if DIESIS_V5
     private readonly ApplicationCode[] _programs;
     private uint _programStamp = 1;
 
     // The slot index already checks the low bits of the expression id.
     // Use those bits for the syntax epoch and clear the table on wrap.
     private uint ProgramKey(ExprId expr) => (expr.Value & ~_mask18) | _programStamp;
-#else
-#if DIESIS_V5
-    private readonly ApplicationCode[] _programs = LargePages.NewArray<ApplicationCode>(32768);
-#else
-    private readonly ApplicationCode[] _programs = new ApplicationCode[4096];
-#endif
-    private static uint ProgramKey(ExprId expr) => expr.Value + 1;
-#endif
 
     private ApplicationCode Program(ExprId expr, in Node node)
     {
-#if DIESIS_V5
         ref ApplicationCode slot = ref Table.AtField(in _programs, (nint)(expr.Value & _mask18));
-#else
-        ref ApplicationCode slot = ref _programs[expr.Value & (uint)(_programs.Length - 1)];
-#endif
         if (slot.Key != ProgramKey(expr))
         {
             ApplicationCode compiled = CompileApplication(expr, in node);
-#if DIESIS_V5
             if (expr.Value < (uint)_a.ScratchStart)
             {
                 RecordCodeId(expr);
                 slot = compiled;
             }
-#else
-            slot = compiled;
-#endif
             return compiled;
         }
         return slot;
@@ -5076,11 +4919,7 @@ internal sealed partial class ValueChecker
             while (true)
             {
                 ref readonly Node arg = ref TermAt(new ExprId(node.B));
-#if DIESIS_V5
                 if (arg.Tag != ExprKind.BVar || arg.A >= 126u || (operands >> 56) != 0)
-#else
-                if (arg.Tag != ExprKind.BVar || arg.A >= byte.MaxValue || (operands >> 56) != 0)
-#endif
                 {
                     operands = 0;
                     break;
@@ -5093,7 +4932,6 @@ internal sealed partial class ValueChecker
         return new ApplicationCode(ProgramKey(expr), head, operands);
     }
 
-#if DIESIS_V5
     private readonly struct FrameOperand { }
     private readonly struct RegisterOperand { }
 
@@ -5289,34 +5127,4 @@ internal sealed partial class ValueChecker
         } while ((ops >>= 8) != 0);
         return base.InternSpine(fn, args[..count], key, headClosed: true);
     }
-#else
-    private uint RunApplication(ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers, bool reverse)
-    {
-        // EvalRev visits a closed constant twice, through Eval and EvalRev.
-        if (reverse) CountTraverse();
-        CountTraverse();
-        uint fn = EvalConst(code.Head, in TermAt(code.Head), sub);
-        Span<uint> args = stackalloc uint[sizeof(ulong)];
-        int count = 0;
-        for (ulong ops = code.Operands; ops != 0; ops >>= 8)
-        {
-            CountTraverse();
-            uint index = (byte)ops - 1u;
-            if (reverse && index >= (uint)registers.Length) return LooseArgument(index);
-            args[count++] = reverse ? registers[registers.Length - 1 - (int)index] : base.EnvLookup(env, index);
-        }
-#if DIESIS_V5
-        return base.ConstantApplication(fn, args[..count]);
-#else
-        return count switch
-        {
-            1 => base.MkApp1(fn, args[0]),
-            2 => base.MkApp2(fn, args[0], args[1]),
-            _ => base.MkApp(fn, args[..count]),
-        };
-#endif
-    }
-
-#endif
 }
-#endif

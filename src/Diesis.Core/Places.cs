@@ -135,22 +135,14 @@ internal sealed partial class ValueChecker
     // read: a list of arguments has one place for all of them, also when only the first are used
     // again. So there the answer is found once more, and Places.FoundAgain compares the two.
     private bool Sees(int latest) => latest < _visibleBelow || (!AnyPlaceNow && Places.Seen(latest, _visibleBelow));
-#if DIESIS_V5
     private bool AnyPlaceNow => AnyPlace;
-#else
-    private static bool AnyPlaceNow => false;
-#endif
-#if DIESIS_GRAPH
     private bool Sees(in Closure entry) => Sees(entry.MaxOrder);
-#endif
 #else
     // By reference, so that a caller does not read the field for nothing: such a read is a test for null.
     private static bool Sees(in int latest) => true;
-#if DIESIS_GRAPH
 
     // The place of a field is a test for null too where the entry has just been looked up again.
     private static bool Sees(in Closure entry) => true;
-#endif
 #endif
 
 #if DIESIS_PLACES

@@ -344,7 +344,6 @@ public sealed class Round31PlanRunTests
         Check(levels.Max(pv, pu), zero, Domain(levels.Max(pu, pv), zero, levels.Max(pu, pv)), true);
     }
 
-#if DIESIS_V5
     [Fact]
     public void A_running_plan_survives_a_move_of_the_operation_table()
     {
@@ -382,5 +381,4 @@ public sealed class Round31PlanRunTests
         Assert.Throws<TypeCheckException>(() => w.Define(wrong, value));
         w.Define(right, value);
     }
-#endif
 }

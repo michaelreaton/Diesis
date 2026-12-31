@@ -1,11 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 global using TermUnit = System.UInt64;
-#else
-global using TermUnit = Diesis.Node;
-#endif
 
 using System.Runtime.CompilerServices;
 
@@ -16,7 +12,7 @@ namespace Diesis;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A term takes 24 bytes, and no address can scale an index by 24. In V5 the number of a term
+/// A term takes 24 bytes, and no address can scale an index by 24. The number of a term
 /// therefore counts the words of eight bytes before it: 0, 3, 6 and so on, and the address needs
 /// no multiplication. A number names one term as before. Arrays of terms are arrays of words, so
 /// a place that forgets <see cref="At(ref TermUnit, nint)"/> does not compile.
@@ -29,11 +25,7 @@ namespace Diesis;
 internal static class TermNodes
 {
     /// <summary>How far apart the numbers of two neighbours are.</summary>
-#if DIESIS_V5
     internal const int Step = 3;
-#else
-    internal const int Step = 1;
-#endif
 
     /// <summary>How many words a block has behind its last number.</summary>
     internal const int Spill = Step - 1;

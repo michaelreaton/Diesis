@@ -32,11 +32,7 @@ public abstract class Round22ReaderTestsBase(ValueKernelClassGuard guard) : Dual
         var arena = new ExprArena(levels);
 
         // Request more blocks than we actually populate so fullLen < contig.Length on EndBulkLoad.
-#if DIESIS_V5
         arena.BeginBulkLoad(expectedNodes: 600_000);
-#else
-        arena.BeginBulkLoad();
-#endif
         LevelId u0 = levels.Literal(0);
         LevelId u1 = levels.Literal(1);
         NameId cName = names.FromParts("C");
@@ -309,7 +305,6 @@ public abstract class Round22ReaderTestsBase(ValueKernelClassGuard guard) : Dual
         Assert.True(store.TryEnvLookup(sp, 14, out uint v14) && v14 == s1);
         Assert.False(store.TryEnvLookup(sp, 3, out _));
 
-#if DIESIS_V5
         // Dense frame via TryRegisterFrame & TryProjectFrame + PushesAgreeWithFrame.
         uint regFrame = store.TryRegisterFrame([s0, n0, s1], 0b101u);
         Assert.NotEqual(ValueStore.EmptyEnv, regFrame);
@@ -318,7 +313,6 @@ public abstract class Round22ReaderTestsBase(ValueKernelClassGuard guard) : Dual
 
         uint proj = store.TryProjectFrame(e2, 2, 0b11u);
         Assert.True(store.EnvsAgreeOnSupport(e2, proj, 0b11u));
-#endif
 
         store.ResetSession(ValueChecker.DefaultSessionValueBudget);
         Assert.Equal(1, store.ValueCount);

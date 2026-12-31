@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-#if DIESIS_V5
 using System.IO;
 using System.Reflection;
 using System.Text;
 using Diesis.Load;
-#endif
 using Xunit;
 using static Diesis.Tests.TermArrays;
 
@@ -20,7 +18,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class LocalClearingTests
 {
-#if DIESIS_V5
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
     private static int IntField(ValueChecker vc, string name)
@@ -31,7 +28,6 @@ public sealed class LocalClearingTests
 
     private static void SetField(ValueChecker vc, string name, object value)
         => (typeof(ValueChecker).GetField(name, Hidden) ?? throw new MissingFieldException(name)).SetValue(vc, value);
-#endif
 
     [Fact]
     public void Leaf_scratch_isolates_renamed_copies_wide_captures_wide_plans_and_exceptions()
@@ -79,9 +75,7 @@ public sealed class LocalClearingTests
         tc.AddDeclaration(ConstantKind.Definition, N("sparseNarrow"), [], sparseNarrowTy, sparseNarrow);
         ExprId sparseCall = C("sparseNarrow");
         for (int i = 0; i < 12; i++) sparseCall = arena.App(sparseCall, C(i == 0 ? "a11" : "a0"));
-#if DIESIS_V5
         Array.Fill(UintArrayField(tc.ValueCheckerForTesting!, "_leafScratch"), 0x0000_0001u);
-#endif
         Assert.True(tc.IsDefEq(arena.App(sparseCall, C("a3")), arena.App(arena.App(pair, C("a11")), C("a3"))));
         Assert.False(tc.IsDefEq(arena.App(sparseCall, C("a3")), arena.App(arena.App(pair, C("a10")), C("a3"))));
 
@@ -102,13 +96,11 @@ public sealed class LocalClearingTests
         Assert.True(tc.IsDefEq(appA, arena.App(arena.App(pair, C("a5")), C("a7"))));
         Assert.False(tc.IsDefEq(appA, arena.App(arena.App(pair, C("a6")), C("a7"))));
 
-#if DIESIS_V5
         // Deliberately poison every word of _leafScratch with non-zero sentinels before running
         // FrameOfCopy, TrimEnvByMaskSlow, TrimEnvWide, and ExecPlanAppConstWide. Any path that reads
         // an uninitialized/stale scratch word instead of writing or clearing it will observe garbage.
         uint[] scratch = UintArrayField(tc.ValueCheckerForTesting!, "_leafScratch");
         Array.Fill(scratch, 0x0000_0001u);
-#endif
 
         // Renamed lambda copies under different binder positions (Representative + FrameOfCopy).
         ExprId inner1 = Lam("w", T, arena.App(arena.App(pair, arena.BVar(3)), arena.BVar(0)));
@@ -300,12 +292,10 @@ public sealed class LocalClearingTests
         ExprId innerT2 = arena.App(C("sumTriple"), arena.App(arena.App(arena.App(C("Triple.mk"), Num(1)), Num(2)), Num(1))); // 1*2+1 = 3
         ExprId outerT = arena.App(C("sumTriple"), arena.App(arena.App(arena.App(C("Triple.mk"), innerT1), innerT2), Num(4))); // 7*3+4 = 25
 
-#if DIESIS_V5
         // Shrink _planTempBuf to 4 words before the nested reduction so GrowPlanTempBuf MUST trigger
         // mid-reduction while outer TryReduceCasesCore/RunFlatLeaf spans point into the pre-growth array.
         ValueChecker vc = tc.ValueCheckerForTesting!;
         SetField(vc, "_planTempBuf", new uint[4]);
-#endif
         tc.AddDeclaration(ConstantKind.Definition, N("okOuterT"), [],
             arena.App(arena.App(C("EqNat"), outerT), Num(25)),
             arena.App(C("eqRefl"), Num(25)));
@@ -314,10 +304,8 @@ public sealed class LocalClearingTests
                 arena.App(arena.App(C("EqNat"), outerT), Num(24)),
                 arena.App(C("eqRefl"), Num(24))));
 
-#if DIESIS_V5
         Assert.Equal(0, IntField(vc, "_planTempTop"));
         Assert.True(UintArrayField(vc, "_planTempBuf").Length > 4);
-#endif
 
         // sumDown 5 3 = (5+2) + (5+1) + (5+0) + 5 = 23 (catches fieldSlots/workArgs aliasing).
         ExprId sumDownCall = arena.App(arena.App(C("sumDown"), Num(5)), Num(3));
@@ -363,9 +351,7 @@ public sealed class LocalClearingTests
         ExprId exprLetCall = arena.App(
             arena.App(C("exprTripleLet"), arena.App(arena.App(arena.App(C("Triple.mk"), innerT1), innerT2), Num(2))),
             innerT1);
-#if DIESIS_V5
         SetField(vc, "_planTempBuf", new uint[4]);
-#endif
         tc.AddDeclaration(ConstantKind.Definition, N("okExprLet"), [],
             arena.App(arena.App(C("EqNat"), exprLetCall), Num(33)),
             arena.App(C("eqRefl"), Num(33)));
@@ -373,10 +359,8 @@ public sealed class LocalClearingTests
             tc.AddDeclaration(ConstantKind.Definition, N("badExprLet"), [],
                 arena.App(arena.App(C("EqNat"), exprLetCall), Num(32)),
                 arena.App(C("eqRefl"), Num(32))));
-#if DIESIS_V5
         Assert.Equal(0, IntField(vc, "_planTempTop"));
         Assert.True(UintArrayField(vc, "_planTempBuf").Length > 4);
-#endif
 
         // General expression leaf with compound App spine returning a Lam + trailing argument (exercises
         // RunExprLeaf revEnv across nested EvalRev -> ExecTelePlanHeap + trailArgs on _planTempBuf):
@@ -394,9 +378,7 @@ public sealed class LocalClearingTests
         ExprId exprLeafCall = arena.App(
             arena.App(C("exprTriple"), arena.App(arena.App(arena.App(C("Triple.mk"), innerT1), innerT2), Num(2))),
             innerT1);
-#if DIESIS_V5
         SetField(vc, "_planTempBuf", new uint[4]);
-#endif
         tc.AddDeclaration(ConstantKind.Definition, N("okExprLeaf"), [],
             arena.App(arena.App(C("EqNat"), exprLeafCall), Num(16)),
             arena.App(C("eqRefl"), Num(16)));
@@ -416,10 +398,8 @@ public sealed class LocalClearingTests
                 arena.App(arena.App(C("EqNat"), exprLeafReuse), Num(expected)),
                 arena.App(C("eqRefl"), Num(expected)));
         }
-#if DIESIS_V5
         Assert.Equal(0, IntField(vc, "_planTempTop"));
         Assert.True(UintArrayField(vc, "_planTempBuf").Length > 4);
-#endif
 
         // Trigger a fuel-limit exception mid-reduction inside TryReduceCasesCore, then verify
         // _planTempTop unwinds cleanly to 0 and a subsequent check succeeds with exact results.
@@ -432,9 +412,7 @@ public sealed class LocalClearingTests
                 arena.App(C("eqRefl"), Num(100))));
         tc.FuelPerDeclaration = savedFuel;
 
-#if DIESIS_V5
         Assert.Equal(0, IntField(vc, "_planTempTop"));
-#endif
         ExprId mul45 = arena.App(arena.App(C("mul"), Num(4)), Num(5));
         tc.AddDeclaration(ConstantKind.Definition, N("okMulAfterFuel"), [],
             arena.App(arena.App(C("EqNat"), mul45), Num(20)),
@@ -507,11 +485,9 @@ public sealed class LocalClearingTests
         TypeChecker fork = tc.Fork(arena.Fork(levels.Fork()));
         fork.CheckRegistered(late);
         fork.CheckRegistered(after);
-#if DIESIS_V5
         // Keep the session active across backward order so CheckedExprSlotAt hits the cached fLate entry
         // and must reject solely on cached.MaxConstOrder < _visibleBelow.
         fork.ValueCheckerForTesting!.AnyPlace = true;
-#endif
         Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
     }
 
@@ -557,7 +533,6 @@ public sealed class LocalClearingTests
             tc.AddDeclaration(ConstantKind.Definition, N("badNestedDomType0"), [], Type0, nestedDomPiT));
     }
 
-#if DIESIS_V5
     [Fact]
     public void Loaded_shape_representative_and_frame_of_copy_ignore_poisoned_leaf_scratch()
     {
@@ -692,5 +667,4 @@ public sealed class LocalClearingTests
         Assert.Equal(b, w40);
         Assert.False(store.TryEnvLookup(wideNode.B, 2, out _));
     }
-#endif
 }

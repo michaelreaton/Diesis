@@ -1,6 +1,5 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
-#if DIESIS_V5
 using System;
 using Xunit;
 
@@ -109,4 +108,3 @@ public sealed class TwoProofsTests
         Assert.Equal(!noted, tc.Fork(a.Fork(levels.Fork())).LeavesProofsUncompared);
     }
 }
-#endif

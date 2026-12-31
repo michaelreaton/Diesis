@@ -282,7 +282,6 @@ public sealed class Round39Slot310BranchTests
             Assert.False(Answer(values, values.G(values.Lit(1), values.Lit(3))));
         }
     }
-#if DIESIS_V5
 
     [Fact]
     public void The_branch_that_is_not_chosen_is_not_built()
@@ -301,5 +300,4 @@ public sealed class Round39Slot310BranchTests
         long small = Steps(1), large = Steps(400);
         Assert.True(large < small + 5_000, $"{small} and {large} steps");
     }
-#endif
 }

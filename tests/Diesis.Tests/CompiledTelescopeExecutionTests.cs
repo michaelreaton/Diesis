@@ -698,7 +698,6 @@ public sealed class CompiledTelescopeExecutionTests(ValueKernelClassGuard guard)
     }
 }
 
-#if DIESIS_V5
 /// <summary>
 /// Code compiled from syntax outlives a rollback only below the rollback's mark, and a
 /// compiled plan is found again by its root without a second compilation.
@@ -954,7 +953,6 @@ public sealed class RetainedCodeTests(ValueKernelClassGuard guard) : CompiledTel
         f.Rejects(de, f.App(deep, f.E, f.D));
     }
 }
-#endif
 
 public sealed class CompiledTelescopeExecutionTests_TermKernel(ValueKernelClassGuard guard) : CompiledTelescopeExecutionTestsBase(guard)
 {

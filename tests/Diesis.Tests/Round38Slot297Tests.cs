@@ -252,7 +252,6 @@ public sealed class Round38Slot297Tests
         }
     }
 
-#if DIESIS_V5
     // v(n) := let x := v(n-1); let y := v(n-1); z has 2^n paths and n^2 terms at most.
     [Theory]
     [InlineData(true, true)]
@@ -275,7 +274,6 @@ public sealed class Round38Slot297Tests
         Assert.Null(open ? w.Check(w.Pi(type, type), w.Lam(type, Chain(20, 0))) : w.Check(type, Chain(20, 0)));
         Assert.InRange(w.Tc.FuelBurned - before, 1, 40_000);
     }
-#endif
 
     // Every generated term gets the answer of the classic checker, right or wrong.
     [Fact]

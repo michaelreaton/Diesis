@@ -157,7 +157,6 @@ public sealed class Round36Slot276Tests
         ConstantInfo user = k.Def("user", k.C("T"), k.C("same"));
 
         List<ConstantInfo> round = k.Tc.ScheduleRestWithoutRepeats();
-#if DIESIS_V5
         Assert.Equal([t, t2, a, b, first, kind, levels, type, value, user], round);
         Assert.Equal(11, k.Tc.UncheckedCount);
         TypeChecker fork = k.Fork();
@@ -170,9 +169,6 @@ public sealed class Round36Slot276Tests
         k.Tc.ConfirmChecked([.. round.Where(c => c != type)]);
         k.Tc.ConfirmRepeats();
         Assert.Equal(1, k.Tc.UncheckedCount);
-#else
-        Assert.Equal(11, round.Count);
-#endif
         Assert.NotEqual(first, same);
     }
 
@@ -190,9 +186,7 @@ public sealed class Round36Slot276Tests
         Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(wrong));
         k.Thaw();
         k.Tc.ConfirmChecked([t]);
-#if DIESIS_V5
         Assert.Throws<InvalidOperationException>(k.Tc.ConfirmRepeats);
-#endif
         Assert.Equal(2, k.Tc.UncheckedCount);
     }
 
@@ -215,9 +209,7 @@ public sealed class Round36Slot276Tests
         k.Tc.ConfirmRepeats();
         Assert.Equal(0, k.Tc.UncheckedCount);
         Assert.True(round.Count <= all);
-#if DIESIS_V5
         Assert.Equal(81, round.Count);
-#endif
     }
 
     // ---- shares ---------------------------------------------------------
@@ -359,7 +351,6 @@ public sealed class Round36Slot276Tests
         Assert.Equal(2, k.Tc.ScheduleRest().Count);
     }
 
-#if DIESIS_V5
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -398,5 +389,4 @@ public sealed class Round36Slot276Tests
     [InlineData(2_048, 917_504, 2_048)]
     public void A_value_store_starts_at_the_size_of_a_session(int capacity, int sessionValues, int expected)
         => Assert.Equal(expected, new ValueStore(capacity, sessionValues: sessionValues).Nodes.Length);
-#endif
 }

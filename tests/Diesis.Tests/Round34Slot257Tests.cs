@@ -71,7 +71,6 @@ public sealed class Round34Slot257Tests
         }
     }
 
-#if DIESIS_V5
     [Fact]
     public void A_worker_keeps_its_compiled_code_over_a_round_and_a_reset()
     {
@@ -347,7 +346,6 @@ public sealed class Round34Slot257Tests
             spent = worker;
         }
     }
-#endif
 
     [Theory]
     [InlineData(1, 8)]

@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using Xunit;
@@ -127,4 +126,3 @@ public sealed class TermWalkTests
         for (ulong k = 0; k < 300_000; k += 1_000) Assert.True(walk.Add(k));
     }
 }
-#endif

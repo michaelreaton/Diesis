@@ -163,6 +163,11 @@ one proved, and a search without a proof asks for one after the other. The claim
   ([188](https://github.com/michaelreaton/Diesis/issues/188)).
 - A build server can [keep the answer of the second kernel](../proving/docs/compiled-code.md#a-build-server-that-remembers).
 
+**One kernel in the source** ([180](https://github.com/michaelreaton/Diesis/issues/180)). The source still had the earlier forms of the kernel, which only
+a build with `DiesisV5=false` and similar options used, and that build had stopped working. They are gone, with the options. Packages and the builds of our
+tests had the newest one before, so leaving out the others changes no answer. Whoever builds Diesis from its source gets the same kernel as in the
+packages now, without an option.
+
 ## Changes in 2.1.1
 
 This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does, and updates [Diesis Largo](../proving/largo/README.md).

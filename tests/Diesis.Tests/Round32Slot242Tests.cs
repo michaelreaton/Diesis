@@ -155,11 +155,9 @@ public sealed class Round32Slot242Tests
         if (LeanProfile.Renovated && Alone.Value.Families.Count == 0) return;
         Loaded beside = Check(Stated.AsExported);
         Assert.Equal(0, Alone.Value.SameType);
-#if DIESIS_V5
         Assert.True(beside.SameType > beside.Families.Count / 2, $"{beside.SameType} of {beside.Families.Count}");
         Assert.True(beside.SameRules > beside.Families.Sum(f => f.Rules.Length) / 2);
         Assert.True(beside.File.Exprs.Count < Alone.Value.File.Exprs.Count);
-#endif
     }
 
     // ---- the driver, on files whose record states something else ----
@@ -215,7 +213,6 @@ public sealed class Round32Slot242Tests
         Refused(record[..type.Groups[1].Index] + first + record[(type.Groups[1].Index + type.Groups[1].Length)..]);
     }
 
-#if DIESIS_V5
     // ---- a term made beside another ----
 
     private static List<ExprId> Pool(ExprArena a, NameTable names, Random random, int count)
@@ -550,5 +547,4 @@ public sealed class Round32Slot242Tests
         foreach ((bool loaded, bool valueKernel) in new[] { (true, false), (false, true), (true, true) })
             Assert.Equal(plain, new Made(loaded, valueKernel).Answer(m => Family(m, shape)));
     }
-#endif
 }

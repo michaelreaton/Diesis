@@ -290,7 +290,6 @@ public sealed class Round22OptimizationTests_Val(ValueKernelClassGuard guard) : 
     protected override bool UseValueChecker => true;
 }
 
-#if DIESIS_V5
 public sealed class Round22ValueStoreEnvDiffTests
 {
     [Fact]
@@ -368,4 +367,3 @@ public sealed class Round22ValueStoreEnvDiffTests
         Assert.Equal(ValueStore.EmptyEnv, store.TryProjectFrame(frameShort, 6, 0x3Fu));
     }
 }
-#endif

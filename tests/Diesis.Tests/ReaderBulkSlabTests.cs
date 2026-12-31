@@ -12,7 +12,7 @@ using static Diesis.Tests.TermArrays;
 namespace Diesis.Tests;
 
 /// <summary>
-/// Differential, boundary, and malformed-input tests for the V5 UTF-8 slab
+/// Differential, boundary, and malformed-input tests for the UTF-8 slab
 /// <see cref="NameTable"/>, pre-allocated contiguous bulk arena, extended
 /// <see cref="ExportReader"/> run consumers (overflow support, multi-level
 /// constants, strictImplicit, letE/proj/sort, in-place declarations, 100s carries),
@@ -148,7 +148,6 @@ public sealed class ReaderBulkSlabTests
 
     private static byte[] Bytes(IEnumerable<string> lines) => Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n");
 
-#if DIESIS_V5
     [Fact]
     public void NameTable_utf8_slab_deduplicates_across_string_and_bytes_and_handles_slabs_and_surrogates()
     {
@@ -305,7 +304,6 @@ public sealed class ReaderBulkSlabTests
         a.EndBulkLoad();
         Assert.Equal(ExprTraits.HasLevelParam, a.Flags(after));
     }
-#endif
 
     [Fact]
     public void Extended_run_covers_overflow_support_let_proj_sort_multilevel_const_strictImplicit_and_decls()

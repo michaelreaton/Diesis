@@ -174,7 +174,7 @@ def count(folder):
 
 
 def build(staged, lean, log):
-    subprocess.run(["dotnet", "publish", "src/Diesis.Cli", "-c", "Release", "-p:DiesisV5=true",
+    subprocess.run(["dotnet", "publish", "src/Diesis.Cli", "-c", "Release",
                     f"-p:LeanVersion={lean}", "--disable-build-servers", "-o", "out"],
                    cwd=staged, stdout=log, stderr=subprocess.STDOUT, check=True)
     return staged / "out"

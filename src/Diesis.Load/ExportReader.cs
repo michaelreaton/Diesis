@@ -227,7 +227,6 @@ public sealed class ExportReader
         // Where the length of the input is known, the term table is sized from it: see
         // ProjectTerms. In bulk-load mode the main intern table is not populated.
         long bytesToRead = stream.CanSeek ? stream.Length - stream.Position : 0;
-#if DIESIS_V5
         if (bulkLoad)
         {
             _exprs.BeginBulkLoad(ExpectedTerms(stream, bytesToRead));
@@ -241,9 +240,6 @@ public sealed class ExportReader
             _names.ExpectNames(expectedNames);
             _nameTable.EnsureDenseCapacity(expectedNames);
         }
-#else
-        if (bulkLoad) _exprs.BeginBulkLoad();
-#endif
 
         var progress = new ReadProgress
         {
@@ -299,19 +295,14 @@ public sealed class ExportReader
         _exprIdentityCount = 0;
         _exprIdentityLocked = false;
         _annotated = null;
-#if DIESIS_V5
         _runCount = -1;
         _nameRunCount = -1;
-#endif
 
         if (bulkLoad) _exprs.CompactLoadedBlocks();
-#if DIESIS_V5
         if (bulkLoad) _exprs.NumberLoadedTerms();
-#endif
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
 
-#if DIESIS_V5
     /// <summary>
     /// How many terms to make room for. A file numbers its terms in order, so its last lines
     /// say how many it has.
@@ -349,7 +340,6 @@ public sealed class ExportReader
         }
         return usual;
     }
-#endif
 
     /// <summary>What the loop over the lines keeps between one line and the next.</summary>
     private struct ReadProgress
@@ -691,7 +681,6 @@ public sealed class ExportReader
                 int pos = start;
                 while (true)
                 {
-#if DIESIS_V5
                     if (end - pos >= 128)
                     {
                         byte c2 = buf[pos + 2];
@@ -724,7 +713,6 @@ public sealed class ExportReader
                             }
                         }
                     }
-#endif
 
                     if (end - pos >= 128 && buf[pos] == (byte)'{' && buf[pos + 1] == (byte)'"'
                         && TryConsumePlainLineInPlace(buf, ref pos, end, maxLineBytes))
@@ -816,7 +804,6 @@ public sealed class ExportReader
     private static ulong NonDigits(ReadOnlySpan<byte> fields)
     {
         if (!Vector256.IsHardwareAccelerated) return 0;
-#if DIESIS_V5
         // Shifting by +0x50 maps '0'..'9' (0x30..0x39) to 0x80..0x89 (-128..-119 as sbyte),
         // and every other byte to -118..+127 (> -119 as sbyte), avoiding unsigned vector compare.
         Vector256<sbyte> first = (Vector256.Create(fields[..32]) + Vector256.Create((byte)0x50)).AsSByte();
@@ -824,13 +811,6 @@ public sealed class ExportReader
         uint low = Vector256.GreaterThan(first, Vector256.Create((sbyte)-119)).ExtractMostSignificantBits();
         uint high = Vector128.GreaterThan(last, Vector128.Create((sbyte)-119)).ExtractMostSignificantBits();
         return low | ((ulong)high << 32);
-#else
-        var first = Vector256.Create(fields[..32]) - Vector256.Create((byte)'0');
-        var last = Vector128.Create(fields.Slice(32, 16)) - Vector128.Create((byte)'0');
-        uint low = Vector256.GreaterThan(first, Vector256.Create((byte)9)).ExtractMostSignificantBits();
-        uint high = Vector128.GreaterThan(last, Vector128.Create((byte)9)).ExtractMostSignificantBits();
-        return low | ((ulong)high << 32);
-#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -874,7 +854,6 @@ public sealed class ExportReader
         return true;
     }
 
-#if DIESIS_V5
     // Little-endian words for `,"fn":` (six bytes).
     private const ulong AppSepFn = 0x00003A226E66222CUL;
     private const ulong AppSepFnMask = 0x0000FFFFFFFFFFFFUL;
@@ -2801,9 +2780,7 @@ public sealed class ExportReader
         ref readonly Node stNode = ref RefBulkNode(uStruct, contiguous, curNodes, blockBase, blocks);
         ExprTraits flags = stNode.Flags;
         TermNodes.At(curNodes, TermNodes.Step * (uint)idCount - blockBase) = new Node(ExprKind.Proj, BinderInfo.Default, flags, stNode.LooseBVars, stNode.Reads, (uint)typeName.Value, (uint)idx, TermNodes.Step * uStruct);
-#if DIESIS_V5
         _exprs.NoteBulkProjection(TermNodes.Step * (uint)idCount);
-#endif
         return p + 3;
     }
 
@@ -3072,7 +3049,6 @@ public sealed class ExportReader
         for (uint rest = (uint)value; rest >= 10; rest /= 10) length++;
         return length;
     }
-#endif
 
     // Little-endian 8-byte constants for `{"app":{"arg":` (14 bytes).
     private const ulong AppPrefixLo = 0x227B3A2270706122UL; // `"app":{"` at bytes 1..8
@@ -3125,18 +3101,15 @@ public sealed class ExportReader
             case (byte)'b':
                 return TryConsumePlainBVarInPlace(span, ref pos, start, maxLineBytes);
 
-#if DIESIS_V5
             case (byte)'t':
             case (byte)'d':
                 return TryConsumePlainDeclInPlace(span, ref pos, start, maxLineBytes);
-#endif
 
             default:
                 return false;
         }
     }
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryParsePlainIntRef(ref byte s, int len, ref int pos, out int value)
     {
@@ -3473,7 +3446,6 @@ public sealed class ExportReader
         pos = start + p + 3;
         return true;
     }
-#endif
 
     private bool TryConsumePlainForallInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
     {
@@ -3621,7 +3593,6 @@ public sealed class ExportReader
         return true;
     }
 
-#if DIESIS_V5
     private const ulong NameStrText = 0x223A22727473222CUL;
     private const ulong NameNumPreSep = 0x003A22657270222CUL;
     private const ulong NameNumPreSepMask = 0x00FFFFFFFFFFFFFFUL;
@@ -4164,7 +4135,6 @@ public sealed class ExportReader
         name = _names.StrUtf8Unchecked(prefix, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref line, textAt), length));
         return end + 4;
     }
-#endif
 
     private bool TryConsumePlainNameInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
     {
@@ -4188,12 +4158,7 @@ public sealed class ExportReader
             if (p + 3 > maxLineBytes) return false;
             if (!_nameTable.TryGet(pre, out NameId prefix)) return false;
 
-#if DIESIS_V5
             _nameTable.Define(index, _names.StrUtf8(prefix, span.Slice(strStart, p - strStart)));
-#else
-            string text = Encoding.ASCII.GetString(span.Slice(strStart, p - strStart));
-            _nameTable.Define(index, _names.Str(prefix, text));
-#endif
             _line++;
             PlainRecords++;
             pos = start + p + 4;
@@ -4845,7 +4810,6 @@ public sealed class ExportReader
             return;
         }
 
-#if DIESIS_V5
         // The remaining records in the writer's own layout. Not counted in PlainRecords,
         // which measures the six original direct readers.
         if (_options.ReadPlainRecords && TryReadDirectV5(line))
@@ -4853,7 +4817,6 @@ public sealed class ExportReader
             DirectRecords++;
             return;
         }
-#endif
 
         var r = new Utf8JsonReader(line, isFinalBlock: true, state: FreshState);
 
@@ -5815,10 +5778,8 @@ public sealed class ExportReader
         {
             if (Consume(ref line, ",\"hints\":\"abbrev\""u8))
                 hint = ReducibilityHint.Abbrev;
-#if DIESIS_V5
             else if (Consume(ref line, ",\"hints\":\"opaque\""u8))
                 hint = ReducibilityHint.Opaque;
-#endif
             else if (TryReadIndex(ref line, ",\"hints\":{\"regular\":"u8, out int height) && Consume(ref line, "}"u8))
                 hint = ReducibilityHint.Regular((uint)height);
             else
@@ -5869,7 +5830,6 @@ public sealed class ExportReader
         }
     }
 
-#if DIESIS_V5
     // ---- direct readers for the rest of the writer's layout ----------------
     //
     // The general reader below scans each line twice (once for the record kind, once for the
@@ -6290,7 +6250,6 @@ public sealed class ExportReader
         for (int i = 0; i < count; i++) names[i] = ResolveName(tape[t++]);
         return names;
     }
-#endif
 
     private void ReadDeclaration(ref Utf8JsonReader r, string discriminator)
     {
@@ -7051,34 +7010,22 @@ public sealed class ExportReader
     /// </remarks>
     private sealed class IndexTable<T>
     {
-#if DIESIS_V5
         private T[] _items = new T[16];
         private int _count;
-#else
-        private readonly List<T> _dense = [];
-#endif
         private Dictionary<int, T>? _sparse;
 
         public IndexTable() { }
 
         public IndexTable(T first) => AppendDense(first);
 
-#if DIESIS_V5
         /// <summary>The length of the consecutive run starting at zero.</summary>
         public int DenseCount => _count;
-#else
-        /// <summary>The length of the consecutive run starting at zero.</summary>
-        public int DenseCount => _dense.Count;
-
-        private void AppendDense(T value) => _dense.Add(value);
-#endif
 
         public bool IsSequentialNext(int index) => _sparse is null && index == DenseCount;
 
         public bool IsDefined(int index)
             => (uint)index < (uint)DenseCount || (_sparse is not null && _sparse.ContainsKey(index));
 
-#if DIESIS_V5
         public ReadOnlySpan<T> DenseSpan
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -7143,25 +7090,6 @@ public sealed class ExportReader
             value = default!;
             return false;
         }
-#else
-        public bool TryGet(int index, out T value)
-        {
-            if ((uint)index < (uint)_dense.Count)
-            {
-                value = _dense[index];
-                return true;
-            }
-
-            if (_sparse is not null && _sparse.TryGetValue(index, out T? found))
-            {
-                value = found;
-                return true;
-            }
-
-            value = default!;
-            return false;
-        }
-#endif
 
         public void Define(int index, T value)
         {

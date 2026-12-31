@@ -176,7 +176,6 @@ public abstract class Round21OptimizationTestsBase(ValueKernelClassGuard guard) 
         Assert.Throws<TypeCheckException>(() =>
             tc.AddDeclaration(ConstantKind.Axiom, names.FromParts("badWide"), uparams, badType, null));
 
-#if DIESIS_V5
         // Direct LevelArena.IsSuccOf parity check.
         LevelId z = LevelArena.Zero;
         LevelId l1 = levels.Succ(z);
@@ -188,7 +187,6 @@ public abstract class Round21OptimizationTestsBase(ValueKernelClassGuard guard) 
         Assert.False(levels.IsSuccOf(z, z));
         Assert.False(levels.IsSuccOf(l2, z));
         Assert.False(levels.IsSuccOf(ulevels[0], ulevels[0]));
-#endif
     }
 
     [Fact]

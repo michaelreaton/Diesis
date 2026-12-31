@@ -481,7 +481,6 @@ public sealed class Round30CapturedClosureTests_TermKernel(ValueKernelClassGuard
     protected override bool UseValueChecker => false;
 }
 
-#if DIESIS_V5
 public sealed class Round30CapturedClosureStoreTests
 {
     // One dense frame beside the store's own environments, rewritten for each
@@ -811,4 +810,3 @@ public sealed class Round30CapturedClosureStoreTests
         }
     }
 }
-#endif

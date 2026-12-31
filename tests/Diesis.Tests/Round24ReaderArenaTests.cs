@@ -190,10 +190,8 @@ public sealed class Round24ReaderArenaTests
 
         Assert.True(arena.StructurallyEqual(left, exactRight));
         Assert.False(arena.StructurallyEqual(left, right));
-#if DIESIS_V5
         Assert.True(arena.StructurallyEqualIgnoringBinderInfo(left, right));
         Assert.False(arena.StructurallyEqualIgnoringBinderInfo(left, proj0));
-#endif
 
         // Out-of-range ExprId must throw ArgumentOutOfRangeException.
         var oob = Nth((uint)arena.Count + 5u);
@@ -220,7 +218,6 @@ public sealed class Round24ReaderArenaTests
         memo.Clear();
         Assert.False(memo.TryGetValue(Nth(5), 5, out _));
 
-#if DIESIS_V5
         var walk = new TermWalk().Begin();
         for (ulong k = 0; k < 128; k++)
         {
@@ -238,7 +235,6 @@ public sealed class Round24ReaderArenaTests
         Assert.True(walk.Add(9999));
         walk.Begin();
         Assert.False(walk.TryGet(7, out _));
-#endif
     }
 
     [Fact]

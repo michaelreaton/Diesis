@@ -213,10 +213,8 @@ public class KeptAnswersTests
             bool earlierOnly = n % 2 == 0;
             var w = new World(seed, 24, earlierOnly);
             w.Register(0, 24);
-#if DIESIS_V5
             // The questions name declarations they do not see, so they stand behind all terms of the file.
             Assert.True(!earlierOnly || w.Tc.NamesOnlyEarlierConstants(), $"seed {seed}");
-#endif
             w.Freeze();
             var expected = new (bool Passes, string Answers)[24];
             for (int i = 0; i < 24; i++)
@@ -237,25 +235,17 @@ public class KeptAnswersTests
                         TypeChecker fork = w.Fork(new CheckCancellation());
                         foreach (int i in order)
                         {
-#if DIESIS_V5
                             long repeats = fork.RepeatedDeclarations;
-#endif
                             bool got = Passes(() =>
                             {
-#if DIESIS_V5
                                 // The caller's word that it may go on at any place is not true in every second file.
                                 Assert.True(fork.TryCheckRegistered(w.Round[i], long.MaxValue, anyPlace));
-#else
-                                fork.CheckRegistered(w.Round[i]);
-#endif
                             });
                             Assert.True(expected[i].Passes == got, $"seed {seed}, d{i}, shuffled {shuffled}, any place {anyPlace}, questions {ask}: {got}");
                             // One whose terms were checked before is not checked again, and leaves the fork
                             // at the place where it was.
                             if (ask == 0 || random.Next(ask) != 0) continue;
-#if DIESIS_V5
                             if (fork.RepeatedDeclarations != repeats) continue;
-#endif
                             answers++;
                             Assert.Equal(expected[i].Answers, Ask(w, fork, i));
                         }

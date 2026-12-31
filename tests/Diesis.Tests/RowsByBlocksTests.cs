@@ -12,7 +12,6 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class RowsByBlocksTests
 {
-#if DIESIS_V5
     // Different words behind the arguments on every call.
     private static uint Row(ValueStore store, uint head, ReadOnlySpan<uint> args, uint noise)
     {
@@ -166,5 +165,4 @@ public sealed class RowsByBlocksTests
         Assert.Throws<BudgetExceededException>(() => Row(store, head, args, 3));
         Assert.Equal(40, store.ValueCount);
     }
-#endif
 }

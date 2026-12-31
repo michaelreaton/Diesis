@@ -128,7 +128,6 @@ public sealed class Round38Slot296Tests
         Assert.Throws<TypeCheckException>(() => w.Define(w.C("T", own[2]), whole, parameters[2]));
     }
 
-#if DIESIS_V5
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     private static FieldInfo Field(string name)
         => typeof(ValueChecker).GetField(name, Hidden) ?? throw new MissingFieldException(name);
@@ -297,5 +296,4 @@ public sealed class Round38Slot296Tests
         Assert.Equal(0, Kept(t));
         t.CheckAll(6, t.Applications.Count, t.Functions.Count);
     }
-#endif
 }

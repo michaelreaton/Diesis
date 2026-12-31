@@ -99,11 +99,7 @@ internal sealed partial class ValueChecker
             }
             ValNode full = base.Nodes[s];
             if (full.Kind != ValKind.NeuApp || full.A != head || full.C != rec.Arity) return false;
-#if DIESIS_V5
             return TryReduceRec(head, (int)full.B, count, rec, out uint reduced) && IsDefEq(t, reduced);
-#else
-            return TryReduceRec(head, (int)full.B, count, out uint reduced) && IsDefEq(t, reduced);
-#endif
         }
         finally { _depth = depth; }
     }

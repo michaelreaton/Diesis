@@ -3,10 +3,8 @@
 
 using System;
 using System.Collections.Generic;
-#if DIESIS_V5
 using System.Reflection;
 using System.Threading;
-#endif
 using Xunit;
 
 namespace Diesis.Tests;
@@ -150,7 +148,6 @@ public sealed class Round39Slot310Tests_TermKernel(ValueKernelClassGuard guard) 
 public sealed class Round39Slot310Tests(ValueKernelClassGuard guard) : Round39Slot310TestsBase(guard)
 {
     protected override bool UseValueChecker => true;
-#if DIESIS_V5
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
 
     private static object Read(ValueChecker checker, string name)
@@ -366,5 +363,4 @@ public sealed class Round39Slot310Tests(ValueKernelClassGuard guard) : Round39Sl
             else Assert.True(Record.Exception(Admit) is TypeCheckException, what);
         }
     }
-#endif
 }

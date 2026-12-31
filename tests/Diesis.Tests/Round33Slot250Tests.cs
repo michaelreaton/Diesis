@@ -34,18 +34,14 @@ public sealed class Round33Slot250Tests
             Ax("F", Pi(Type, Type));
             Ax("P", Pi(D, Prop));
             Ax("d", D);
-#if DIESIS_V5
             if (slots != 0) Shrink(slots);
-#endif
         }
 
-#if DIESIS_V5
         // Every binder competes for the same few entries.
         private void Shrink(int slots)
         {
             TableMaskTests.Replace(Tc.ValueCheckerForTesting!, "_prefix", slots);
         }
-#endif
 
         public NameId N(string s) => Names.FromParts(s);
         public ExprId C(string s) => Arena.Const(N(s), ReadOnlySpan<LevelId>.Empty);
@@ -191,7 +187,6 @@ public sealed class Round33Slot250Tests
         Assert.True(taken > 60 && refused > 60, $"{taken} taken, {refused} refused");
     }
 
-#if DIESIS_V5
     [Fact]
     public void A_small_table_was_really_used()
     {
@@ -204,5 +199,4 @@ public sealed class Round33Slot250Tests
         Assert.Equal(k.E.Value, Read("Domain"));
         Assert.NotEqual(0u, Read("Parent"));
     }
-#endif
 }

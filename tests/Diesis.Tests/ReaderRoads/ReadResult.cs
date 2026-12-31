@@ -149,7 +149,6 @@ internal sealed class ReadResult
             if (a.AppHead(term) != head) return $"term {i}: head {a.AppHead(term).Value}, not {head.Value}";
         }
 
-#if DIESIS_V5
         uint covered = a.NamingTerms(out ReadOnlySpan<uint> first, out ReadOnlySpan<uint> projections);
         if (covered == 0) return null;
         var seen = new HashSet<int>();
@@ -166,7 +165,6 @@ internal sealed class ReadResult
         int noted = 0;
         foreach (uint one in first) noted += one == 0 ? 0 : 1;
         if (noted != seen.Count || met != projections.Length) return "something is noted that no term is";
-#endif
         return null;
     }
 

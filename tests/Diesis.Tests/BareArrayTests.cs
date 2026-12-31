@@ -27,7 +27,6 @@ public sealed class BareArrayTests
     [Fact]
     public void Arrays_start_where_the_program_expects_them() => Assert.True(ArrayStarts.AreAsExpected());
 
-#if DIESIS_V5
     // A type that stands for a type parameter, so that calls inside of the helpers are told apart.
     private struct Open;
 
@@ -234,5 +233,4 @@ public sealed class BareArrayTests
         field.SetValue(store, null);
         Assert.Equal(["ValueStore.EnvPool"], Missing(null, store));
     }
-#endif
 }

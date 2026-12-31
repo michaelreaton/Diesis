@@ -1,7 +1,6 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
-#if DIESIS_V5
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -180,4 +179,3 @@ public sealed class Round31LevelReadTests
         Assert.Throws<ArgumentException>(() => rig.List(rig.Source(lv.Param(names[4]), lv.Param(names[3])), sub));
     }
 }
-#endif

@@ -78,10 +78,9 @@ def instrument(src):
     if marker in text:
         whnf.write_text(text.replace(marker, "if (KernelTrace.DirectUnfold && appliedLambda && Call(defRoot, spineLen)"))
 
-    # Some declarations share one body across conditional method signatures.
     method = re.compile(
         r"    private (?:bool|uint|void) (" + "|".join(SCOPES) +
-        r")(?:<\w+>)?\([^{};]*?\)(?:\s+where [^\n]+)?\n(?:#elif DIESIS_V2\n[^{};]+?#endif\n)?    \{\n")
+        r")(?:<\w+>)?\([^{};]*?\)(?:\s+where [^\n]+)?\n    \{\n")
     seen = set()
     for path in core.glob("ValueChecker*.cs"):
         text = path.read_text()
@@ -147,7 +146,7 @@ def build_trace(staged, lean, session=None):
     work = sync_sources(staged, session) if session else staged
     # Source trials execute only after this build succeeds.
     args = ["dotnet", "build", "src/Diesis.Cli", "-c", "Release", "--disable-build-servers",
-            "-p:DiesisV5=true", f"-p:LeanVersion={lean}", "-o", "out"]
+            f"-p:LeanVersion={lean}", "-o", "out"]
     if session:
         args.append("-p:RunAnalyzers=false")
         if (work / ".restored").exists():

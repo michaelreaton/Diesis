@@ -232,7 +232,6 @@ public sealed class Round37Slot283Tests
             }
     }
 
-#if DIESIS_V5
     // N = { next : N', tag : T -> T } in layers, so that one chain of reads passes through every layer.
     private sealed class Layers
     {
@@ -368,5 +367,4 @@ public sealed class Round37Slot283Tests
         Ends(false, w.Function(4, i => i == 4 ? "Q" : "P2", Body));
         Ends(false, w.Function(4, _ => "P2", _ => w.C("a")));
     }
-#endif
 }

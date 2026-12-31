@@ -7,9 +7,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-#if DIESIS_V5
 using System.Runtime.Intrinsics;
-#endif
 
 namespace Diesis;
 
@@ -17,12 +15,7 @@ internal sealed partial class ValueChecker
 {
     // Exact arbitrary-width loose-BVar bitsets for expressions with LooseBVars > 31
     // (where ExprArena.SupportMask sets SupportWideBit). Cleared whenever the session resets.
-#if DIESIS_V5
     private readonly WideSupports _wideSupport;
-#else
-    private readonly Dictionary<uint, ulong[]> _wideSupport = new();
-#endif
-#if DIESIS_V5
     private struct Wide1Slot
     {
         public uint Epoch;
@@ -122,7 +115,6 @@ internal sealed partial class ValueChecker
         if (wide.Length > 1) lo |= wide[1] << 63;
         return lo;
     }
-#endif
 
     // No environment has more variables than the store holds values, so none closes a term that reads
     // further. The set of such a term, up to half a gigabyte, is not made.
@@ -131,7 +123,6 @@ internal sealed partial class ValueChecker
         if (loose > (uint)DefaultMaxValues) LooseArgument(loose - 1);
     }
 
-#if DIESIS_V5
     private ReadOnlySpan<ulong> GetWideSupport(ExprId expr)
     {
         if (TryFarSupport(expr.Value, out ReadOnlySpan<ulong> named)) return named;
@@ -215,103 +206,6 @@ internal sealed partial class ValueChecker
             dst[i] |= w;
         }
     }
-#else
-    private ulong[] GetWideSupport(ExprId expr)
-    {
-        if (_wideSupport.TryGetValue(expr.Value, out ulong[]? cached))
-            return cached;
-
-        ref readonly Node node = ref TermAt(expr);
-        uint loose = node.LooseBVars;
-        if (loose == 0)
-        {
-            ulong[] empty = [];
-            _wideSupport[expr.Value] = empty;
-            return empty;
-        }
-
-        RequireSet(loose);
-        int words = Node.WordsFor(loose);
-        ulong[] bits = new ulong[words];
-        switch (node.Tag)
-        {
-            case ExprKind.BVar:
-                bits[node.A >> 6] |= 1UL << (int)(node.A & 63u);
-                break;
-
-            case ExprKind.App:
-                OrChildSupport(bits, new ExprId(node.A), shift: 0);
-                OrChildSupport(bits, new ExprId(node.B), shift: 0);
-                break;
-
-            case ExprKind.Lam:
-            case ExprKind.ForallE:
-                OrChildSupport(bits, new ExprId(node.A), shift: 0);
-                OrChildSupport(bits, new ExprId(node.B), shift: 1);
-                break;
-
-            case ExprKind.LetE:
-                OrChildSupport(bits, new ExprId(node.A), shift: 0);
-                OrChildSupport(bits, new ExprId(node.B), shift: 0);
-                OrChildSupport(bits, new ExprId(node.C), shift: 1);
-                break;
-
-            case ExprKind.Proj:
-                OrChildSupport(bits, new ExprId(node.C), shift: 0);
-                break;
-        }
-
-        _wideSupport[expr.Value] = bits;
-        return bits;
-    }
-
-    private void OrChildSupport(ulong[] dst, ExprId child, int shift)
-    {
-        uint loose = _a.LooseBVars(child);
-        if (loose <= (uint)shift) return;
-        uint sm = _a.SupportMask(child);
-        if ((sm & ExprArena.SupportWideBit) == 0 && loose <= 31)
-        {
-            ulong m = shift == 0 ? (ulong)sm : ((ulong)sm >> shift);
-            if (m != 0 && dst.Length > 0) dst[0] |= m;
-            return;
-        }
-
-        ulong[] src = GetWideSupport(child);
-        if (shift == 0)
-        {
-            int n = Math.Min(dst.Length, src.Length);
-            for (int i = 0; i < n; i++) dst[i] |= src[i];
-        }
-        else if (shift == 1)
-        {
-            int n = Math.Min(dst.Length, src.Length);
-            for (int i = 0; i < n; i++)
-            {
-                ulong w = src[i] >> 1;
-                if (i + 1 < src.Length) w |= src[i + 1] << 63;
-                dst[i] |= w;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < src.Length; i++)
-            {
-                ulong w = src[i];
-                if (w == 0) continue;
-                int bitBase = i << 6;
-                while (w != 0)
-                {
-                    int tz = BitOperations.TrailingZeroCount(w);
-                    int b = bitBase + tz - shift;
-                    if (b >= 0 && (b >> 6) < dst.Length)
-                        dst[b >> 6] |= 1UL << (b & 63);
-                    w &= w - 1;
-                }
-            }
-        }
-    }
-#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool EnvsAgreeOnExprSupport(ExprId expr, uint envA, uint envB)
@@ -320,13 +214,11 @@ internal sealed partial class ValueChecker
         uint sup = _a.SupportMask(expr);
         if ((sup & ExprArena.SupportWideBit) == 0)
             return base.EnvsAgreeOnSupport(envA, envB, sup);
-#if DIESIS_V5
         if (TermAt(expr).Loose <= 64)
         {
             ulong m = GetWide1Support(expr);
             return base.EnvsAgreeOnWideSupport(envA, envB, MemoryMarshal.CreateReadOnlySpan(ref m, 1));
         }
-#endif
         return base.EnvsAgreeOnWideSupport(envA, envB, GetWideSupport(expr));
     }
 
@@ -337,15 +229,12 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, out ValueStore.InferCheckOpenSlot found)
-#if DIESIS_GRAPH
     {
-#if DIESIS_V5
         if (!MayHaveCheckedOpen(expr))
         {
             found = default;
             return false;
         }
-#endif
         int id = OpenClosure(expr, envId, subId, create: false);
         ref readonly ValueStore.Closure n = ref base.ClosureAt(id);
         found = new ValueStore.InferCheckOpenSlot
@@ -354,10 +243,6 @@ internal sealed partial class ValueChecker
         };
         return n.CheckedType != 0;
     }
-#else
-        => base.TryGetInferCheckOpenCandidate(expr, envId, subId, out found)
-            && EnvsAgreeOnExprSupport(expr, envId, found.EnvId);
-#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryInferOnlyOpen(ExprId expr, uint envId, uint subId, out uint typeVal)
@@ -369,17 +254,10 @@ internal sealed partial class ValueChecker
     private uint TrimEnv(uint envId, ExprId expr)
     {
         if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
-#if DIESIS_V5
         ref readonly Node syntax = ref TermAt(expr);
         uint loose = syntax.Loose;
         if (loose == 0) return ValueStore.EmptyEnv;
         uint support = syntax.Support;
-#else
-        uint loose = _a.LooseBVars(expr);
-        if (loose == 0) return ValueStore.EmptyEnv;
-
-        uint support = _a.SupportMask(expr);
-#endif
         if ((support & ExprArena.SupportWideBit) != 0 || loose > 31)
             return TrimEnvWide(envId, expr, (int)loose, bitOffset: 0);
 
@@ -390,17 +268,10 @@ internal sealed partial class ValueChecker
     private uint TrimEnvForBinderBody(uint envId, ExprId bodyExpr)
     {
         if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
-#if DIESIS_V5
         ref readonly Node syntax = ref TermAt(bodyExpr);
         uint loose = syntax.Loose;
         if (loose <= 1) return ValueStore.EmptyEnv;
         uint bodySupport = syntax.Support;
-#else
-        uint loose = _a.LooseBVars(bodyExpr);
-        if (loose <= 1) return ValueStore.EmptyEnv;
-
-        uint bodySupport = _a.SupportMask(bodyExpr);
-#endif
         uint envSupport = ((bodySupport & ~ExprArena.SupportWideBit) >> 1) | (bodySupport & ExprArena.SupportWideBit);
         uint needed = loose - 1;
         if ((envSupport & ExprArena.SupportWideBit) != 0 || needed > 31)
@@ -409,17 +280,14 @@ internal sealed partial class ValueChecker
         return TrimEnvByMask(envId, (int)needed, envSupport);
     }
 
-#if DIESIS_V5
     // For an exact narrow support the highest set bit fixes the length.
     // Keep the existing representation rule used by both materializers.
     private static bool DenseSupport(uint length, uint mask)
         => length <= 8 || BitOperations.PopCount(mask) * 2 >= length;
-#endif
 
     [MethodImpl(NativeCode.Inline)]
     private uint TrimEnvByMask(uint envId, int needed, uint mask)
     {
-#if DIESIS_V5
         bool exactMask = mask != 0u && needed == BitOperations.Log2(mask) + 1;
         if (exactMask && needed > 1 && base.TryGetTrimCache(envId, mask, out uint cached))
             return cached;
@@ -449,8 +317,6 @@ internal sealed partial class ValueChecker
 
     private uint TrimEnvByMaskSlow(uint envId, int needed, uint mask)
     {
-#endif
-#if DIESIS_V5
         Span<uint> slots = _leafScratch.AsSpan(0, 32);
         ref uint slotsBase = ref MemoryMarshal.GetReference(slots);
         ref EnvUnit envBase = ref Table.Before(in base.EnvUnits);
@@ -538,96 +404,10 @@ internal sealed partial class ValueChecker
             return base.EnvFrameSparse(pairs[..p]);
         }
         return base.EnvFrame(slots[..(lastUsed + 1)]);
-#else
-        Span<uint> slots = stackalloc uint[needed];
-        int lastUsed = -1;
-        int usedCount = 0;
-        uint cur = envId;
-        int idx = 0;
-        while (idx < needed)
-        {
-            ref readonly EnvNode n = ref base.EnvAt(cur);
-            if (!n.IsFrame)
-            {
-                if (((mask >> idx) & 1u) != 0)
-                {
-                    slots[idx] = n.B;
-                    lastUsed = idx;
-                    usedCount++;
-                }
-                else
-                {
-                    slots[idx] = ValueStore.DummyVal;
-                }
-                idx++;
-                cur = n.A;
-            }
-            else if (!n.IsSparse)
-            {
-                int avail = (int)n.B;
-                int start = (int)n.A;
-                int rem = needed - idx;
-                if (rem > avail)
-                    throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
-                for (int k = 0; k < rem; k++)
-                {
-                    if (((mask >> (idx + k)) & 1u) != 0)
-                    {
-                        slots[idx + k] = base.EnvPool[start + k];
-                        lastUsed = idx + k;
-                        usedCount++;
-                    }
-                    else
-                    {
-                        slots[idx + k] = ValueStore.DummyVal;
-                    }
-                }
-                break;
-            }
-            else
-            {
-                int rem = needed - idx;
-                for (int k = 0; k < rem; k++)
-                {
-                    if (((mask >> (idx + k)) & 1u) != 0)
-                    {
-                        if (!base.TryLookupSparseFrame(in n, (uint)k, out uint v))
-                            throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
-                        slots[idx + k] = v;
-                        lastUsed = idx + k;
-                        usedCount++;
-                    }
-                    else
-                    {
-                        slots[idx + k] = ValueStore.DummyVal;
-                    }
-                }
-                break;
-            }
-        }
-
-        if (lastUsed < 0) return ValueStore.EmptyEnv;
-        if (lastUsed >= 8 && usedCount * 2 < lastUsed + 1)
-        {
-            Span<uint> pairs = stackalloc uint[usedCount * 2];
-            int p = 0;
-            for (int k = 0; k <= lastUsed; k++)
-            {
-                if (((mask >> k) & 1u) != 0)
-                {
-                    pairs[p++] = (uint)k;
-                    pairs[p++] = slots[k];
-                }
-            }
-            return base.EnvFrameSparse(pairs);
-        }
-        return base.EnvFrame(slots[..(lastUsed + 1)]);
-#endif
     }
 
     private uint TrimEnvWide(uint envId, ExprId expr, int needed, int bitOffset)
     {
-#if DIESIS_V5
         ulong singleWord = 0UL;
         ReadOnlySpan<ulong> bits;
         if (TermAt(expr).Loose <= 64)
@@ -645,9 +425,6 @@ internal sealed partial class ValueChecker
             // The callers have the number in 16 bits.
             needed = (int)_a.LooseBVars(expr) - bitOffset;
         }
-#else
-        ulong[] bits = GetWideSupport(expr);
-#endif
         int usedCount = 0;
         int lastUsed = -1;
         for (int i = 0; i < bits.Length; i++)
@@ -676,7 +453,6 @@ internal sealed partial class ValueChecker
         Span<uint> buf = rented is null ? _leafScratch.AsSpan(0, bufLen) : rented.AsSpan(0, bufLen);
         try
         {
-#if DIESIS_V5
             if (useSparse)
             {
                 int wp = 0;
@@ -701,7 +477,6 @@ internal sealed partial class ValueChecker
                 }
                 return base.EnvFrameSparse(buf[..wp]);
             }
-#endif
             int writePos = 0;
             uint cur = envId;
             int idx = 0;
@@ -734,11 +509,7 @@ internal sealed partial class ValueChecker
                     int start = (int)n.A;
                     int rem = limit - idx;
                     if (rem > avail)
-#if DIESIS_V5
                         ThrowLooseBound(idx + avail);
-#else
-                        throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
-#endif
                     for (int k = 0; k < rem; k++)
                     {
                         int b = idx + k + bitOffset;
@@ -768,11 +539,7 @@ internal sealed partial class ValueChecker
                         if (used)
                         {
                             if (!base.TryLookupSparseFrame(in n, (uint)k, out uint v))
-#if DIESIS_V5
                                 ThrowLooseBound(idx + k);
-#else
-                                throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
-#endif
                             if (useSparse)
                             {
                                 buf[writePos++] = (uint)(idx + k);
@@ -809,27 +576,14 @@ internal sealed partial class ValueChecker
     {
         int n = revEnv.Length;
         if (n == 0) return ValueStore.EmptyEnv;
-#if DIESIS_V5
         ref readonly Node syntax = ref TermAt(expr);
         uint loose = syntax.Loose;
-#else
-        uint loose = _a.LooseBVars(expr);
-#endif
         if (loose == 0) return ValueStore.EmptyEnv;
         if (loose > (uint)n)
-#if DIESIS_V5
             ThrowLooseBound(n);
-#else
-            throw new TypeCheckException($"Loose bound variable #{n} reached inference; the term is not closed.");
-#endif
 
-#if DIESIS_V5
         uint support = syntax.Support;
-#else
-        uint support = _a.SupportMask(expr);
-#endif
         bool wide = (support & ExprArena.SupportWideBit) != 0 || loose > 31;
-#if DIESIS_V5
         if (!wide)
         {
             uint frame = DenseSupport(loose, support)
@@ -871,23 +625,16 @@ internal sealed partial class ValueChecker
             loose = _a.LooseBVars(expr) - (uint)bitOffset;
             if (loose > (uint)n) ThrowLooseBound(n);
         }
-#endif
         ReadOnlySpan<ulong> wideBits = wide ? GetWideSupport(expr) : default;
         int count = (int)loose;
         int usedCount = 0;
         int lastUsed = -1;
         for (int k = 0; k < count; k++)
         {
-#if DIESIS_V5
             int b = k + bitOffset;
             bool used = wide
                 ? ((b >> 6) < wideBits.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
                 : (((support >> k) & 1u) != 0);
-#else
-            bool used = wide
-                ? ((k >> 6) < wideBits.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
-                : (((support >> k) & 1u) != 0);
-#endif
             if (used)
             {
                 usedCount++;
@@ -905,16 +652,10 @@ internal sealed partial class ValueChecker
             int p = 0;
             for (int k = 0; k <= lastUsed; k++)
             {
-#if DIESIS_V5
                 int b = k + bitOffset;
                 bool used = wide
                     ? ((b >> 6) < wideBits.Length && ((wideBits[b >> 6] >> (b & 63)) & 1UL) != 0)
                     : (((support >> k) & 1u) != 0);
-#else
-                bool used = wide
-                    ? ((k >> 6) < wideBits.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
-                    : (((support >> k) & 1u) != 0);
-#endif
                 if (useSparse)
                 {
                     if (used)
@@ -943,7 +684,6 @@ internal sealed partial class ValueChecker
     {
         if (subId == ValueStore.EmptySub || !_lv.HasParam(level))
             return level;
-#if DIESIS_V5
         if (_lv.TryGetParamOrSuccParam(level, out int pName, out bool isSucc))
         {
             ref readonly LevelSubNode s = ref base.SubAt(subId);
@@ -954,11 +694,9 @@ internal sealed partial class ValueChecker
             else return EvalLevelSlow(level, subId);
             return isSucc ? _lv.Succ(mapped) : mapped;
         }
-#endif
         return EvalLevelSlow(level, subId);
     }
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool MatchesSortLevelSlow(uint actualLevelVal, ExprId domExpr, uint sub)
         => MatchesSortLevel(actualLevelVal, new LevelId((int)TermAt(domExpr).A), sub);
@@ -1001,9 +739,7 @@ internal sealed partial class ValueChecker
         }
         return actualLevelVal == (uint)EvalLevelSlow(domLevel, sub).Value;
     }
-#endif
 
-#if DIESIS_V5
     // Whether a substitution gives each of its parameters that parameter itself.
     internal bool StandForThemselves(NameId[] parameters, ReadOnlySpan<LevelId> levels)
     {
@@ -1093,14 +829,7 @@ internal sealed partial class ValueChecker
         }
         return _lv.Normalize(level, _levelStep);
     }
-#else
-    private new uint MkSort(LevelId level) => base.MkSort(level);
 
-    private static bool SortLevelIs(uint actualLevelVal, LevelId written)
-        => actualLevelVal == (uint)written.Value;
-#endif
-
-#if DIESIS_V5
     // What InstantiateParams gives for as many parameters as values. Most
     // levels are a maximum of two parameters, and the substitution holds the
     // first three in line. The limit on the depth spares the look at the
@@ -1130,11 +859,9 @@ internal sealed partial class ValueChecker
         if (newLeft == left && newRight == right) return level;
         return kind == LevelKind.Max ? _lv.MaxInstantiated(newLeft, newRight) : _lv.IMaxInstantiated(newLeft, newRight);
     }
-#endif
 
     private LevelId EvalLevelSlow(LevelId level, uint subId)
     {
-#if DIESIS_V5
         ref ValueStore.Key2ValSlot slot = ref base.LevelSubstSlot(subId, level, out uint epoch);
         if (slot.Epoch == epoch && slot.KeyA == subId && slot.KeyB == (uint)level.Value)
             return new((int)slot.Val);
@@ -1155,33 +882,17 @@ internal sealed partial class ValueChecker
         slot.KeyB = (uint)level.Value;
         slot.Val = (uint)res.Value;
         return res;
-#else
-        if (base.TryGetLevelSubst(subId, level, out LevelId cached))
-            return cached;
-
-        ref readonly LevelSubNode sub = ref base.SubAt(subId);
-        LevelId res = _lv.InstantiateParams(level, base.ParamsOf(in sub), base.LevelListSpan(sub.LevelListId));
-        base.PutLevelSubst(subId, level, res);
-        return res;
-#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalConst(ExprId expr, in Node node, uint subId)
     {
-#if DIESIS_V5
         if (node.B == 0) return base.MkConstMono(new NameId((int)node.A));
-#endif
         uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         if (base.TryGetEvalConst(expr, sub, out uint value)) return value;
-#if DIESIS_V5
         return EvalConstSlow(expr, new NameId((int)node.A), sub, node.B);
-#else
-        return EvalConstSlow(expr, new NameId((int)node.A), sub);
-#endif
     }
 
-#if DIESIS_V5
     // As EvalPlanConstSlow: most lists are known from another constant, and most constants from another
     // term. That way saves no register and leaves by a jump. No table has an entry for the empty list.
     private uint EvalConstSlow(ExprId expr, NameId name, uint sub, uint srcListId)
@@ -1294,33 +1005,9 @@ internal sealed partial class ValueChecker
     private uint SubstituteOtherList(uint srcListId, uint subId)
     {
         ReadOnlySpan<LevelId> src = _a.LevelList((int)srcListId);
-#else
-    private uint EvalConstSlow(ExprId expr, NameId name, uint sub)
-        => base.PutEvalConst(expr, sub, base.MkConst(name, EvalConstLevelList(expr, sub)));
-
-    private uint EvalConstLevelList(ExprId constExpr, uint subId)
-    {
-        uint srcListId = _a.ConstLevelsId(constExpr);
-        if (srcListId == 0) return ValueStore.EmptyLevelList;
-
-        if (subId == ValueStore.EmptySub)
-        {
-            if (base.TryGetIdentLevelList(srcListId, out uint identCached))
-                return identCached;
-            uint identId = base.InternLevelList(_a.ConstLevels(constExpr));
-            base.PutIdentLevelList(srcListId, identId);
-            return identId;
-        }
-
-        if (base.TryGetLevelListSubst(subId, srcListId, out uint cached))
-            return cached;
-
-        ReadOnlySpan<LevelId> src = _a.ConstLevels(constExpr);
-#endif
         int len = src.Length;
         if (len == 1)
         {
-#if DIESIS_V5
             LevelId s0 = src[0];
             ref readonly LevelSubNode sub = ref base.SubAt(subId);
             LevelId mapped;
@@ -1331,15 +1018,9 @@ internal sealed partial class ValueChecker
             else if (sub.Param2 == p0) mapped = sub.Val2;
             else mapped = EvalLevelNormal(s0, subId);
             uint dstId = base.InternLevelList1(mapped);
-#else
-            LevelId mapped = EvalLevel(src[0], subId);
-            ReadOnlySpan<LevelId> single = new ReadOnlySpan<LevelId>(in mapped);
-            uint dstId = base.InternLevelList(single);
-#endif
             base.PutLevelListSubst(subId, srcListId, dstId);
             return dstId;
         }
-#if DIESIS_V5
         if (len <= 16)
         {
             ref LevelId srcBase = ref MemoryMarshal.GetReference(src);
@@ -1364,18 +1045,13 @@ internal sealed partial class ValueChecker
             base.PutLevelListSubst(subId, srcListId, dstId);
             return dstId;
         }
-#endif
         LevelId[]? rented = len <= 16 ? null : ArrayPool<LevelId>.Shared.Rent(len);
         Unsafe.SkipInit(out Inline16<LevelId> dstFrame);
         Span<LevelId> dst = rented is null ? dstFrame[..len] : rented.AsSpan(0, len);
         try
         {
             for (int i = 0; i < len; i++)
-#if DIESIS_V5
                 dst[i] = EvalLevelNormal(src[i], subId);
-#else
-                dst[i] = EvalLevel(src[i], subId);
-#endif
 
             uint dstId = base.InternLevelList(dst);
             base.PutLevelListSubst(subId, srcListId, dstId);
@@ -1397,11 +1073,9 @@ internal sealed partial class ValueChecker
         {
             Array.Clear(_revMemo);
             ep = _revEpoch = 1;
-#if DIESIS_V5
             // A caller from before the wrap can still store a value under its own epoch when it
             // returns. The next reset, when no caller is left, clears those as well.
             _revWrapped = true;
-#endif
         }
         return ep;
     }
@@ -1431,16 +1105,13 @@ internal sealed partial class ValueChecker
         return EvalRevCompound(expr, in node, revEnv, subId, revEpoch);
     }
 
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevClosed(ExprId expr, uint subId)
         => Eval(expr, ValueStore.EmptyEnv, subId);
-#endif
 
     private static uint LooseArgument(uint idx)
         => throw new TypeCheckException($"Loose bound variable #{idx} reached inference; the term is not closed.");
 
-#if DIESIS_V5
     // Inline the call-local probe with the argument read. Keep closed
     // evaluation and the miss path out of the caller's frame.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1589,71 +1260,16 @@ internal sealed partial class ValueChecker
             : EvalRevAppMulti(expr, fnExpr, revEnv, subId, revEpoch);
     }
 
-#else
-    private uint EvalRevCompound(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
-    {
-        if (node.Loose == 0)
-            return Eval(expr, ValueStore.EmptyEnv, subId);
-        switch (node.Tag)
-        {
-            case ExprKind.App:
-            {
-                uint rLen = (uint)revEnv.Length;
-                int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
-                ref RevMemoSlot ms = ref _revMemo[slot];
-                if (ms.Epoch == revEpoch && ms.Len == rLen)
-                {
-                    if (ms.ExprId == expr.Value) return ms.Val;
-                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
-                }
-                ExprId fnExpr = new ExprId(node.A);
-                uint res;
-#if DIESIS_V2
-                ApplicationCode code = Program(expr, in node);
-                if ((long)code.Operands > 0)
-                    res = RunApplication(code, ValueStore.EmptyEnv, subId, revEnv, reverse: true);
-                else
-#endif
-                if (_a.Kind(fnExpr) != ExprKind.App)
-                {
-                    res = EvalRevApp1(fnExpr, new ExprId(node.B), revEnv, subId, revEpoch);
-                }
-                else
-                {
-                    res = EvalRevAppMulti(expr, fnExpr, revEnv, subId, revEpoch);
-                }
-
-                ms = ref _revMemo[slot];
-                ms.Epoch = revEpoch;
-                ms.ExprId = expr.Value;
-                ms.Len = rLen;
-                ms.Val = res;
-                return res;
-            }
-#endif
-#if DIESIS_V5
     private uint EvalRevMissNonApp(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
         switch (node.Tag)
         {
-#endif
 
             case ExprKind.Proj:
             {
                 uint rLen = (uint)revEnv.Length;
-#if DIESIS_V5
                 int slot = (int)(expr.Value & RevMemoMask);
-#else
-                int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
-#endif
                 ref RevMemoSlot ms = ref _revMemo[slot];
-#if !DIESIS_V5
-                if (ms.Epoch == revEpoch && ms.Len == rLen)
-                {
-                    if (ms.ExprId == expr.Value) return ms.Val;
-                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
-                }
-#endif
 
                 uint target = EvalRev(new ExprId(node.C), revEnv, subId, revEpoch);
                 uint res = base.MkProj(new NameId((int)node.A), node.B, target);
@@ -1668,7 +1284,6 @@ internal sealed partial class ValueChecker
             case ExprKind.ForallE:
             {
                 ExprId bodyExpr = new ExprId(node.B);
-#if DIESIS_V5
                 ref readonly Node bn = ref TermAt(bodyExpr);
                 if (bn.Loose == 0)
                 {
@@ -1692,25 +1307,15 @@ internal sealed partial class ValueChecker
                 }
                 if (revEnv.Length < 32)
                     return EvalRevForallConst(in node, bodyExpr, revEnv, subId, revEpoch);
-#else
-                if (_a.IsClosed(bodyExpr))
-                {
-                    uint domVal = EvalRev(new ExprId(node.A), revEnv, subId, revEpoch);
-                    uint codVal = Eval(bodyExpr, ValueStore.EmptyEnv, subId);
-                    return base.MkForallConst(domVal, codVal);
-                }
-#endif
                 uint envId = MaterializeRevEnv(revEnv, expr);
                 return Eval(expr, envId, subId);
             }
 
-#if DIESIS_V5
             case ExprKind.Lam:
             {
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
                 return EvalRevLambda(expr, revEnv, effSub, (node.Flags & NamesVariable) != 0);
             }
-#endif
 
             default:
             {
@@ -1720,7 +1325,6 @@ internal sealed partial class ValueChecker
         }
     }
 
-#if DIESIS_V5
     // Asks for a function that was made before, see RevLambda.
     [MethodImpl(NativeCode.Inline)]
     private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
@@ -1958,7 +1562,6 @@ internal sealed partial class ValueChecker
         uint codVal = EvalRev(bodyExpr, ext, subId, revEpoch);
         return base.MkForallConst(domVal, codVal);
     }
-#endif
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevApp1(ExprId fnExpr, ExprId arg0Expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
@@ -1974,11 +1577,7 @@ internal sealed partial class ValueChecker
             uint arg0Val = _a.UsesBVar0(bodyExpr)
                 ? EvalRev(arg0Expr, revEnv, subId, revEpoch)
                 : ValueStore.DummyVal;
-#if DIESIS_V5
             return EvalSingleBind(bodyExpr, lamEnv, lamSub, arg0Val);
-#else
-            return Eval(bodyExpr, base.EnvPush(lamEnv, arg0Val), lamSub);
-#endif
         }
         uint val = EvalRev(arg0Expr, revEnv, subId, revEpoch);
         return base.MkApp1(headVal, val);
@@ -2015,13 +1614,9 @@ internal sealed partial class ValueChecker
 
         ReadOnlySpan<ExprId> argExprs = revBuf[start..];
         int argCount = argExprs.Length;
-#if DIESIS_V5
         // Read position pos+i before writing i. Even after a beta
         // reduction the unread suffix remains in front of the writes.
         Span<uint> argVals = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(revBuf[start..]);
-#else
-        Span<uint> argVals = stackalloc uint[argCount];
-#endif
 
         uint headVal = EvalRev(cur, revEnv, subId, revEpoch);
         int pos = 0;
@@ -2060,7 +1655,6 @@ internal sealed partial class ValueChecker
         return base.MkApp(headVal, argVals[..rem]);
     }
 
-#if DIESIS_V5
     // The head is not a constant and the application has exactly two
     // arguments. Same order of evaluation, charges and beta steps as
     // EvalRevAppMulti, with the argument expressions held in locals.
@@ -2102,7 +1696,6 @@ internal sealed partial class ValueChecker
             EvalRev(arg1, revEnv, subId, revEpoch));
     }
 
-#endif
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevAppLarge(ExprId expr, ExprId cur, int count, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
@@ -2161,7 +1754,6 @@ internal sealed partial class ValueChecker
     {
         CountStep();
         ref readonly Node node = ref TermAt(expr);
-#if DIESIS_V5
         return node.Tag == ExprKind.BVar ? base.EnvLookup(envId, node.A) : EvalOther(expr, in node, envId, subId);
     }
 
@@ -2170,20 +1762,13 @@ internal sealed partial class ValueChecker
     private uint EvalOther(ExprId expr, in Node node, uint envId, uint subId)
     {
         if (node.Tag == ExprKind.App) return EvalApp(expr, in node, envId, subId);
-#else
-        if (node.Tag == ExprKind.App) return EvalCompound(expr, in node, envId, subId);
-        if (node.Tag == ExprKind.BVar) return base.EnvLookup(envId, node.A);
-#endif
         if (node.Tag == ExprKind.Const) return EvalConst(expr, in node, subId);
         if (node.Tag is ExprKind.Proj or ExprKind.ForallE or ExprKind.LetE)
             return EvalCompound(expr, in node, envId, subId);
-#if DIESIS_V5
         if (node.Tag == ExprKind.Lam) return EvalLambda(expr, in node, envId, subId);
-#endif
         return EvalLeaf(expr, in node, envId, subId);
     }
 
-#if DIESIS_V5
     // For a method that evaluates in many places and seldom runs. With a copy of the evaluation in each,
     // its frame would be large, and all of it is cleared on every entry.
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2206,8 +1791,6 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint MakeLiteral(ExprId expr) => base.MkLiteral(_a.Literal(expr));
 
-#endif
-#if DIESIS_V5
     // A function whose term is a copy of another one is made from that
     // representative, over a frame of its own layout. Read the values for it
     // from the full environment. A frame trimmed for the copy would hold the
@@ -2223,8 +1806,6 @@ internal sealed partial class ValueChecker
         return packed == 0 ? 0 : base.MkLam(new ExprId((uint)(packed >> 32)), (uint)packed, sub, (node.Flags & NamesVariable) != 0);
     }
 
-#endif
-#if DIESIS_V5
     // Agreement on every free variable gives the same trimmed frame. Compare
     // the two source environments before building that frame again. This
     // supplies only a value, never a type.
@@ -2252,7 +1833,6 @@ internal sealed partial class ValueChecker
         return base.RememberLambda(expr, sub, envId, made);
     }
 
-#endif
     private uint EvalLeaf(ExprId expr, in Node node, uint envId, uint subId)
     {
         switch (node.Tag)
@@ -2269,11 +1849,7 @@ internal sealed partial class ValueChecker
             }
 
             case ExprKind.Lit:
-#if DIESIS_V5
                 return EvalLiteral(expr);
-#else
-                return base.MkLiteral(_a.Literal(expr));
-#endif
 
             case ExprKind.FVar:
                 return EvalExternalFVar(node.A);
@@ -2283,26 +1859,15 @@ internal sealed partial class ValueChecker
 
             case ExprKind.Lam:
             {
-#if DIESIS_V5
                 return EvalLambda(expr, in node, envId, subId);
-#else
-                uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                uint trimmed = TrimEnv(envId, expr);
-                return base.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
-#endif
             }
 
             default:
-#if DIESIS_V5
                 ThrowCannotEvaluate(node.Tag);
                 return default;
-#else
-                throw new TypeCheckException($"Cannot evaluate expression kind {node.Tag}.");
-#endif
         }
     }
 
-#if DIESIS_V5
     [MethodImpl(NativeCode.MayInlineOnlyThere)]
     private uint EvalNeutralClosed(ExprId expr, in Node node, ExprId head, in Node headNode, uint sub)
         => EvalNeutral(expr, in node, head, in headNode, new FrameArgs(ValueStore.EmptyEnv), sub);
@@ -2621,259 +2186,6 @@ internal sealed partial class ValueChecker
         base.PutEvalClosed(expr, effSub, result);
         return result;
     }
-#else
-#if DIESIS_GRAPH
-    private uint EvalLets(ExprId expr, in Node start, uint envId, uint subId, int closure)
-    {
-        if (_letDepth >= 2 || closure != 0)
-            return EvalLetsMemo(expr, in start, envId, subId, closure);
-
-        _letDepth++;
-        try
-        {
-            int chain = 0;
-            uint effSub = (start.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            ref readonly Node node = ref start;
-            while (true)
-            {
-                ExprId valExpr = new ExprId(node.B);
-                ExprId body = new ExprId(node.C);
-                uint val = ValueStore.DummyVal;
-                if (_a.UsesBVar0(body))
-                {
-                    _evalDepth++;
-                    try { val = Eval(valExpr, envId, effSub); }
-                    finally { _evalDepth--; }
-                }
-                envId = base.EnvPush(envId, val);
-                expr = body;
-                node = ref TermAt(expr);
-                if (node.Tag != ExprKind.LetE) break;
-                if (++chain >= 4)
-                    return EvalLetsMemo(expr, in node, envId, effSub, 0);
-            }
-
-            if (node.Tag is ExprKind.App or ExprKind.ForallE or ExprKind.Proj)
-            {
-                _evalDepth++;
-                try { return EvalCompound(expr, in node, envId, effSub); }
-                finally { _evalDepth--; }
-            }
-            return EvalLeaf(expr, in node, envId, effSub);
-        }
-        finally
-        {
-            _letDepth--;
-        }
-    }
-
-    private uint EvalLetsMemo(ExprId expr, in Node start, uint envId, uint subId, int closure)
-#else
-    private uint EvalLets(ExprId expr, in Node start, uint envId, uint subId)
-    {
-        if (_letDepth >= 2)
-            return EvalLetsMemo(expr, in start, envId, subId);
-
-        _letDepth++;
-        try
-        {
-            int chain = 0;
-            uint effSub = (start.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            ref readonly Node node = ref start;
-            while (true)
-            {
-                ExprId valExpr = new ExprId(node.B);
-                ExprId body = new ExprId(node.C);
-                uint val = ValueStore.DummyVal;
-                if (_a.UsesBVar0(body))
-                {
-                    _evalDepth++;
-                    try { val = Eval(valExpr, envId, effSub); }
-                    finally { _evalDepth--; }
-                }
-                envId = base.EnvPush(envId, val);
-                expr = body;
-                node = ref TermAt(expr);
-                if (node.Tag != ExprKind.LetE) break;
-                if (++chain >= 4)
-                    return EvalLetsMemo(expr, in node, envId, effSub);
-            }
-
-            if (node.Tag is ExprKind.App or ExprKind.ForallE or ExprKind.Proj)
-            {
-                _evalDepth++;
-                try { return EvalCompound(expr, in node, envId, effSub); }
-                finally { _evalDepth--; }
-            }
-            return EvalLeaf(expr, in node, envId, effSub);
-        }
-        finally
-        {
-            _letDepth--;
-        }
-    }
-
-    private uint EvalLetsMemo(ExprId expr, in Node start, uint envId, uint subId)
-#endif
-    {
-        ExprId startExpr = expr;
-        uint startEnvId = envId;
-        bool closed = start.Loose == 0;
-        uint effSub = (start.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (closed)
-        {
-            uint known = base.KnownClosed(startExpr, effSub);
-            if (known != 0) return known;
-            envId = ValueStore.EmptyEnv;
-        }
-#if DIESIS_GRAPH
-        else if (closure == 0)
-        {
-            closure = OpenClosure(startExpr, envId, effSub, create: true);
-            uint forced = base.ClosureAt(closure).Value;
-            if (forced != 0) return forced;
-        }
-#else
-        else if (TryEvalOpen(startExpr, envId, effSub, out uint cachedOpen))
-        {
-            return cachedOpen;
-        }
-#endif
-        ref readonly Node node = ref TermAt(startExpr);
-        uint result;
-        while (true)
-        {
-            ExprId valExpr = new ExprId(node.B);
-            ExprId body = new ExprId(node.C);
-            uint val = ValueStore.DummyVal;
-            if (_a.UsesBVar0(body))
-            {
-                _evalDepth++;
-                try { val = Eval(valExpr, envId, effSub); }
-                finally { _evalDepth--; }
-            }
-            envId = base.EnvPush(envId, val);
-            expr = body;
-            node = ref TermAt(expr);
-            if (node.Tag != ExprKind.LetE) break;
-            if (node.Loose == 0)
-            {
-                uint innerSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? effSub : ValueStore.EmptySub;
-                uint known = base.KnownClosed(expr, innerSub);
-                if (known != 0)
-                {
-                    result = known;
-                    goto Store;
-                }
-            }
-        }
-
-        if (node.Tag is ExprKind.App or ExprKind.ForallE or ExprKind.Proj)
-        {
-            _evalDepth++;
-            try { result = EvalCompound(expr, in node, envId, effSub); }
-            finally { _evalDepth--; }
-        }
-        else
-        {
-            result = EvalLeaf(expr, in node, envId, effSub);
-        }
-
-    Store:
-        if (closed) base.PutEvalClosed(startExpr, effSub, result);
-#if DIESIS_GRAPH
-        else base.ForceClosure(closure, result);
-#else
-        else base.PutEvalOpen(startExpr, startEnvId, effSub, result);
-#endif
-        return result;
-    }
-
-    private uint EvalCompound(ExprId expr, in Node start, uint envId, uint subId, int closure = 0)
-    {
-        if (_evalDepth >= 256 && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            ThrowEvalDepth();
-
-        if (start.Tag == ExprKind.LetE)
-#if DIESIS_GRAPH
-            return EvalLets(expr, in start, envId, subId, closure);
-#else
-            return EvalLets(expr, in start, envId, subId);
-#endif
-
-        ref readonly Node node = ref start;
-        if (node.Tag is not (ExprKind.App or ExprKind.ForallE or ExprKind.Proj))
-            return EvalLeaf(expr, in node, envId, subId);
-
-        bool closed = node.Loose == 0;
-        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (closed)
-        {
-            uint known = base.KnownClosed(expr, effSub);
-            if (known != 0) return known;
-        }
-#if DIESIS_GRAPH
-        else if (closure == 0)
-        {
-            closure = OpenClosure(expr, envId, effSub, create: true);
-            uint forced = base.ClosureAt(closure).Value;
-            if (forced != 0) return forced;
-        }
-#else
-        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
-        {
-            return cachedOpen;
-        }
-#endif
-        _evalDepth++;
-        try
-        {
-            uint result;
-            if (node.Tag == ExprKind.App)
-            {
-#if DIESIS_V2
-                ApplicationCode code = _programs[expr.Value & (uint)(_programs.Length - 1)];
-                if (code.Key == ProgramKey(expr) && code.Operands != 0)
-                    result = RunApplication(code, envId, subId, default, reverse: false);
-                else
-#endif
-                {
-                    ExprId head = new ExprId(node.C);
-                    ref readonly Node hn = ref TermAt(head);
-                    result = hn.Tag == ExprKind.Const
-                        ? EvalNeutral(expr, in node, head, in hn, envId, subId)
-                        : EvalOtherHead(expr, in node, envId, subId);
-                }
-            }
-            else if (node.Tag == ExprKind.Proj)
-            {
-                uint target = Eval(new ExprId(node.C), envId, subId);
-                result = base.MkProj(new NameId((int)node.A), node.B, target);
-            }
-            else result = EvalForall(in node, envId, subId);
-
-            if (closed) base.PutEvalClosed(expr, effSub, result);
-#if DIESIS_GRAPH
-            else base.ForceClosure(closure, result);
-#else
-            else base.PutEvalOpen(expr, envId, effSub, result);
-#endif
-            return result;
-        }
-        finally
-        {
-            _evalDepth--;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ThrowEvalDepth()
-    {
-        if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
-        throw new BudgetExceededException(
-            "The type checker ran out of stack space: the recursion is too deep for this thread.");
-    }
-#endif
 
     [MethodImpl(NativeCode.Inline)]
     private uint EvalForall(in Node node, uint envId, uint subId)
@@ -2882,7 +2194,6 @@ internal sealed partial class ValueChecker
         ExprId bodyExpr = new ExprId(node.B);
         if (!_a.UsesBVar0(bodyExpr))
         {
-#if DIESIS_V5
             ref readonly Node bn = ref TermAt(bodyExpr);
             uint codVal;
             if (bn.Loose == 0) codVal = Eval(bodyExpr, ValueStore.EmptyEnv, subId);
@@ -2892,9 +2203,6 @@ internal sealed partial class ValueChecker
                 codVal = base.EnvLookup(envId, bn.A - 1);
             }
             else codVal = Eval(bodyExpr, base.EnvPush(envId, ValueStore.DummyVal), subId);
-#else
-            uint codVal = Eval(bodyExpr, base.EnvPush(envId, ValueStore.DummyVal), subId);
-#endif
             return base.MkForallConst(domVal, codVal);
         }
         else
@@ -2911,10 +2219,8 @@ internal sealed partial class ValueChecker
         ExprId fnExpr = new ExprId(rootNode.A);
         if (_a.Kind(fnExpr) == ExprKind.App)
         {
-#if DIESIS_V5
             if (_a.Kind(_a.AppFn(fnExpr)) != ExprKind.App)
                 return EvalApp2(expr, fnExpr, envId, subId);
-#endif
             return EvalAppMulti(expr, fnExpr, envId, subId);
         }
         uint headVal = Eval(fnExpr, envId, subId);
@@ -2927,14 +2233,9 @@ internal sealed partial class ValueChecker
         uint lamEnv = lam.B;
         uint lamSub = lam.C;
         uint arg0Val = _a.UsesBVar0(bodyExpr) ? Eval(arg0Expr, envId, subId) : ValueStore.DummyVal;
-#if DIESIS_V5
         return EvalSingleBind(bodyExpr, lamEnv, lamSub, arg0Val);
-#else
-        return Eval(bodyExpr, base.EnvPush(lamEnv, arg0Val), lamSub);
-#endif
     }
 
-#if DIESIS_V5
     // A neutral head cannot consume or discard arguments. Share one
     // left-to-right spine walk between closures and telescope registers,
     // keeping the memo epoch and traversal charges of each source.
@@ -3006,16 +2307,10 @@ internal sealed partial class ValueChecker
             checker.CountSteps(arity + 2);
         }
     }
-#else
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint EvalArg(uint raw, uint env, uint sub)
-        => Eval(new ExprId(raw), env, sub);
-#endif
 
     // A constant evaluates to a neutral head even when it has a definition.
     // Its arguments all run, left to right. Reuse their slots for the values.
     // On overflow fall back before charging any head or argument traversal.
-#if DIESIS_V5
     // Resolve the arity and the head in the caller's frame. Each arity then
     // needs one call that takes operands instead of the nodes holding them.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3210,54 +2505,7 @@ internal sealed partial class ValueChecker
         }
         return base.InternSpine(fn, args[first..], key, headClosed: true);
     }
-#else
-    private uint EvalNeutral(ExprId expr, in Node node, ExprId head, in Node headNode, uint env, uint sub)
-    {
-        uint fn;
-        if (node.A == node.C)
-        {
-            CountStep();
-            fn = EvalConst(head, in headNode, sub);
-            return base.MkApp1(fn, EvalArg(node.B, env, sub));
-        }
-        ref readonly Node prev = ref TermAt(new ExprId(node.A));
-        if (prev.A == node.C)
-        {
-            CountStep();
-            fn = EvalConst(head, in headNode, sub);
-            return base.MkApp2(fn, EvalArg(prev.B, env, sub), EvalArg(node.B, env, sub));
-        }
-        ref readonly Node before = ref TermAt(new ExprId(prev.A));
-        if (before.A == node.C)
-        {
-            CountStep();
-            fn = EvalConst(head, in headNode, sub);
-            Span<uint> three = stackalloc uint[3];
-            three[0] = EvalArg(before.B, env, sub);
-            three[1] = EvalArg(prev.B, env, sub);
-            three[2] = EvalArg(node.B, env, sub);
-            return base.MkApp(fn, three);
-        }
-        Span<uint> args = stackalloc uint[32];
-        int first = args.Length;
-        args[--first] = node.B;
-        args[--first] = prev.B;
-        ref readonly Node current = ref before;
-        while (true)
-        {
-            if (first == 0) return EvalAppMulti(expr, new ExprId(node.A), env, sub);
-            args[--first] = current.B;
-            if (current.A == node.C) break;
-            current = ref TermAt(new ExprId(current.A));
-        }
-        CountStep();
-        fn = EvalConst(head, in headNode, sub);
-        for (int i = first; i < args.Length; i++) args[i] = EvalArg(args[i], env, sub);
-        return base.MkApp(fn, args[first..]);
-    }
-#endif
 
-#if DIESIS_V5
     // Closure-side twin of EvalRevApp2.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalApp2(ExprId expr, ExprId fnExpr, uint envId, uint subId)
@@ -3294,7 +2542,6 @@ internal sealed partial class ValueChecker
         return base.MkApp2(headVal, Eval(arg0, envId, subId), Eval(arg1, envId, subId));
     }
 
-#endif
     private uint EvalAppMulti(ExprId expr, ExprId fnExpr, uint envId, uint subId)
     {
         Unsafe.SkipInit(out Inline32<ExprId> revBufFrame);
@@ -3325,13 +2572,9 @@ internal sealed partial class ValueChecker
 
         ReadOnlySpan<ExprId> argExprs = revBuf[start..];
         int argCount = argExprs.Length;
-#if DIESIS_V5
         // Read position pos+i before writing i. Even after a beta
         // reduction the unread suffix remains in front of the writes.
         Span<uint> argVals = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(revBuf[start..]);
-#else
-        Span<uint> argVals = stackalloc uint[argCount];
-#endif
 
         uint headVal = Eval(cur, envId, subId);
         int pos = 0;
@@ -3424,7 +2667,6 @@ internal sealed partial class ValueChecker
 
     // ---- value application & binder instantiation ------------------------
 
-#if DIESIS_V5
     // Evaluate a single-binder body without pushing an environment node for
     // variables, closed terms, direct projections or single-level constant calls.
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3474,7 +2716,6 @@ internal sealed partial class ValueChecker
         return EvalOther(bodyExpr, in bn, inner, sub);
     }
 
-#endif
     private uint Apply1(uint fnVal, uint argVal)
     {
         ref readonly ValNode n = ref base.ValueAt(fnVal);
@@ -3483,12 +2724,7 @@ internal sealed partial class ValueChecker
             ExprId bodyExpr = _a.BindingBody(new ExprId(n.A));
             uint lamEnv = n.B;
             uint lamSub = n.C;
-#if DIESIS_V5
             return EvalSingleBind(bodyExpr, lamEnv, lamSub, argVal);
-#else
-            uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
-            return Eval(bodyExpr, base.EnvPush(lamEnv, bound), lamSub);
-#endif
         }
 
         return base.MkApp1(fnVal, argVal);
@@ -3505,13 +2741,11 @@ internal sealed partial class ValueChecker
             ExprId lamExpr = new ExprId(lam.A);
             uint curEnv = lam.B;
             uint lamSub = lam.C;
-#if DIESIS_V4
             if (curEnv == ValueStore.EmptyEnv && args.Length - pos >= 2)
             {
                 CallCode code = Call(lamExpr, args.Length - pos);
                 if (code.Count >= 2)
                 {
-#if DIESIS_V5
                     ref readonly Node bn = ref TermAt(code.Body);
                     if (bn.Tag == ExprKind.BVar)
                     {
@@ -3564,14 +2798,12 @@ internal sealed partial class ValueChecker
                             continue;
                         }
                     }
-#endif
                     curEnv = BindCall(code, args[pos..]);
                     pos += code.Count;
                     fnVal = Eval(code.Body, curEnv, lamSub);
                     continue;
                 }
             }
-#endif
             while (pos < args.Length)
             {
                 ref readonly Node ln = ref TermAt(lamExpr);
@@ -3648,12 +2880,7 @@ internal sealed partial class ValueChecker
                 ExprId bodyExpr = new ExprId(n.A);
                 uint bodyEnv = n.B;
                 uint bodySub = n.C;
-#if DIESIS_V5
                 result = EvalSingleBind(bodyExpr, bodyEnv, bodySub, argValId);
-#else
-                uint bound = _a.UsesBVar0(bodyExpr) ? argValId : ValueStore.DummyVal;
-                result = Eval(bodyExpr, base.EnvPush(bodyEnv, bound), bodySub);
-#endif
                 break;
             }
 
@@ -3669,12 +2896,8 @@ internal sealed partial class ValueChecker
             }
 
             default:
-#if DIESIS_V5
                 ThrowNotForall(n.Kind);
                 return 0;
-#else
-                throw new InvalidOperationException($"Expected a Forall value, found {n.Kind}.");
-#endif
         }
 
         base.PutInstForall(forallValId, argValId, result);

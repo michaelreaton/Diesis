@@ -6,7 +6,6 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-#if DIESIS_V5
 /// <summary>
 /// Full weak head reduction remembers its result for the first values a chain
 /// of steps passes through, not only for the start and the end. Every value
@@ -167,4 +166,3 @@ public sealed class WhnfChainMemoTests
         Assert.Equal(stuck, Whnf(vc, f.C("a2")));
     }
 }
-#endif
