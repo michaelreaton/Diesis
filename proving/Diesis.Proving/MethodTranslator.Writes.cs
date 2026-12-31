@@ -48,7 +48,7 @@ internal sealed partial class MethodTranslator
         int parameter = place.Variable - _parameters.Count - _localTypes.Length;
         if (parameter < 0 || parameter >= _parameters.Count) return null;
         ModelType type = TypeOfPlace(_parameters[parameter]);
-        foreach (PlaceStep step in place.Path) type = step.Index is null && !type.IsOptional ? type.Parts[step.Field].Type : type.Element!;
+        foreach (PlaceStep step in place.Path) type = step.In(type);
         return type;
     }
 
@@ -68,7 +68,8 @@ internal sealed partial class MethodTranslator
     /// <param name="isField">Whether a field gets another array or object. Then this one is not written into, but the object that has the field is.</param>
     private void NoteWrite(ModelPlace place, bool isField)
     {
-        if (!_writes.Contains((place, isField))) _writes.Add((place, isField));
+        // What is written to a part of an array is written to the array.
+        if (!_writes.Contains((place.Shown, isField))) _writes.Add((place.Shown, isField));
     }
 
     /// <summary>Where the caller has what a called method writes into or gives back.</summary>
@@ -142,7 +143,7 @@ internal sealed partial class MethodTranslator
             for (int i = start; i < place.Path.Length; i++)
             {
                 PlaceStep step = place.Path[i];
-                type = step.Index is null && !type.IsOptional ? type.Parts[step.Field].Type : type.Element!;
+                type = step.In(type);
                 if (type.IsReference && !(isField && i == place.Path.Length - 1)) whole = i + 1;
             }
             if (place.Path.Take(whole).Any(static s => s.Index is not null)) throw Refuse("a change of an object in an array");
@@ -162,7 +163,7 @@ internal sealed partial class MethodTranslator
             if (!model.Written.Contains(written.Parameter)) RequireNothingReplaced(callee, place, TypeKnown(model, written), state, instruction);
             NoteChange(place, state);
             NoteWrite(place, isField: false);
-            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place);
+            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
         }
     }
 

@@ -389,7 +389,7 @@ public sealed class HandWrittenCodeTests
         }, (path, _) =>
         {
             if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
-            else Assert.Equal("a result that is null", Reason(path, "User.None"));
+            else Assert.Equal("a value of another type than its variable", Reason(path, "User.None"));
         });
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
@@ -416,7 +416,7 @@ public sealed class HandWrittenCodeTests
             MethodInfo SortOf(Type type) => type.GetMethods().Single(static m => m.Name == "Sort" && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 1).MakeGenericMethod(sorted);
         }, (path, loaded) =>
         {
-            Assert.Equal("a value of another type than its place", Reason(path, "User.Use"));
+            Assert.Equal("a value of another type than its variable", Reason(path, "User.Use"));
             if (elements != typeof(int) || isOfSpan) return;
             int[] given = [2, 1, 4, 3];
             loaded.GetType("User")!.GetMethod("Use")!.Invoke(null, [given]);

@@ -50,6 +50,134 @@ theorem two_if {α β : Type} (p : Bool) (s t : α × β) : (if p then s else t)
 theorem three_if {α β : Type} (p : Bool) (s t : α × Compiled.Rules.Both × β) : (if p then s else t) = (if p then s.1 else t.1,
     { A := if p then s.2.1.A else t.2.1.A, B := if p then s.2.1.B else t.2.1.B }, if p then s.2.2 else t.2.2) := by cases p <;> rfl
 
+theorem same_elements {α : Type} {x y : Array α} (size : x.size = y.size) (each : ∀ (k : Nat) (d : α), x.getD k d = y.getD k d) : x = y := by
+  apply Array.ext size
+  intro k low high
+  have := each k x[k]
+  simpa [Array.getD, low, high] using this
+
+theorem getD_set_there {α : Type} (x : Array α) (i : Nat) (e d : α) (h : i < x.size) : (x.setIfInBounds i e).getD i d = e := by
+  simp [Array.getD_eq_getD_getElem?, h]
+
+theorem getD_set_other {α : Type} (x : Array α) (i k : Nat) (e d : α) (h : i ≠ k) : (x.setIfInBounds i e).getD k d = x.getD k d := by
+  simp [Array.getD_eq_getD_getElem?, h]
+
+/-- A part of an array as an array of its own. -/
+abbrev part {α : Type} (a : Array α) (s n : Nat) (z : α) : Array α := Dotnet.copy a s (Array.replicate n z) 0 n
+
+theorem size_part {α : Type} {a : Array α} {s n : Nat} {z : α} (h : s + n ≤ a.size) : (part a s n z).size = n := by
+  rw [Dotnet.size_copy _ _ _ _ _ h (by simp)]
+  simp
+
+theorem getD_part {α : Type} {a : Array α} {s n k : Nat} {z d : α} (h : s + n ≤ a.size) (inside : k < n) : (part a s n z).getD k d = a.getD (s + k) d := by
+  rw [Dotnet.getD_copy_inside _ _ _ _ _ _ _ h (by simp) (by omega) (by omega)]
+  simp
+
+/-- What is put in place of a part is an array when it has the elements that the array has there, and all others stay. -/
+theorem put_is {α : Type} {a v r : Array α} {s n : Nat} (h : s + n ≤ a.size) (size : v.size = n) (whole : r.size = a.size)
+    (inside : ∀ (k : Nat) (d : α), k < n → v.getD k d = r.getD (s + k) d) (outside : ∀ (k : Nat) (d : α), k < s ∨ s + n ≤ k → a.getD k d = r.getD k d) :
+    Dotnet.copy v 0 a s n = r := by
+  apply same_elements
+  · rw [Dotnet.size_copy _ _ _ _ _ (by omega) h, whole]
+  intro k d
+  by_cases l : k < s ∨ s + n ≤ k
+  · rw [Dotnet.getD_copy_outside _ _ _ _ _ _ _ (by omega) h l, outside k d l]
+  · rw [Dotnet.getD_copy_inside _ _ _ _ _ _ _ (by omega) h (by omega) (by omega), Nat.zero_add, inside (k - s) d (by omega)]
+    rw [show s + (k - s) = k by omega]
+
+theorem put_part {α : Type} (a : Array α) (s n : Nat) (z : α) (h : s + n ≤ a.size) : Dotnet.copy (part a s n z) 0 a s n = a :=
+  put_is h (size_part h) rfl (fun _ _ l => getD_part h l) (fun _ _ _ => rfl)
+
+theorem put_set {α : Type} (a : Array α) (s n i : Nat) (z e : α) (h : s + n ≤ a.size) (inside : i < n) :
+    Dotnet.copy ((part a s n z).setIfInBounds i e) 0 a s n = a.setIfInBounds (s + i) e := by
+  apply put_is h (by rw [Array.size_setIfInBounds, size_part h]) Array.size_setIfInBounds
+  · intro k d l
+    by_cases g : i = k
+    · subst g
+      rw [getD_set_there _ _ _ _ (by rw [size_part h]; exact l), getD_set_there _ _ _ _ (by omega)]
+    · rw [getD_set_other _ _ _ _ _ g, getD_set_other _ _ _ _ _ (by omega), getD_part h l]
+  · intro k d l
+    rw [getD_set_other _ _ _ _ _ (by omega)]
+
+theorem put_copy {α : Type} (a b : Array α) (s n i j m : Nat) (z : α) (h : s + n ≤ a.size) (from_b : i + m ≤ b.size) (inside : j + m ≤ n) :
+    Dotnet.copy (Dotnet.copy b i (part a s n z) j m) 0 a s n = Dotnet.copy b i a (s + j) m := by
+  have room : j + m ≤ (part a s n z).size := by rw [size_part h]; exact inside
+  have there : s + j + m ≤ a.size := by omega
+  apply put_is h (by rw [Dotnet.size_copy _ _ _ _ _ from_b room, size_part h]) (Dotnet.size_copy _ _ _ _ _ from_b there)
+  · intro k d l
+    by_cases g : k < j ∨ j + m ≤ k
+    · have g' : s + k < s + j ∨ s + j + m ≤ s + k := by omega
+      rw [Dotnet.getD_copy_outside _ _ _ _ _ _ _ from_b room g, Dotnet.getD_copy_outside _ _ _ _ _ _ _ from_b there g', getD_part h l]
+    · have g1 : j ≤ k := by omega
+      have g2 : k < j + m := by omega
+      rw [Dotnet.getD_copy_inside _ _ _ _ _ _ _ from_b room g1 g2, Dotnet.getD_copy_inside _ _ _ _ _ _ _ from_b there (Nat.add_le_add_left g1 s) (by omega), Nat.add_sub_add_left]
+  · intro k d l
+    have l' : k < s + j ∨ s + j + m ≤ k := by omega
+    rw [Dotnet.getD_copy_outside _ _ _ _ _ _ _ from_b there l']
+
+/-- What .NET asks before it makes a part of an array, or copies one. -/
+theorem fits {size s n : BitVec 32} (low : size.ult s = false) (high : (size - s).ult n = false) : s.toNat + n.toNat ≤ size.toNat := by
+  simp only [BitVec.ult, decide_eq_false_iff_not, Nat.not_lt] at low high
+  rw [BitVec.toNat_sub_of_le (BitVec.le_def.mpr low)] at high
+  omega
+
+theorem fits_array {α : Type} {a : Array α} {s n : BitVec 32} (low : (BitVec.ofNat 32 a.size).ult s = false)
+    (high : (BitVec.ofNat 32 a.size - s).ult n = false) : s.toNat + n.toNat ≤ a.size := by
+  have := fits low high
+  rw [BitVec.toNat_ofNat] at this
+  have := Nat.mod_le a.size (2 ^ 32)
+  omega
+
+theorem inside_part {i n : BitVec 32} (h : i.ult n = true) : i.toNat < n.toNat := BitVec.ult_iff_toNat_lt.mp h
+
+theorem place_in_part {s i n : BitVec 32} {size : BitVec 32} (low : size.ult s = false) (high : (size - s).ult n = false) (h : i.toNat ≤ n.toNat) :
+    (s + i).toNat = s.toNat + i.toNat := by
+  have := fits low high
+  have := size.isLt
+  rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
+
+theorem size_of_copy {α : Type} {b a : Array α} {i j n : BitVec 32}
+    (h : (!((BitVec.ofNat 32 b.size).ult i || ((BitVec.ofNat 32 b.size - i).ult n || ((BitVec.ofNat 32 a.size).ult j || (BitVec.ofNat 32 a.size - j).ult n)))) = true) :
+    (Dotnet.copy b i.toNat a j.toNat n.toNat).size = a.size := by
+  simp only [Bool.not_eq_true', Bool.or_eq_false_iff] at h
+  exact Dotnet.size_copy _ _ _ _ _ (fits_array h.1 h.2.1) (fits_array h.2.2.1 h.2.2.2)
+
+theorem put_part_back {α : Type} {a : Array α} {s n : BitVec 32} {z : α}
+    (h : (!((BitVec.ofNat 32 a.size).ult s || (BitVec.ofNat 32 a.size - s).ult n)) = true) :
+    Dotnet.copy (part a s.toNat n.toNat z) 0 a s.toNat n.toNat = a := by
+  simp only [Bool.not_eq_true', Bool.or_eq_false_iff] at h
+  exact put_part _ _ _ _ (fits_array h.1 h.2)
+
+theorem put_element_back {α : Type} {a : Array α} {s n i : BitVec 32} {z e : α}
+    (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || (!(i.ult n))))) = true) :
+    Dotnet.copy ((part a s.toNat n.toNat z).setIfInBounds i.toNat e) 0 a s.toNat n.toNat = a.setIfInBounds (s + i).toNat e := by
+  simp only [Bool.not_eq_true', Bool.or_eq_false_iff, Bool.not_eq_false'] at h
+  have inside := inside_part h.2.2
+  rw [place_in_part h.1 h.2.1 (by omega)]
+  exact put_set _ _ _ _ _ _ (fits_array h.1 h.2.1) inside
+
+theorem put_copy_back {α : Type} {b a : Array α} {i s n j m : BitVec 32} {z : α}
+    (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || ((BitVec.ofNat 32 b.size).ult i ||
+      ((BitVec.ofNat 32 b.size - i).ult m || (n.ult j || (n - j).ult m)))))) = true) :
+    Dotnet.copy (Dotnet.copy b i.toNat (part a s.toNat n.toNat z) j.toNat m.toNat) 0 a s.toNat n.toNat = Dotnet.copy b i.toNat a (s + j).toNat m.toNat := by
+  simp only [Bool.not_eq_true', Bool.or_eq_false_iff] at h
+  have inside := fits h.2.2.2.2.1 h.2.2.2.2.2
+  rw [place_in_part h.1 h.2.1 (by omega)]
+  exact put_copy _ _ _ _ _ _ _ _ (fits_array h.1 h.2.1) (fits_array h.2.2.1 h.2.2.2.1) inside
+
+theorem put_choice_back {α : Type} {p : Bool} {a : Array α} {s n i : BitVec 32} {z e : α}
+    (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || (!(i.ult n))))) = true) :
+    Dotnet.copy (if p then (part a s.toNat n.toNat z).setIfInBounds i.toNat e else part a s.toNat n.toNat z) 0 a s.toNat n.toNat =
+      if p then a.setIfInBounds (s + i).toNat e else a := by
+  cases p
+  · simp only [Bool.not_eq_true', Bool.or_eq_false_iff] at h
+    exact put_part _ _ _ _ (fits_array h.1 h.2.1)
+  · exact put_element_back h
+
+theorem in_new {n i : BitVec 32} {z : BitVec 32} : decide (i.toNat < (Array.replicate n.toNat z).size) = i.ult n := by
+  rw [Array.size_replicate]
+  rfl
+
 -- The last step tries all values of the variables, so it is for those of type Bool.
 macro "rule" : tactic => `(tactic| first
   | decide
@@ -777,3 +905,16 @@ theorem rule613 (o : Option (Array (BitVec 32))) (a : Array (BitVec 32)) : (if o
 else o) = (Option.some (if o.isNone then a
              else o.getD #[])) := by rule
 theorem rule614 : (BitVec.ofNat 32 (#[] : Array (BitVec 32)).size) = (0#32) := by rule
+theorem rule615 (n : BitVec 32) : (BitVec.ofNat 32 (Array.replicate n.toNat 0#32).size) = (n) := by rule
+theorem rule616 (i : BitVec 32) (n : BitVec 32) : (decide (i.toNat < (Array.replicate n.toNat 0#32).size)) = (i.ult n) := in_new
+theorem rule617 (b : Array (BitVec 32)) (i : BitVec 32) (a : Array (BitVec 32)) (j : BitVec 32) (n : BitVec 32) (h : (!((BitVec.ofNat 32 b.size).ult i || ((BitVec.ofNat 32 b.size - i).ult n || ((BitVec.ofNat 32 a.size).ult j || (BitVec.ofNat 32 a.size - j).ult n)))) = true) : (BitVec.ofNat 32 (Dotnet.copy b i.toNat a j.toNat n.toNat).size) = (BitVec.ofNat 32 a.size) := congrArg (BitVec.ofNat 32) (size_of_copy h)
+theorem rule618 (m : BitVec 32) (b : Array (BitVec 32)) (i : BitVec 32) (a : Array (BitVec 32)) (j : BitVec 32) (n : BitVec 32) (h : (!((BitVec.ofNat 32 b.size).ult i || ((BitVec.ofNat 32 b.size - i).ult n || ((BitVec.ofNat 32 a.size).ult j || (BitVec.ofNat 32 a.size - j).ult n)))) = true) : (decide (m.toNat < (Dotnet.copy b i.toNat a j.toNat n.toNat).size)) = (decide (m.toNat < a.size)) := congrArg (fun size => decide (m.toNat < size)) (size_of_copy h)
+theorem rule619 (i : BitVec 32) : (i + 0#32) = (i) := by rule
+theorem rule620 (i : BitVec 32) : (0#32 + i) = (i) := by rule
+theorem rule621 : (5#32 + 7#32) = (12#32) := by rule
+theorem rule622 (a : Array (BitVec 32)) (s : BitVec 32) (n : BitVec 32) (h : (!((BitVec.ofNat 32 a.size).ult s || (BitVec.ofNat 32 a.size - s).ult n)) = true) : (Dotnet.copy (Dotnet.copy a s.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat) (0#32).toNat a s.toNat n.toNat) = (a) := put_part_back h
+theorem rule623 (a : Array (BitVec 32)) (s : BitVec 32) (n : BitVec 32) (i : BitVec 32) (e : BitVec 32) (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || (!(i.ult n))))) = true) : (Dotnet.copy ((Dotnet.copy a s.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).setIfInBounds i.toNat e) (0#32).toNat a s.toNat n.toNat) = (a.setIfInBounds (s + i).toNat e) := put_element_back h
+theorem rule624 (b : Array (BitVec 32)) (i : BitVec 32) (a : Array (BitVec 32)) (s : BitVec 32) (n : BitVec 32) (j : BitVec 32) (m : BitVec 32) (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || ((BitVec.ofNat 32 b.size).ult i || ((BitVec.ofNat 32 b.size - i).ult m || (n.ult j || (n - j).ult m)))))) = true) : (Dotnet.copy (Dotnet.copy b i.toNat (Dotnet.copy a s.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat) j.toNat m.toNat) (0#32).toNat a s.toNat n.toNat) = (Dotnet.copy b i.toNat a (s + j).toNat m.toNat) := put_copy_back h
+theorem rule625 (p : Bool) (a : Array (BitVec 32)) (s : BitVec 32) (n : BitVec 32) (i : BitVec 32) (e : BitVec 32) (h : (!((BitVec.ofNat 32 a.size).ult s || ((BitVec.ofNat 32 a.size - s).ult n || (!(i.ult n))))) = true) : (Dotnet.copy (if p then (Dotnet.copy a s.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).setIfInBounds i.toNat e
+             else Dotnet.copy a s.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat) (0#32).toNat a s.toNat n.toNat) = (if p then a.setIfInBounds (s + i).toNat e
+else a) := put_choice_back h

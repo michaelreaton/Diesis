@@ -30,6 +30,8 @@ The newest come first. Lines about speed are explained in [performance](performa
   other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+- Writes through a part of an array, as in `BinaryPrimitives.WriteUInt32BigEndian(to.AsSpan(at), n)`, and loops that go on with the rest of a span or memory, as in
+  `rest = rest[1..]` ([250](https://github.com/michaelreaton/Diesis/issues/250)).
 
 ## Changes in 2.3.0
 

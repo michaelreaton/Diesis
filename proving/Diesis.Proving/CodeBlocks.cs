@@ -48,8 +48,8 @@ internal sealed class CodeBlocks
     /// <param name="places">How many further variables there are, after the locals, that are always reached through a reference.</param>
     /// <param name="method">Its name, for a refusal.</param>
     /// <param name="handlers">For an instruction, where the blocks begin that catch its exceptions. Null in a method without any.</param>
-    /// <param name="directOnly">Optional locals whose address is only taken for direct calls and cannot escape.</param>
-    public CodeBlocks(List<CilInstruction> code, int arguments, int locals, int places, string method, Func<int, int[]>? handlers = null, HashSet<int>? directOnly = null)
+    /// <param name="directOnly">Locals whose address is only taken for a call, where the code names them. With each, whether that is known in loops, too. One that is still read later, by a reference, has no value then, and the method is refused.</param>
+    public CodeBlocks(List<CilInstruction> code, int arguments, int locals, int places, string method, Func<int, int[]>? handlers = null, Dictionary<int, bool>? directOnly = null)
     {
         _code = code;
         _arguments = arguments;
@@ -78,9 +78,8 @@ internal sealed class CodeBlocks
         Order();
         HashSet<int> inLoop = FindLoops(arguments);
         if (JumpIntoLoop is not null) return;
-        if (directOnly is not null)
-            foreach (int v in directOnly)
-                if (v < _liveReferred.Length && !inLoop.Contains(v)) _liveReferred[v] = false;
+        foreach ((int v, bool alsoInLoops) in directOnly ?? [])
+            if (v < _liveReferred.Length && (alsoInLoops || !inLoop.Contains(v))) _liveReferred[v] = false;
         FindLive(arguments);
 
         int IndexOf(int offset) => _indexAt.TryGetValue(offset, out int index) ? index
@@ -220,6 +219,15 @@ internal sealed class CodeBlocks
     public bool HasLoops => _loops.Count > 0;
 
     public bool IsInLoop(int first, int block) => _inLoop[first].Contains(block);
+
+    /// <summary>Whether an instruction runs again in a loop.</summary>
+    /// <param name="offset">Where it is.</param>
+    public bool IsInAnyLoop(int offset)
+    {
+        int first = _indexAt[offset];
+        while (!_blockAt.ContainsKey(first)) first--;
+        return _inLoop.Values.Any(loop => loop.Contains(_blockAt[first]));
+    }
 
     /// <summary>Whether a variable can have another value in the next round of the loop that begins at a block.</summary>
     public bool ChangesInLoop(int block, int variable) => _loops[block][variable];

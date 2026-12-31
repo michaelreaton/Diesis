@@ -77,17 +77,13 @@ internal static class SpansOfArrays
 /// <summary>What a model would get wrong, or does not know.</summary>
 internal static class RefusedSpans
 {
-    public static int WriteToAPart(int[] values) { Span<int> part = values.AsSpan(1); part[0] = 7; return values[1]; }
-    public static int WriteBehindAPart(int[] values) { ReadOnlySpan<int> part = values.AsSpan(1); values[1] = 7; return part[0]; }
-    public static int WriteBehindAPartInACall(int[] values) { ReadOnlySpan<int> part = values.AsSpan(1); Spans.AddToArray(values, 1); return part[0]; }
     public static ReadOnlySpan<int> Rest(int[] values) => values.AsSpan(1);
+    public static int KeptInAList(int[] values) { var parts = new System.Collections.Generic.List<Memory<int>> { values.AsMemory(1) }; values[1] = 7; return parts[0].Span[0]; }
+    public static int TwoPartsOfOne(int[] values) => TwoSpans(values.AsSpan(0, 2), values.AsSpan(1));
+    public static int OfTwoArrays(int[] a, int[] b, int n) { ReadOnlySpan<int> part = a; for (int i = 0; i < n; i++) part = b; return part.Length; }
     public static int WriteBehindAResult(int[] values) { ReadOnlySpan<int> rest = Rest(values); values[1] = 7; return rest[0]; }
-    public static void ClearAPart(int[] values) => values.AsSpan(1, 2).Clear();
-    public static int Shorter(ReadOnlySpan<int> values) { int sum = 0; while (values.Length > 0) { sum += values[0]; values = values.Slice(1); } return sum; }
-    public static int ShorterInALoop(int[] values) { ReadOnlySpan<int> rest = values; int sum = 0; while (rest.Length > 0) { sum += rest[0]; rest = rest.Slice(1); } return sum; }
     public static int TwoSpans(Span<int> to, ReadOnlySpan<int> from) { to[0] = 1; return from[0]; }
     public static int ByReference(ref Span<int> values) => values.Length;
-    public static int Nothing() { Span<int> none = default; return none.Length; }
     public static object OfObjects(object[] things) { ReadOnlySpan<object> all = things; return all[0]; }
     public static int OnTheStackOfAnySize(int size) { Span<int> some = stackalloc int[size & 7]; return some.Length; }
     public static int NumbersOnTheStack(int i) { Span<int> few = stackalloc int[] { 3, 5, 7 }; return few[i]; }

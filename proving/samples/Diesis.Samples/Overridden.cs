@@ -276,6 +276,9 @@ internal static class Overridden
     public static int InheritedOnAFieldThatMayBeEmpty(Closed closed, int amount) => closed.Other!.Total(amount);
     public static int OfAFieldThatIsFilled(Closed closed, int amount) { closed.Other ??= new Tariff { Base = amount }; return closed.Other.Price(amount); }
 
+    public static int NewOrGivenOfOnePlace(Tariff tariff, bool isNew) { if (isNew) tariff = new Tariff { Base = 1 }; return tariff.Price(3); }
+    public static int ThrowsNeverHere(Tariff tariff) => tariff.Fee > 1 ? throw (Exception)tariff.Hint(1) : 1;
+
     // The class of the object is known.
     public static int OfNothing(int amount) { Tariff? tariff = null; return tariff!.Price(amount); }
     public static int OfAnEmptyField(int amount) => new Closed().Other!.Price(amount);
@@ -343,9 +346,8 @@ internal static class RefusedOverridden
     public static int OfAChangedName(GoldMedal gold, Medal coin) { int worth = coin.Value(); Medal other = AsCoin(gold); return worth + other.Value(); }
     public static int OfAStaticField() => Known.Value();
     public static int OfAPlainStaticField(Medal coin) => coin.Value() + Plain.Value();
-    public static int NewOrGivenOfOnePlace(Tariff tariff, bool isNew) { if (isNew) tariff = new Tariff { Base = 1 }; return tariff.Price(3); }
     public static int OpenAndGiven(Outline figure) => figure.Report(1);
-    public static int ThrowsWithoutSaying(Tariff tariff) => tariff.Fee > 1 ? throw (Exception)tariff.Hint(1) : 1;
+    public static int ThrowsWithoutSaying(Tariff tariff, int most) => tariff.Fee > most ? throw (Exception)tariff.Hint(1) : 1;
     public static int SaysLess(NightTariff tariff) { _ = ((Tariff)tariff).Hint(1); return tariff.Fee; }
     public static bool OfARecordBelow(Square a, Figure b) => b == a;
     public static Medal? Perhaps(int worth) => worth > 3 ? new GoldMedal(worth) : null;

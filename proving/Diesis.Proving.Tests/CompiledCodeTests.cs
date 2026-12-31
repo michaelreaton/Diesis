@@ -63,6 +63,7 @@ public class CompiledCodeTests
     private const string QueriesInOrderOfReals = "Diesis.Samples.QueriesInOrderOfReals";
     /// <summary>Views of arrays. .NET cannot hand over a span by reflection, so methods that are given one are run by those that are given an array.</summary>
     private const string Spans = "Diesis.Samples.Spans";
+    private const string Parts = "Diesis.Samples.Parts";
 
     /// <summary>What .NET does to whole arrays.</summary>
     private const string ArrayMethods = "Diesis.Samples.ArrayMethods Diesis.Samples.SearchedArrays";
@@ -170,6 +171,8 @@ public class CompiledCodeTests
     [InlineData(Queries, false, 24, 1000)]
     [InlineData(Spans, true, 40, 700)]
     [InlineData(Spans, false, 40, 700)]
+    [InlineData(Parts, true, 40, 700)]
+    [InlineData(Parts, false, 40, 700)]
     [InlineData(Texts, true, 40, 1500)]
     [InlineData(Texts, false, 40, 1500)]
     [InlineData(LongSwitch, true, 120, 40)]
@@ -283,6 +286,8 @@ public class CompiledCodeTests
     [InlineData(QueriesInOrderOfReals, false, 1000, 3000)]
     [InlineData(Spans, true, 400, 4500)]
     [InlineData(Spans, false, 400, 4500)]
+    [InlineData(Parts, true, 400, 4500)]
+    [InlineData(Parts, false, 400, 4500)]
     [InlineData(Texts, true, 1000, 25000)]
     [InlineData(Texts, false, 1000, 25000)]
     [InlineData(LongSwitch, true, 1000, 250)]
@@ -338,7 +343,7 @@ public class CompiledCodeTests
     [Fact]
     public void Lean_reads_the_text_of_each_model_as_the_term_that_is_compared()
     {
-        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups}");
+        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Parts} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups}");
         if (Environment.GetEnvironmentVariable("DIESIS_SAMPLE_MODELS") is { Length: > 0 } write)
         {
             File.WriteAllText(write, models.Write());
@@ -363,6 +368,7 @@ public class CompiledCodeTests
     [InlineData(Written)]
     [InlineData(ArrayMethods)]
     [InlineData(Spans)]
+    [InlineData(Parts)]
     [InlineData(Statics)]
     [InlineData(Nulls)]
     [InlineData(OfOneType)]
@@ -567,7 +573,7 @@ public class CompiledCodeTests
     [InlineData("KeepsAnother", "a field for an array or object that others have")]
     [InlineData("IsShared", "a field for an array or object that others have")]
     [InlineData("TwoDimensions", "a reference, a pointer or a type parameter")]
-    [InlineData("Alternating", "a reference that is changed")]
+    [InlineData("Alternating", "a loop that changes which array or object a variable has")]
     [InlineData("Overlaid", "a type with a layout of its own")]
     [InlineData("Owner", "the field Owner (the type object)")]
     [InlineData("Written", "the instruction stind.ref")]
@@ -863,7 +869,6 @@ public class CompiledCodeTests
     [InlineData("TurnsRows", "a new array of objects")]
     [InlineData("TurnsAListOfRows", "a change in a list of objects that can change")]
     [InlineData("ClearsRows", "a new array of objects")]
-    [InlineData("TurnsASlice", "a part of an array in a method that changes such an array")]
     [InlineData("HasASack", "a copy of a struct that has an array or object")]
     [InlineData("WhileWalking", "a change in a list while a loop goes through it")]
     public void What_a_method_of_an_array_does_that_has_no_exact_model_is_refused_by_name(string method, string construct)
@@ -893,7 +898,7 @@ public class CompiledCodeTests
     [InlineData("RefusedApart.TwoElements", "two references that may be to one place")]
     [InlineData("RefusedApart.ElementsOfANewArray", "two references that may be to one place")]
     [InlineData("RefusedApart.ANewArrayTwice", "two references that may be to one place")]
-    [InlineData("RefusedApart.APartOfIt", "a part of an array in a method that changes such an array")]
+    [InlineData("RefusedApart.APartOfIt", "two references that may be to one place")]
     [InlineData("RefusedApart.WhileItIsWalked", "a change in a list while a loop goes through it")]
     public void A_method_that_does_not_know_its_delegate_or_whether_two_places_are_one_is_refused_by_name(string method, string construct)
     {
@@ -938,7 +943,6 @@ public class CompiledCodeTests
     [InlineData("ChangesAnElement", "a result that the caller may have already")]
     [InlineData("ChangesAnElementOfTheCopy", "a change of an object in an array")]
     [InlineData("ChangesEachElement", "a change of an object in an array")]
-    [InlineData("AfterAnotherParameter", "a reference that is changed")]
     [InlineData("OfMaybe", "the method System.Linq.Enumerable.Sum(System.Collections.Generic.IEnumerable<System.Nullable<int>>)")]
     public void A_query_that_has_no_exact_model_is_refused_by_name(string method, string construct)
     {
