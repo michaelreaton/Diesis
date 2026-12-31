@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Diesis.Rules;
 using Xunit;
 using Core = Diesis.Rules.Rules;
@@ -65,6 +66,30 @@ public class RulesTests
         }
     }
 
+    /// <summary>Each of the three terms has to stay. If one of them went, its number would soon belong to another term.</summary>
+    [Fact]
+    public void AFactAboutLevelsDoesNotStayWithoutOneOfItsTerms()
+    {
+        var (rules, name, level, type) = WithADefinition();
+        int zero = rules.AddZero(), one = rules.AddSuccessor(zero), levels = rules.AddLevels(zero, rules.AddNoLevels()), constant = rules.AddConstant(name, levels), result = rules.AddSort(one);
+        rules.Keep();
+        int Keep(int left, int right, int subject)
+        {
+            Assert.True(rules.BeginLevels(subject));
+            int fact = rules.End(rules.LevelRow(left, rules.LevelRow(level, 0, 0, 0, one), 0, 0, right));
+            Assert.Equal((Says.WithLevels, left, right, subject), (rules.Fact(fact).Kind, rules.Fact(fact).Left, rules.Fact(fact).Right, rules.Fact(fact).Subject));
+            return rules.KeepLevelFact(fact);
+        }
+        // The same terms once more. These do not stay.
+        int type2 = rules.AddSort(level), result2 = rules.AddSort(one), constant2 = rules.AddConstant(name, levels);
+        Assert.Equal(0, Keep(type2, result, constant));
+        Assert.Equal(0, Keep(type, result2, constant));
+        Assert.Equal(0, Keep(type, result, constant2));
+        Assert.Equal(-1, Keep(type, result, constant));
+        rules.Keep();
+        Assert.Equal(-2, Keep(type2, result2, constant2));
+    }
+
     [Fact]
     public void ManyFactsAboutLevelsStay()
     {
@@ -114,6 +139,30 @@ public class RulesTests
         int asked = steps.Constant(name, steps.Levels(steps.Successor(steps.Zero), steps.NoLevels));
         Fact fact = rules.LevelFact(facts.Find(type, asked));
         Assert.Equal((Says.WithLevels, type, steps.Sort(steps.Successor(steps.Successor(steps.Zero))), asked), (fact.Kind, fact.Left, fact.Right, fact.Subject));
+    }
+
+    /// <summary>The facts for later stop where they have made so many terms, also between the questions of one declaration.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1 << 20, 3)]
+    public void FactsAboutLevelsHaveALimitOfTheirOwn(int mostTerms, int expected)
+    {
+        var (rules, name, _, type) = WithADefinition();
+        var steps = new Steps(rules);
+        steps.Constants[name] = new KnownConstant { Name = name, Type = type, Value = -1, Parameters = [rules.Term(rules.Term(rules.Term(type).First).First).First], Levels = steps.NoLevels };
+        steps.Keep();
+        var facts = new LevelFacts(rules) { MostTerms = mostTerms };
+        int[] Constants() => [.. Enumerable.Range(1, 3).Select(i => steps.Constant(name, steps.Levels(steps.Parameter(100 + i), steps.NoLevels)))];
+        for (int declaration = 0; declaration < 5; declaration++)
+        {
+            foreach (int constant in Constants()) facts.Note(type, constant);
+            steps.Forget(0);
+            rules.Release();
+            facts.KeepAsked(steps);
+            rules.Release();
+            Assert.Equal(declaration == 0 ? 0 : expected, facts.Count);
+        }
+        Assert.Equal(Enumerable.Range(0, 3).Select(i => i < expected), Constants().Select(constant => facts.Find(type, constant) != 0));
     }
 
     /// <summary>Rules that know the definition <c>D.{u} : Sort (u+1) := Sort u</c>: its name, the level of its type, and its type.</summary>

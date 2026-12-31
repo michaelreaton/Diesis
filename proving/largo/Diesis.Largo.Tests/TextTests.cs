@@ -91,6 +91,50 @@ public sealed class TextTests : IDisposable
         int opens = Open(field, list);
         Assert.Equal(0, rules.TextOpens(opens, Term(field), 0, field, list));
         Assert.Equal(0, rules.TextOpens(0, Term(field), opens, field, list));
+
+        // "let b := list; term" reduces to the term.
+        int values = rules.AddValues(rules.AddNoValues(), Term(list));
+        int Let(int term) => rules.AddLet(Term(list), Term(list), term);
+        int Reduces(int let) => rules.LetValue(0, let, values, 0);
+        int before = Let(Term(field)), first = Reduces(before);
+        fact = rules.Fact(rules.TextOpens(first, Term(field), 0, field, list));
+        Assert.Equal((Says.Reduces, before, Term(list)), (fact.Kind, fact.Left, fact.Right));
+        // The projection is out of something that reduces to the first field of the text.
+        Node node = rules.Term(Term(field));
+        int inside = Let(node.Third), outside = rules.AddProjection(node.First, 0, inside), reduces = Reduces(inside);
+        fact = rules.Fact(rules.TextOpens(0, outside, reduces, field, list));
+        Assert.Equal((Says.Reduces, outside, Term(list)), (fact.Kind, fact.Left, fact.Right));
+        // Both at once.
+        before = Let(outside);
+        first = Reduces(before);
+        fact = rules.Fact(rules.TextOpens(first, outside, reduces, field, list));
+        Assert.Equal((Says.Reduces, before, Term(list)), (fact.Kind, fact.Left, fact.Right));
+
+        // It reduces to the field of another text, or it is not said to what.
+        int another = Let(rules.Term(Term(Part("ByteArray", 0, Projection("String", 0, Text("è"))))).Third), outsideAnother = rules.AddProjection(node.First, 0, another);
+        Assert.NotEqual(0, Reduces(another));
+        foreach (int wrong in new[] { 0, first, Reduces(another), -1, int.MaxValue }) Assert.Equal(0, rules.TextOpens(0, outside, wrong, field, list));
+        Assert.Equal(0, rules.TextOpens(0, outsideAnother, Reduces(another), field, list));
+        foreach (int wrong in new[] { reduces, Reduces(another), -1, int.MaxValue }) Assert.Equal(0, rules.TextOpens(wrong, outside, reduces, field, list));
+    }
+
+    /// <summary>Whatever else has a text inside does not open, and the search goes on without this step.</summary>
+    [Fact]
+    public void TheSearchOpensOnlyTheBytesOfAText()
+    {
+        Answers answers = Check("", "", true, Verdict.Accepted).Answers!;
+        var trees = new Trees(answers.Core);
+        int none = trees.Tree(0);
+        int Term(params (string Structure, int Field)[] projections)
+        {
+            int term = trees.Tree(8, trees.Tree(1, trees.Text("é")));
+            foreach ((string structure, int field) in projections) term = trees.Tree(9, trees.Tree(1, none, trees.Text(structure)), trees.Number(field), term);
+            return answers.Core.PairAt(answers.PairOf(term)).Term;
+        }
+        int Reduce(int term) => new Search(answers.Steps).ReduceFully(term);
+        int bytes = Term(("String", 0), ("ByteArray", 0));
+        Assert.Equal((Says.Reduces, bytes), (answers.Core.Fact(Reduce(bytes)).Kind, answers.Core.Fact(Reduce(bytes)).Left));
+        foreach (int other in new[] { Term(("String", 0), ("Subtype", 0)), Term(("Subtype", 0), ("ByteArray", 0)), Term(("String", 0), ("String", 0)), Term(("ByteArray", 0), ("ByteArray", 0)), Term(("String", 1), ("ByteArray", 0)), Term(("String", 0), ("ByteArray", 1)), Term(("String", 0)) }) Assert.Equal(0, Reduce(other));
     }
 
     [Fact]
