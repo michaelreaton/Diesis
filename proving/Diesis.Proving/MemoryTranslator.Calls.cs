@@ -99,14 +99,15 @@ internal sealed partial class MemoryTranslator
     /// <param name="instruction">Where it is.</param>
     /// <param name="state">What there is before it.</param>
     /// <param name="at">Where steps are written.</param>
+    /// <param name="written">For an unknown call, the objects to which it may write even when they are texts. Null for any.</param>
     /// <returns>The variable with what it gives.</returns>
-    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null)
     {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
         _exceptions.Add(exception);
         StepPlace next = at!.Below(), failed = at.Below();
-        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown };
+        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -183,7 +184,8 @@ internal sealed partial class MemoryTranslator
 
     private static CilType? ExceptionOf(CilMethod method, ILOpCode end, int depth)
     {
-        if (!method.Assembly.IsPartOfDotnet || !method.IsStatic || method.Address == 0 || method.IsOpen || depth > 4) return null;
+        // What the runtime replaces does something else than its code: that often only throws.
+        if (!method.Assembly.IsPartOfDotnet || !method.IsStatic || method.Address == 0 || method.IsOpen || method.IsIntrinsic || depth > 4) return null;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0) return null;
         CilInstruction[] code = [.. CilCode.Read(body.GetILReader(), method.Display).Where(static i => i.Operation != ILOpCode.Nop)];
@@ -215,7 +217,7 @@ internal sealed partial class MemoryTranslator
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", ReturnsText: true, IsStatic: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return SomeText;
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", Name: "Format", ReturnsText: true, IsStatic: true, TypeArguments.Count: 0 } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String) || p.Is(PrimitiveTypeCode.Object))) return TextOfMessage;
         // A number as a text depends on the culture, which may be asked for here for the first time. As in a text with holes, it is a text of which nobody says what is in it.
-        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true }) return SomeText;
+        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true } && called.Signature.ParameterTypes.Length == 0) return SomeText;
         if (called.Assembly.Name != "System.Private.CoreLib") return null;
         int count = called.Signature.ParameterTypes.Length;
         CilType? first = count > 0 ? called.Signature.ParameterTypes[0] : null;
@@ -431,6 +433,8 @@ internal sealed partial class MemoryTranslator
                 {
                     if (t.Distance(t.PlaceIn(c, 0), t.PlaceIn(c, 1), s, ref at) is { } bytes) Push(s, StackKind.Native, bytes);
                 };
+            case "CopyBlock" or "CopyBlockUnaligned" when count == 3:
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.CopyBytes(c, s, ref at);
             case "ReadUnaligned" or "Read" when count == 1:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
             case "WriteUnaligned" or "Write" when count == 2:

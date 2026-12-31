@@ -220,7 +220,7 @@ internal sealed class CodeModels
     public static IReadOnlyList<IReadOnlyList<CilMethod>> InMemoryWithCallees(CilMethod method)
     {
         if (WhyNotInMemory(method) is { } refusal) throw refusal;
-        var order = new List<IReadOnlyList<CilMethod>>();
+        var order = new List<List<CilMethod>>();
         // The way of Tarjan: a method from which no older one on the stack can be reached closes a group, and that is all above it.
         var numbers = new Dictionary<CilMethod, int>();
         var oldest = new Dictionary<CilMethod, int>();
@@ -250,6 +250,9 @@ internal sealed class CodeModels
             while (!group[^1].Equals(top.Method));
             order.Add(group);
         }
+        Dictionary<CilMethod, UntouchedObjects.Manners> manners = method.Assembly.Library.MannersInMemory;
+        foreach (List<CilMethod> group in order.Where(g => !manners.ContainsKey(g[0])))
+            foreach ((CilMethod one, UntouchedObjects.Manners its) in group.ConvertAll(m => (m, UntouchedObjects.Find(InMemoryOf(m), manners)))) manners.Add(one, group.Count == 1 ? its : UntouchedObjects.Unknown(InMemoryOf(one)));
         return order;
 
         void Begin(CilMethod one)

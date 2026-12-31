@@ -104,11 +104,34 @@ internal static class LeanSyntax
     /// <param name="name">What it is called.</param>
     /// <param name="types">The types of what it is given.</param>
     /// <param name="given">The memory, and what it is given.</param>
-    public static LeanTerm Unknown(LeanTerm result, string name, IReadOnlyList<LeanTerm> types, LeanTerm[] given)
+    /// <param name="written">The objects that it may write to even when they are texts. Null for any.</param>
+    public static LeanTerm Unknown(LeanTerm result, string name, IReadOnlyList<LeanTerm> types, LeanTerm[] given, LeanTerm[]? written)
     {
+        LeanTerm number = TypeOf(ModelType.Bits64), numbers = LeanTerm.Apply(LeanTerm.Const("List", 0), number);
+        LeanTerm list = written is null ? LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Option.none", 0), numbers), "none", LeanTightness.Atom)
+            : LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Option.some", 0), numbers, ListOf(number, written)), "some {0}", LeanTightness.Application, (ListOf(number, written), LeanTightness.Atom));
         LeanTerm text = Of(new ModelValues().Text(ModelType.Text, name), []), all = All(types, given[1..]);
-        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Memory.unknown"), TypeOfAll(types), given[0], result, text, all), "{0}.unknown {1} {2} {3}", LeanTightness.Application,
-            (given[0], LeanTightness.Name), (result, LeanTightness.Atom), (text, LeanTightness.Atom), (all, LeanTightness.Atom));
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Memory.unknown"), TypeOfAll(types), given[0], result, text, all, list), written is [] ? "{0}.unknown {1} {2} {3}" : "{0}.unknown {1} {2} {3} {4}", LeanTightness.Application,
+            [(given[0], LeanTightness.Name), (result, LeanTightness.Atom), (text, LeanTightness.Atom), (all, LeanTightness.Atom), .. written is [] ? [] : new[] { (list, LeanTightness.Atom) }]);
+    }
+
+    /// <summary>A call behind which some of the memory is as it was.</summary>
+    /// <param name="result">The type of what the call returns.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="before">The memory before it.</param>
+    /// <param name="kept">The numbers of the objects that stay, and the cells when not all do.</param>
+    /// <param name="name">A name for the memory after the call.</param>
+    public static LeanTerm Keeping(LeanTerm result, LeanTerm call, LeanTerm before, IEnumerable<(LeanTerm Object, int First, int? Count)> kept, string name)
+    {
+        var memory = new LeanBinder(name, TypeOf(ModelType.Memory));
+        LeanTerm after = new LeanVariable(memory);
+        foreach ((LeanTerm @object, int first, int? count) in kept)
+        {
+            LeanTerm[] a = [after, before, @object, .. count is { } some ? new[] { Bits(64, (UInt128)first), Bits(64, (UInt128)some) } : []];
+            after = Calculated(count is null ? RealFunction.OfMemory("keep") : RealFunction.OfMemory("keepCells"), a);
+        }
+        LeanTerm change = LeanTerm.Lambda([memory], after);
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.keeping"), result, call, change), "{0}.keeping {1}", LeanTightness.Application, (call, LeanTightness.Name), (change, LeanTightness.Atom));
     }
 
     private static LeanTerm Plain(LeanTerm term) => term is LeanNotation written ? Plain(written.Term) : term;
@@ -760,7 +783,7 @@ internal static class LeanSyntax
         yield return LeanTerm.Const("Dotnet.Outcome.returns");
         yield return LeanTerm.Const("Dotnet.Outcome.ifReturns");
         // How a call ends that works in a memory, and what stands in a new object.
-        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes", "Memory.unknown" }) yield return LeanTerm.Const("Dotnet." + name);
+        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes", "Memory.unknown", "Outcome.keeping" }) yield return LeanTerm.Const("Dotnet." + name);
     }
 
     /// <summary>The operations that Lean has as functions of two numbers.</summary>

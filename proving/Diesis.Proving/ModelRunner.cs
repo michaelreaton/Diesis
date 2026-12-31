@@ -166,9 +166,10 @@ internal sealed class ModelRunner(CodeModels models)
                 {
                     object[] given = [.. call.Arguments.Select(values.Of)];
                     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
-                    if (call.Unknown is { } unknown) throw new NotSupportedException($"Nobody knows what {unknown} does.");
-                    var end = (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)!;
+                    RunEnd end = call.Unknown is null ? (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)! : (World ?? throw new NotSupportedException($"Nobody knows what {call.Unknown} does.")).Unknown(call, (RunMemory)given[0], given[1..], call.Written?.Select(o => (ulong)(UInt128)values.Of(o)).ToArray());
                     if (end.Memory is not { } memory) return new Left(end);
+                    foreach (UntouchedCells kept in call.Untouched)
+                        if (!memory.HasKept((RunMemory)given[0], (ulong)(UInt128)values.Of(kept.Object), kept.First, kept.Count)) throw new InvalidOperationException($"{call.Method.Display} has changed an object that nobody has given to it.");
                     values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());
                     values.Set(end.IsThrown ? call.MemoryOfFailed : call.Memory, memory);
                     place = end.IsThrown ? call.Failed : call.Next;

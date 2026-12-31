@@ -21,7 +21,7 @@ internal sealed record RealReference(object? Object);
 /// <param name="library">Where the code is.</param>
 /// <param name="loaded">The assembly whose methods run.</param>
 /// <param name="seed">Which bytes stand where nobody has written.</param>
-internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
+internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
 {
     private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ulong, object> _objects = [];
@@ -412,6 +412,9 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
 
     /// <summary>The same for a place of .NET.</summary>
     public static nint DistanceTo(object one, ref byte place) => Unsafe.ByteOffset(ref Unsafe.As<Raw>(one).First, ref place);
+
+    /// <summary>The place so many bytes behind the beginning of an object.</summary>
+    public static ref byte At(object one, nint distance) => ref Unsafe.AddByteOffset(ref Unsafe.As<Raw>(one).First, distance);
 
     /// <summary>The cells of a value.</summary>
     public object?[] CellsOf(object? value, Type type)

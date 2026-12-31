@@ -1,6 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -26,7 +27,7 @@ internal sealed partial class MemoryTranslator
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
         if ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0))) _conditions.Add(ConditionKind.OneThread);
-        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at);
+        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction));
         if (!isNew || CodeTypes.IsStruct(type)) return;
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);
@@ -40,10 +41,35 @@ internal sealed partial class MemoryTranslator
         ModelValue[] given = [state.Memory, .. state.Variables.Concat(state.Stack).Where(static s => s is not null).SelectMany(static s => s!.Leaves).Where(static l => l is not null).Select(static l => l!)];
         ModelValue result = _values.Variable(_result, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
         StepPlace next = at.Below(), failed = at.Below();
-        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {_method.NameInCode} does from {instruction.Offset.ToString(CultureInfo.InvariantCulture)} on" };
+        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {_method.NameInCode} does from {instruction.Offset.ToString(CultureInfo.InvariantCulture)} on", IsRest = true, Written = null };
         next.Step = new ReturnStep(_values.EndValue(_result, _returns.Leaves.Length == 0 ? null : result, WithoutFrame(memory, state)));
         failed.Step = new ReturnStep(_values.EndThrows(_result, exception, WithoutFrame(after, state)));
     }
+
+    /// <summary>The objects to which a call gets references with which one can write. .NET never writes to a text behind any other reference.</summary>
+    /// <returns>Null when nobody can say which they are: a reference can lead to a place where another one stands.</returns>
+    private List<ModelValue>? WrittenBy(CilType[] parameters, List<ModelValue> arguments, CilInstruction instruction)
+    {
+        var written = new List<ModelValue>();
+        int at = 1;
+        foreach (CilType parameter in parameters)
+        {
+            CilType type = MemoryLayouts.Unmarked(parameter);
+            MemoryLayout layout = LayoutOf(type, instruction);
+            bool isReference = type.IsPlace || type.Text.EndsWith('*');
+            if (isReference && (type.Element is not { } element || (!element.Is(PrimitiveTypeCode.Void) && LayoutOf(element, instruction).HasPlaces))) return null;
+            if (type is not { Kind: CilTypeKind.Named, Text: var text } || !text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal))
+                for (int i = 0; i < layout.Leaves.Length; i++)
+                    if (IsObjectOrCell(layout, i) && IsObjectOrCell(layout, i + 1) && !written.Contains(arguments[at + i])) written.Add(arguments[at + i]);
+            at += layout.Leaves.Length;
+        }
+        // The variables of a method are no text, and neither is an object that was made here as something else.
+        written.RemoveAll(o => o.IsLiteral || IsNoText(o));
+        return written;
+    }
+
+    private bool IsNoText(ModelValue number)
+        => (_exactTypes.TryGetValue(number, out CilType? exact) && !exact.Is(PrimitiveTypeCode.String)) || (number.Operation == ModelOperation.Calculate && RealFunction.All[(int)number.Literal].Name == "Dotnet.Memory.top");
 
     /// <summary>Whether whoever is given a value of a type can do nothing with it on another thread that anybody could see: it has numbers and texts in it, and nothing that has code or that others have as well.</summary>
     private bool IsForNobodyElse(CilType type, int depth)

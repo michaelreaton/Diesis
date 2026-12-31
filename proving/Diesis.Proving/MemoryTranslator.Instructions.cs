@@ -348,6 +348,12 @@ internal sealed partial class MemoryTranslator
     {
         (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, FieldDefinition definition) = FieldAt(instruction);
         if ((definition.Attributes & FieldAttributes.Static) != 0) return PlaceOfStatic(owner, assembly, handle, instruction, state);
+        if (of.Kind == StackKind.Object && owner.Is(PrimitiveTypeCode.String))
+        {
+            // In a memory a text has nothing but its characters, with a zero behind the last one.
+            if (assembly.Metadata.GetString(definition.Name) != "_firstChar") throw Refuse("a place in a text that is no character", instruction);
+            return AskForObject(of.Single, state, ref at) ? PlaceAt(of.Single, Number(0), Number(0), FieldLayout(instruction)) : null;
+        }
         if (of.Kind == StackKind.Object)
         {
             MemoryField field = FieldIn(ObjectLayout(owner, instruction), assembly, handle, instruction);
@@ -426,6 +432,11 @@ internal sealed partial class MemoryTranslator
             if (!of.Layout!.BeginsWith(layout, 0)) throw Refuse("a field of another struct", instruction);
             if (layout.IsRaw) throw Refuse("a field of a struct with fields over each other", instruction);
             Push(state, OnStack(field.Layout, of.Leaves[field.First..(field.First + field.Layout.Leaves.Length)], instruction));
+            return;
+        }
+        if (of.Kind == StackKind.Object && FieldAt(instruction) is ({ } of1, { } home, var length, _) && of1.Is(PrimitiveTypeCode.String) && home.Metadata.GetString(home.Metadata.GetFieldDefinition(length).Name) == "_stringLength")
+        {
+            if (AskForObject(of.Single, state, ref at)) Push(state, StackKind.Int32, LengthOf(state, of.Single));
             return;
         }
         if (PlaceOfField(of, instruction, state, ref at) is not { } place) return;

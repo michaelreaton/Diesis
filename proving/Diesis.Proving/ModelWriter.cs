@@ -470,10 +470,11 @@ internal sealed class ModelWriter
             case MemoryCallStep call:
             {
                 LeanTerm[] types = [.. call.Arguments.Select(static a => LeanSyntax.TypeOf(a.Type))], given = [.. call.Arguments.Select(Write)];
-                LeanTerm called = call.Unknown is { } unknown ? LeanSyntax.Unknown(LeanSyntax.TypeOf(call.Result.Type), unknown, types[1..], given)
+                LeanTerm called = call.Unknown is { } unknown ? LeanSyntax.Unknown(LeanSyntax.TypeOf(call.Result.Type), unknown, types[1..], given, call.Written is null ? null : [.. call.Written.Select(Write)])
                     : call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
                     : _group?.FieldOf(call.Method) is { } field ? LeanSyntax.CallOf(_group.Record, field, Self(), given)
                     : LeanTerm.Apply(LeanTerm.Const(LeanNames.Of(call.Method) + LeanNames.InMemory), given);
+                if (call.Untouched.Count > 0) called = LeanSyntax.Keeping(LeanSyntax.TypeOf(call.Result.Type), called, given[0], call.Untouched.Select(u => (Write(u.Object), u.First, u.Count)), LeanNames.Fresh("m", true, _names));
                 // The last call of a method is its end.
                 bool isLeft = call.LeavesException && _root.Root.Loop is null;
                 if (isLeft && call.Next.Step is ReturnStep { Result: { Operation: ModelOperation.EndValue } end } && end.Arguments[^1] == call.Memory && end.Type.Element == call.Result.Type

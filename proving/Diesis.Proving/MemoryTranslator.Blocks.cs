@@ -38,6 +38,18 @@ internal sealed partial class MemoryTranslator
         return true;
     }
 
+    /// <summary><c>Unsafe.CopyBlock</c>. When what is read and what is written lie over each other, nobody says what comes of it.</summary>
+    private void CopyBytes(MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        (MemorySlot to, MemorySlot from, ModelValue count) = (PlaceIn(call, 0), PlaceIn(call, 1), _values.Resize(call.Given[2].Single, 64, signed: false));
+        if ((to.Variable ?? from.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
+        ModelValue isOneCell = _values.And(_values.Equal(to.Leaves[0]!, from.Leaves[0]!), _values.Equal(to.Leaves[1]!, from.Leaves[1]!));
+        ModelValue isApart = _values.Not(UnsignedLess(from.Leaves[2]!, Plus(to.Leaves[2]!, count)));
+        ModelValue isBefore = _values.Not(UnsignedLess(to.Leaves[2]!, Plus(from.Leaves[2]!, count)));
+        if (!CopyElements(to, from, count, _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), call.Instruction, state, ref at)) return;
+        Require(_values.Or(_values.Equal(count, Number(0)), _values.Or(_values.Not(isOneCell), _values.Or(isApart, isBefore))), ref at, Lost, state);
+    }
+
     /// <summary>Writes zeros and nulls over elements.</summary>
     private void ClearElements(MemorySlot place, ModelValue elements, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {

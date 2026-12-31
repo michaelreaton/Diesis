@@ -214,6 +214,7 @@ internal sealed partial class MemoryTranslator
         t._conditions.Add(ConditionKind.ReturnedArrays);
         ModelValue array = call.Given[1].Kind == StackKind.Object ? call.Given[1].Single : throw t.Refuse("a value that is no object where one has to be", call.Instruction);
         if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", state, ref at)) return;
+        t._givenBack.Add(array);
         ModelValue length = t.LengthOf(state, array), isKept = t.IsKept(length), clears = t._values.Not(t._values.Equal(call.Given[2].Single, t._values.Literal(32, 0)));
         MemoryLayout layout = t.LayoutOf(call.Method.Context.OfType[0], call.Instruction);
         ModelValue count = t.CountOf(t._values.Resize(length, 64, signed: false), layout);
