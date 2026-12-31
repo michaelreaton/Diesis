@@ -259,7 +259,8 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
         int natural = Math.Max(Up(size, multiple), 1);
         bool isLonger = own.Size > natural;
-        size = isLonger ? own.Size : natural;
+        // .NET rounds up what it works out itself, and takes a size that the code gives as it is, unless a field ends behind it.
+        size = own.Size > 0 ? Math.Max(own.Size, size) : natural;
         // Fields over each other, and room without a field as in a buffer, are taken as what they are: bytes.
         (int From, int To)[] order = [.. covered.Order()];
         bool isRaw = isLonger || order.Zip(order.Skip(1)).Any(static p => p.First.To > p.Second.From);
@@ -464,6 +465,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         if (!isStatic && CodeTypes.IsDelegate(assembly, handle)) throw new NotModeledException("the fields of a delegate");
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (definition.GetGenericParameters().Count != type.Arguments.Length) throw new NotModeledException("a generic type without its type arguments");
+        if (!isStatic && assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) == "System.String") return _objects[key] = OfText(type, assembly, definition);
         var cells = new List<int>();
         var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
         if (!isStatic && !definition.BaseType.IsNil && assembly.NameOf(handle) != "System.Object")
@@ -483,5 +485,14 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         var made = new MemoryLayout { Type = type, Leaves = [], Cells = [.. cells], Fields = found };
         _objects.Add(key, made);
         return made;
+    }
+
+    /// <summary>A text has all its characters in one cell, and its length is not in a field. So only its first character has a place of its own.</summary>
+    private MemoryLayout OfText(CilType type, CodeAssembly assembly, TypeDefinition definition)
+    {
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        foreach ((string name, FieldDefinitionHandle at, _, MemoryLayout layout) in FieldsOf(assembly, definition, type.Arguments, isStatic: false))
+            if (name == "_firstChar") found.Add((assembly, at), new MemoryField(name, -1, 0, 0, layout));
+        return new MemoryLayout { Type = type, Leaves = [], Cells = [0], Fields = found };
     }
 }

@@ -431,6 +431,13 @@ internal static unsafe class OneMemorySamples
 
     // ---- exceptions -----------------------------------------------------------------------
 
+    /// <summary>Both ways begin with one memory, and so the objects have one number.</summary>
+    public static int MadeOnTwoWays(bool isFirst)
+    {
+        Animal made = isFirst ? new Dog { Legs = 4 } : new Cat { Legs = 5 };
+        return made is Dog ? made.Legs : -made.Legs;
+    }
+
     private static void Check(bool isClosed)
     {
         if (isClosed) ThrowClosed();

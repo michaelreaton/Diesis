@@ -1807,7 +1807,7 @@ def pop (m : Memory) (variables : BitVec 64) : Memory := { m with objects := fun
 
 end Memory
 
-/-- In every call that a theorem speaks about, no other thread writes to what the method reads, or reads what it writes, and a thread that the method waits for ends. A model has this in its name `.when` where the code itself says that other threads may work with the
+/-- In every call that a theorem speaks about, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended, and one that it waits for ends. A model has this in its name `.when` where the code itself says that other threads may work with the
 same objects. Nothing can prove it. -/
 opaque OneThread : Prop
 
@@ -2109,5 +2109,8 @@ opaque codeFor (type method : String) : String
 
 /-- The method that runs when a virtual one is called on an object. -/
 def Memory.virtualCode (m : Memory) (object : BitVec 64) (method : String) : String := codeFor (m.objects object).type method
+/-- The static constructor of a type has ended before each call that a theorem speaks about, and without an exception. .NET runs it at the first use of the type, and when it fails, so does every use. A model has this in its name
+`.when` where the code does not tell that the constructor always ends and that nobody else sees what it does. Nothing can prove it. -/
+opaque StartedType (type : String) : Prop
 
 end Dotnet

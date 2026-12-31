@@ -34,11 +34,11 @@ internal sealed partial class MemoryTranslator
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
         if ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0))) _conditions.Add(ConditionKind.OneThread);
-        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction), on);
+        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on);
         if ((!isNew && !isNewOfAny) || CodeTypes.IsStruct(type)) return;
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);
-        _exactTypes.TryAdd(result!, type);
+        _classesOfValues.TryAdd(result!, type);
     }
 
     /// <summary>A call of the code at an address. Nobody knows which code that is.</summary>
@@ -92,7 +92,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The objects to which a call gets references with which one can write. .NET never writes to a text behind any other reference.</summary>
     /// <returns>Null when nobody can say which they are: a reference can lead to a place where another one stands.</returns>
-    private List<ModelValue>? WrittenBy(CilType[] parameters, List<ModelValue> arguments, CilInstruction instruction)
+    private List<ModelValue>? WrittenBy(CilType[] parameters, List<ModelValue> arguments, CilInstruction instruction, MemoryState state)
     {
         var written = new List<ModelValue>();
         int at = 1;
@@ -108,12 +108,12 @@ internal sealed partial class MemoryTranslator
             at += layout.Leaves.Length;
         }
         // The variables of a method are no text, and neither is an object that was made here as something else.
-        written.RemoveAll(o => o.IsLiteral || IsNoText(o));
+        written.RemoveAll(o => o.IsLiteral || IsNoText(o, state));
         return written;
     }
 
-    private bool IsNoText(ModelValue number)
-        => (_exactTypes.TryGetValue(number, out CilType? exact) && !exact.Is(PrimitiveTypeCode.String)) || (number.Operation == ModelOperation.Calculate && RealFunction.All[(int)number.Literal].Name == "Dotnet.Memory.top");
+    private bool IsNoText(ModelValue number, MemoryState state)
+        => (ExactOf(number, state) is { } exact && !exact.Is(PrimitiveTypeCode.String)) || (number.Operation == ModelOperation.Calculate && RealFunction.All[(int)number.Literal].Name == "Dotnet.Memory.top");
 
     /// <summary>Whether whoever is given a value of a type can do nothing with it on another thread that anybody could see: it has numbers and texts in it, and nothing that has code or that others have as well.</summary>
     private bool IsForNobodyElse(CilType type, int depth)

@@ -142,7 +142,7 @@ internal sealed partial class MemoryTranslator
         // The collector runs it on another thread.
         if (assembly.HasFinalizer(handle)) _conditions.Add(ConditionKind.OneThread);
         ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
+        IsOfClass(made, type, state);
         state.Memory = Of("addObject", state.Memory, NameIn(type, call.Instruction), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
@@ -156,7 +156,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue AddUnknown(CilType type, CilInstruction instruction, MemoryState state)
     {
         ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
+        IsOfClass(made, type, state);
         state.Memory = Of("addThrown", state.Memory, NameIn(type, instruction));
         return made;
     }
@@ -570,7 +570,7 @@ internal sealed partial class MemoryTranslator
     {
         foreach (MemorySlot part in call.Given)
         {
-            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (t._exactTypes.TryGetValue(part.Single, out CilType? exact) && (exact.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(exact))))))) continue;
+            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && (known.Type.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(known.Type))))))) continue;
             t.CallAsItIs(call, state, ref at);
             return;
         }

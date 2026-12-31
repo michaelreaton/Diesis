@@ -383,7 +383,7 @@ internal sealed class RunMemory
                 if (x == 0 || y == 0) return false;
                 (RunObject first, RunObject second) = (Find(x)!, Find(y)!);
                 if (first.Type == UnknownText || second.Type == UnknownText) throw new NotSupportedException("a text of .NET is compared");
-                return first.Length == second.Length && ((byte[])first.Cells[0]!).AsSpan().SequenceEqual((byte[])second.Cells[0]!);
+                return first.Length == second.Length && Characters(first).SequenceEqual(Characters(second));
             }
             case "isKind":
             {
@@ -455,6 +455,8 @@ internal sealed class RunMemory
 
         ulong U(int i) => (ulong)(UInt128)a[i];
         string[] Names(int i) => (string[])a[i];
+        // Without the zero behind the last one.
+        static Span<byte> Characters(RunObject text) => ((byte[])text.Cells[0]!).AsSpan(0, 2 * (int)text.Length);
         InvalidOperationException Outside(string what) => new($"The model reads or writes {what} at {U(0)} ({Find(U(0))?.Type}), where it is not, and has not asked.");
     }
 

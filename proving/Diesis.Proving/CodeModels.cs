@@ -117,11 +117,20 @@ internal sealed class CodeModels
                 if (model is not null) _methods.Add((model, model.Name));
             }
         }
-        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays };
+        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays, StartedTypes = StartedTypesOf(method) };
         if (!asked.HasConditions) return asked.Name;
         string asking = asked.Name + LeanNames.When;
         if (_names.TryAdd(asking, method)) _definitions.Add(ModelWriter.WithCondition(asked, _definitions.First(d => d.Name == asked.Name)));
         return asking;
+    }
+
+    /// <summary>The types of which a method and all that it calls ask that their static constructors have ended.</summary>
+    public static IReadOnlyCollection<string> StartedTypesOf(CilMethod method)
+    {
+        var started = new SortedSet<string>(InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => InMemoryOf(m).StartedTypes), StringComparer.Ordinal);
+        // Who is called by a static constructor finds it running, and .NET does not run it again.
+        if (method.IsStaticConstructor) started.Remove(MemoryCode.TypeOf(method).Text);
+        return started;
     }
 
     private readonly HashSet<CilMethod> _addedInMemory = [];

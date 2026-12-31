@@ -20,6 +20,7 @@ internal sealed partial class MemoryTranslator
         foreach (CilInstruction instruction in _blocks.Instructions(block))
         {
             last = _now = instruction;
+            Begin(_code.OriginOf(instruction).Method);
             if (!TryStep(instruction.Offset, () => Step(instruction, state, ref at))) return;
         }
         TryStep(last.Next, () =>
@@ -64,7 +65,7 @@ internal sealed partial class MemoryTranslator
             {
                 MemorySlot thrown = Pop(state, instruction);
                 if (thrown.Kind != StackKind.Object) throw Refuse("an exception that is no object", instruction);
-                if (instruction.Operand == MemoryCode.IsThrownAgain || AskForObject(thrown.Single, state, ref at)) Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, _exactTypes.GetValueOrDefault(thrown.Single));
+                if (instruction.Operand == MemoryCode.IsThrownAgain || AskForObject(thrown.Single, state, ref at)) Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, ExactOf(thrown.Single, state));
                 return false;
             }
         }
@@ -176,8 +177,18 @@ internal sealed partial class MemoryTranslator
             _ => throw Refuse($"the instruction {instruction.Name}", instruction),
         };
         MemorySlot b = Pop(state, instruction), a = Pop(state, instruction);
-        // "Not less, or not a number" is the opposite of "less" for a real number, while for whole numbers the opposite of each question is one of the same kind.
-        if (negated && a.Kind == StackKind.Real) question = question switch { ILOpCode.Clt => ILOpCode.Clt_un, ILOpCode.Clt_un => ILOpCode.Clt, ILOpCode.Cgt => ILOpCode.Cgt_un, ILOpCode.Cgt_un => ILOpCode.Cgt, _ => question };
+        // "Not less" is true of a value that is no number, and "greater or equal" is not. So with real numbers the opposite of one question is the other one of its pair.
+        if (negated && a.Kind == StackKind.Real)
+        {
+            question = question switch
+            {
+                ILOpCode.Clt => ILOpCode.Clt_un,
+                ILOpCode.Clt_un => ILOpCode.Clt,
+                ILOpCode.Cgt => ILOpCode.Cgt_un,
+                ILOpCode.Cgt_un => ILOpCode.Cgt,
+                _ => question,
+            };
+        }
         return Compare(question, a, b, instruction, state, ref at) is not { } answer ? null : negated ? _values.Not(answer) : answer;
     }
 
@@ -372,7 +383,7 @@ internal sealed partial class MemoryTranslator
             MemoryField field = FieldIn(ObjectLayout(owner, instruction), assembly, handle, instruction);
             if (!AskForObject(of.Single, state, ref at)) return null;
             // What .NET writes into an exception is not in the code, so nobody knows whether something is known about it.
-            return PlaceAt(of.Single, _values.CellNumber((ulong)field.Cell, field.Name), Number(0), IsWrittenByRuntime(assembly, definition.GetDeclaringType()) ? null : field.Layout);
+            return PlaceAt(of.Single, IsText(assembly, definition.GetDeclaringType()) ? Number(0) : _values.CellNumber((ulong)field.Cell, field.Name), Number(0), IsWrittenByRuntime(assembly, definition.GetDeclaringType()) ? null : field.Layout);
         }
         if (of.Kind == StackKind.Native) of = PointerTo(of.Single, state);
         if (of.Kind != StackKind.Place) throw Refuse("a field of something that has none", instruction);
@@ -401,7 +412,7 @@ internal sealed partial class MemoryTranslator
         if (layout.IsObject)
         {
             if (leaves[0] is not { } number) throw Refuse("a variable that is read before it is written", instruction);
-            return Require(_values.Or(IsNull(number), IsKind(WithoutWrites(state.Memory), number, layout.Type, instruction)), ref at, Lost, state);
+            return Require(_values.Or(IsNull(number), IsKind(state, number, layout.Type, instruction)), ref at, Lost, state);
         }
         foreach (MemoryField field in layout.Fields.Values)
         {
@@ -449,6 +460,7 @@ internal sealed partial class MemoryTranslator
             throw Refuse(problem.Construct, instruction);
         }
         MemoryField field = FieldIn(statics, assembly, handle, instruction);
+        Start(assembly, assembly.Metadata.GetFieldDefinition(handle).GetDeclaringType(), owner);
         // A field of a thread is another one in each. The model is about one thread, and that has one.
         bool isOfThread = assembly.HasAttribute(assembly.Metadata.GetFieldDefinition(handle).GetCustomAttributes(), "System.ThreadStaticAttribute");
         ModelValue name = isOfThread ? _values.Joined(NameIn(owner, instruction), Constant(" (of a thread)")) : NameIn(owner, instruction);
@@ -476,6 +488,8 @@ internal sealed partial class MemoryTranslator
         if (PlaceOfField(of, instruction, state, ref at) is not { } place) return;
         Load(place, FieldLayout(instruction), instruction, state, ref at);
     }
+
+    private static bool IsText(CodeAssembly assembly, TypeDefinitionHandle type) => assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.String";
 
     /// <summary>What a field has in it.</summary>
     private MemoryLayout FieldLayout(CilInstruction instruction)
@@ -619,7 +633,7 @@ internal sealed partial class MemoryTranslator
                 return;
 
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
-                PushBool(state, IsExactly(state.Memory, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
+                PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
                 return;
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForCode:
                 PushBool(state, IsCode(PopObject(state, instruction), _code.MethodAt(instruction)!, instruction, state));
@@ -774,7 +788,7 @@ internal sealed partial class MemoryTranslator
                 {
                     Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
-                    if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1]);
+                    if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1], state);
                 }
                 else Store(place, FieldLayout(instruction), Pop(state, instruction), instruction, state, ref at);
                 return;
@@ -896,7 +910,7 @@ internal sealed partial class MemoryTranslator
             {
                 CilType type = TypeAt(instruction);
                 ModelValue number = PopObject(state, instruction);
-                ModelValue isOne = _values.And(IsNotZero(OnObject(type, number), instruction), IsKind(WithoutWrites(state.Memory), number, type, instruction));
+                ModelValue isOne = _values.And(IsNotZero(OnObject(type, number), instruction), IsKind(state, number, type, instruction));
                 // A box stays an object of any type for the code that follows.
                 Push(state, OnObject(CodeTypes.IsStruct(type) ? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object) : type, _values.Select(Known(isOne, at!), number, Number(0))));
                 return;
