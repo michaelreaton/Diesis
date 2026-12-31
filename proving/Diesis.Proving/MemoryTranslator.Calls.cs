@@ -137,8 +137,7 @@ internal sealed partial class MemoryTranslator
         if (assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) is "System.String" or "System.Array" or "System.Object[]") throw Refuse($"new {type.Text}", call.Instruction);
         // The collector runs it on another thread.
         if (assembly.HasFinalizer(handle)) _conditions.Add(ConditionKind.OneThread);
-        ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
+        ModelValue made = New(state, type);
         state.Memory = Of("addObject", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
@@ -151,8 +150,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>A new object of a class, in which nobody knows what stands.</summary>
     private ModelValue AddUnknown(CilType type, CilInstruction instruction, MemoryState state)
     {
-        ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
+        ModelValue made = New(state, type);
         state.Memory = Of("addThrown", state.Memory, _values.Text(ModelType.Text, NameOf(type, instruction)));
         return made;
     }
@@ -566,7 +564,7 @@ internal sealed partial class MemoryTranslator
     {
         foreach (MemorySlot part in call.Given)
         {
-            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (t._exactTypes.TryGetValue(part.Single, out CilType? exact) && (exact.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(exact))))))) continue;
+            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (t.ClassOf(state, part.Single) is { } exact && (exact.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(exact))))))) continue;
             t.CallAsItIs(call, state, ref at);
             return;
         }

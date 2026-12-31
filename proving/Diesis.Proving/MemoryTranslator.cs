@@ -91,11 +91,26 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
     /// <summary>The handles that were made here and are not freed yet, each with the object that it holds in its place.</summary>
     public ImmutableDictionary<ModelValue, ModelValue> Pins { get; set; } = ImmutableDictionary<ModelValue, ModelValue>.Empty;
 
-    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Begin = Begin, Pins = Pins };
+    /// <summary>
+    /// What the objects are that were made on this way, by their numbers. A number is no name of an object: two ways that begin with one memory make their next objects with one number. So this belongs to the way and not to the number.
+    /// </summary>
+    public ImmutableDictionary<ModelValue, MadeObject> Made { get; set; } = ImmutableDictionary<ModelValue, MadeObject>.Empty;
+
+    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Begin = Begin, Pins = Pins, Made = Made };
 
     /// <summary>The handles that are there on both of two ways.</summary>
     public static ImmutableDictionary<ModelValue, ModelValue> PinsOfBoth(ImmutableDictionary<ModelValue, ModelValue> a, ImmutableDictionary<ModelValue, ModelValue> b)
         => ReferenceEquals(a, b) ? a : a.Where(p => b.TryGetValue(p.Key, out ModelValue? held) && held == p.Value).ToImmutableDictionary();
+
+    /// <summary>What is known of an object on both of two ways.</summary>
+    public static ImmutableDictionary<ModelValue, MadeObject> MadeOnBoth(ImmutableDictionary<ModelValue, MadeObject> a, ImmutableDictionary<ModelValue, MadeObject> b)
+        => ReferenceEquals(a, b) ? a : a.RemoveRange(a.Where(m => !b.TryGetValue(m.Key, out MadeObject? other) || !m.Value.IsLike(other)).Select(static m => m.Key));
+}
+
+/// <summary>An object that a method has made: its class, and for a delegate the method that it calls.</summary>
+internal sealed record MadeObject(CilType Class, CilMethod? Runs)
+{
+    public bool IsLike(MadeObject other) => ReferenceEquals(this, other) || (Class.SameAs(other.Class) && Equals(Runs, other.Runs));
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>
@@ -659,8 +674,8 @@ internal sealed partial class MemoryTranslator
     {
         foreach ((CilType? caught, int start) in _code.HandlersAt(_now.Offset))
         {
-            var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)]) { Pins = state.Pins };
-            ModelValue takes = caught is null ? _values.True : type is not null ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(memory, exception, caught, _now), at);
+            var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)]) { Pins = state.Pins, Made = type is null ? state.Made : state.Made.SetItem(exception, new MadeObject(type, null)) };
+            ModelValue takes = caught is null ? _values.True : type is not null ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(state, memory, exception, caught, _now), at);
             if (takes == _values.False) continue;
             if (takes == _values.True)
             {
@@ -847,7 +862,7 @@ internal sealed partial class MemoryTranslator
             if (Either(a.Stack[i], b.Stack[i]) is not { } chosen) return null;
             stack.Add(chosen);
         }
-        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins) };
+        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Made = MemoryState.MadeOnBoth(a.Made, b.Made) };
 
         MemorySlot? Either(MemorySlot x, MemorySlot y)
         {
@@ -953,7 +968,13 @@ internal sealed partial class MemoryTranslator
         for (int k = 0; k < states[0].Stack.Count; k++) stack.Add(Meet([.. states.Select(s => s.Stack[k])], null));
         for (int i = 0; i < places.Count; i++) places[i].Step = new GoStep(join, arguments[i]);
         // Behind loops, the values of the ways have other names.
-        Enter(target, new MemoryState(memory, frame, variables, stack) { Begin = begin, Pins = isForRounds ? states[0].Pins.Clear() : states.Select(static s => s.Pins).Aggregate(MemoryState.PinsOfBoth) }, join.Joined);
+        var joined = new MemoryState(memory, frame, variables, stack) { Begin = begin };
+        if (!isForRounds)
+        {
+            joined.Pins = states.Select(static s => s.Pins).Aggregate(MemoryState.PinsOfBoth);
+            joined.Made = states.Select(static s => s.Made).Aggregate(MemoryState.MadeOnBoth);
+        }
+        Enter(target, joined, join.Joined);
 
         MemorySlot Meet(MemorySlot[] ways, string? name)
         {
@@ -984,7 +1005,7 @@ internal sealed partial class MemoryTranslator
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (ways.All(w => _exactTypes.TryGetValue(w, out CilType? exact) && _exactTypes.TryGetValue(ways[0], out CilType? first) && exact.SameAs(first))) _exactTypes[parameter] = _exactTypes[ways[0]];
+            if (ClassOf(states[0], ways[0]) is { } first && ways.Zip(states).All(w => ClassOf(w.Second, w.First)?.SameAs(first) == true)) _exactTypes[parameter] = first;
             return isBool ? _values.FromBool(parameter) : parameter;
         }
     }
@@ -1079,7 +1100,7 @@ internal sealed partial class MemoryTranslator
             if (IsNew(value)) _new.Add(variable);
             if (_fixed.Contains(value)) _fixed.Add(variable);
             if (_exceptions.Contains(value)) _exceptions.Add(variable);
-            if (_exactTypes.TryGetValue(value, out CilType? exact)) _exactTypes[variable] = exact;
+            if (ClassOf(state, value) is { } exact) _exactTypes[variable] = exact;
             kept.Add(value, variable);
             return variable;
         }

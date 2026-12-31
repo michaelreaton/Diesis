@@ -76,9 +76,9 @@ internal sealed partial class MemoryTranslator
     /// <summary>Whether an object has elements: an array, or a text.</summary>
     private ModelValue HasElements(ModelValue number, MemoryState state, CilInstruction instruction)
     {
-        if (_exactTypes.TryGetValue(number, out CilType? exact)) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
+        if (ClassOf(state, number) is { } exact) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
         ModelValue memory = WithoutWrites(state.Memory);
-        return _values.Or(Of("isOf", memory, number, _values.Text(ModelType.Text, "string")), IsKind(memory, number, CoreType("System.Array"), instruction));
+        return _values.Or(Of("isOf", memory, number, _values.Text(ModelType.Text, "string")), IsKind(state, memory, number, CoreType("System.Array"), instruction));
     }
 
     /// <summary><c>Buffer.BlockCopy</c>: bytes of one array of numbers into another one.</summary>
@@ -179,8 +179,7 @@ internal sealed partial class MemoryTranslator
         "Clone" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
         {
             t.ElementsOf(c.Given[0], c.Instruction);
-            ModelValue copy = t.New(s);
-            if (t._exactTypes.TryGetValue(c.Given[0].Single, out CilType? exact)) t._exactTypes.TryAdd(copy, exact);
+            ModelValue copy = t.New(s, t.ClassOf(s, c.Given[0].Single));
             s.Memory = t.Of("addCopy", s.Memory, c.Given[0].Single);
             Push(s, c.Given[0] with { Leaves = [copy] });
         },

@@ -17,9 +17,6 @@ internal sealed partial class MemoryTranslator
 {
     // ---- delegates ------------------------------------------------------------------------
 
-    /// <summary>For delegates that were made here, what they call.</summary>
-    private readonly Dictionary<ModelValue, CilMethod> _calls = [];
-
     private void NewDelegate(CilType type, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
@@ -27,9 +24,7 @@ internal sealed partial class MemoryTranslator
         if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
         if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
-        ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
-        _calls.TryAdd(made, runs);
+        ModelValue made = New(state, type, runs);
         state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), target.Single, _values.Text(ModelType.Text, NameOf(runs, call.Instruction)));
         Push(state, OnObject(type, made));
     }
@@ -42,7 +37,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
-        => _calls.TryGetValue(@delegate, out CilMethod? known) ? _values.Bool(known.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+        => state.Made.TryGetValue(@delegate, out MadeObject? made) && made.Runs is { } known ? _values.Bool(known.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
 
     // ---- locks ----------------------------------------------------------------------------
 

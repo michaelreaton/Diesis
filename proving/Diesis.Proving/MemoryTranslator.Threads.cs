@@ -73,7 +73,7 @@ internal sealed partial class MemoryTranslator
         if (!t.Require(t._values.Or(t._values.Not(isThere), t.Of("isOf", WithoutWrites(state.Memory), old, name)), ref at, Lost, state)) return;
         // Where there was one before, nobody ever sees the new one.
         MemoryLayout layout = t.ObjectLayout(type, call.Instruction);
-        ModelValue made = t.New(state);
+        ModelValue made = t.New(state, type);
         t._conditions.Add(ConditionKind.OneThread);
         state.Memory = t.Of("addObject", state.Memory, name, t._values.Cells(MemoryLayout.TextOf(layout.Cells)));
         t.ForgetNumbers(made, layout, state, ref at);
@@ -211,9 +211,8 @@ internal sealed partial class MemoryTranslator
         ModelValue length = t.NativeIn(call, 0);
         // For a longer one there is no memory.
         if (!t.Require(t.UnsignedLess(length, t.Number(1UL << 29)), ref at, Lost, state)) return;
-        ModelValue made = t.New(state);
         CilType text = call.Method.Signature.ReturnType;
-        t._exactTypes.TryAdd(made, text);
+        ModelValue made = t.New(state, text);
         state.Memory = t.Of("addBlankText", state.Memory, t._values.Resize(length, 32, signed: false));
         Push(state, t.OnObject(text, made));
     }

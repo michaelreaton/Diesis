@@ -52,7 +52,7 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue number = call.Given[0].Kind == StackKind.Object ? call.Given[0].Single : throw t.Refuse("the type of a struct", call.Instruction);
         if (!t.AskForObject(number, state, ref at)) return;
-        ModelValue type = t._exactTypes.TryGetValue(number, out CilType? exact) ? t.ObjectOfType(exact, call.Instruction) : t.IsType(t.Of("typeOf", WithoutWrites(state.Memory), number));
+        ModelValue type = t.ClassOf(state, number) is { } exact ? t.ObjectOfType(exact, call.Instruction) : t.IsType(t.Of("typeOf", WithoutWrites(state.Memory), number));
         Push(state, t.OnObject(t.CoreType(ClassOfTypes), type));
     }
 
@@ -108,7 +108,7 @@ internal sealed partial class MemoryTranslator
         ("IsInstanceOfType", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             if (t.TypeIn(c, 0, s, ref at) is not { } type) return;
-            ModelValue number = c.Given[1].Single, of = t._exactTypes.TryGetValue(number, out CilType? exact) ? t.ObjectOfType(exact, c.Instruction) : t.Of("typeOf", WithoutWrites(s.Memory), number);
+            ModelValue number = c.Given[1].Single, of = t.ClassOf(s, number) is { } exact ? t.ObjectOfType(exact, c.Instruction) : t.Of("typeOf", WithoutWrites(s.Memory), number);
             t.PushBool(s, t._values.And(t._values.Not(t.IsNull(number)), t.SaysOf(type, "IsAssignableFrom", of)));
         },
         ("get_Assembly", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.PushOfType("Assembly", "System.Reflection.RuntimeAssembly", c, s, ref at),
@@ -149,7 +149,7 @@ internal sealed partial class MemoryTranslator
     private static string QuestionOf(CilMethod called) => called.Name.StartsWith("get_", StringComparison.Ordinal) ? called.Name["get_".Length..] : called.Name;
 
     /// <summary>Whether an object is one that .NET has for a type. A program can derive classes of its own from <c>Type</c>.</summary>
-    private ModelValue IsRuntimeType(ModelValue number, MemoryState state) => IsExactly(state.Memory, number, CoreType(ClassOfTypes), _now);
+    private ModelValue IsRuntimeType(ModelValue number, MemoryState state) => IsExactly(state, number, CoreType(ClassOfTypes), _now);
 
     /// <summary>What a call is given as a type. For an object of another class nothing is said.</summary>
     /// <returns>Null when the way ends here.</returns>

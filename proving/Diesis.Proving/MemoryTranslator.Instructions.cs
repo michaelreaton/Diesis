@@ -35,7 +35,7 @@ internal sealed partial class MemoryTranslator
                 {
                     MemorySlot thrown = Pop(state, instruction);
                     if (thrown.Kind != StackKind.Object) throw Refuse("an exception that is no object", instruction);
-                    if (instruction.Operand == MemoryCode.IsThrownAgain || AskForObject(thrown.Single, state, ref at)) Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, _exactTypes.GetValueOrDefault(thrown.Single));
+                    if (instruction.Operand == MemoryCode.IsThrownAgain || AskForObject(thrown.Single, state, ref at)) Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, ClassOf(state, thrown.Single));
                     return;
                 }
             }
@@ -533,18 +533,11 @@ internal sealed partial class MemoryTranslator
     private ModelValue AddArray(CilType element, ModelValue length, CilInstruction instruction, MemoryState state)
     {
         MemoryLayout layout = LayoutOf(element, instruction);
-        ModelValue name = _values.Text(ModelType.Text, NameOf(_method.Assembly.Types.GetSZArrayType(element), instruction));
-        ModelValue made = New(state);
+        CilType type = _method.Assembly.Types.GetSZArrayType(element);
+        ModelValue name = _values.Text(ModelType.Text, NameOf(type, instruction));
+        ModelValue made = New(state, type);
         state.Memory = layout.IsBytes ? Of("addNumbers", state.Memory, name, Number((ulong)layout.Size), length)
             : Of("addArray", state.Memory, name, _values.Cells(MemoryLayout.TextOf(layout.Cells)), length);
-        return made;
-    }
-
-    /// <summary>The number that the next object gets.</summary>
-    private ModelValue New(MemoryState state)
-    {
-        ModelValue made = Of("next", state.Memory);
-        _new.Add(made);
         return made;
     }
 
@@ -577,7 +570,7 @@ internal sealed partial class MemoryTranslator
                 return;
 
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
-                PushBool(state, IsExactly(state.Memory, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
+                PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
                 return;
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForCode:
                 PushBool(state, IsCode(PopObject(state, instruction), _code.MethodAt(instruction)!, instruction, state));
@@ -840,7 +833,7 @@ internal sealed partial class MemoryTranslator
             {
                 CilType type = TypeAt(instruction);
                 ModelValue number = PopObject(state, instruction);
-                ModelValue isOne = _values.And(IsNotZero(OnObject(type, number), instruction), IsKind(WithoutWrites(state.Memory), number, type, instruction));
+                ModelValue isOne = _values.And(IsNotZero(OnObject(type, number), instruction), IsKind(state, WithoutWrites(state.Memory), number, type, instruction));
                 // A box stays an object of any type for the code that follows.
                 Push(state, OnObject(CodeTypes.IsStruct(type) ? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object) : type, _values.Select(Known(isOne, at!), number, Number(0))));
                 return;
