@@ -87,6 +87,13 @@ internal sealed class MemoryLayout
 
     public bool HasPlaces => Cells.Contains(PlaceCell);
 
+    /// <summary>The names of the types that its fields say for the objects in it, one after the other.</summary>
+    public IEnumerable<string> ObjectTypes
+        => IsObject ? [Type.Text] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
+
+    /// <summary>How many times it has its only field. Null for any other type.</summary>
+    public int? Times { get; init; }
+
     /// <summary>Whether it is a struct, so that its parts stay apart on the evaluation stack.</summary>
     public bool IsStruct { get; init; }
 
@@ -277,6 +284,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             Multiple = one.Multiple,
             IsStruct = true,
             IsApart = !one.IsBytes,
+            Times = times,
             Fields = { [(assembly, field)] = new MemoryField(name, 0, 0, 0, one) },
             Gaps = one.IsBytes ? GapsIn(leaves, one.Size * times) : [],
         };

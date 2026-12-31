@@ -99,7 +99,8 @@ internal sealed partial class MemoryTranslator
         }
         if (IsExceptionOfNet(type))
         {
-            // Its text is for a reader, and .NET may take it from its resources.
+            // Its text is for a reader, and .NET may take it from its resources. Some do more: that of AggregateException throws when there is no list.
+            if (!OnlyKeeps(call.Method, 0)) throw Refuse($"new {type.Text}, whose constructor does more than to keep what it gets", call.Instruction);
             Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
             return;
         }
@@ -151,6 +152,33 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>
+    /// Whether the constructor of an exception of .NET only keeps what it is given, and takes a text from the resources at most. That of <c>AggregateException</c> goes through a list, which can be code of the program, and throws when there is
+    /// none.
+    /// </summary>
+    private static bool OnlyKeeps(CilMethod constructor, int depth)
+    {
+        if (depth > 10 || constructor.Address == 0 || constructor.IsOpen || !constructor.Assembly.IsPartOfDotnet) return false;
+        MethodBodyBlock body = constructor.Assembly.BodyAt(constructor.Address);
+        return body.ExceptionRegions.Length == 0 && CilCode.Read(body.GetILReader(), constructor.Display).TrueForAll(i => i.Operation switch
+        {
+            ILOpCode.Nop or ILOpCode.Ret or ILOpCode.Dup or ILOpCode.Pop or ILOpCode.Ldstr or (>= ILOpCode.Ldnull and <= ILOpCode.Ldc_r8) or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3) or ILOpCode.Ldarg_s or ILOpCode.Ldarg => true,
+            // A field of its own.
+            ILOpCode.Stfld or ILOpCode.Ldfld => CilStack.TokenOf(i) is { Kind: HandleKind.FieldDefinition } field
+                && constructor.Assembly.Metadata.GetFieldDefinition((FieldDefinitionHandle)field).GetDeclaringType() == constructor.DeclaringType,
+            ILOpCode.Call => CilMethod.Resolve(constructor.Assembly, CilStack.TokenOf(i), constructor.Context) is var called && called.TypeName switch
+            {
+                "System.SR" => called.Name.StartsWith("get_", StringComparison.Ordinal),
+                "System.Object" => called.Name == ".ctor",
+                "System.Exception" when called.Name == "set_HResult" => true,
+                // It asks the runtime for the text.
+                "System.OutOfMemoryException" when called.Name == "GetDefaultMessage" => true,
+                _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
+            },
+            _ => i.IsBranch && i.Operand > i.Offset,
+        });
+    }
+
+    /// <summary>
     /// The class of the exception when a method of .NET does nothing but to throw one, as in <c>ThrowHelper</c>. What such a method does before that is to make the text of the message.
     /// </summary>
     /// <remarks>A method that the runtime replaces has such code, too, and does something else.</remarks>
@@ -172,7 +200,7 @@ internal sealed partial class MemoryTranslator
         CilMethod last = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(code[^2]), method.Context);
         if (code[^2].Operation == ILOpCode.Call) return ExceptionOf(last, ILOpCode.Ret, depth + 1);
         CilType type = MemoryCode.TypeOf(last);
-        return IsExceptionOfNet(type) ? type : null;
+        return IsExceptionOfNet(type) && OnlyKeeps(last, 0) ? type : null;
     }
 
     // ---- what is known here ---------------------------------------------------------------
@@ -344,6 +372,24 @@ internal sealed partial class MemoryTranslator
         };
     }
 
+    /// <summary>
+    /// Whether what <c>Unsafe.As</c> gives has the same classes for the objects in it as what it is given. The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
+    /// </summary>
+    private static bool HasAlikeObjects(CilMethod called)
+    {
+        try
+        {
+            MemoryLayouts layouts = called.Assembly.Library.MemoryLayouts;
+            string[] from = [.. layouts.Of(called.TypeArguments[0]).ObjectTypes], to = [.. layouts.Of(called.TypeArguments[1]).ObjectTypes];
+            return to.Length == 0 || from.Length == 0 || from.AsSpan().StartsWith(to);
+        }
+        catch (NotModeledException)
+        {
+            // Who reads or writes there asks for the layout again, and is refused.
+            return true;
+        }
+    }
+
     private static Meaning? MeaningOfUnsafe(CilMethod called, int count, CilType? first)
     {
         bool byBytes = called.Name is "AddByteOffset" or "SubtractByteOffset";
@@ -355,6 +401,8 @@ internal sealed partial class MemoryTranslator
                     => Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
             case "AsPointer":
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
+            case "As" when called.TypeArguments.Count == 2 && !HasAlikeObjects(called):
+                return static (MemoryTranslator t, MemoryCall c, MemoryState _, ref StepPlace? _) => throw t.Refuse("a reference to an object as one to an object of another class", c.Instruction);
             case "As" when called.TypeArguments.Count == 2:
             case "AsRef":
                 // What the variable said of the type is not so any more.

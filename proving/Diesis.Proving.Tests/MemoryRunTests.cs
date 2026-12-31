@@ -18,6 +18,11 @@ public class MemoryRunTests
     {
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
+        // .NET throws in the constructor when there is no list or an empty place in it.
+        ["Ends.OfMany(System.Exception[])"] = "new System.AggregateException, whose constructor does more than to keep what it gets",
+        // Nobody knows what .NET does with an object that is not of the class that its place says.
+        ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
+        ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
         // A class of another project can have the interface, too.
         ["Calls.Area(Diesis.Samples.Memory.IShape)"] = "a call through an interface",
