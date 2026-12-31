@@ -536,6 +536,7 @@ internal sealed partial class MethodTranslator
                 if (parameters[i] is { IsOnlyWritten: true, IsThis: false }) continue;
                 ModelValue there = address.Place is null ? address : Read(state, address, instruction);
                 if (parameters[i].IsThis) there = AsBase(there, CodeTypes.OfThis(callee), instruction, handed) ?? throw Refuse("a method of a base class", instruction);
+                NoteUse(address, state, instruction);
                 if (model.Inputs[i] is { } place1) arguments.Add(place1, there);
             }
             else if (model.Inputs[i] is { } input)

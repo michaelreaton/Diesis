@@ -416,9 +416,13 @@ internal sealed partial class MethodTranslator
                 places[i] = inputs[i] = input;
                 _parameterOf.Add(input, i);
             }
-            else if (!parameter.IsThis) continue;
+            else if (!parameter.IsThis)
+            {
+                places[i] = NotWritten(type, count + _localTypes.Length + i);
+                continue;
+            }
             // A new object has zeros in its fields. A struct may be made where another one was: what it is made of must not depend on that.
-            else if (CodeTypes.IsStruct(_assembly, _method.DeclaringType)) places[i] = Missing(type, "a constructor that does not write every field");
+            else if (CodeTypes.IsStruct(_assembly, _method.DeclaringType)) places[i] = NotWritten(type, "a constructor that does not write every field");
             else _untouched.Add(places[i] = Nothing(type));
         }
         for (int i = 0; i < count; i++)
@@ -438,6 +442,8 @@ internal sealed partial class MethodTranslator
         for (int i = 0; i < locals.Length; i++)
             if (_localsAreZero && _blocks.IsLive(0, count + i) && !_localTypes[i].Is(PrimitiveTypeCode.Object) && !_localTypes[i].IsPlace)
                 locals[i] = _localTypes[i].IsReference ? _null : CodeTypes.IsEnumerator(_localTypes[i]) || IsInterpolatedStringHandler(_localTypes[i]) ? null : Nothing(TypeOf(_localTypes[i], null));
+            else if (!_localsAreZero && _blocks.IsLive(0, count + i) && !_localTypes[i].IsPlace && !CodeTypes.IsEnumerator(_localTypes[i]) && !IsInterpolatedStringHandler(_localTypes[i]))
+                locals[i] = NotWritten(TypeOfLocal(_localTypes[i]), count + i);
 
         // The state changes as the code is followed. What was there before is asked for at the end.
         Enter(0, new CodeState(arguments, locals, [.. places], []), _root);
@@ -451,6 +457,7 @@ internal sealed partial class MethodTranslator
 
         RequireUnchangedParts();
         RequireNewObjects();
+        RequireWrittenBefore();
         ThereWhen? resultThere = ResultThere();
         ThereWhen asked = RequireAnswers();
         int[] written = PackResults(places);
@@ -1167,6 +1174,11 @@ internal sealed partial class MethodTranslator
         return type;
     }
 
+    /// <summary>The type of the value that a place is for.</summary>
+    private ModelType TypeOfValueAt(ModelValue address, CilInstruction instruction)
+        => PlaceOf(address, instruction) is { Path.IsEmpty: true } whole && whole.Variable == _parameters.Count + _localTypes.Length && _parameters is [{ IsThis: true }, ..]
+            ? TypeOfPlace(_parameters[0]) : TypeOf(TypeAt(address, instruction), instruction);
+
     /// <summary>Which field of a value an instruction names.</summary>
     private (int Number, ModelField Field) FieldAt(ModelType type, CilInstruction instruction) => FieldAt(type, _assembly, Token(instruction), instruction);
 
@@ -1660,7 +1672,7 @@ internal sealed partial class MethodTranslator
         state.BeginBlock(nowhere, _blocks.IsSeenByDotnet(block));
         foreach (CilInstruction instruction in _blocks.Instructions(block))
         {
-            state.Begin(nowhere, CilStack.Of(_assembly, instruction).Takes);
+            Begin(instruction, state, nowhere);
             if (ConditionOf(instruction, state) is { } condition) return new Ending(condition);
             if (instruction.IsBranch || instruction.Operation is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Switch) return new Ending(null);
             if (!Execute(instruction, state, ref nowhere)) return null;
@@ -1691,7 +1703,7 @@ internal sealed partial class MethodTranslator
             CilInstruction instruction = instructions[i];
             _inThrowOnly = IsThrowOnly(block, i);
             if (!isOpen && i == 0) state.BeginBlock(place, _blocks.IsSeenByDotnet(block));
-            if (!isOpen) state.Begin(place, CilStack.Of(_assembly, instruction).Takes);
+            if (!isOpen) Begin(instruction, state, place);
             if (isOpen)
             {
                 isOpen = false;
@@ -2504,9 +2516,7 @@ internal sealed partial class MethodTranslator
             }
         }
 
-        ModelType TypeOfValueAt(ModelValue address)
-            => PlaceOf(address, instruction) is { Path.IsEmpty: true } whole && whole.Variable == _parameters.Count + _localTypes.Length && _parameters is [{ IsThis: true }, ..]
-                ? TypeOfPlace(_parameters[0]) : TypeOf(TypeAt(address, instruction), instruction);
+        ModelType TypeOfValueAt(ModelValue address) => this.TypeOfValueAt(address, instruction);
 
         ModelValue ReadAs(CilType type, ModelValue address)
         {
@@ -2912,10 +2922,18 @@ internal sealed partial class MethodTranslator
             if (parameters[i].IsPlace && given[i] is { } address)
             {
                 if (parameters[i] is { IsOnlyWritten: true, IsThis: false }) continue;
+                if (parameters[i].IsOnlyWritten && CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))
+                {
+                    // A constructor does not read what was there.
+                    if (TypeOfValueAt(address, instruction) != CodeTypes.OfThis(callee)) throw Refuse("a value of another type than its place", instruction);
+                    continue;
+                }
                 ModelValue there = address.Place is null ? address : Read(state, address, instruction);
                 if (parameters[i].IsThis) there = AsBase(there, CodeTypes.OfThis(callee), instruction, handed) ?? throw Refuse("a method of a base class", instruction);
+                // The method that runs may read where the one that is named may not.
+                if (!parameters[i].IsThis || !OnlyMovesAField(callee)) NoteUse(address, state, instruction);
                 // One constructor of a class calls another one, or one of the base class, before anything is written there.
-                if (parameters[i].IsOnlyWritten && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType) && !IsUntouched(there))
+                if (parameters[i].IsOnlyWritten && !IsUntouched(there))
                     throw Refuse("a constructor that is called again", instruction);
                 if (model.Inputs[i] is { } place1) arguments.Add(place1, there);
             }
@@ -3272,7 +3290,12 @@ internal sealed partial class MethodTranslator
     /// <summary>Whether the instruction called a method that changes nothing and always ends.</summary>
     private bool _callIsHarmless;
 
-    private static void Push(CodeState state, ModelValue value) => state.Stack.Add(value);
+    private void Push(CodeState state, ModelValue value)
+    {
+        // A struct can be loaded to read one of its fields. Everything else is a use of what is loaded.
+        if (_notWritten.Count > 0 && value.Place is null && value.Type.Record is not { IsObject: false, IsInterface: false }) _used.Add(value);
+        state.Stack.Add(value);
+    }
 
     private ModelValue Peek(CodeState state, CilInstruction instruction)
         => state.Stack.Count > 0 ? state.Stack[^1] : throw Refuse("an empty stack", instruction);

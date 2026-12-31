@@ -232,9 +232,12 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
         if (type == typeof(nuint)) return (nuint)90;
         if (type.IsEnum) return Enum.ToObject(type, 1);
         if (type.IsPrimitive) return Convert.ChangeType(90, type, CultureInfo.InvariantCulture);
+        if (type == typeof(decimal)) return 90.5m;
+        if (type == typeof(DateTime)) return new DateTime(90, DateTimeKind.Utc);
+        if (type == typeof(TimeSpan)) return new TimeSpan(90);
         object made = RuntimeHelpers.GetUninitializedObject(type);
-        // Not every number is one that a decimal or a date can have in a field.
-        if (type.Assembly == typeof(object).Assembly) return made;
+        // Not every number is one that another struct of .NET can have in a field, so these begin with zeros.
+        if (type.Assembly == typeof(object).Assembly && !type.IsAssignableTo(typeof(ITuple))) return made;
         foreach (FieldInfo field in FieldsOf(type))
             if (field.FieldType is { IsValueType: true, IsByRefLike: false } inside && Nullable.GetUnderlyingType(inside) is null) field.SetValue(made, Before(inside));
         return made;

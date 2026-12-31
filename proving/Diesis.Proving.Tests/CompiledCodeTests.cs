@@ -110,7 +110,11 @@ public class CompiledCodeTests
     /// <summary>Calculations with a <c>long</c> that is 1 or 0 because of a condition.</summary>
     private const string WideBools = "Diesis.Samples.WideBools";
 
-    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written;
+    /// <summary>Structs that are filled field by field. The model of a method that reads one such struct and fills another has a condition.</summary>
+    private const string Filled = "Diesis.Samples.FieldByField";
+    private const string FilledWithReals = "Diesis.Samples.FieldByFieldOfReals";
+
+    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or Filled or FilledWithReals;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
     private const string Bits = "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits";
@@ -148,6 +152,8 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 40, 450)]
     [InlineData(WideBools, true, 40, 550)]
     [InlineData(WideBools, false, 40, 550)]
+    [InlineData(Filled, true, 24, 450)]
+    [InlineData(Filled, false, 24, 450)]
     [InlineData(ArrayMethods, true, 24, 350)]
     [InlineData(ArrayMethods, false, 24, 350)]
     [InlineData(OfOneType, true, 24, 400)]
@@ -253,6 +259,10 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 400, 2900)]
     [InlineData(WideBools, true, 400, 4200)]
     [InlineData(WideBools, false, 400, 4200)]
+    [InlineData(Filled, true, 400, 7000)]
+    [InlineData(Filled, false, 400, 7000)]
+    [InlineData(FilledWithReals, true, 1000, 1500)]
+    [InlineData(FilledWithReals, false, 1000, 1500)]
     [InlineData(ArrayMethods, true, 400, 4000)]
     [InlineData(ArrayMethods, false, 400, 4000)]
     [InlineData(OfOneType, true, 400, 6000)]
@@ -350,7 +360,7 @@ public class CompiledCodeTests
     [Fact]
     public void Lean_reads_the_text_of_each_model_as_the_term_that_is_compared()
     {
-        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Parts} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups}");
+        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Parts} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups} {Filled} {FilledWithReals}");
         if (Environment.GetEnvironmentVariable("DIESIS_SAMPLE_MODELS") is { Length: > 0 } write)
         {
             File.WriteAllText(write, models.Write());
@@ -373,6 +383,8 @@ public class CompiledCodeTests
     [InlineData(Generics)]
     [InlineData(Derived)]
     [InlineData(Written)]
+    [InlineData(Filled)]
+    [InlineData(FilledWithReals)]
     [InlineData(ArrayMethods)]
     [InlineData(Spans)]
     [InlineData(Parts)]
