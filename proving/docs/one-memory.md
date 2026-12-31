@@ -31,6 +31,7 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a text | one cell with two bytes for each character, and a zero behind the last |
 | a number, an enum or a `bool` in a field | a cell with its bytes |
 | a delegate | the object that it calls the method on, and the method |
+| a row of objects on the stack, such as `ReadOnlySpan<object> all = [a, b, c]` | an array of its own, which goes when the method ends |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
 | `ref`, a span, a pointer | an object, one of its cells, and how many bytes behind the beginning of that |
 
