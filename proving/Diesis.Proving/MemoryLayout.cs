@@ -105,6 +105,10 @@ internal sealed class MemoryLayout
 
     public bool HasPlaces => Cells.Contains(PlaceCell);
 
+    /// <summary>The names of the types that its fields say for the objects in it, one after the other.</summary>
+    public IEnumerable<string> ObjectTypes
+        => IsObject ? [Type.Text] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
+
     /// <summary>Whether it is a struct, so that its parts stay apart on the evaluation stack.</summary>
     public bool IsStruct { get; init; }
 
