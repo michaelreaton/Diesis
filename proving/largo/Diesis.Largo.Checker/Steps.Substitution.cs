@@ -64,7 +64,7 @@ public sealed partial class Steps
 
     /// <summary>The fact that says what the body becomes with the last so many values of the list, or 0 if it stays the same.</summary>
     /// <param name="remember">Whether the same may be asked again.</param>
-    private int Substitute(int body, int values, int count, bool remember = true)
+    internal int Substitute(int body, int values, int count, bool remember = true)
     {
         if (_rules.Term(body).Loose == 0) return 0;
         int place = (int)((uint)((body * 0x9E3779B1) ^ (values * 0x85EBCA77) ^ (count * 0x27D4EB2F)) >> 18);
@@ -202,13 +202,11 @@ public sealed partial class Steps
         if (_rules.Term(term).Parameters == 0) return 0;
         int fact = _withLevels.Find(term, constant, out _);
         if (fact != 0) return fact;
-        if (term < _kept)
-        {
-            if (constant < _kept && (fact = LevelFacts.Find(term, constant)) != 0) return fact;
-            LevelFacts.Note(term, constant);
-        }
+        if (term < _kept && constant < _kept && (fact = LevelFacts.Find(term, constant)) != 0) return fact;
         fact = PutAllLevels(term, constant);
         _withLevels.Set(term, constant, fact);
+        // Only now: what cannot be answered here is no question for later either.
+        if (term < _kept) LevelFacts.Note(term, constant);
         return fact;
     }
 

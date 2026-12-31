@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
 using Xunit;
 using Core = Diesis.Rules.Rules;
 
@@ -492,6 +493,36 @@ public sealed class CheckerTests : IDisposable
             """{"def":{"hints":{"regular":""" + height + """},"levelParams":[],"name":1,"type":1,"safety":"safe","value":0}}""",
             """{"def":{"hints":{"regular":1},"levelParams":[],"name":2,"type":1,"safety":"safe","value":2}}"""]);
         Assert.Equal((Verdict.Accepted, 2), (verdict, checker.Answers!.Answered));
+    }
+
+    /// <summary>The interpreter has a stack of its own and accepts such a type. The search can't look at it, and goes on with what comes after it.</summary>
+    [Fact]
+    public void ATypeThatIsTooDeepForTheSearchCostsItOneDeclaration()
+    {
+        const int Depth = 10_000;
+        string Binder(int index, string kind, int type, int body) => $$"""{"{{kind}}":{"binderInfo":"default","body":{{body}},"name":0,"type":{{type}}},"ie":{{index}}}""";
+        List<string> lines =
+        [
+            Sample()[0], """{"in":1,"str":{"pre":0,"str":"deep"}}""", """{"in":2,"str":{"pre":0,"str":"first"}}""", """{"in":3,"str":{"pre":0,"str":"second"}}""",
+            """{"ie":0,"sort":0}""", """{"bvar":0,"ie":1}""", Binder(2, "forallE", 0, 1), """{"bvar":1,"ie":3}""", Binder(4, "forallE", 1, 3), Binder(5, "forallE", 0, 4), Binder(6, "lam", 1, 1), Binder(7, "lam", 0, 6),
+        ];
+        // "Prop → Prop → ... → Prop", and a function of this type.
+        (int type, int value, int index) = (0, 2, 8);
+        for (int i = 0; i < Depth; i++)
+        {
+            lines.Add(Binder(index, "forallE", 0, type));
+            lines.Add(Binder(index + 1, "lam", 0, value));
+            (type, value, index) = (index, index + 1, index + 2);
+        }
+        lines.Add($$$"""{"def":{"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":{{{type}}},"value":{{{value}}}}}""");
+        foreach (int name in new[] { 2, 3 }) lines.Add($$$"""{"thm":{"levelParams":[],"name":{{{name}}},"type":5,"value":7}}""");
+
+        Checker? checker = null;
+        Verdict verdict = Verdict.Declined;
+        var thread = new Thread(() => (verdict, checker) = Check([.. lines]), 1 << 20);
+        thread.Start();
+        thread.Join();
+        Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
     }
 
     [Fact]

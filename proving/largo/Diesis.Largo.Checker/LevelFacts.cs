@@ -91,6 +91,25 @@ internal sealed class LevelFacts(Rules.Rules rules) : NumberTable
         if (_notes.Count == 0) return;
         int before = steps.TermCount;
         List<int> made = [];
+        try
+        {
+            MakeAsked(steps, before, made);
+        }
+        finally
+        {
+            // Also if this has stopped in the middle. Otherwise each declaration from now on would stop at the same question.
+            _notes.Clear();
+        }
+        if (made.Count == 0) return;
+        _termsMade += steps.TermCount - before;
+        steps.Keep();
+        foreach (int fact in made) Keep(fact);
+    }
+
+    /// <summary>Goes through the notes of a declaration, and stops at a question that has no answer.</summary>
+    /// <param name="before">How many terms there were before all of them.</param>
+    private void MakeAsked(Steps steps, int before, List<int> made)
+    {
         for (ReadOnlySpan<int> all = CollectionsMarshal.AsSpan(_notes); all.Length > 0; all = all[(1 + all[0])..])
         {
             ReadOnlySpan<int> question = all.Slice(1, all[0]);
@@ -104,11 +123,6 @@ internal sealed class LevelFacts(Rules.Rules rules) : NumberTable
             int constant = steps.Constant(question[1], LevelsOf(steps, question[2..]));
             if (Find(question[0], constant) == 0) made.Add(steps.PutAllLevels(question[0], constant));
         }
-        _notes.Clear();
-        if (made.Count == 0) return;
-        _termsMade += steps.TermCount - before;
-        steps.Keep();
-        foreach (int fact in made) Keep(fact);
     }
 
     private static ulong Mark(ReadOnlySpan<int> numbers)

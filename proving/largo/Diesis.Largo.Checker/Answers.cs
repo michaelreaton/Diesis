@@ -40,6 +40,7 @@ public sealed class Answers
     public Dictionary<string, int> Refused { get; } = [];
     internal int KeptLevelFacts => _steps.LevelFacts.Count;
     internal Core Core => _core;
+    internal Steps Steps => _steps;
     /// <summary>The pair of a value that is a term.</summary>
     internal int PairOf(int value) => Expression(value);
 
@@ -197,9 +198,9 @@ public sealed class Answers
                 type = Expression(_trees.Part(declared, 2));
                 if (_trees.Tag(constant) == 1) body = Expression(_trees.Part(constant, 1));
             }
-            catch (NoAnswerException)
+            catch (Exception stop) when (HasNoTerm(stop))
             {
-                // There is no term for this yet. A definition without a value is only never unfolded.
+                // There is no term for this yet, or it is too deep for the stack. A definition without a value is only never unfolded.
             }
             read.Add((name, levels, type, body, constant, _trees.Tag(constant) == 5 ? RightSides(_trees.Part(constant, 4)) : [], _trees.Tag(constant) == 5 ? [.. _trees.Items(_trees.Part(constant, 4)).Select(RuleLevels)] : []));
         }
@@ -280,8 +281,11 @@ public sealed class Answers
     private int TryExpression(int value)
     {
         try { return Expression(value); }
-        catch (NoAnswerException) { return 0; }
+        catch (Exception stop) when (HasNoTerm(stop)) { return 0; }
     }
+
+    /// <summary>What <see cref="Expression"/> throws. For what has been declared already it must not get any further: it would stop each declaration from now on.</summary>
+    private static bool HasNoTerm(Exception stop) => stop is NoAnswerException or InsufficientExecutionStackException;
 
     /// <summary>The levels that a rule of a quotient has for the constructor.</summary>
     private int RuleLevels(int rule) => _trees.Tag(_trees.Part(rule, 2)) == 2 ? LevelList(_trees.Part(_trees.Part(rule, 2), 0)) : 0;
