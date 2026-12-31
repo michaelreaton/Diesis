@@ -719,8 +719,8 @@ internal static unsafe class OneMemorySamples
     public static int ThroughTwoPointers(int value)
     {
         int here = value;
-        int* at = &here;
-        int** behind = &at;
+        int** behind = stackalloc int*[1];
+        behind[0] = &here;
         **behind += 2;
         return here;
     }

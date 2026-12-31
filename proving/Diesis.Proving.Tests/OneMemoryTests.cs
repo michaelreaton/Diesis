@@ -21,8 +21,6 @@ public sealed class OneMemoryTests : IDisposable
     /// <summary>Methods whose model is lost on some inputs, with the reason. On all others it has to say what happens.</summary>
     private static readonly Dictionary<string, string> s_lost = new()
     {
-        // The code reads the two bytes in front of an empty text, and nobody knows what stands there.
-        [nameof(OneMemorySamples.EndsWithB)] = "a place in front of a text",
         // With an empty array both pointers are null, and the model asks for a place there.
         [nameof(OneMemorySamples.SumByPointer)] = "a null pointer that is moved",
         // An array of characters where the field says that it has bytes. .NET does not look, and what it reads there nobody says.
@@ -51,14 +49,13 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
         [nameof(OneMemorySamples.WritesInACondition)] = "a condition that writes what a finally reads",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
+        [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
         [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large",
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
-        [nameof(OneMemorySamples.KeepsInAPool)] = "a pool gives any array that it has",
-        [nameof(OneMemorySamples.LengthInAPool)] = "a pool gives an array that is as long as it likes",
         [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
@@ -170,9 +167,9 @@ public sealed class OneMemoryTests : IDisposable
 
     /// <summary>.NET asks the condition before the <c>finally</c> block has run, and what it saw then is not in the memory any more.</summary>
     [Theory]
-    [InlineData(nameof(OneMemorySamples.SeesTheLevel), ".tellNumber (level.setWidth 64)", "whether the condition of a catch holds")]
-    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), ".tellNumber (value.setWidth 64)", "because of a catch with a condition")]
-    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning(string name, string parameter, string question)
+    [InlineData(nameof(OneMemorySamples.SeesTheLevel), ".tellNumber (level.setWidth 64)", "whether the condition of a catch holds", true)]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), ".tellNumber (value.setWidth 64)", "because of a catch with a condition", false)]
+    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning(string name, string parameter, string question, bool isAskedAfterTheFinally)
     {
         var models = new CodeModels();
         models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
@@ -180,7 +177,8 @@ public sealed class OneMemoryTests : IDisposable
         int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), first = text.IndexOf(".write32", StringComparison.Ordinal);
         Assert.InRange(told, 0, first);
         Assert.Contains(parameter, text[told..first], StringComparison.Ordinal);
-        Assert.Contains(question, text[first..], StringComparison.Ordinal);
+        // Where the model ends at the exception, nothing was written yet.
+        Assert.Contains(question, isAskedAfterTheFinally ? text[first..] : text[told..first], StringComparison.Ordinal);
     }
 
     private MethodModel ModelOf(MethodInfo method)

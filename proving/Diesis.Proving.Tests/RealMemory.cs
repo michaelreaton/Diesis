@@ -182,8 +182,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     /// <summary>A type by the name that a model has for it.</summary>
     private Type? TypeNamed(string name) => TypeNamed(loaded, name, n => library.TypeNamed(n) is { } known ? TypeOf(known) : null);
 
-    /// <summary>The type of .NET for one that the code has. Null when its assembly is not loaded.</summary>
-    private static Type? TypeOf(CilType type)
+    /// <summary>The type of .NET for one that the code has. Null when its assembly is not loaded. An assembly can be loaded more than once, and then it is the one that runs here.</summary>
+    private Type? TypeOf(CilType type)
     {
         switch (type.Kind)
         {
@@ -193,7 +193,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                 return arguments.Contains(null) ? null : TypeOf(type.Element!)?.MakeGenericType(arguments!);
             case CilTypeKind.Named:
                 (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
-                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
+                return AppDomain.CurrentDomain.GetAssemblies().Prepend(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
             default: return TypeNamed(typeof(object).Assembly, type.Text);
         }
     }
