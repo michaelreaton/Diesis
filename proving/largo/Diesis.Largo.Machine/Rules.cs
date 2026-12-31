@@ -3,6 +3,7 @@
 
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Rules;
 
@@ -43,15 +44,18 @@ public sealed partial class Rules
     public int FactCount => _factCount;
 
     /// <summary>The term with this number, or one of no kind.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Node Term(int term) => (uint)term < (uint)_nodeCount ? _nodes[term] : default;
 
     /// <summary>The fact with this number, or one that says nothing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fact Fact(int fact) => (uint)fact < (uint)_factCount ? _facts[fact] : default;
 
     public Constant Constant(int name) => (uint)name < (uint)_constants.Length ? _constants[name] : default;
 
     // ---- terms
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Add(int kind, int loose, int parameters, int first, int second, int third, int fresh)
     {
         if (loose > MostLoose) return 0;
@@ -226,9 +230,11 @@ public sealed partial class Rules
         return declared.Kind != Declared.Nothing && Term(declared.Levels).Third == Term(constant.Second).Third;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Value(int index) => (uint)index < (uint)_valueCount ? _values[index] : 0;
 
     /// <summary>What a part becomes, by the line that says it, or 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Part(int term, int offset, int row)
     {
         Node node = Term(term);
@@ -255,6 +261,7 @@ public sealed partial class Rules
         return right ? AddRow(term, offset, result) : 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AddRow(int term, int offset, int result)
     {
         if (_rowCount == _rows.Length)
@@ -284,6 +291,7 @@ public sealed partial class Rules
         return 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int LevelPart(int term, int row)
     {
         Node node = Term(term);
