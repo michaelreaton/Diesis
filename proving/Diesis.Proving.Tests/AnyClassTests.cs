@@ -134,6 +134,50 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal("!T", Assert.Single(Assert.Single(all).TypeArguments).Text);
     }
 
+    /// <summary>A claim about a model is refused when the table of the library does not have each of its words, and the table is made from this list.</summary>
+    [Fact]
+    public void Every_word_of_a_model_with_one_memory_is_in_the_list()
+    {
+        var terms = new KernelTerms(new ExprArena(new LevelArena()), new NameTable());
+        foreach (LeanTerm word in LeanSyntax.Vocabulary()) terms.Of(word);
+        string[] known = [.. terms.Constants];
+        IEnumerable<CilMethod> generic = MethodsOf(typeof(AnyClassSamples)).Select(m => AnyClass.Of(Declared(m), new CilType?[AnyClass.ParametersIn(Declared(m)).Count()]));
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
+        var written = new CodeModels();
+        // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
+        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m])))
+        {
+            try
+            {
+                written.AddInMemory(method);
+            }
+            catch (NotModeledException)
+            {
+                // The compiler can give two assemblies types with one name. Nobody can write a file with both.
+            }
+        }
+        Assert.True(written.Definitions.Count > 100, $"{written.Definitions.Count} definitions were written");
+        foreach (LeanDefinition definition in written.Definitions)
+        {
+            terms.Of(definition.Type);
+            terms.Of(definition.Value);
+        }
+        Assert.Empty(terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal)));
+    }
+
+    private static bool CallsOnlyItsAssembly(CilMethod method, HashSet<CilMethod> seen)
+    {
+        try
+        {
+            return CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Where(static c => c.Unknown is null).All(c => c.Method.Assembly == method.Assembly && (!seen.Add(c.Method) || CallsOnlyItsAssembly(c.Method, seen)));
+        }
+        catch (NotModeledException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Two assemblies can each have a class with the same name.</summary>
     [Fact]
     public void Two_classes_that_are_written_alike_have_two_names_and_two_models()
