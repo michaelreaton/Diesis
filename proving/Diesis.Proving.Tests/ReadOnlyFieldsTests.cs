@@ -477,13 +477,15 @@ public class ReadOnlyFieldsTests
         });
 
     /// <summary>
-    /// A method calls the constructor of a class for an object that is finished, and the class is in a library that is not there. It can be derived from any other class. A struct is made in that way every day, also one of
-    /// which the type parameters are those of the method.
+    /// A method calls the constructor of a class for an object that is finished, and the class is in a library that is not there. It can be derived from any other class, so no <c>readonly</c> field of the program is fixed,
+    /// also not one of a class that has nothing to do with it. A struct is made in that way every day, also one of which the type parameters are those of the method.
     /// </summary>
     [Theory]
     [InlineData("a class", true, false)]
     [InlineData("a class", false, true)]
     [InlineData("a generic class", true, true)]
+    [InlineData("a generic class", false, true)]
+    [InlineData("a class that is named as a generic one is", false, true)]
     [InlineData("a struct", true, false)]
     [InlineData("a generic struct", true, false)]
     public void A_constructor_of_a_type_that_is_not_there_can_be_that_of_any_class(string kind, bool isThere, bool changes)
@@ -501,6 +503,9 @@ public class ReadOnlyFieldsTests
             });
             TwinTypesTests.Save(folder, "Written", module =>
             {
+                TypeBuilder kept = module.DefineType("Kept", TypeAttributes.Public);
+                kept.DefineField("N", typeof(int), FieldAttributes.Public | FieldAttributes.InitOnly);
+                kept.CreateType();
                 TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
                 MethodBuilder method = user.DefineMethod("Again", MethodAttributes.Public | MethodAttributes.Static);
                 Type type = made!;
@@ -523,9 +528,26 @@ public class ReadOnlyFieldsTests
                 user.CreateType();
             });
             if (!isThere) File.Delete(Path.Combine(folder, "Library.dll"));
+            if (kind == "a class that is named as a generic one is") NameWithoutArguments(Path.Combine(folder, "Written.dll"));
             using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
-            Assert.Equal((changes, false), library.Open(Path.Combine(folder, "Written.dll")).MakesAgain);
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            Assert.Equal((changes, false), read.MakesAgain);
+            Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle other));
+            Assert.Equal(changes, library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(other).GetFields())));
         });
+
+    /// <summary>A constructor of <c>Made&lt;U&gt;</c> becomes one of <c>Made</c>. The name stays in the table for types with arguments, where no compiler writes it.</summary>
+    private static void NameWithoutArguments(string path)
+    {
+        byte[] file = File.ReadAllBytes(path);
+        // The length, a generic class, which one, and the one argument: the first type parameter of the method.
+        int[] places = [.. Enumerable.Range(0, file.Length - 7).Where(i => file[i] == 6 && file[i + 1] == 0x15 && file[i + 2] == 0x12 && file[i + 4] == 1 && file[i + 5] == 0x1E && file[i + 6] == 0)];
+        int at = Assert.Single(places);
+        file[at] = 2;
+        file[at + 1] = 0x12;
+        file[at + 2] = file[at + 3];
+        File.WriteAllBytes(path, file);
+    }
 
     /// <summary>The C# compiler never calls a constructor in one of these ways. Otherwise no <c>readonly</c> field in a program would count as fixed.</summary>
     [Fact]
