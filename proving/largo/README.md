@@ -14,8 +14,8 @@ The claim is about what a theorem says. That the proof in the file is the one th
 
 | from con-leche (Apache-2.0, revision `ee811ae`) | ours |
 |---|---|
-| the rules, in two forms: its check of a declaration, more than 1,200 functions in Lean, and its list of single steps such as "an application of a lambda reduces like this" | the check as 160,067 numbers, compared with the functions by Lean's kernel, and the steps as methods in C#, each one proved |
-| the proof that this check and these steps accept no contradiction | the C# machine that runs the numbers and makes the steps, about 3,100 lines, and the Lean proof about its compiled code |
+| the rules, in two forms: its check of a declaration, more than 1,200 functions in Lean, and its list of single steps such as "an application of a lambda reduces like this" | the check as 160,367 numbers, compared with the functions by Lean's kernel, and the steps as methods in C#, each one proved |
+| the proof that this check and these steps accept no contradiction | the C# machine that runs the numbers and makes the steps, about 3,200 lines, and the Lean proof about its compiled code |
 | the basic declarations in `prelude.trees` | the reader, the order of the declarations, and the search that finds the steps |
 
 **The search needs no trust.** It works like an ordinary checker, but all it can do is to ask the machine for one step after the other. The machine looks at each step and refuses a wrong one. If the search finds no way, the numbers check the declaration alone. The order needs no trust either: at the end each declaration that was read must be stored. [How it works](DETAILS.md#how-it-works)

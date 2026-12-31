@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Diesis.Rules;
 using Core = Diesis.Rules.Rules;
 
@@ -38,6 +39,9 @@ public sealed class Answers
     public int Answered { get; private set; }
     public Dictionary<string, int> Refused { get; } = [];
     internal int KeptLevelFacts => _steps.LevelFacts.Count;
+    internal Core Core => _core;
+    /// <summary>The pair of a value that is a term.</summary>
+    internal int PairOf(int value) => Expression(value);
 
     public Answers(Core core, Trees trees)
     {
@@ -241,10 +245,25 @@ public sealed class Answers
         {
             int value = _trees.Part(_ofBytes, 0), name = Name(value);
             _core.UseName(name);
-            if (_core.Used(20) == name) _steps.StringName = name;
+            if (_core.Used(20) == name) (_steps.StringName, _steps.BytesOfText) = (name, BytesOfText);
             Keep();
         }
         foreach (var (name, _, _, _, _, _, _) in read) if (_nameValues[name] == _successor || _steps.SuccessorName != 0) Use();
+    }
+
+    /// <summary>The pair of this term, which is the first field of the first field of a text, and the pair of the list of the bytes of the text.</summary>
+    private (int Field, int List) BytesOfText(int term)
+    {
+        Node outer = _core.Term(term), inner = _core.Term(outer.Third);
+        int text = _trees.Part(_nameValues[_core.Term(inner.Third).First], 1), first = _trees.Number(0);
+        int field = _trees.Tree(9, _nameValues[outer.First], first, _trees.Tree(9, _nameValues[inner.First], first, _trees.Tree(8, _trees.Tree(1, text))));
+        int noLevels = _trees.Tree(0), zero = _trees.Tree(1, _trees.Tree(0), noLevels);
+        int Constant(int levels, params string[] names) => _trees.Tree(3, names.Aggregate(_trees.Tree(0), (before, name) => _trees.Tree(1, before, _trees.Text(name))), levels);
+        int Apply(int function, int argument) => _trees.Tree(4, function, argument);
+        int type = Constant(noLevels, "UInt8"), ofNumber = Constant(noLevels, "UInt8", "ofNat"), cons = Apply(Constant(zero, "List", "cons"), type), list = Apply(Constant(zero, "List", "nil"), type);
+        byte[] bytes = Encoding.UTF8.GetBytes(_trees.TextOf(text));
+        for (int i = bytes.Length - 1; i >= 0; i--) list = Apply(Apply(cons, Apply(ofNumber, _trees.Tree(8, _trees.Tree(0, _trees.Number(bytes[i]))))), list);
+        return (Expression(field), Expression(Apply(Apply(Constant(zero, "Array", "mk"), type), list)));
     }
 
     /// <summary>Whether to tell of every declaration that the interpreter has to check alone, and of every large search.</summary>

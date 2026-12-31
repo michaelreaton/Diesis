@@ -77,6 +77,7 @@ inductive Reachable : M → Prop
   | applied {j r k a0 a1 a2 a3 a4} : Reachable j → j.Applied a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | unfold {j r k a0 a1 a2 a3} : Reachable j → j.Unfold a0 a1 a2 a3 = .value (r, k) → Reachable k
   | numberOpens {j r k a0 a1 a2} : Reachable j → j.NumberOpens a0 a1 a2 = .value (r, k) → Reachable k
+  | textOpens {j r k a0 a1 a2 a3 a4} : Reachable j → j.TextOpens a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | successor {j r k a0 a1 a2 a3} : Reachable j → j.Successor a0 a1 a2 a3 = .value (r, k) → Reachable k
   | compare {j r k a0 a1 a2 a3 a4} : Reachable j → j.Compare a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | calculate {j r k a0 a1 a2 a3} : Reachable j → j.Calculate a0 a1 a2 a3 = .value (r, k) → Reachable k
@@ -190,6 +191,7 @@ theorem reached {j : M} (h : Reachable j) : ∃ E, Joined E j := by
   | applied _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => applied_kept h.wf (h.good nm a) _ _ _ _ _) e⟩
   | unfold _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => unfold_kept h.wf (h.good nm a) _ _ _ _) e⟩
   | numberOpens _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => numberOpens_kept h.wf (h.good nm a) _ _ _) e⟩
+  | textOpens _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (textOpens_joined h _ _ _ _ _) e⟩
   | successor _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => successor_kept h.wf (h.good nm a) _ _ _ _) e⟩
   | compare _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => compare_kept h.wf (h.good nm a) _ _ _ _ _) e⟩
   | calculate _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => calculate_kept h.wf (h.good nm a) _ _ _ _) e⟩

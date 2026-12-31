@@ -154,6 +154,13 @@ public sealed class Machine
         return (int)_runner.GetNumber(_runner.Branch(answer, 0));
     }
 
+    /// <summary>Whether the first field of the first field of a text is this list of bytes. Both are values of terms.</summary>
+    internal bool Opens(int field, int list)
+    {
+        int[] values = [_environment, field, list];
+        return _runner.Tag(_runner.Run(5, values)) == 1;
+    }
+
     /// <summary>Whether the environment has all that this declaration says.</summary>
     public bool Stores(int declaration)
     {

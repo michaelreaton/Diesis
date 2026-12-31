@@ -1,0 +1,112 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.IO;
+using System.Linq;
+using Diesis.Rules;
+using Xunit;
+
+namespace Diesis.Largo.Tests;
+
+/// <summary>The bytes of a text. <c>Texts.lean</c> says what the file has.</summary>
+public sealed class TextTests : IDisposable
+{
+    private readonly string _path = Path.GetTempFileName();
+
+    public void Dispose() => File.Delete(_path);
+
+    private Checker Check(string text, string other, bool rules, Verdict expected)
+    {
+        string file = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "texts.ndjson")), before = $"\"strVal\":\"{text}\"";
+        Assert.Contains(before, file, StringComparison.Ordinal);
+        File.WriteAllText(_path, file.Replace(before, $"\"strVal\":\"{other}\"", StringComparison.Ordinal));
+        var checker = new Checker(AppContext.BaseDirectory) { UseRules = rules };
+        Assert.Equal((expected, 284), (checker.Check(_path), checker.Declarations));
+        return checker;
+    }
+
+    [Theory]
+    [InlineData("aé€😀", "aé€😁")]
+    [InlineData("aé€😀", "aé€")]
+    [InlineData("", "a")]
+    [InlineData("é", "è")]
+    [InlineData("$", "$$")]
+    public void AnotherTextHasOtherBytes(string text, string other)
+    {
+        foreach (bool rules in new[] { true, false })
+        {
+            Check(text, text, rules, Verdict.Accepted);
+            Check(text, other, rules, Verdict.Rejected);
+        }
+    }
+
+    /// <summary>Only declarations with a name that con-leche looks at itself are left to the interpreter.</summary>
+    [Fact]
+    public void TheRulesAnswerForDeclarationsWithTexts()
+    {
+        Answers answers = Check("", "", true, Verdict.Accepted).Answers!;
+        Assert.Equal(["the interpreter refuses the declaration with these answers"], answers.Refused.Keys);
+    }
+
+    [Fact]
+    public void ATextOpensOnlyToItsOwnBytes()
+    {
+        Answers answers = Check("", "", true, Verdict.Accepted).Answers!;
+        Diesis.Rules.Rules rules = answers.Core;
+        var trees = new Trees(rules);
+        int none = trees.Tree(0), zero = trees.Tree(1, trees.Tree(0), none);
+        int Name(params string[] parts) => parts.Aggregate(trees.Tree(0), (before, part) => trees.Tree(1, before, trees.Text(part)));
+        int Constant(int levels, params string[] parts) => trees.Tree(3, Name(parts), levels);
+        int Apply(params int[] terms) => terms.Aggregate((function, argument) => trees.Tree(4, function, argument));
+        int Text(string text) => trees.Tree(8, trees.Tree(1, trees.Text(text)));
+        int Part(string structure, int field, int of) => answers.PairOf(Projection(structure, field, of));
+        int Projection(string structure, int field, int of) => trees.Tree(9, Name(structure), trees.Number(field), of);
+        int Bytes(params int[] bytes)
+        {
+            int type = Constant(none, "UInt8"), list = Apply(Constant(zero, "List", "nil"), type);
+            foreach (int number in bytes.Reverse()) list = Apply(Constant(zero, "List", "cons"), type, Apply(Constant(none, "UInt8", "ofNat"), trees.Tree(8, trees.Tree(0, trees.Number(number)))), list);
+            return answers.PairOf(Apply(Constant(zero, "Array", "mk"), type, list));
+        }
+        int Term(int pair) => rules.PairAt(pair).Term;
+        int Open(int field, int list) => rules.TextOpens(0, Term(field), 0, field, list);
+
+        int field = Part("ByteArray", 0, Projection("String", 0, Text("é"))), list = Bytes(195, 169);
+        Fact fact = rules.Fact(Open(field, list));
+        Assert.Equal((Says.Reduces, Term(field), Term(list)), (fact.Kind, fact.Left, fact.Right));
+
+        foreach (int[] wrong in (int[][])[[], [195], [169, 195], [195, 168], [195, 169, 0], [195, 425]]) Assert.Equal(0, Open(field, Bytes(wrong)));
+        foreach (int other in new[]
+                 {
+                     Part("ByteArray", 0, Projection("String", 0, Text("è"))), Part("ByteArray", 0, Projection("String", 1, Text("é"))), Part("ByteArray", 1, Projection("String", 0, Text("é"))),
+                     Part("String", 0, Projection("String", 0, Text("é"))), Part("ByteArray", 0, Projection("ByteArray", 0, Text("é"))), Part("ByteArray", 0, Text("é")), Part("String", 0, Text("é")), list, 0, -1, int.MaxValue,
+                 })
+        {
+            Assert.Equal(0, Open(other, list));
+            // The pair is right, and the term is another one.
+            Assert.Equal(0, rules.TextOpens(0, Term(other), 0, field, list));
+        }
+        foreach (int other in new[] { field, 0, -1, int.MaxValue }) Assert.Equal(0, Open(field, other));
+        // A step before this one has to end here, and one inside has to begin there.
+        int opens = Open(field, list);
+        Assert.Equal(0, rules.TextOpens(opens, Term(field), 0, field, list));
+        Assert.Equal(0, rules.TextOpens(0, Term(field), opens, field, list));
+    }
+
+    [Fact]
+    public void ATextOpensToNothingBeforeTextsAreDeclared()
+    {
+        var rules = new Diesis.Rules.Rules();
+        var trees = new Trees(rules);
+        rules.UsePins(trees.List([]));
+        var answers = new Answers(rules, new Trees(rules) { GivesParts = true });
+        int none = trees.Tree(0), zero = trees.Number(0), text = trees.Text("");
+        int Name(string name) => trees.Tree(1, none, trees.Text(name));
+        int field = answers.PairOf(trees.Tree(9, Name("ByteArray"), zero, trees.Tree(9, Name("String"), zero, trees.Tree(8, trees.Tree(1, text)))));
+        int levels = trees.Tree(1, none, none), type = trees.Tree(3, Name("UInt8"), none);
+        int list = trees.Tree(4, trees.Tree(3, trees.Tree(1, Name("List"), trees.Text("nil")), levels), type);
+        int data = answers.PairOf(trees.Tree(4, trees.Tree(4, trees.Tree(3, trees.Tree(1, Name("Array"), trees.Text("mk")), levels), type), list));
+        Assert.NotEqual(0, rules.PairAt(field).Term);
+        Assert.Equal(0, rules.TextOpens(0, rules.PairAt(field).Term, 0, field, data));
+    }
+}

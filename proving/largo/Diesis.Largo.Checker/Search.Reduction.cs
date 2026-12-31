@@ -41,7 +41,9 @@ public sealed partial class Search
                 return _steps.LetValue(before, term);
             case Kinds.Projection:
                 int of = _steps.Term(now).Third, reduces = cheaply ? Reduce(of, true) : ReduceFully(of);
-                return IsConstructor(_steps.After(reduces, of)) ? _steps.Project(before, term, reduces) : 0;
+                int inside = _steps.After(reduces, of);
+                if (IsConstructor(inside)) return _steps.Project(before, term, reduces);
+                return _steps.Term(now).Second == 0 && IsFieldOfText(inside) ? _steps.TextOpens(before, term, reduces) : 0;
             case Kinds.Apply:
                 break;
             default:
@@ -71,6 +73,13 @@ public sealed partial class Search
         if (head.Kind != Kinds.Constant) return false;
         KnownConstant? known = _steps.Constants[head.First];
         return known?.Kind == ConstantKind.Constructor && _steps.ArgumentCount(term) == known.LeadingParameters + known.Fields;
+    }
+
+    /// <summary>Whether this is the first field of a text: its bytes.</summary>
+    private bool IsFieldOfText(int term)
+    {
+        Node node = _steps.Term(term);
+        return node.Kind == Kinds.Projection && node.Second == 0 && Kind(node.Third) == Kinds.Text;
     }
 
     /// <summary>A recursor with its arguments. The answer is zero if it is stuck.</summary>
@@ -108,8 +117,8 @@ public sealed partial class Search
             reduces = _steps.NumberOpens(reduces, major);
             return true;
         }
-        // The rules cannot open a text yet, so a recursor or a projection is stuck there.
         if (IsConstructor(now)) return true;
+        // A text is a value of a structure, too.
         int expanded = family.HasEta ? Expand(now, recursor, family) : 0;
         reduces = _steps.InTurn(reduces, expanded);
         return expanded != 0;

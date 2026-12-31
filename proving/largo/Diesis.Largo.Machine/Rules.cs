@@ -524,6 +524,18 @@ public sealed partial class Rules
         return result.Kind == Kinds.Apply && IsConstant(result.First, _successorName) && less.Kind == Kinds.Number && ValueOf(less) + 1 == value ? Step(before, from, to) : 0;
     }
 
+    /// <summary>The first field of the first field of a text becomes the list of its bytes. The interpreter decides which list that is.</summary>
+    /// <param name="reduces">What the outer projection looks at reduces to the first field of the text.</param>
+    /// <param name="field">The pair of the projection out of that.</param>
+    /// <param name="list">The pair of the list.</param>
+    public int TextOpens(int before, int from, int reduces, int field, int list)
+    {
+        Pair opened = PairAt(field), bytes = PairAt(list);
+        Node node = Term(from), same = Term(opened.Term);
+        if (node.Kind != Kinds.Projection || same.Kind != Kinds.Projection || same.First != node.First || same.Second != node.Second || same.Third != Reduced(reduces, node.Third) || Term(bytes.Term).Kind != Kinds.Apply) return 0;
+        return _largo.Opens(opened.Value, bytes.Value) ? Step(before, from, bytes.Term) : 0;
+    }
+
     public int Successor(int before, int from, int reduces, int to)
     {
         Node node = Term(from), result = Term(to);

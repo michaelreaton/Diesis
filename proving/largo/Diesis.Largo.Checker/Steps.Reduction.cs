@@ -70,6 +70,20 @@ public sealed partial class Steps
         return Must(_rules.NumberOpens(before, from, value.IsZero ? Constant(ZeroName, NoLevels) : Apply(Constant(SuccessorName, NoLevels), Number(value - 1))));
     }
 
+    /// <summary>For the first field of the first field of a text: the pair of this term, and the pair of the list of the bytes.</summary>
+    public Func<int, (int Field, int List)>? BytesOfText { get; set; }
+
+    /// <summary>The first field of the first field of a text becomes the list of its bytes. The answer is zero if the rules do not know texts.</summary>
+    /// <param name="reduces">What the outer projection looks at reduces to the first field of the text.</param>
+    public int TextOpens(int before, int term, int reduces)
+    {
+        if (BytesOfText is null) return 0;
+        int from = After(before, term);
+        Node node = _rules.Term(from);
+        (int field, int list) = BytesOfText(Projection(node.First, node.Second, After(reduces, node.Third)));
+        return _rules.TextOpens(before, from, reduces, field, list);
+    }
+
     /// <summary>The successor of a number becomes a number.</summary>
     /// <param name="reduces">What the argument reduces to.</param>
     public int SuccessorOfNumber(int before, int term, int reduces)
