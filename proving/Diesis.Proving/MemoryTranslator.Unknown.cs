@@ -33,8 +33,9 @@ internal sealed partial class MemoryTranslator
         if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
-        if ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0))) _conditions.Add(ConditionKind.OneThread);
-        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on);
+        bool calculates = !isNew && !isNewOfAny && OnlyCalculates(called, instruction);
+        if (!calculates && ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0)))) _conditions.Add(ConditionKind.OneThread);
+        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on, calculates);
         if ((!isNew && !isNewOfAny) || CodeTypes.IsStruct(type)) return;
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);
@@ -61,6 +62,27 @@ internal sealed partial class MemoryTranslator
         AddCall(_method, arguments, LayoutOf(signature.ReturnType, instruction), name, instruction, state, ref at);
 
         string NameOf(CilType type) => type.Is(PrimitiveTypeCode.Void) ? type.Text : from.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction);
+    }
+
+    /// <summary>The types of .NET whose methods work only with the numbers that they are given. None of them keeps anything, asks for the culture or runs other code.</summary>
+    private static readonly HashSet<string> s_calculating =
+    [
+        "System.Math", "System.MathF", "System.Decimal", "System.Double", "System.Single", "System.Half", "System.Int128", "System.UInt128", "System.BitConverter", "System.Convert", "System.TimeSpan", "System.Numerics.BitOperations", "System.Numerics.Complex",
+    ];
+
+    /// <summary>Whether a method of .NET only calculates: it gets numbers and gives numbers. It can throw, as a division by zero does, and nobody knows the number, but it changes nothing.</summary>
+    private bool OnlyCalculates(CilMethod called, CilInstruction instruction)
+    {
+        if (!called.Assembly.IsPartOfDotnet) return false;
+        string type = called.Assembly.NameOf(called.DeclaringType);
+        bool isInstruction = type.StartsWith("System.Runtime.Intrinsics.", StringComparison.Ordinal);
+        if (!isInstruction && !s_calculating.Contains(type)) return false;
+        // These bring a place into the cache of the processor, and do not even ask whether there is one.
+        if (isInstruction && called.Name.StartsWith("Prefetch", StringComparison.Ordinal)) return true;
+        // Of its own value, a number of .NET only reads.
+        return called.Signature.ParameterTypes.Append(called.Signature.ReturnType).All(IsOfNumbers) && (called.IsStatic || (!isInstruction && called.Name != ".ctor"));
+
+        bool IsOfNumbers(CilType one) => one.Is(PrimitiveTypeCode.Void) || (!one.IsPlace && !one.Text.EndsWith('*') && LayoutOf(one, instruction).Cells.All(static c => c >= 0));
     }
 
     /// <summary>Ends the way with what nobody knows: the rest of the method cannot be followed from here. It depends on all that the method has in its hands.</summary>

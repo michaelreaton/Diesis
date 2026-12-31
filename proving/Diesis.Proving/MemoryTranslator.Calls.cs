@@ -106,8 +106,9 @@ internal sealed partial class MemoryTranslator
     /// <param name="at">Where steps are written.</param>
     /// <param name="written">For an unknown call, the objects to which it may write even when they are texts. Null for any.</param>
     /// <param name="on">The type parameter that decides which method it is.</param>
+    /// <param name="keepsAll">For an unknown call, whether it only calculates.</param>
     /// <returns>The variable with what it gives.</returns>
-    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null)
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false)
     {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
@@ -116,7 +117,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;

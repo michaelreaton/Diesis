@@ -2016,6 +2016,10 @@ def keepCells (m before : Memory) (object first count : BitVec 64) : Memory :=
           if first.toNat ≤ c.toNat ∧ c.toNat < first.toNat + count.toNat then (before.objects o).cells c else (m.objects o).cells c⟩
       else m.objects o }
 
+/-- The memory `m`, but with everything that was there as it was. A call that only calculates has changed nothing, and can only have made something new, as the exception that it throws. -/
+def keepAll (m before : Memory) : Memory :=
+  { m with objects := (fun o => if (before.objects o).type = "" then m.objects o else before.objects o), locks := before.locks, handles := before.handles }
+
 end Memory
 
 /-- A call, and behind it a memory in which some things are as they were. -/

@@ -294,6 +294,13 @@ internal sealed class UntouchedObjects
     private ImmutableHashSet<ModelValue> Call(MemoryCallStep call, ImmutableHashSet<ModelValue> given)
     {
         ImmutableDictionary<ModelValue, Own> own = At(call.Arguments[0], given);
+        if (call.KeepsAll)
+        {
+            // It gets numbers and gives numbers.
+            Set(call.MemoryOfFailed, own);
+            Set(call.Memory, own);
+            return given;
+        }
         Manners? manners = call.Unknown is null ? _known.GetValueOrDefault(call.Method) : null;
         _hasUnknown |= manners is null or { HasUnknown: true };
         var named = new Dictionary<ModelValue, int>();

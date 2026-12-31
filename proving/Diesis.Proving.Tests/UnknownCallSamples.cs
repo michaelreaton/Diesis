@@ -16,6 +16,9 @@ internal sealed class NobodyKnowsAttribute(params string[] calls) : Attribute
 {
     public IReadOnlyList<string> Calls { get; } = calls;
 
+    /// <summary>Whether all of them only calculate, so that everything stays.</summary>
+    public bool OnlyCalculates { get; init; }
+
     /// <summary>How many objects, or parts of the variables, the model keeps at the call where it keeps the fewest.</summary>
     public int Keeps { get; init; }
 }
@@ -218,6 +221,43 @@ internal static class UnknownCallSamples
         return n;
     }
 
+    // ---- calls that only calculate --------------------------------------------------------
+
+    [NobodyKnows("double System.Math.Pow(double, double)", OnlyCalculates = true)]
+    public static int KeepsAllBesideAPower(int n)
+    {
+        int[] shared = Kept.Array!;
+        shared[0] = n;
+        double power = Math.Pow(n, 3);
+        return shared[0] + (power > 2 ? 100 : 0);
+    }
+
+    /// <summary>What it throws is an object that was not there before.</summary>
+    [NobodyKnows("double System.Math.Round(double, int, System.MidpointRounding)", OnlyCalculates = true)]
+    public static int KeepsAllWhenItThrows(double number, int digits)
+    {
+        int[] shared = Kept.Array!;
+        shared[0] = 5;
+        try
+        {
+            _ = Math.Round(number, 3 * digits, MidpointRounding.ToZero);
+            return shared[0];
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return shared[0] + 1;
+        }
+    }
+
+    /// <summary>The text of a number depends on the culture, and that can be a class of the program.</summary>
+    [NobodyKnows("string System.Half.ToString()")]
+    public static int DoesMoreThanCalculate(Half number)
+    {
+        int[] shared = Kept.Array!;
+        shared[0] = 5;
+        return number.ToString().Length + shared[0];
+    }
+
     // ---- what a method gives away ---------------------------------------------------------
 
     [NobodyKnows(Action)]
@@ -310,6 +350,67 @@ internal static class UnknownCallSamples
     }
 
     [NobodyKnows(Action)]
+    public static int GivesOneOfFour(Action act, int n)
+    {
+        int[] one = [1, 2], other = [3, 4], given;
+        switch (n)
+        {
+            case 0:
+                given = one;
+                break;
+            case 1:
+                given = other;
+                break;
+            case 2:
+                given = Kept.Array!;
+                break;
+            default:
+                given = one;
+                break;
+        }
+        Kept.Array = given;
+        act();
+        return one[0] + (10 * other[0]);
+    }
+
+    [NobodyKnows(Action)]
+    public static int GivesUnderAnotherName(Action act, int n)
+    {
+        int[] one = [1, 2], given;
+        if (n > 1)
+        {
+            for (int i = 0; i < one.Length; i++) one[i] += n;
+            given = one;
+        }
+        else
+        {
+            given = [n, 5, 6];
+        }
+        Kept.Array = given;
+        act();
+        return one[0];
+    }
+
+    [NobodyKnows(Action)]
+    public static int GivesOneOfItsTwoNames(Action act, int n)
+    {
+        int[] one = [1, 2], given, held;
+        if (n > 1)
+        {
+            for (int i = 0; i < one.Length; i++) one[i] += n;
+            given = held = one;
+        }
+        else
+        {
+            given = [n, 5, 6];
+            held = [n, 7];
+        }
+        Kept.Array = given;
+        act();
+        return held[0];
+    }
+
+    [NobodyKnows(Action)]
     public static int GivesInARoundBefore(Action act)
     {
         int[] own = [1, 2];
@@ -347,6 +448,15 @@ internal static class UnknownCallSamples
         take(() => number += 5);
         act();
         return number;
+    }
+
+    /// <summary>The constructor could have told others of the object.</summary>
+    [NobodyKnows("new System.Text.RegularExpressions.Regex(string)", Action)]
+    public static bool AsksAnUnknownConstructor(Action act)
+    {
+        var made = new System.Text.RegularExpressions.Regex("a");
+        act();
+        return made.RightToLeft;
     }
 
     [NobodyKnows(Action)]
@@ -436,7 +546,8 @@ internal static class UnknownCallSamples
 
     private static int[] MadeAndKept()
     {
-        int[] made = Made(4);
+        var made = new int[3];
+        for (int i = 0; i < made.Length; i++) made[i] = i + 4;
         Kept.Array = made;
         return made;
     }
