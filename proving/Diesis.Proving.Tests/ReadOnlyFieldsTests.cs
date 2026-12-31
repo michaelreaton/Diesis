@@ -680,8 +680,9 @@ public class ReadOnlyFieldsTests
             });
             string path = Path.Combine(folder, "Other.dll");
             TakeCode(path, "Renew");
-            foreach (bool isThere in new[] { false, true })
+            for (int round = 0; round < 2; round++)
             {
+                bool isThere = round == 1;
                 using CodeLibrary library = TwinTypesTests.Open(folder, isThere ? "Other" : "Written");
                 if (isThere) library.Open(path);
                 CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
