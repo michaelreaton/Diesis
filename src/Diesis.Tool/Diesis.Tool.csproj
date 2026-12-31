@@ -15,7 +15,7 @@
     <PackageId>Diesis</PackageId>
     <ToolCommandName>diesis</ToolCommandName>
     <Authors>Diesis contributors</Authors>
-    <Description>Prove what your C# methods do for every input, and check Lean 4 proofs with an independent kernel written in C#. diesis --propose finds an input that breaks a claim or proves it. In the folder of a Lean project, diesis checks every theorem. One tool for Lean 4.35.0 to 4.38.0-rc1. A .NET 11 command-line tool.</Description>
+    <Description>Prove what your C# methods do for every input, and check Lean 4 proofs with an independent kernel written in C#. diesis --propose finds an input that breaks a claim or proves it. In the folder of a Lean project, diesis checks every theorem. One tool for Lean 4.33.1 to 4.38.0-rc1. A .NET 11 command-line tool.</Description>
     <PackageTags>Lean;Lean4;Mathlib;lean4export;proof-checker;proof-verification;theorem-proving;formal-verification;csharp;unit-testing;axioms;dotnet-tool;CI;AI-agents</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

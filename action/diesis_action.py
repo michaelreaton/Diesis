@@ -30,7 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 # Lean version: the NuGet package with its rules, and the command in it. docs/lean-versions.md says
-# why 4.35.0 shares a build with 4.36.0 and why nothing else does.
+# why 4.35.0 shares a build with 4.36.0. That build checks 4.33.1 to 4.34.1 too, but these have no
+# LeanExport library, from which the exporter of this action is made.
 CHECKERS = {
     "4.35.0": ("Diesis", "diesis"),
     "4.36.0": ("Diesis", "diesis"),

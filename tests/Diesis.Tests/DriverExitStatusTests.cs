@@ -149,6 +149,7 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
     [InlineData("--check-export")]
     [InlineData("--no-such-command", "file.ndjson")]
     [InlineData("--show", "file.ndjson")]
+    [InlineData("--show", "file.ndjson", "Nat", "--lean=4.36.0")]
     public void A_usage_error_exits_64_which_no_verdict_uses(params string[] args)
     {
         (int exit, string output, string error) = Run(args);

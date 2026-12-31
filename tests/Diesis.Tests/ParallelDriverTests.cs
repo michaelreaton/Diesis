@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -399,48 +398,6 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         """{"def":{"all":[4],"hints":"abbrev","levelParams":[],"name":4,"safety":"safe","type":5,"value":0}}""",
     ];
 
-    /// <summary>
-    /// How long a run in a process of its own is given before the test calls it a run
-    /// without end. The runs here take well under a second; the wait only has to outlast a
-    /// loaded machine.
-    /// </summary>
-    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(5);
-
-    /// <summary>
-    /// Runs the checker in a process of its own. A check that does not end cannot be stopped
-    /// from inside the test process, so the files that once did not end are checked here.
-    /// Null when the process had to be stopped.
-    /// </summary>
-    private static (int Exit, string Out)? RunInItsOwnProcess(params string[] args)
-    {
-        string? host = Environment.ProcessPath;
-        if (host is null || Path.GetFileNameWithoutExtension(host) != "dotnet")
-            host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
-
-        var start = new ProcessStartInfo(host)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "diesis.dll"));
-        foreach (string arg in args) start.ArgumentList.Add(arg);
-
-        using Process process = Process.Start(start)!;
-        Task<string> output = process.StandardOutput.ReadToEndAsync();
-        Task<string> error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(Patience))
-        {
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit();
-            return null;
-        }
-
-        process.WaitForExit();
-        _ = error.Result;
-        return (process.ExitCode, output.Result.Replace("\r\n", "\n", StringComparison.Ordinal));
-    }
-
     [Theory]
     [InlineData("inductive")]
     [InlineData("quotient")]
@@ -463,9 +420,9 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.Equal(1, single);
         Assert.Contains("VERDICT   rejected: 2 declaration(s) are not valid", reference, StringComparison.Ordinal);
 
-        (int Exit, string Out)? run = RunInItsOwnProcess("--check-export", path, "--jobs", "2");
+        (int Exit, string Out)? run = OwnProcess.Run("--check-export", path, "--jobs", "2");
 
-        Assert.True(run is not null, $"The check on 2 threads did not end within {Patience.TotalMinutes:F0} minutes.");
+        Assert.True(run is not null, $"The check on 2 threads did not end within {OwnProcess.Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;
         Assert.Equal(1, exit);
         Assert.Contains("checking on 2 threads", output, StringComparison.Ordinal);
@@ -487,9 +444,9 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     {
         string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
 
-        (int Exit, string Out)? run = RunInItsOwnProcess("--check-export", path);
+        (int Exit, string Out)? run = OwnProcess.Run("--check-export", path);
 
-        Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
+        Assert.True(run is not null, $"The check did not end within {OwnProcess.Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;
         Assert.Equal(0, exit);
         Assert.Contains("adapting: False, young budget: 64 MB a heap, ", output, StringComparison.Ordinal);

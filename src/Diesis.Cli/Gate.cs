@@ -375,8 +375,9 @@ internal sealed class Gate : DeclarationGate
         string line = kernelLine;
         if (judged)
         {
-            string counted = _manifest is null
-                ? "every declaration was checked"
+            bool empty = file.Declarations.Count == 0;
+            string counted = _manifest is null || empty
+                ? CheckExport.WhatWasChecked(file.Declarations.Count)
                 : $"{checkedCount + assumed:N0} declarations checked and {Admitted:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
             if (failures.Count > 0)
             {
@@ -387,7 +388,7 @@ internal sealed class Gate : DeclarationGate
             else
             {
                 line = $"VERDICT   accepted: {counted}" +
-                       (_options.HasPolicy ? ", and every target met the policy" : "");
+                       (_options.HasPolicy && !empty ? ", and every target met the policy" : "");
             }
         }
 
@@ -490,6 +491,9 @@ internal sealed class Gate : DeclarationGate
 
     private static string Article(string word) => word.Length > 0 && "aeiou".Contains(word[0], StringComparison.Ordinal) ? "an" : "a";
 
+    /// <summary>The reason a report gives for an accepted file, which is not the usual one when the file is empty.</summary>
+    internal static string ReasonToAccept(int declarations) => declarations == 0 ? "no-declarations" : VerdictText(CheckExport.ExitAccepted);
+
     internal static string VerdictText(int exit) => exit switch
     {
         CheckExport.ExitAccepted => "accepted",
@@ -503,15 +507,17 @@ internal sealed class Gate : DeclarationGate
     };
 
     // Exit 1 and exit 3 each cover two outcomes. Only a completed check can
-    // reject a declaration or refuse a target after judging its policy.
-    private static void WriteHeader(Utf8JsonWriter w, int exit, bool judged, bool completed)
+    // reject a declaration or refuse a target after judging its policy. It says
+    // how many declarations the file has.
+    private static void WriteHeader(Utf8JsonWriter w, int exit, bool judged, int? completed)
     {
         w.WriteString("schema", ReportSchema);
         w.WriteString("verdict", VerdictText(exit));
         w.WriteNumber("exitCode", exit);
         w.WriteString("reason", exit switch
         {
-            CheckExport.ExitRejected => completed ? "kernel-rejected" : "malformed-export",
+            CheckExport.ExitAccepted when completed is { } declarations => ReasonToAccept(declarations),
+            CheckExport.ExitRejected => completed is not null ? "kernel-rejected" : "malformed-export",
             CheckExport.ExitRefused => judged ? "policy-refused" : "manifest-refused",
             CheckExport.ExitUsage => "usage",
             _ => VerdictText(exit),
@@ -529,7 +535,7 @@ internal sealed class Gate : DeclarationGate
         using FileStream stream = File.Create(path);
         using var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
         w.WriteStartObject();
-        WriteHeader(w, exit, judged && _options.HasPolicy, completed: true);
+        WriteHeader(w, exit, judged && _options.HasPolicy, completed: file.Declarations.Count);
         w.WriteString("fingerprintScheme", Fingerprinter.Scheme);
         w.WriteString("statementScheme", _options.StatementScheme);
         w.WriteStartObject("export");
@@ -627,7 +633,7 @@ internal sealed class Gate : DeclarationGate
         using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {
             w.WriteStartObject();
-            WriteHeader(w, exit, judged: false, completed: false);
+            WriteHeader(w, exit, judged: false, completed: null);
             w.WriteStartArray("failures");
             w.WriteStringValue(reason);
             w.WriteEndArray();

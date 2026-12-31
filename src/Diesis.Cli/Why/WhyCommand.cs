@@ -65,7 +65,7 @@ internal static class WhyCommand
         w.WriteString("schema", WhyReport.Schema);
         w.WriteString("verdict", Gate.VerdictText(exit));
         w.WriteNumber("exitCode", exit);
-        w.WriteString("reason", report is { Accepted: false } ? "target-missing" : Gate.VerdictText(exit));
+        w.WriteString("reason", report is null ? Gate.VerdictText(exit) : report.Accepted ? Gate.ReasonToAccept(report.Declarations) : "target-missing");
         w.WriteBoolean("reported", report is not null);
         w.WriteString("kernel", KernelIdentity.Value);
         if (report is not null)

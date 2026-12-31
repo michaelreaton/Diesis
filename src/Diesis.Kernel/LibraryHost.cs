@@ -47,7 +47,11 @@ internal sealed class LibraryHost(string[] names, bool keepBase = false) : Check
 
     public IReadOnlyList<AxiomInfo> Axioms { get; private set; } = [];
 
+    /// <summary>The declarations that were asked for by name.</summary>
     public IReadOnlyDictionary<string, DeclarationInfo> Declarations { get; private set; } = new Dictionary<string, DeclarationInfo>();
+
+    /// <summary>How many declarations the accepted file has, asked for or not.</summary>
+    public int DeclarationCount { get; private set; }
 
     // The first one decides. A declined file has its first unfinished declaration before every
     // failure, since a failure before that one would have rejected it.
@@ -104,6 +108,7 @@ internal sealed class LibraryHost(string[] names, bool keepBase = false) : Check
 
         Axioms = Sorted([.. axioms.Values]);
         Declarations = declarations.AsReadOnly();
+        DeclarationCount = file.Declarations.Count;
         if (keepBase) Kept = new CheckedBase(file, checker, ThrowIfStopped);
         WasAccepted = true;
     }

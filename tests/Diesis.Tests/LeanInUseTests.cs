@@ -33,6 +33,12 @@ public sealed class LeanInUseTests : IDisposable
     public void An_export_says_which_Lean_wrote_it(string command)
         => Assert.Equal("4.37.1", Of(command, Export("a.ndjson", Meta("4.37.1")), "--jobs", "2"));
 
+    [Theory]
+    [InlineData("--why", "propext")]
+    [InlineData("--seal", "Some.definition")]
+    public void An_export_behind_a_name_says_it_too(string command, string name)
+        => Assert.Equal("4.37.1", Of(command, name, Export("a.ndjson", Meta("4.37.1")), "--jobs", "2"));
+
     /// <summary>The program behind the tool may know more commands than Diesis, and read compressed exports.</summary>
     [Fact]
     public void An_unknown_command_with_an_export_takes_the_Lean_that_wrote_it()

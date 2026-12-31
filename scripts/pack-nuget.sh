@@ -10,6 +10,8 @@ if (( $# < 1 || $# > 2 )); then
     exit 64
 fi
 kernels=(4.36.0 4.37.0 4.37.1 4.38.0-rc1)
+# Versions without a kernel of their own. That of 4.36.0 checks them.
+covered=(4.33.1 4.34.0 4.34.1 4.35.0)
 case "${2-all}" in
     all) builds=("${kernels[@]}"); single=(4.37.0 4.37.1 4.38.0-rc1); joint=1 ;;
     4.36.0) builds=("${kernels[@]}"); single=(); joint=1 ;;
@@ -110,6 +112,20 @@ if (( joint )); then
         other=4.37.1; if [[ $v == 4.37.1 ]]; then other=4.36.0; fi
         expect 2 "$tmp/bin/diesis" --check-export "$tmp/$v.ndjson" --lean "$other"
     done
+    for v in "${covered[@]}"; do
+        example "$v"
+        check diesis 4.36.0 "$tmp/$v.ndjson"
+        check diesis 4.36.0 "$tmp/$v.ndjson" --lean "$v"
+        expect 2 "$tmp/bin/diesis" --check-export "$tmp/$v.ndjson" --lean 4.37.1
+        # The same kernel reads both files, and still takes only the version that was asked for.
+        expect 2 "$tmp/bin/diesis" --check-export "$tmp/$v.ndjson" --lean 4.36.0
+        expect 2 "$tmp/bin/diesis" --check-export "$tmp/4.36.0.ndjson" --lean "$v"
+        # A record of a run without --lean does not vouch for the version either.
+        cp "$tmp/4.36.0.ndjson" "$tmp/again-$v.ndjson"
+        expect 0 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson"
+        expect 0 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson" --lean 4.36.0
+        expect 2 "$tmp/bin/diesis" --changed "$tmp/again-$v.ndjson" --lean "$v"
+    done
     # A kernel in the joint tool is the one of the tool for one version, byte for byte.
     for v in "${single[@]}"; do
         "$tmp/bin/diesis-$v" --check-export "$tmp/$v.ndjson" --target t_none --json "$tmp/one.json" > "$tmp/output.txt"
@@ -117,7 +133,7 @@ if (( joint )); then
         cmp <(grep -o " lean $v build sha256:[0-9a-f]*" "$tmp/one.json") <(grep -o " lean $v build sha256:[0-9a-f]*" "$tmp/all.json")
     done
     said="$("$tmp/bin/diesis" --version)"
-    wanted="diesis $(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Diesis.Tool/Diesis.Tool.csproj), for Lean 4.35.0$(printf ', %s' "${kernels[@]}")"
+    wanted="diesis $(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Diesis.Tool/Diesis.Tool.csproj), for Lean $(printf '%s, ' "${covered[@]}")$(printf ', %s' "${kernels[@]}" | cut -c3-)"
     [[ "$said" == "$wanted" ]] || { echo "diesis --version said: $said" >&2; exit 1; }
     expect 64 "$tmp/bin/diesis" --check-export "$tmp/4.36.0.ndjson" --lean 4.12.0
     expect 64 "$tmp/bin/diesis" --check-export "$tmp/4.36.0.ndjson" --lean

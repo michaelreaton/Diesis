@@ -19,7 +19,8 @@ public enum CheckVerdict
 
     /// <summary>
     /// Every declaration in the file was checked. This does not say which theorems the file
-    /// contains or which axioms they rest on: see <see cref="CheckResult.Declarations"/>.
+    /// contains or which axioms they rest on: see <see cref="CheckResult.Declarations"/>. A file
+    /// without a declaration is accepted too, and <see cref="CheckResult.Reason"/> says so.
     /// </summary>
     Accepted = 2,
 }

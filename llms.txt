@@ -24,7 +24,7 @@ A proof covers the claim as it is written. Keep a cheap test of the lines around
 
 ## Check a Lean project
 
-For projects built with Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. Build first; there is nothing to export:
+For projects built with Lean 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. Build first; there is nothing to export:
 
     lake build
     diesis                     # all theorems; the first word is the verdict, the last line the next step
@@ -32,6 +32,8 @@ For projects built with Lean 4.35.0, 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. Build
     diesis --json -            # the same facts as JSON
 
 Exit status: 0 PASS. 1 REJECTED, a declaration is wrong. 2 DECLINED, no verdict. 3 REFUSED, something is unproved, or the build is out of date. 64 and up: the check did not run or finish. Only 0 is a pass.
+
+For an export file, `diesis --check-export FILE` has 0 for ACCEPTED. A file without a declaration is accepted too, and the last line says `the file has no declaration, so nothing was checked` (in a JSON report `"reason": "no-declarations"`). That proves nothing. To be sure of a theorem, name it: `--target NAME --allow-axioms propext,Classical.choice,Quot.sound`.
 
 As a Model Context Protocol server over standard input and output, with the tools `check` (the project), `try` (one compiled file beside it) and `about` (what a constant states and rests on):
 

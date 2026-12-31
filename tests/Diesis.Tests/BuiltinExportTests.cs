@@ -41,11 +41,11 @@ public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : Dual
         Directory.Delete(_dir, recursive: true);
     }
 
-    private (int Exit, string Out) Check(string text)
+    private (int Exit, string Out) Check(string text, string command = "--check-export")
     {
         string path = Path.Combine(_dir, "export.ndjson");
         File.WriteAllText(path, text);
-        (int exit, string output, _) = Cli.RunWithKernel(UseValueChecker, "--check-export", path);
+        (int exit, string output, _) = Cli.RunWithKernel(UseValueChecker, command, path);
         return (exit, output);
     }
 
@@ -142,20 +142,38 @@ public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : Dual
     /// <c>Nat.decEq</c>. Checking those branches by the shape Lean 4.36 gives a decision,
     /// <c>Decidable.intro b _</c>, rejected Lean 4.34's own, and with them two of the six
     /// libraries; they are now checked by the branch each conditional takes.
+    /// <para>
+    /// The file is of a release candidate, which only the Arena's command reads. For the others it gets the first line of a release.
+    /// </para>
     /// </remarks>
     [Fact]
     public void Lean_4_34_s_own_built_ins_are_admitted()
     {
-        (int exit, string output) = Check(LeanCorePrelude.Lean434Text());
+        string text = LeanCorePrelude.Lean434Text();
         if (LeanProfile.Renovated)
         {
+            (int exit, string output) = Check(text);
             Assert.Equal(CheckExport.ExitDeclined, exit);
             Assert.Contains("BadHeader", output, StringComparison.Ordinal);
             return;
         }
 
-        Assert.Equal(CheckExport.ExitAccepted, exit);
-        Assert.Matches(new Regex(@"^Built-ins\s+22\s+of 24 admitted", RegexOptions.Multiline), output);
+        if (LeanProfile.Version != "4.36.0")
+        {
+            AssertAdmitted(Check(text));
+            return;
+        }
+
+        // It names no built-ins in its report.
+        Assert.Equal(CheckExport.ExitAccepted, Check(text, "--arena-export").Exit);
+        foreach (string release in new[] { "4.34.0", "4.34.1" })
+            AssertAdmitted(Check(ProfileFixtures.HeaderOf(release) + text[text.IndexOf('\n', StringComparison.Ordinal)..]));
+
+        static void AssertAdmitted((int Exit, string Out) run)
+        {
+            Assert.Equal(CheckExport.ExitAccepted, run.Exit);
+            Assert.Matches(new Regex(@"^Built-ins\s+22\s+of 24 admitted", RegexOptions.Multiline), run.Out);
+        }
     }
 
     /// <summary>
