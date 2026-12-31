@@ -37,10 +37,10 @@ Diesis finds an amount for which it is wrong, and proves it right for every amou
 <p align="center"><sub>The output of a real run (<a href="proving/scripts/record-demo.py">script</a>)</sub></p>
 
 Diesis is two things in one tool: **a prover for C# methods**, and the **independent proof checker for
-[Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 16 seconds.
+[Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 13 seconds.
 
 > [!IMPORTANT]
-> Please update to 2.1.1 if you prove C# methods. Some models of earlier versions [did not say what .NET does](docs/changes.md#changes-in-211).
+> Please update to 2.2.0 if you prove C# methods. Some models of earlier versions [did not say what .NET does](docs/changes.md#changes-in-220).
 > Versions before 1.7.4 accept some invalid files made by hand, those before 1.7.1 even [proofs of `False`](docs/changes.md#changes-in-171).
 
 <a id="is-your-c-method-right-for-every-input"></a>
@@ -229,8 +229,8 @@ Lean 4.38.0-rc1 and the same type of machine, from runs on different days:
 [Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December.
 
 <a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>In that Arena,
-**Diesis 2.0.0 placed 4th of 35** and gave the expected verdict on all 502 tests that have one. The first three
-have no wrong verdict either and use fewer instructions; by time on the clock, five other checkers are faster.
+**Diesis 2.1.0 placed 5th of 44** on 31 December and gave the expected verdict on all 503 tests that have one. The first
+four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
 [The ranking and all figures](docs/arena.md)
 
 <a id="what-it-tells-you-and-what-it-does-not"></a>
