@@ -20,6 +20,12 @@ internal sealed partial class MemoryTranslator
         foreach (CilInstruction instruction in _blocks.Instructions(block))
         {
             last = _now = instruction;
+            if (_stops.TryGetValue(instruction.Offset, out NotModeledException? why))
+            {
+                EndUnknown(instruction.Offset, why, 0, state, at!);
+                return;
+            }
+            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }]);
             Begin(_code.OriginOf(instruction).Method);
             if (!TryStep(instruction.Offset, () => Step(instruction, state, ref at))) return;
         }

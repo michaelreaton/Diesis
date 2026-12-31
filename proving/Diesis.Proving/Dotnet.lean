@@ -2135,4 +2135,9 @@ def Memory.tellName (m : Memory) (what : String) : Memory := m.tell what
 /-- The same for all that was in another memory. A method begins with it when an answer depends on what was there before something was written. -/
 def Memory.tellMemory (m what : Memory) : Memory := m.tell what
 
+/-! A product and a sum that are rounded once. -/
+
+opaque Double.fma (a b c : Double) : Double
+opaque Single.fma (a b c : Single) : Single
+
 end Dotnet

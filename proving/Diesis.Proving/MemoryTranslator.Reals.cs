@@ -181,7 +181,7 @@ internal sealed partial class MemoryTranslator
         return IsClosed(whole) ? _values.Literal(whole.Type.Width, (UInt128)ModelRunner.OfConstant(whole)) : whole;
     }
 
-    private ModelValue IsNoNumber(ModelValue real) => _values.Calculate(RealFunction.Of(real.Type, "unordered"), real, real);
+    private ModelValue IsNoNumber(ModelValue real) => Real("unordered", real, real);
 
     /// <summary>A power of two as a real number.</summary>
     private ModelValue Power(ModelType type, int power, bool isNegative = false)

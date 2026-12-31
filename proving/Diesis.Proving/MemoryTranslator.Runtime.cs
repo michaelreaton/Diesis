@@ -270,11 +270,4 @@ internal sealed partial class MemoryTranslator
         else if (IsWhole(number.Kind)) Push(state, StackKind.Real, _values.Calculate(RealFunction.Of(to, isUnsigned ? "ofUInt64" : "ofInt64"), _values.Resize(number.Single, 64, !isUnsigned)));
         else throw Refuse("a conversion of something that is no number", instruction);
     }
-
-    /// <summary>The methods of <c>Math</c> that work with a <c>double</c> and that the library of the models has.</summary>
-    private static Meaning? MeaningOfMath(CilMethod called, int count, CilType? first)
-        => count == 1 && first!.Is(PrimitiveTypeCode.Double) && called.Signature.ReturnType.Is(PrimitiveTypeCode.Double) && called.Name is "Ceiling" or "Floor" or "Truncate" or "Sqrt" or "Abs"
-            ? static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(ModelType.Double, c.Method.Name switch { "Ceiling" => "ceiling", "Floor" => "floor", "Truncate" => "truncate", "Sqrt" => "sqrt", _ => "abs" }), c.Given[0].Single))
-            : null;
 }

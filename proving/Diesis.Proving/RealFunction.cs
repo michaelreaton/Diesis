@@ -202,6 +202,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     private static IEnumerable<RealFunction> Floating(ModelType type) =>
     [
         .. Same(type, 2, false, "add", "sub", "mul", "div", "rem", "max", "min", "pow", "atan2"),
+        .. Same(type, 3, false, "fma"),
         .. Same(type, 1, false, "neg", "abs", "sqrt", "floor", "ceiling", "truncate", "round", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt", "log2"),
         new($"{type.Name}.sort", [ModelType.ArrayOf(type)], ModelType.ArrayOf(type), false),
         new($"{type.Name}.eq", [type, type], ModelType.Bool, false),

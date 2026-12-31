@@ -223,29 +223,28 @@ internal static class UnknownCallSamples
 
     // ---- calls that only calculate --------------------------------------------------------
 
-    [NobodyKnows("double System.Math.Pow(double, double)", OnlyCalculates = true)]
-    public static int KeepsAllBesideAPower(int n)
+    [NobodyKnows("System.Half System.Half.op_Addition(System.Half, System.Half)", OnlyCalculates = true)]
+    public static int KeepsAllBesideASum(Half number)
     {
         int[] shared = Kept.Array!;
-        shared[0] = n;
-        double power = Math.Pow(n, 3);
-        return shared[0] + (power > 2 ? 100 : 0);
+        shared[0] = 7;
+        Half twice = number + number;
+        return shared[0] + (BitConverter.HalfToInt16Bits(twice) < 0 ? 100 : 0);
     }
 
     /// <summary>What it throws is an object that was not there before.</summary>
-    [NobodyKnows("double System.Math.Round(double, int, System.MidpointRounding)", OnlyCalculates = true)]
-    public static int KeepsAllWhenItThrows(double number, int digits)
+    [NobodyKnows("byte System.Half.op_CheckedExplicit(System.Half)", OnlyCalculates = true)]
+    public static int KeepsAllWhenItThrows(Half number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
         try
         {
-            _ = Math.Round(number, 3 * digits, MidpointRounding.ToZero);
-            return shared[0];
+            return shared[0] + checked((byte)number);
         }
-        catch (ArgumentOutOfRangeException)
+        catch (OverflowException)
         {
-            return shared[0] + 1;
+            return shared[0] + 1000;
         }
     }
 
