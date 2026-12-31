@@ -115,6 +115,26 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
         return AnyClass.Of(declared, chosen);
     }
 
+    /// <summary>Those of some methods that have the types and the parameters that the name says.</summary>
+    /// <param name="declared">The methods as the file has them.</param>
+    /// <param name="refused">Is told of each for which the types cannot stand.</param>
+    public List<CilMethod> ChooseAmong(IEnumerable<CilMethod> declared, Action<NotModeledException> refused)
+    {
+        var found = new List<CilMethod>();
+        foreach (CilMethod one in declared)
+        {
+            try
+            {
+                if (Choose(one) is { } chosen && HasParameters(chosen)) found.Add(chosen);
+            }
+            catch (NotModeledException problem)
+            {
+                refused(problem);
+            }
+        }
+        return found;
+    }
+
     /// <summary>A generic method for every class at once. One without type parameters, or with types in their place, stays as it is.</summary>
     /// <exception cref="NotModeledException">For one of the type parameters only a struct can stand.</exception>
     public static CilMethod ForAnyClass(CilMethod method) => method.IsOpen ? new MethodName("", [], null, "").Choose(method)! : method;

@@ -831,6 +831,9 @@ internal static class LeanNames
     /// <summary>The name of the method for that definition, else the name itself.</summary>
     public static string WithoutCondition(string name) => name.EndsWith(When, StringComparison.Ordinal) ? name[..^When.Length] : name;
 
+    /// <summary>The name of the model of the same method of the usual kind, for one with one memory. Null for any other name.</summary>
+    public static string? WithoutMemory(string name) => WithoutCondition(name) is var plain && plain.EndsWith(InMemory, StringComparison.Ordinal) ? plain[..^InMemory.Length] : null;
+
     /// <summary>Whether a name is that of a round of a loop in a method, of what comes after loops, or of one call of a method that calls itself.</summary>
     /// <param name="name">Any name.</param>
     /// <param name="method">The name of the model of the method.</param>
@@ -943,6 +946,25 @@ internal static class LeanNames
             name += "_type_" + PlainText(known.Type.Display);
         if (method.On is { } below) name += "_on_" + PlainText(below.Text);
         return $"{around}.{Own(name)}";
+    }
+
+    /// <summary>The generic methods of an assembly whose model for every class has a name, without what stands there for one memory.</summary>
+    public static IEnumerable<CilMethod> MethodsForAnyClass(CodeAssembly assembly, string model)
+    {
+        if (!model.Contains("_of_any_", StringComparison.Ordinal)) yield break;
+        foreach (System.Reflection.Metadata.TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
+        {
+            // The name of the type stands at the beginning, and what stands for its type parameters behind it.
+            string name = OfType(CodeTypes.WithoutNumbers(assembly.NameOf(type)));
+            if (assembly.NameOf(type).AsSpan().ContainsAny('«', '»') || !model.StartsWith(name, StringComparison.Ordinal) || model.Length == name.Length || model[name.Length] is not ('.' or '_')) continue;
+            foreach (CilMethod declared in CilMethod.OfType(assembly, type))
+            {
+                if (!declared.IsOpen || declared.Name == ".cctor" || declared.Name.AsSpan().ContainsAny('«', '»')
+                    || !AnyClass.ParametersIn(declared).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) continue;
+                CilMethod method = MethodName.ForAnyClass(declared);
+                if (Of(method) == model) yield return method;
+            }
+        }
     }
 
     /// <summary>The methods of an assembly whose model has a name.</summary>

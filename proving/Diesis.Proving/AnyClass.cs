@@ -235,6 +235,22 @@ internal static class AnyClass
     /// <summary>Whether two types can be one. False only when nothing that stands for the type parameters makes them one.</summary>
     public static bool MayBeOne(CilType a, CilType b) => WhenOne(a, b) is not null;
 
+    /// <summary>The method for every class where one stands for a type parameter, and for the same structs. Null when there is no class.</summary>
+    public static CilMethod? InPlaceOfClasses(CilMethod method)
+    {
+        CilType?[] chosen = [.. method.Context.OfType.Concat(method.TypeArguments).Select(static t => CodeTypes.IsStruct(t) ? t : null)];
+        return method.IsOpen || IsIn(method) || !chosen.Contains(null) || Of(new CilMethod(method.Assembly, method.Handle), chosen) is not { } many || !Covers(many, method) ? null : many;
+    }
+
+    /// <summary>Whether a method for every class is, for the right ones, a method for some types. Both are of one declaration.</summary>
+    public static bool Covers(CilMethod many, CilMethod one)
+    {
+        if (!IsIn(many) || IsIn(one) || many.Context.OfType.Count != one.Context.OfType.Count || many.TypeArguments.Count != one.TypeArguments.Count) return false;
+        var found = new Dictionary<string, CilType>();
+        return many.Context.OfType.Concat(many.TypeArguments).Zip(one.Context.OfType.Concat(one.TypeArguments))
+            .All(p => WhenOne(p.First, p.Second)?.All(needed => found.TryAdd(needed.Parameter.Text, needed.Is) || CodeLibrary.IsOne(found[needed.Parameter.Text], needed.Is)) == true);
+    }
+
     // ---- names ----------------------------------------------------------------------------
 
     /// <summary>The name of a type in parts, one after the other: texts, and the parameters between them, as the names have them.</summary>

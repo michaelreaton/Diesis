@@ -87,13 +87,10 @@ internal sealed class CodeModels
     /// <exception cref="NotModeledException">There is something in the method, or in one that it calls, that has no exact model.</exception>
     public string AddInMemory(CilMethod method)
     {
-        bool isForOneThread = false, rentsArrays = false;
         // Those that others call come first.
         foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
         {
             MethodModel[] models = [.. together.Select(InMemoryOf)];
-            isForOneThread |= models.Any(static m => m.IsForOneThread);
-            rentsArrays |= models.Any(static m => m.RentsArrays);
             // Of a group, all or none is there.
             if (_addedInMemory.Contains(together[0])) continue;
             if (models.FirstOrDefault(m => _names.ContainsKey(m.Name)) is { } second)
@@ -117,11 +114,19 @@ internal sealed class CodeModels
                 if (model is not null) _methods.Add((model, model.Name));
             }
         }
-        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays, StartedTypes = StartedTypesOf(method) };
+        MethodModel asked = WithConditionsOf(InMemoryOf(method));
         if (!asked.HasConditions) return asked.Name;
         string asking = asked.Name + LeanNames.When;
         if (_names.TryAdd(asking, method)) _definitions.Add(ModelWriter.WithCondition(asked, _definitions.First(d => d.Name == asked.Name)));
         return asking;
+    }
+
+    /// <summary>A model with all that a statement about it has to ask for. With one memory, that is also what the methods that it calls ask for.</summary>
+    public static MethodModel WithConditionsOf(MethodModel model)
+    {
+        if (!model.IsInMemory) return model;
+        MethodModel[] all = [.. InMemoryWithCallees(model.Method).SelectMany(static g => g).Select(InMemoryOf)];
+        return model with { IsForOneThread = all.Any(static m => m.IsForOneThread), RentsArrays = all.Any(static m => m.RentsArrays), StartedTypes = StartedTypesOf(model.Method) };
     }
 
     /// <summary>The types of which a method and all that it calls ask that their static constructors have ended.</summary>
@@ -495,8 +500,8 @@ internal sealed class CodeModels
         if (!name.EndsWith(Lambda, StringComparison.Ordinal) && MethodName.Read(name) is { HasTypes: true } types)
         {
             MethodName whole = types.ForWholeType();
-            bool isWhole = types.Parameters.Length == 0 && assembly.TryFindType(whole.Plain, out _);
-            return isWhole ? Chosen(whole, FindIn(assembly, whole.Plain, refused)) : [.. Chosen(types, FindIn(assembly, types.Plain, refused)).Where(types.HasParameters)];
+            if (types.Parameters.Length == 0 && assembly.TryFindType(whole.Plain, out _)) types = whole;
+            return types.ChooseAmong(FindIn(assembly, types.Plain, refused), refused ?? (static problem => throw problem));
         }
         if (assembly.TryFindType(name, out TypeDefinitionHandle all))
             return [.. CilMethod.OfType(assembly, all).Where(static m => m.Name != ".cctor" && !(m.IsMadeByCompiler && m.FollowsFromOtherCode))];
@@ -511,23 +516,6 @@ internal sealed class CodeModels
         CilMethod[] named = own == ".ctor" ? [] : own == "new" ? Named(".ctor", own) : Named(own);
         if (named.Length == 0) named = Named("get_" + own, "set_" + own);
         return [.. named.Where(m => list < 0 || m.Display.Replace(" ", "", StringComparison.Ordinal) == wanted)];
-
-        List<CilMethod> Chosen(MethodName name, IReadOnlyList<CilMethod> declared)
-        {
-            var found = new List<CilMethod>();
-            foreach (CilMethod one in declared)
-            {
-                try
-                {
-                    if (name.Choose(one) is { } chosen) found.Add(chosen);
-                }
-                catch (NotModeledException problem) when (refused is not null && declared.Count > 1)
-                {
-                    refused(problem);
-                }
-            }
-            return found;
-        }
 
         CilMethod[] Named(params ReadOnlySpan<string> names)
         {

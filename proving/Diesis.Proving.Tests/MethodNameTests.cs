@@ -24,8 +24,10 @@ public sealed class MethodNameTests : IDisposable
     private static string[] TypesOf(string name)
     {
         using CodeLibrary library = CodeLibrary.Beside(s_file, Path.GetDirectoryName(typeof(object).Assembly.Location));
-        return [.. CodeModels.Find(library.Open(s_file), name).Select(static m => $"{m.Name}: {string.Join(", ", m.Context.OfType.Concat(m.TypeArguments).Select(static t => t.Text))}")];
+        return [.. CodeModels.Find(library.Open(s_file), name).Select(TypesOf)];
     }
+
+    private static string TypesOf(CilMethod method) => $"{method.Name}: {string.Join(", ", method.Context.OfType.Concat(method.TypeArguments).Select(static t => t.Text))}";
 
     [Theory]
     [InlineData(Samples + ".Same", "Same: ")]
@@ -80,6 +82,79 @@ public sealed class MethodNameTests : IDisposable
     [InlineData(Samples + ".Same<int>(string)")]
     [InlineData(Samples + ".Small<int>")]
     public void With_another_number_of_types_there_is_no_such_method(string name) => Assert.Empty(TypesOf(name));
+
+    // ---- claims -----------------------------------------------------------------------------------
+
+    /// <summary>A theorem about every class says something about each, and nothing about a struct.</summary>
+    [Theory]
+    [InlineData(".Same<T>", ".Same<string>", true)]
+    [InlineData(".Same<T>", ".Same<int[]>", true)]
+    [InlineData(".Same<T>", ".Same<int>", false)]
+    [InlineData(".Same<T>", ".Same<int?>", false)]
+    [InlineData(".Same<T>", ".Same<T>", false)]
+    [InlineData(".Same<string>", ".Same<string>", false)]
+    [InlineData(".Same<T>", ".OrElse<string>", false)]
+    [InlineData(".Box<T>.Has", ".Box<System.Version>.Has", true)]
+    [InlineData(".AreOne<T, TOther>", ".AreOne<string, object>", true)]
+    [InlineData(".AreOne<T, string>", ".AreOne<object, string>", true)]
+    [InlineData(".AreOne<T, string>", ".AreOne<object, object>", false)]
+    [InlineData(".AreOne<T, int>", ".AreOne<object, int>", true)]
+    [InlineData(".AreOne<T, int>", ".AreOne<int, int>", false)]
+    public void A_theorem_about_every_class_takes_the_place_of_a_test_with_one(string proved, string used, bool covers)
+    {
+        using CodeLibrary library = CodeLibrary.Beside(s_file, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CodeAssembly assembly = library.Open(s_file);
+        CilMethod many = Assert.Single(CodeModels.Find(assembly, Samples + proved)), one = Assert.Single(CodeModels.Find(assembly, Samples + used));
+        // What is one and the same method needs no such question.
+        Assert.Equal(covers || many.Equals(one), ReplacedTest.UseOf(one).Is(ReplacedTest.UseOf(many)));
+    }
+
+    /// <summary>C# can name a method only with types. This is the one for every class that a claim then looks for.</summary>
+    [Theory]
+    [InlineData(".Same<string>", "Same: !T")]
+    [InlineData(".Box<System.Version>.Has", "Has: !T")]
+    [InlineData(".AreOne<object, int>", "AreOne: !T, int")]
+    [InlineData(".Same<int>", null)]
+    [InlineData(".Same<T>", null)]
+    public void For_a_method_with_classes_there_is_one_for_every_class(string used, string? types)
+    {
+        using CodeLibrary library = CodeLibrary.Beside(s_file, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CilMethod? found = AnyClass.InPlaceOfClasses(Assert.Single(CodeModels.Find(library.Open(s_file), Samples + used)));
+        Assert.Equal(types, found is null ? null : TypesOf(found));
+    }
+
+    /// <summary>A statement has only the names of its models, and each has to lead to its method again.</summary>
+    [Fact]
+    public void The_name_of_a_model_for_every_class_leads_to_its_method()
+    {
+        using CodeLibrary library = CodeLibrary.Beside(s_file, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CodeAssembly assembly = library.Open(s_file);
+        CilMethod[] all = [.. CodeModels.Find(assembly, Samples).Concat(CodeModels.Find(assembly, Samples + ".Box<T>")).Concat(CodeModels.Find(assembly, Samples + ".Shelf<T>")).Where(static m => m.IsOpen || AnyClass.IsIn(m)).Select(MethodName.ForAnyClass)];
+        Assert.True(all.Length > 50);
+        Assert.All(all, method => Assert.Equal(method, Assert.Single(LeanNames.MethodsForAnyClass(assembly, LeanNames.Of(method)))));
+        Assert.Empty(LeanNames.MethodsForAnyClass(assembly, $"Compiled.{Samples}.Same_of_any_U"));
+    }
+
+    [Theory]
+    [InlineData("Compiled.Shop.Box_of_any_T.Has.inMemory", "Shop.Box<T>.Has")]
+    [InlineData("Compiled.Shop.Box_of_any_T.Has.inMemory.when", "Shop.Box<T>.Has")]
+    [InlineData("Compiled.Shop.Cache_of_any_TKey_any_TItem.Get_of_any_T.inMemory", "Shop.Cache<TKey, TItem>.Get<T>")]
+    [InlineData("Compiled.Shop.Sorter.Sort_of_any_T.inMemory", "Shop.Sorter.Sort<T>")]
+    public void A_printed_test_names_the_method_as_a_claim_takes_it(string model, string name) => Assert.Equal(name, ClaimsCommand.NameForAnyClass(model));
+
+    /// <summary>That another thread may take part is asked by a method that is called, and the caller has nothing of that kind itself.</summary>
+    [Fact]
+    public void A_model_asks_for_what_the_models_below_it_ask_for()
+    {
+        using CodeLibrary library = CodeLibrary.Beside(s_file, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CilMethod method = Assert.Single(CodeModels.Find(library.Open(s_file), Samples + ".PlaceOf<T>"));
+        MethodModel model = CodeModels.InMemoryOf(method);
+        Assert.False(model.HasConditions);
+        Assert.True(CodeModels.WithConditionsOf(model).HasConditions);
+        Assert.EndsWith(LeanNames.InMemory + LeanNames.When, new CodeModels().AddInMemory(method), StringComparison.Ordinal);
+    }
+
+    // ---- the command ------------------------------------------------------------------------------
 
     private (int Exit, string Error) Model(params string[] names)
     {
