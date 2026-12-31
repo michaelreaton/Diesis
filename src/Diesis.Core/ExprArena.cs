@@ -1169,7 +1169,7 @@ public sealed class ExprArena
     private ushort[] _shapeNumbers = [];
 
     /// <summary>
-    /// The numbers of the terms in <see cref="LoadedNodes"/>, or none. Any after those claim nothing.
+    /// The numbers of the terms in <see cref="LoadedNodes"/>, one for each and none for any other term, or none at all.
     /// </summary>
     internal ushort[] LoadedShapes => _shapeNumbers;
 
@@ -1216,6 +1216,7 @@ public sealed class ExprArena
             }
         }
         catch (OutOfMemoryException) { return false; }
+        if (numbers.Length != _loaded.Length) throw new InvalidOperationException("Every loaded term has a number, and no other term has one.");
         _shapeNumbers = numbers;
         return true;
     }

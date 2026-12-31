@@ -61,6 +61,15 @@ internal sealed class ExportBuilder
 
     public int Var(int index) => Term($"bvar\":{index}");
 
+    /// <summary>So many terms that say nothing, for a test that needs a large file.</summary>
+    public void BareVariables(int count)
+    {
+        if (count <= 0) return;
+        var text = new StringBuilder(count * 24);
+        for (int i = 0; i < count; i++) text.Append("{\"bvar\":0,\"ie\":").Append(_terms++).Append("}\n");
+        _lines.Add(text.ToString(0, text.Length - 1));
+    }
+
     public int Nat(string digits) => Term($"natVal\":\"{digits}\"");
 
     public int Const(string name, params int[] levels)

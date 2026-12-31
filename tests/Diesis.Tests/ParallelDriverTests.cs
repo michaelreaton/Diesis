@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Diesis.Cli;
 using Xunit;
@@ -68,14 +69,14 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Directory.Delete(_dir, recursive: true);
     }
 
-    /// <summary>Fails once, at the line that says how many declarations are checked.</summary>
+    /// <summary>Fails once, at the line that says how many declarations are checked, if a thread of the round writes it.</summary>
     private sealed class ReportThatFailsOnce : StringWriter
     {
         public bool HasFailed { get; private set; }
 
         public override void WriteLine(string? value)
         {
-            if (!HasFailed && value?.Contains("declarations checked on up to", StringComparison.Ordinal) == true)
+            if (!HasFailed && Thread.CurrentThread.IsBackground && value?.Contains("declarations checked on up to", StringComparison.Ordinal) == true)
             {
                 HasFailed = true;
                 throw new IOException("the report cannot be written");
@@ -86,7 +87,8 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
 
     /// <summary>
     /// The threads count 64 checked declarations at a time, and each counts what it has left when it is finished. The last of them says
-    /// that 25,000 are checked. An exception there must end the check on several threads, and not the process.
+    /// that 25,000 are checked. An exception there must end the check on several threads, and not the process. Where that is the thread
+    /// that began, it is caught in any case, so the file is checked until it is another one.
     /// </summary>
     [Fact]
     public void A_report_that_fails_when_a_thread_is_finished_ends_only_the_check_on_several_threads()
@@ -100,12 +102,16 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         }
         string path = WriteExport("counted.ndjson", [.. lines]);
         TextWriter before = Console.Out;
-        using var report = new ReportThatFailsOnce { NewLine = "\n" };
-        Console.SetOut(report);
-        try { Assert.Equal(0, CheckExport.Run(path, 10, jobs: 3)); }
-        finally { Console.SetOut(before); }
-        Assert.True(report.HasFailed);
-        Assert.Contains(Again, report.ToString(), StringComparison.Ordinal);
+        for (int turn = 0; turn < 100; turn++)
+        {
+            using var report = new ReportThatFailsOnce { NewLine = "\n" };
+            Console.SetOut(report);
+            try { Assert.Equal(0, WithKernel(() => CheckExport.Run(path, 10, jobs: 3))); }
+            finally { Console.SetOut(before); }
+            Assert.Equal(report.HasFailed, report.ToString().Contains(Again, StringComparison.Ordinal));
+            if (report.HasFailed) return;
+        }
+        Assert.Fail("No other thread was the last one in 100 turns.");
     }
 
     private string WriteExport(string name, params string[] lines)
@@ -120,6 +126,8 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
 
     private (int Exit, string Out, string Err) Run(params string[] args)
         => Cli.RunWithKernel(UseValueChecker, args);
+
+    private int WithKernel(Func<int> run) => Cli.WithKernel(UseValueChecker, run);
 
     /// <summary>
     /// What a run reports about the file: every line that is a count or a verdict. The lines

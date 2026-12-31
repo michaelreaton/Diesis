@@ -76,10 +76,10 @@ internal static class ShapeNumbers
     // The name of a bare variable. No term has this id, as an array of nodes holds fewer.
     internal const uint BareVar = Named - 1;
 
-    // How many more places a term may look at after its first. A projection has so many of its own. The
-    // applications and binders of a block have as many for each term, but all of them together: whoever comes
-    // after they are used up names itself. The places of parts never come near it with a table that has more
-    // places than entries. A file made to collide costs no more than this.
+    // How many places a projection may look at. The applications and binders of a block may look at so many
+    // more after the first for each term, but all of them together: whoever comes after they are used up
+    // names itself. The places of parts never come near it with a table that has more places than entries.
+    // A file made to collide costs no more than this.
     private const int MostSteps = 64;
 
     private const int MostSlots = 1 << 28;
@@ -285,16 +285,14 @@ internal static class ShapeNumbers
         }
 
         /// <summary>After <see cref="Stop"/>: numbers the rest of the terms, wherever they are now.</summary>
-        /// <remarks>The array may go on past the last term, with numbers that claim nothing.</remarks>
+        /// <remarks>
+        /// The array ends with the last term, as that of <see cref="Number"/> does. A checker takes every term whose id lies
+        /// below its length for one that has a number. With places to spare, later terms would share whatever stood there.
+        /// </remarks>
         internal ushort[] Finish(ReadOnlySpan<ulong> terms, out WideNames wide)
         {
             ushort[] numbers = _numbers;
-            if (terms.Length <= numbers.Length && numbers.Length - terms.Length <= terms.Length / 8)
-            {
-                for (int id = terms.Length; id < numbers.Length; id += TermNodes.Step)
-                    Write(ref MemoryMarshal.GetArrayDataReference(numbers), id, Named);
-            }
-            else
+            if (numbers.Length != terms.Length)
             {
                 numbers = LargePages.AllocateUninitialized<ushort>(terms.Length);
                 _numbers.AsSpan(0, Math.Min(_numbered, terms.Length)).CopyTo(numbers);

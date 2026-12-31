@@ -351,7 +351,7 @@ public sealed class Round35Slot266NumberTests
             Assert.True(reference.Copies > 1000, $"{reference.Copies} copies");
             for (int id = 0; id < plain.Length; id++)
                 if (plain[id] != near[id]) Assert.Fail($"{id}, {loaded[id].Tag}: {plain[id]:x} is expected and {near[id]:x} found");
-            for (int id = plain.Length; id < numbers.Length; id++) Assert.Equal(ShapeNumbers.Named, numbers[id]);
+            Assert.Equal(plain.Length, numbers.Length);
         }
     }
 

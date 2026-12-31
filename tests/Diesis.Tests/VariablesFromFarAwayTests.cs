@@ -3,7 +3,6 @@
 
 using System;
 using System.IO;
-using System.Text;
 using Diesis.Cli;
 using Xunit;
 
@@ -16,8 +15,9 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class VariablesFromFarAwayTests : IDisposable
 {
-    // From so many terms on, they get names. The function under test is asked for only then.
-    private const int Named = 174_763;
+    // From so many terms on, a checker looks for copies of a loaded term with other variables. The function under test is asked for
+    // only then. From three times as many on, the loaded terms have numbers, by which copies are found.
+    private const int Described = 174_763, Numbered = 3 * Described;
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-far-").FullName;
 
@@ -27,7 +27,7 @@ public sealed class VariablesFromFarAwayTests : IDisposable
     /// <c>E</c> depends on a function of so many arguments. <c>r x y : E (fun _ … _ => x)</c>, and <c>h x y</c> takes one of these.
     /// So <c>h a b (r a b)</c> is right, and <c>h a b (r c b)</c> is not: the functions give a and c.
     /// </summary>
-    private string Write(int binders, bool right)
+    private string Write(int binders, bool right, int terms)
     {
         var e = new ExportBuilder();
         int type = e.Sort(e.One), b = e.Const("B");
@@ -40,11 +40,9 @@ public sealed class VariablesFromFarAwayTests : IDisposable
         int given = e.App(e.Const("r"), e.Const(right ? "a" : "c"), e.Const("b"));
         e.Definition("d", b, e.App(e.Const("h"), e.Const("a"), e.Const("b"), given));
 
-        int last = e.Var(0);
-        var text = new StringBuilder(e.Text);
-        for (int next = last + 1; next < Named; next++) text.Append("{\"bvar\":0,\"ie\":").Append(next).Append("}\n");
+        e.BareVariables(terms - e.Var(0));
         string path = Path.Combine(_dir, "far.ndjson");
-        File.WriteAllText(path, text.ToString());
+        File.WriteAllText(path, e.Text);
         return path;
     }
 
@@ -69,10 +67,10 @@ public sealed class VariablesFromFarAwayTests : IDisposable
     [InlineData(200)]
     public void A_function_keeps_a_variable_that_binders_brought_near(int binders)
     {
-        foreach (string jobs in new[] { "1", "3" })
+        foreach ((int terms, string jobs) in new[] { (Described, "1"), (Described, "3"), (Numbered, "3") })
         {
-            Assert.Equal(0, Cli.Run("--check-export", Write(binders, right: true), "--second", "off", "--jobs", jobs).Exit);
-            Assert.Equal(1, Cli.Run("--check-export", Write(binders, right: false), "--second", "off", "--jobs", jobs).Exit);
+            Assert.Equal(0, Cli.Run("--check-export", Write(binders, right: true, terms), "--second", "off", "--jobs", jobs).Exit);
+            Assert.Equal(1, Cli.Run("--check-export", Write(binders, right: false, terms), "--second", "off", "--jobs", jobs).Exit);
         }
     }
 }

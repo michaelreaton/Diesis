@@ -156,10 +156,13 @@ internal static class Cli
     }
 
     public static (int Exit, string Out, string Err) RunWithKernel(bool useValueChecker, params string[] args)
+        => WithKernel(useValueChecker, () => Run(args));
+
+    public static T WithKernel<T>(bool useValueChecker, Func<T> run)
     {
         string? previous = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER");
         Environment.SetEnvironmentVariable("DIESIS_VALUE_CHECKER", useValueChecker ? "1" : "0");
-        try { return Run(args); }
+        try { return run(); }
         finally { Environment.SetEnvironmentVariable("DIESIS_VALUE_CHECKER", previous); }
     }
 

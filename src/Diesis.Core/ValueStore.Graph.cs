@@ -1203,6 +1203,7 @@ internal sealed partial class ValueChecker
         ulong support = syntax.Reads;
         if ((long)support < 0) return DemandOtherApplication(expr, in syntax, env);
         uint number = ShapeNumbers.Read(numbers, expr.Value);
+        Debug.Assert((number & ShapeNumbers.Named) == 0, "A loaded term that reads no far variable has a number of its own.");
         ulong rest = support & (support - 1);
         if ((rest & (rest - 1)) == 0)
         {
