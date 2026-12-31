@@ -16,11 +16,15 @@ public sealed class Trees(Diesis.Rules.Rules machine, int mostCells = Trees.Most
     /// <summary>A little less than the machine has room for.</summary>
     public const int MostCells = (1 << 30) - (1 << 20);
 
+    /// <summary>The check takes no number above 128 MiB. The proof is about callers that hand in at most 2,147,483,584 bits, and this is about half of it.</summary>
+    public const int MostBits = 1 << 30;
+
     private readonly Dictionary<int, int> _characters = [];
 
     public int Number(BigInteger number)
     {
         RequireRoom();
+        if (number.GetBitLength() > MostBits) throw new DeclinedException("A number is too large for the machine.");
         return machine.Number(number);
     }
 
