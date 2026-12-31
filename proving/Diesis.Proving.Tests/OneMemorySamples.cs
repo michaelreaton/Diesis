@@ -1,0 +1,399 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>Methods as ordinary libraries have them, for the models with one memory. Each one runs beside its model.</summary>
+internal static unsafe class OneMemorySamples
+{
+    // ---- types as values ------------------------------------------------------------------
+
+    public class Animal
+    {
+        public int Legs;
+    }
+
+    public sealed class Dog : Animal
+    {
+        public string? Name;
+    }
+
+    public sealed class Cat : Animal
+    {
+        public double Weight;
+    }
+
+    public enum Color : short
+    {
+        Red = 1,
+        Blue = 7,
+    }
+
+    public static bool IsExactlyADog(Animal one) => one.GetType() == typeof(Dog);
+
+    public static bool AreOfOneType(object one, object other) => one.GetType() == other.GetType();
+
+    public static bool AreNotOfOneType(object one, object other) => one.GetType() != other.GetType();
+
+    public static Type TypeOfOne(object one) => one.GetType();
+
+    public static Type TypeOrInt(object? one) => one?.GetType() ?? typeof(int);
+
+    public static bool IsTheTypeOfInt(Type? type) => type == typeof(int);
+
+    public static bool IsNoType(Type? type) => type is null;
+
+    public static bool AreEqualTypes(Type one, Type? other) => one.Equals(other);
+
+    public static int KindOfType(Type type) => (type.IsValueType ? 1 : 0) + (type.IsEnum ? 2 : 0) + (type.IsArray ? 4 : 0) + (type.IsGenericType ? 8 : 0) + (type.IsInterface ? 16 : 0) + (type.IsAbstract ? 32 : 0) + (type.IsSealed ? 64 : 0) + (type.IsPrimitive ? 128 : 0) + (type.IsClass ? 256 : 0);
+
+    public static int KindOfInt() => (typeof(int).IsValueType ? 1 : 0) + (typeof(int).IsEnum ? 2 : 0) + (typeof(int).IsPrimitive ? 4 : 0) + (typeof(Color).IsEnum ? 8 : 0) + (typeof(Dog).IsSealed ? 16 : 0) + (typeof(Animal).IsSealed ? 32 : 0);
+
+    public static bool CanHold(Type one, Type? other) => one.IsAssignableFrom(other);
+
+    public static bool AnimalHolds(Type? other) => typeof(Animal).IsAssignableFrom(other);
+
+    public static bool HoldsTheObject(Type type, object? one) => type.IsInstanceOfType(one);
+
+    public static bool IsBelowAnimal(Type type) => type.IsSubclassOf(typeof(Animal));
+
+    public static Type? BaseOf(Type type) => type.BaseType;
+
+    public static Type? ElementOf(Type type) => type.GetElementType();
+
+    public static string NameOfDog() => typeof(Dog).Name;
+
+    public static string NameOfType(Type type) => type.Name;
+
+    public static string? FullNameOfType(Type type) => type.FullName;
+
+    public static TypeCode CodeOf(Type? type) => Type.GetTypeCode(type);
+
+    public static TypeCode CodeOfColor() => Type.GetTypeCode(typeof(Color));
+
+    public static int WhichNumber(Type type)
+    {
+        if (type == typeof(int)) return 1;
+        if (type == typeof(string)) return 2;
+        if (type == typeof(double) || type == typeof(float)) return 3;
+        return type.IsArray ? 4 : 0;
+    }
+
+    public static bool HasTheSameHash(Type one, Type other) => one != other || one.GetHashCode() == other.GetHashCode();
+
+    public static void ThrowsAboutAType(Type type) => throw new InvalidOperationException("no " + type);
+
+    // ---- real numbers in memory -----------------------------------------------------------
+
+    public sealed class Measure
+    {
+        public double Value;
+        public float Small;
+        public double? Maybe;
+    }
+
+    public struct Point
+    {
+        public double X, Y;
+        public float Z;
+    }
+
+    public static void WriteDouble(double[] into, int at, double value) => into[at] = value;
+
+    public static void WriteFloat(float[] into, int at, float value) => into[at] = value;
+
+    public static void KeepSum(Measure at, double one, double other) => at.Value = one + other;
+
+    public static void KeepSmall(Measure at, double value) => at.Small = (float)value;
+
+    public static void KeepMaybe(Measure at, double value) => at.Maybe = value > 1 ? value : null;
+
+    public static Point PointOf(double x, double y) => new() { X = x, Y = -y, Z = (float)(x * y) };
+
+    public static void Scale(Point[] all, double by)
+    {
+        for (int i = 0; i < all.Length; i++)
+        {
+            all[i].X *= by;
+            all[i].Y /= by;
+        }
+    }
+
+    public static object Boxed(double value) => value * 2;
+
+    public static long BitsOf(double value) => BitConverter.DoubleToInt64Bits(value);
+
+    public static int BitsOfSmall(float value) => BitConverter.SingleToInt32Bits(value);
+
+    public static double OfBits(long bits) => BitConverter.Int64BitsToDouble(bits);
+
+    public static float OfSmallBits(uint bits) => BitConverter.UInt32BitsToSingle(bits);
+
+    public static bool IsMinus(double value) => BitConverter.DoubleToInt64Bits(value) < 0;
+
+    public static long BitsOfSum(double one, double other) => BitConverter.DoubleToInt64Bits(one + other);
+
+    public static ulong BitsByCast(double value) => Unsafe.BitCast<double, ulong>(value);
+
+    public static Guid GuidOfNumber(Int128 value) => Unsafe.BitCast<Int128, Guid>(value);
+
+    public static double Largest(double[] all)
+    {
+        double most = double.NegativeInfinity;
+        foreach (double one in all) if (one > most) most = one;
+        return most;
+    }
+
+    // ---- real numbers to whole ones -------------------------------------------------------
+
+    public static int ToInt(double value) => (int)value;
+
+    public static uint ToUInt(double value) => (uint)value;
+
+    public static long ToLong(double value) => (long)value;
+
+    public static ulong ToULong(double value) => (ulong)value;
+
+    public static int FloatToInt(float value) => (int)value;
+
+    public static ulong FloatToULong(float value) => (ulong)value;
+
+    public static byte ToByte(double value) => value is >= 0 and < 256 ? (byte)value : (byte)0;
+
+    public static short ToShort(double value) => value is > -32769 and < 32768 ? (short)value : (short)0;
+
+    public static int ToIntChecked(double value) => checked((int)value);
+
+    public static uint ToUIntChecked(double value) => checked((uint)value);
+
+    public static long ToLongChecked(double value) => checked((long)value);
+
+    public static ulong ToULongChecked(double value) => checked((ulong)value);
+
+    public static byte ToByteChecked(double value) => checked((byte)value);
+
+    public static sbyte ToSByteChecked(double value) => checked((sbyte)value);
+
+    public static short ToShortChecked(float value) => checked((short)value);
+
+    public static ushort ToUShortChecked(float value) => checked((ushort)value);
+
+    public static long FloatToLongChecked(float value) => checked((long)value);
+
+    // ---- fields where the program puts them -----------------------------------------------
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Either
+    {
+        [FieldOffset(0)] public string? Name;
+        [FieldOffset(8)] public long Long;
+        [FieldOffset(8)] public double Double;
+        [FieldOffset(12)] public ushort High;
+        [FieldOffset(16)] public object? Tag;
+        [FieldOffset(24)] public byte Kind;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Bits
+    {
+        [FieldOffset(0)] public float Real;
+        [FieldOffset(0)] public uint Whole;
+        [FieldOffset(3)] public byte Last;
+    }
+
+    public sealed class Holder
+    {
+        public Either One;
+        public Bits Two;
+    }
+
+    public static Either EitherOf(string? name, double value) => new() { Name = name, Double = value, Tag = name, Kind = 3 };
+
+    public static long LongOf(Either one) => one.Long + one.High + one.Kind;
+
+    public static void PutInto(Holder at, long value, string? name)
+    {
+        at.One.Long = value;
+        at.One.High = 7;
+        at.One.Tag = name;
+        at.Two.Whole = (uint)value;
+        at.Two.Last = 0x40;
+    }
+
+    public static double DoubleIn(Holder at) => at.One.Double + at.Two.Real;
+
+    public static uint WholeOf(float value) => BitsOfReal(value).Whole;
+
+    public static int LastOf(float value) => BitsOfReal(value).Last;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Bits BitsOfReal(float value) => new() { Real = value };
+
+    // ---- blocks of memory -----------------------------------------------------------------
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Large
+    {
+        public int First;
+        public fixed byte Bytes[1200];
+        public int Last;
+    }
+
+    public struct Wide
+    {
+        public long A, B, C, D;
+    }
+
+    public static int UsesALargeOne(int value, int at)
+    {
+        Large one = default;
+        one.First = value;
+        one.Last = value + 1;
+        one.Bytes[at & 1023] = (byte)value;
+        return one.First + one.Last + one.Bytes[at & 1023] + one.Bytes[(at + 1) & 1023];
+    }
+
+    public static void ClearsALargeOne(Large[] all, int at) => all[at] = default;
+
+    public static void CopiesALargeOne(Large[] all, int from, int to) => all[to] = all[from];
+
+    public static int CopiesByPointer(int value)
+    {
+        Large one = default, other = default;
+        one.First = value;
+        one.Bytes[5] = 9;
+        Unsafe.CopyBlock(&other, &one, (uint)sizeof(Large));
+        return other.First + other.Bytes[5];
+    }
+
+    public static int FillsABlock(byte value, int count)
+    {
+        byte* bytes = stackalloc byte[64];
+        Unsafe.InitBlock(bytes, value, (uint)(count & 63));
+        return bytes[0] + bytes[31] + bytes[62];
+    }
+
+    public static void CopiesBytesOfArrays(int[] from, int begin, byte[] to, int into, int count) => Buffer.BlockCopy(from, begin, to, into, count);
+
+    public static void CopiesWithinOne(short[] all, int begin, int into, int count) => Buffer.BlockCopy(all, begin, all, into, count);
+
+    public static long LengthOf(int[] all) => all.LongLength;
+
+    // ---- pointers and numbers -------------------------------------------------------------
+
+    public static nint NativeOf(int value) => new(value);
+
+    public static nint NativeOfLong(long value) => new(value);
+
+    public static int NumberOf(nint value) => value.ToInt32();
+
+    public static bool IsNoAddress(nint value) => value == IntPtr.Zero;
+
+    public static nuint UnsignedOf(ulong value) => new(value);
+
+    public static bool PointsToNothing(nint address) => (byte*)address == null;
+
+    public static nint ThereAndBack(nint address) => (nint)((byte*)address + 3);
+
+    public static long BetweenAddresses(nint one, nint other) => (byte*)one - (byte*)other;
+
+    public static int ThroughTwoPointers(int value)
+    {
+        int here = value;
+        int* at = &here;
+        int** behind = &at;
+        **behind += 2;
+        return here;
+    }
+
+    public static int SumByPointer(int[] all)
+    {
+        int sum = 0;
+        fixed (int* first = all)
+        {
+            for (int* at = first, end = first + all.Length; at < end; at++) sum += *at;
+        }
+        return sum;
+    }
+
+    // ---- values with a question mark ------------------------------------------------------
+
+    public static object? AsObject(int? value) => value;
+
+    public static bool IsNothing(double? value) => (object?)value is null;
+
+    public static int? AsMaybe(object? one) => one as int?;
+
+    public static int OrNothing(object? one) => one as int? ?? -1;
+
+    public static bool IsColor(object? one) => one is Color?;
+
+    public static Color? CastToColor(object? one) => one is null or Color ? (Color?)one : null;
+
+    // ---- arrays from a pool ---------------------------------------------------------------
+
+    public static string? KeepsInAPool(string? first, string? second)
+    {
+        string?[] all = System.Buffers.ArrayPool<string?>.Shared.Rent(3);
+        (all[0], all[1]) = (first, second);
+        string? found = all[0] is null ? all[1] : all[0];
+        System.Buffers.ArrayPool<string?>.Shared.Return(all, clearArray: true);
+        return found;
+    }
+
+    public static int LengthInAPool(int count)
+    {
+        ArraySegment<byte>[] all = System.Buffers.ArrayPool<ArraySegment<byte>>.Shared.Rent(count & 63);
+        all[0] = new ArraySegment<byte>(new byte[4], 1, 2);
+        int length = all.Length + all[0].Offset;
+        System.Buffers.ArrayPool<ArraySegment<byte>>.Shared.Return(all, clearArray: true);
+        return length;
+    }
+
+    public static int WhereIs(object?[] all, object? one) => Array.IndexOf(all, one);
+
+    // ---- texts ----------------------------------------------------------------------------
+
+    public static bool StartsWithA(string text) => text.StartsWith('a');
+
+    public static bool EndsWithB(string text) => text.EndsWith('b');
+
+    public static bool StartsWithText(string text, string with) => text.StartsWith(with, StringComparison.Ordinal);
+
+    public static bool EndsWithText(string text, string with) => text.EndsWith(with, StringComparison.Ordinal);
+
+    public static bool IsEqualInKind(string? one, string? other, StringComparison kind) => string.Equals(one, other, kind);
+
+    public static bool IsEqualOrdinal(string one, string? other) => one.Equals(other, StringComparison.Ordinal);
+
+    public static bool SpanStartsWith(ReadOnlySpan<char> text) => text.StartsWith("ab");
+
+    public static bool MemoryHasFirst(byte[] all, int start)
+    {
+        ReadOnlyMemory<byte> memory = all.AsMemory(start);
+        return memory.Span.Length > 0 && memory.Span[0] == 1;
+    }
+
+    // ---- instructions of a processor --------------------------------------------------------
+
+    public static uint LowestBits(uint value)
+    {
+        uint result = 0;
+        for (int i = 0; i < 40 && value != 0; i++)
+        {
+            result = (result * 3) + (uint)(value & (0 - value));
+            value = Bmi1.IsSupported ? Bmi1.ResetLowestSetBit(value) : value & (value - 1);
+        }
+        return result;
+    }
+
+    public static ulong LowestOfLong(ulong value) => Bmi1.X64.IsSupported ? Bmi1.X64.ExtractLowestSetBit(value) ^ Bmi1.X64.GetMaskUpToLowestSetBit(value) : value & (0 - value) ^ value ^ (value - 1);
+
+    public static uint AndNotOf(uint one, uint other) => Bmi1.IsSupported ? Bmi1.AndNot(one, other) : ~one & other;
+}

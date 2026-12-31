@@ -195,7 +195,7 @@ internal static class AnyClass
         bool Add(CilType x, CilType y)
         {
             (x, y) = (CodeTypes.AsInSignature(MemoryLayouts.Unmarked(x)), CodeTypes.AsInSignature(MemoryLayouts.Unmarked(y)));
-            if (x.Text == y.Text) return true;
+            if (CodeLibrary.IsOne(x, y)) return true;
             if (!IsIn(x) && !IsIn(y)) return false;
             if (y.Kind == CilTypeKind.AnyClass && x.Kind != CilTypeKind.AnyClass) (x, y) = (y, x);
             if (x.Kind == CilTypeKind.AnyClass)
@@ -207,7 +207,7 @@ internal static class AnyClass
             }
             if (x.Kind != y.Kind || x.Element is not { } first || y.Element is not { } second) return false;
             if (x.Kind != CilTypeKind.Generic) return x.Text[first.Text.Length..] == y.Text[second.Text.Length..] && Add(first, second);
-            return first.Text == second.Text && x.Arguments.Length == y.Arguments.Length && x.Arguments.Zip(y.Arguments).All(p => Add(p.First, p.Second));
+            return CodeLibrary.IsOne(first, second) && x.Arguments.Length == y.Arguments.Length && x.Arguments.Zip(y.Arguments).All(p => Add(p.First, p.Second));
         }
     }
 
@@ -217,11 +217,11 @@ internal static class AnyClass
     /// <param name="found">What stands for them, by their texts.</param>
     public static bool Matches(CilType written, CilType type, Dictionary<string, CilType> found)
     {
-        if (written.Kind == CilTypeKind.Other && written.Element is null && written.Text.StartsWith(Mark)) return found.TryAdd(written.Text, type) || found[written.Text].Text == type.Text;
-        if (written.Text == type.Text) return true;
+        if (written.Kind == CilTypeKind.Other && written.Element is null && written.Text.StartsWith(Mark)) return found.TryAdd(written.Text, type) || CodeLibrary.IsOne(found[written.Text], type);
+        if (CodeLibrary.IsOne(written, type)) return true;
         if (written.Kind != type.Kind || written.Element is not { } first || type.Element is not { } second) return false;
         if (written.Kind != CilTypeKind.Generic) return written.Text[first.Text.Length..] == type.Text[second.Text.Length..] && Matches(first, second, found);
-        return first.Text == second.Text && written.Arguments.Length == type.Arguments.Length && written.Arguments.Zip(type.Arguments).All(p => Matches(p.First, p.Second, found));
+        return CodeLibrary.IsOne(first, second) && written.Arguments.Length == type.Arguments.Length && written.Arguments.Zip(type.Arguments).All(p => Matches(p.First, p.Second, found));
     }
 
     private static bool IsPartOf(CilType parameter, CilType type) => type.Text == parameter.Text || type.Arguments.Any(a => IsPartOf(parameter, a)) || (type.Element is { } element && IsPartOf(parameter, element));
@@ -231,25 +231,15 @@ internal static class AnyClass
 
     // ---- names ----------------------------------------------------------------------------
 
-    /// <summary>The name of a type in parts, one after the other: texts, and the parameters between them.</summary>
-    public static IEnumerable<(string? Text, CilType? Parameter)> PartsOf(CilType type)
+    /// <summary>The name of a type in parts, one after the other: texts, and the parameters between them, as the names have them.</summary>
+    /// <remarks>No name of a type that a file defines has the mark in it. See <see cref="CodeLibrary.NameOf"/>.</remarks>
+    public static IEnumerable<(string Text, bool IsParameter)> PartsOf(string name)
     {
-        if (type.Kind == CilTypeKind.AnyClass) return [(null, type)];
-        if (!IsIn(type)) return [(type.Text, null)];
-        IEnumerable<(string? Text, CilType? Parameter)> parts;
-        if (type.Kind == CilTypeKind.Generic)
+        for (int i = 0, end; i < name.Length; i = end)
         {
-            string begin = CodeTypes.WithoutNumbers(type.Element!.Text) + "<";
-            parts = type.Arguments.SelectMany((a, i) => PartsOf(a).Prepend((i == 0 ? begin : ", ", null))).Append((">", null));
+            bool isParameter = name[i] == Mark;
+            for (end = i + 1; end < name.Length && (isParameter ? char.IsAsciiLetterOrDigit(name[end]) || name[end] == '_' : name[end] != Mark);) end++;
+            yield return (name[i..end], isParameter);
         }
-        else
-        {
-            // An array, a reference or a pointer.
-            CilType element = type.Element!;
-            if (!type.Text.StartsWith(element.Text, StringComparison.Ordinal)) throw new NotModeledException($"the name of the type {type.Text}");
-            parts = PartsOf(element).Append((type.Text[element.Text.Length..], null));
-        }
-        (string? Text, CilType? Parameter)[] all = [.. parts];
-        return string.Concat(all.Select(static p => p.Text ?? p.Parameter!.Text)) == type.Text ? all : throw new NotModeledException($"the name of the type {type.Text}");
     }
 }

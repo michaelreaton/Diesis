@@ -33,7 +33,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsExactly(ModelValue memory, ModelValue number, CilType type, CilInstruction instruction)
     {
         ModelValue name = NameIn(type, instruction);
-        return _exactTypes.TryGetValue(number, out CilType? exact) ? AreOne(exact, type) : IsUsualComparer(number, type) ?? Of("isOf", WithoutWrites(memory), number, name);
+        return _exactTypes.TryGetValue(number, out CilType? exact) ? AreOne(exact, type, instruction) : IsUsualComparer(number, type) ?? Of("isOf", WithoutWrites(memory), number, name);
     }
 
     /// <summary>From here on it is known that a number is that of an object of a class.</summary>
@@ -78,9 +78,9 @@ internal sealed partial class MemoryTranslator
         var no = new SortedSet<string>(StringComparer.Ordinal);
         foreach (CilType one in Candidates(isException ? exception : null))
         {
-            if (one.Text == type.Text || !_method.Assembly.Library.HasOneName(one)) continue;
-            if (IsBelow(one, type)) yes.Add(one.Text);
-            else if (isException) no.Add(one.Text);
+            if (_method.Assembly.Library.NameOf(one) is not { } known || known == name.Name) continue;
+            if (IsBelow(one, type)) yes.Add(known);
+            else if (isException) no.Add(known);
         }
         return Of("isKind", memory, number, name, _values.Names(yes), _values.Names(no));
     }
@@ -89,7 +89,7 @@ internal sealed partial class MemoryTranslator
     private readonly HashSet<ModelValue> _exceptions = [];
 
     /// <summary>The classes that objects can have, as far as the assembly of the method says: all of them, or those of exceptions with the usual ones of .NET.</summary>
-    private IEnumerable<CilType> Candidates(CilType? exception)
+    private CilType[] Candidates(CilType? exception)
     {
         CodeAssembly assembly = _method.Assembly;
         if (assembly.Library.ClassesOf.TryGetValue((assembly, exception is not null), out CilType[]? known)) return known;
@@ -116,7 +116,7 @@ internal sealed partial class MemoryTranslator
     /// another. See <see cref="MayBeBelow"/>.
     /// </summary>
     public static bool IsBelow(CilType type, CilType above)
-        => IsNamed(type, above) ? SameAbove(type, above).Any(t => CilContext.TextOf(t.Type.Arguments) == CilContext.TextOf(above.Arguments)) : above.Is(PrimitiveTypeCode.Object) || type.Text == above.Text;
+        => IsNamed(type, above) ? SameAbove(type, above).Any(t => CodeLibrary.AreOne(t.Type.Arguments, above.Arguments)) : above.Is(PrimitiveTypeCode.Object) || CodeLibrary.IsOne(type, above);
 
     /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. Only when it cannot is it known that an object of the one is none of the other.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
@@ -127,8 +127,15 @@ internal sealed partial class MemoryTranslator
     public static IEnumerable<CilType> ThatFit(CilType type, CilType above)
     {
         foreach ((CilType one, GenericParameterAttributes[] variance) in SameAbove(type, above))
-            if (Enumerable.Range(0, variance.Length).All(i => AnyClass.MayBeOne(one.Arguments[i], above.Arguments[i]) || (variance[i] != 0 && !CodeTypes.IsStruct(one.Arguments[i]) && !CodeTypes.IsStruct(above.Arguments[i])))) yield return one;
+            if (CanStandFor(one, variance, above)) yield return one;
     }
+
+    /// <summary>Whether a type can be another one of the same declaration, or can stand for it.</summary>
+    /// <param name="one">The type.</param>
+    /// <param name="variance">Whether <c>in</c> or <c>out</c> stands at each type parameter.</param>
+    /// <param name="above">The other one.</param>
+    public static bool CanStandFor(CilType one, GenericParameterAttributes[] variance, CilType above)
+        => Enumerable.Range(0, variance.Length).All(i => AnyClass.MayBeOne(one.Arguments[i], above.Arguments[i]) || (variance[i] != 0 && !CodeTypes.IsStruct(one.Arguments[i]) && !CodeTypes.IsStruct(above.Arguments[i])));
 
     /// <summary>All types of the declaration of another one that a class is derived from or has as interfaces.</summary>
     public static IEnumerable<CilType> OfDeclaration(CilType type, CilType above) => IsNamed(type, above) ? SameAbove(type, above).Select(static t => t.Type) : [];
@@ -138,18 +145,25 @@ internal sealed partial class MemoryTranslator
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, or that it is itself, with whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
     private static IEnumerable<(CilType Type, GenericParameterAttributes[] Variance)> SameAbove(CilType type, CilType above)
     {
-        (CodeAssembly wantedAssembly, TypeDefinitionHandle wanted) = CilMethod.DefinitionOf(above, above.Assembly ?? above.Element!.Assembly!);
+        (CodeAssembly, TypeDefinitionHandle) wanted = CilMethod.DefinitionOf(above, above.Assembly ?? above.Element!.Assembly!);
+        return AllAbove(type, wanted.Item1).Where(a => a.Home == wanted).Select(static a => (a.Type, a.Variance));
+    }
+
+    /// <summary>A type and all that it is derived from or has as interfaces, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
+    /// <param name="type">The type.</param>
+    /// <param name="assembly">Any assembly of the program.</param>
+    public static IEnumerable<(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance)> AllAbove(CilType type, CodeAssembly assembly)
+    {
         var open = new Stack<CilType>([type]);
         for (int steps = 0; steps < 1000 && open.TryPop(out CilType? next); steps++)
         {
             if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive)) continue;
-            (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? wantedAssembly);
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
-            if (assembly == wantedAssembly && handle == wanted)
-                yield return (next, [.. definition.GetGenericParameters().Select(p => assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
+            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? assembly);
+            TypeDefinition definition = home.Metadata.GetTypeDefinition(handle);
+            yield return (next, (home, handle), next.Arguments.Length == 0 ? [] : [.. definition.GetGenericParameters().Select(p => home.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
             var context = new CilContext(next.Arguments, []);
-            if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(assembly, definition.BaseType, context));
-            foreach (InterfaceImplementationHandle one in definition.GetInterfaceImplementations()) open.Push(CilMethod.TypeAt(assembly, assembly.Metadata.GetInterfaceImplementation(one).Interface, context));
+            if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(home, definition.BaseType, context));
+            foreach (InterfaceImplementationHandle one in definition.GetInterfaceImplementations()) open.Push(CilMethod.TypeAt(home, home.Metadata.GetInterfaceImplementation(one).Interface, context));
         }
     }
 

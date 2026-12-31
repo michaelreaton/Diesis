@@ -111,7 +111,7 @@ internal sealed partial class MemoryCode
     private List<KnownClass> ClassesFor(CilMethod called, CilType on, CodeOrigin origin)
     {
         var found = new List<KnownClass>();
-        var seen = new HashSet<string>();
+        var seen = new HashSet<CilType>(CodeLibrary.ByHome);
         if (MemoryTranslator.IsSealed(on))
         {
             Try(on);
@@ -122,13 +122,13 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-            foreach (CilType one in ClassesBelow(assembly, on)) Try(one);
+            foreach (CilType one in assembly.Classes.Behind(on)) Try(one);
         return found.Count > MostClasses ? [] : found;
 
         void Try(CilType one)
         {
             // Of a class whose method nobody knows, there is no more to say than of any other.
-            if (!seen.Add(one.Text) || AsSeenBy(one) is not { } method || RunBy(method, one) is not { } runs || IsUnknown(runs)) return;
+            if (!seen.Add(one) || AsSeenBy(one) is not { } method || RunBy(method, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
             if (found.Count > MostClasses) return;
             found.Add(new KnownClass(one, runs));
         }
@@ -137,61 +137,10 @@ internal sealed partial class MemoryCode
         CilMethod? AsSeenBy(CilType one)
         {
             if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
-            CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).DistinctBy(static t => t.Text)];
+            CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
             return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
         }
     }
-
-    /// <summary>The classes and structs of an assembly of which there can be objects behind a type.</summary>
-    private static CilType[] ClassesBelow(CodeAssembly assembly, CilType on)
-    {
-        Dictionary<(CodeAssembly, string), CilType[]> all = assembly.Library.ClassesBelow;
-        if (all.TryGetValue((assembly, on.Text), out CilType[]? known)) return known;
-        bool isOpen = AnyClass.IsIn(on);
-        IEnumerable<CilType> found = ClassesOf(assembly).Where(one => MemoryTranslator.IsBelow(one, on) || (isOpen && MemoryTranslator.MayBeBelow(one, on)));
-        return all[(assembly, on.Text)] = [.. found, .. isOpen ? ClassesFor(assembly, on) : []];
-    }
-
-    /// <summary>The generic classes and structs of an assembly that are below a type with type parameters in it, for that type.</summary>
-    private static IEnumerable<CilType> ClassesFor(CodeAssembly assembly, CilType on)
-    {
-        foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
-        {
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
-            int count = definition.GetGenericParameters().Count;
-            if (count == 0 || (definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
-            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
-            CilType[] open = [.. Enumerable.Range(0, count).Select(i => assembly.Types.GetGenericTypeParameter(CilContext.None, i))];
-            foreach (CilType above in MemoryTranslator.OfDeclaration(assembly.Types.GetGenericInstantiation(declared, [.. open]), on))
-            {
-                var found = new Dictionary<string, CilType>();
-                if (above.Arguments.Zip(on.Arguments).All(p => AnyClass.Matches(p.First, p.Second, found)) && open.All(o => found.ContainsKey(o.Text)))
-                    yield return assembly.Types.GetGenericInstantiation(declared, [.. open.Select(o => found[o.Text])]);
-            }
-        }
-    }
-
-    /// <summary>The classes and structs of an assembly of which there can be objects: the generic ones as its code uses them.</summary>
-    private static CilType[] ClassesOf(CodeAssembly assembly)
-    {
-        if (assembly.Library.AllClassesOf.TryGetValue(assembly, out CilType[]? known)) return known;
-        var all = new List<CilType>();
-        foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
-        {
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
-            if ((definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.GetGenericParameters().Count > 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
-            all.Add(CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class))));
-        }
-        foreach (CilType one in assembly.Uses.Made)
-        {
-            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(one, assembly);
-            if (!IsOnlyOnStack(home, home.Metadata.GetTypeDefinition(handle))) all.Add(one);
-        }
-        return assembly.Library.AllClassesOf[assembly] = [.. all.OrderBy(static t => t.Text, StringComparer.Ordinal)];
-    }
-
-    /// <summary>A <c>ref struct</c> is never an object.</summary>
-    private static bool IsOnlyOnStack(CodeAssembly assembly, TypeDefinition definition) => assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
 
     private static void AddAssemblies(CilType type, HashSet<CodeAssembly> assemblies)
     {
@@ -203,8 +152,9 @@ internal sealed partial class MemoryCode
     /// <summary>The method that an object of exactly this type runs. Null when that is not known.</summary>
     private static CilMethod? RunBy(CilMethod called, CilType type)
     {
-        Dictionary<(CilMethod, string), CilMethod?> all = called.Assembly.Library.RunBy;
-        if (!all.TryGetValue((called, type.Text), out CilMethod? known)) all.Add((called, type.Text), known = FindRunBy(called, type));
+        CodeLibrary library = called.Assembly.Library;
+        if (!library.RunBy.TryGetValue(called, out Dictionary<CilType, CilMethod?>? all)) library.RunBy.Add(called, all = new(CodeLibrary.ByHome));
+        if (!all.TryGetValue(type, out CilMethod? known)) all.Add(type, known = FindRunBy(called, type));
         return known;
     }
 
@@ -263,6 +213,10 @@ internal sealed partial class MemoryCode
                     if (IsOwnClass(on)) yield return on;
                     break;
             }
+        }
+        else if (on.Text is "System.Type" or "System.Reflection.TypeInfo" or "System.Reflection.MemberInfo")
+        {
+            yield return NamedOfNet(core, "System.RuntimeType");
         }
         else if (on.Text == "System.Text.Encoding")
         {

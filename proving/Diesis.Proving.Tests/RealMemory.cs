@@ -97,6 +97,13 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         return answer;
     }
 
+    public bool HasInstructions(string group)
+    {
+        bool isOfVectors = group.StartsWith("Vector", StringComparison.Ordinal);
+        Type type = typeof(object).Assembly.GetType($"System.Runtime.Intrinsics.{(isOfVectors ? group : "X86." + group.Replace('.', '+'))}") ?? throw new NotSupportedException($"instructions with the name {group}");
+        return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
+    }
+
     /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
     public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
 
@@ -106,6 +113,14 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (1UL << 50) + (number << 32 >> 8) + (cell << 3) + 16;
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
+
+    public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
+
+    public bool TypeSays(ulong type, string question, ulong other)
+        => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+
+    public ulong TypeGives(ulong type, string question)
+        => question == "GetTypeCode" ? (ulong)Type.GetTypeCode((Type)_objects[type]) : NumberOf(typeof(Type).GetProperty(question) is { } property ? property.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [])!.Invoke(_objects[type], null));
 
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
@@ -127,7 +142,26 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private static readonly ConditionalWeakTable<Assembly, Dictionary<string, Type>> s_named = [];
 
     /// <summary>A type by the name that a model has for it.</summary>
-    private Type? TypeNamed(string name) => TypeNamed(loaded, name);
+    private Type? TypeNamed(string name) => library.TypeNamed(name) is { } known ? TypeOf(known) : TypeNamed(loaded, name);
+
+    /// <summary>The type of .NET for one that the code has. Null when its assembly is not loaded.</summary>
+    private static Type? TypeOf(CilType type)
+    {
+        switch (type.Kind)
+        {
+            case CilTypeKind.Array: return TypeOf(type.Element!)?.MakeArrayType();
+            case CilTypeKind.Generic:
+                Type?[] arguments = [.. type.Arguments.Select(TypeOf)];
+                return arguments.Contains(null) ? null : TypeOf(type.Element!)?.MakeGenericType(arguments!);
+            case CilTypeKind.Named:
+                (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
+                return AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
+            default: return TypeNamed(typeof(object).Assembly, type.Text);
+        }
+    }
+
+    /// <summary>What a type of .NET is called in a memory.</summary>
+    private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
     public static Type? TypeNamed(Assembly loaded, string name)
@@ -323,7 +357,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             {
                 // One that calls several methods, or has the first argument of its method, is none that a model knows.
                 bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null && !called.Method.DeclaringType!.IsValueType;
-                return (TypeOf(called.GetType()).Text, 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
+                return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:
             {
@@ -335,7 +369,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             {
                 Type element = array.GetType().GetElementType()!;
                 MemoryLayout layout = library.MemoryLayouts.Of(TypeOf(element));
-                string name = TypeOf(array.GetType()).Text;
+                string name = NameOf(array.GetType());
                 ref byte first = ref MemoryMarshal.GetArrayDataReference(array);
                 if (layout.IsBytes) return (name, (uint)array.Length, [MemoryMarshal.CreateSpan(ref first, array.Length * SizeOf(element, layout)).ToArray()]);
                 var cells = new object?[array.Length * layout.Cells.Length];
@@ -352,12 +386,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                     MemoryLayout layout = library.MemoryLayouts.Of(of);
                     var cells = new object?[layout.Cells.Length];
                     Fill(cells, 0, layout, ref first, type);
-                    return (of.Text, 0, cells);
+                    return (NameOf(type), 0, cells);
                 }
                 MemoryLayout own = library.MemoryLayouts.OfObject(of);
                 var all = new object?[own.Cells.Length];
                 FillFields(all, 0, own, ref first, type);
-                return (of.Text, 0, all);
+                return (NameOf(type), 0, all);
             }
         }
     }
@@ -380,6 +414,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
             // The only field of a buffer is there many times.
             int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            // Fields over each other have one cell together.
+            if (field.Offset != 0 || layout.Cells[field.Cell] != field.Layout.Cells[0])
+            {
+                cells[first + field.Cell] = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref place, OffsetOf(fields[handle]) - field.Offset), layout.Cells[field.Cell]).ToArray();
+                continue;
+            }
             for (int i = 0; i < times; i++) Fill(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
         }
     }
@@ -418,8 +458,8 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private nint Within(MemoryLayout layout, Type type, int cell)
     {
         if (layout.Fields.Count == 0) return 0;
-        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).Single();
-        return OffsetOf(field) + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).First();
+        return OffsetOf(field) - found.Value.Offset + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
     }
 
     /// <summary>The same for a place of .NET.</summary>
@@ -445,7 +485,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     {
         UInt128 number = 0;
         for (int i = leaf.Bytes - 1; i >= 0; i--) number = number << 8 | bytes[leaf.Offset + i];
-        return leaf.Kind != LeafKind.Real ? number : leaf.Width == 32 ? BitConverter.UInt32BitsToSingle((uint)number) : BitConverter.UInt64BitsToDouble((ulong)number);
+        return leaf.Kind != LeafKind.Real ? number : leaf.Width == 32 ? (object)BitConverter.UInt32BitsToSingle((uint)number) : BitConverter.UInt64BitsToDouble((ulong)number);
     }
 
     public MemoryLayout LayoutOf(Type type) => library.MemoryLayouts.Of(TypeOf(type));

@@ -335,7 +335,12 @@ internal sealed partial class CodeAssembly : IDisposable
     {
         if (type.Kind == HandleKind.TypeDefinition) return (this, (TypeDefinitionHandle)type);
         if (type.Kind != HandleKind.TypeReference) throw new NotModeledException("a constructed type");
+        if (!Library.Homes.TryGetValue((this, type), out (CodeAssembly, TypeDefinitionHandle) known)) Library.Homes.Add((this, type), known = Follow(type));
+        return known;
+    }
 
+    private (CodeAssembly Assembly, TypeDefinitionHandle Type) Follow(EntityHandle type)
+    {
         EntityHandle scope = type;
         while (scope.Kind == HandleKind.TypeReference) scope = Metadata.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope;
         string name = NameOf(type);
@@ -403,6 +408,9 @@ internal sealed partial class CodeAssembly : IDisposable
 
     /// <summary>The same for its generic code itself, with parameters for which any class can stand.</summary>
     public CodeUses OpenUses => field ??= new CodeUses(this, forAnyClass: true);
+
+    /// <summary>Its classes and structs, and what they are derived from.</summary>
+    public ClassesBelow Classes => field ??= new ClassesBelow(this);
 
     public bool HasAttribute(CustomAttributeHandleCollection attributes, string name)
         => attributes.Any(a => AttributeName(a) == name);
@@ -591,25 +599,123 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>The classes of an assembly of which there can be objects, and those of them that are exceptions.</summary>
     public Dictionary<(CodeAssembly Assembly, bool OnlyExceptions), CilType[]> ClassesOf { get; } = [];
 
-    /// <summary>The same with the structs, and with the generic types that the assembly makes objects of.</summary>
-    public Dictionary<CodeAssembly, CilType[]> AllClassesOf { get; } = [];
+    /// <summary>For a method that a call names, the one that an object of a class runs.</summary>
+    public Dictionary<CilMethod, Dictionary<CilType, CilMethod?>> RunBy { get; } = [];
 
-    /// <summary>The classes of an assembly of which there can be objects behind a type, by the text of that.</summary>
-    public Dictionary<(CodeAssembly Assembly, string Type), CilType[]> ClassesBelow { get; } = [];
+    /// <summary>
+    /// The types that have a name in a memory. A memory knows the type of an object by it, so no two types may have one name. What C# writes for its own types belongs to these: a class can be called <c>@int</c>.
+    /// </summary>
+    private readonly Dictionary<string, (string Identity, CilType? Type)> _typeNames = s_ownNames.ToDictionary(static n => n, static n => (n, (CilType?)null));
 
-    /// <summary>The method that an object of a class runs for one that a call names, by the text of the class.</summary>
-    public Dictionary<(CilMethod Called, string Class), CilMethod?> RunBy { get; } = [];
+    private static readonly string[] s_ownNames = ["bool", "char", "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "nint", "nuint", "float", "double", "string", "object", "void", "variables"];
 
-    /// <summary>The first type that had a name. A memory knows the type of an object by its name.</summary>
-    private readonly Dictionary<string, string> _typeNames = [];
+    private readonly Dictionary<string, string> _namesOfTypes = [];
 
-    /// <summary>Whether no other type than this one had its name so far.</summary>
-    public bool HasOneName(CilType type)
+    /// <summary>
+    /// What a type is called in a memory. It is how C# writes it, and when another type is written in the same way, the second one of them has its assembly behind that. Null for a type that nobody can tell from others.
+    /// </summary>
+    /// <remarks>
+    /// The name of <c>Box&lt;string&gt;</c> is made of that of <c>Box</c> and that of <c>string</c>. So it is the same one that a model for any class <c>T</c> makes of the name of <c>Box&lt;T&gt;</c> when <c>T</c> is <c>string</c>.
+    /// </remarks>
+    public string? NameOf(CilType type)
     {
-        if (IdentityOf(type) is not { } identity) return false;
-        _typeNames.TryAdd(type.Text, identity);
-        return _typeNames[type.Text] == identity;
+        if (IdentityOf(type) is not { } identity) return null;
+        if (_namesOfTypes.TryGetValue(identity, out string? known)) return known;
+        if (NameOfParts(type) is not { } name) return null;
+        if (type.Kind is CilTypeKind.Named)
+        {
+            // What a model for any class puts in for a type parameter begins with this mark.
+            if (name.Contains(AnyClass.Mark, StringComparison.Ordinal)) return null;
+            if (!IsFree()) name = $"{type.Text} of {type.Assembly!.Resolve(type.Handle).Assembly.Name}";
+            while (!IsFree()) name += " (another one)";
+        }
+        // Only with commas and brackets in the names of the parts.
+        else if (!IsFree()) return null;
+        _typeNames[name] = (identity, type);
+        _namesOfTypes.Add(identity, name);
+        return name;
+
+        bool IsFree() => !_typeNames.TryGetValue(name, out var taken) || taken.Identity == identity;
     }
+
+    /// <summary>The name of a type, made of those of its parts.</summary>
+    private string? NameOfParts(CilType type)
+    {
+        if (type.Kind == CilTypeKind.Generic)
+        {
+            string?[] arguments = [.. type.Arguments.Select(NameOf)];
+            return arguments.Contains(null) || NameOfGeneric(type.Element!) is not { } declared ? null : $"{declared}<{string.Join(", ", arguments)}>";
+        }
+        if (type.Element is not { } element) return type.Text;
+        return NameOf(element) is { } of && type.Text.StartsWith(element.Text, StringComparison.Ordinal) ? of + type.Text[element.Text.Length..] : null;
+    }
+
+    /// <summary>What stands before the brackets of a generic type. <c>A&lt;T&gt;.B</c> and <c>A.B&lt;T&gt;</c> are written in the same way, too.</summary>
+    private string? NameOfGeneric(CilType declared)
+    {
+        if (IdentityOf(declared) is not { } identity || declared.Text.Contains(AnyClass.Mark, StringComparison.Ordinal)) return null;
+        if (_namesOfGeneric.TryGetValue(identity, out string? known)) return known;
+        string name = CodeTypes.WithoutNumbers(declared.Text), parameters = CountOfParameters(declared);
+        if (!_genericNames.Add(name + parameters))
+        {
+            name = $"{name} of {declared.Assembly!.Resolve(declared.Handle).Assembly.Name}";
+            while (!_genericNames.Add(name + parameters)) name += " (another one)";
+        }
+        return _namesOfGeneric[identity] = name;
+
+        // With another number of types between the brackets, the names of two types are not the same.
+        static string CountOfParameters(CilType declared)
+        {
+            (CodeAssembly assembly, TypeDefinitionHandle handle) = declared.Assembly!.Resolve(declared.Handle);
+            return "`" + assembly.Metadata.GetTypeDefinition(handle).GetGenericParameters().Count.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
+    private readonly Dictionary<string, string> _namesOfGeneric = [];
+    private readonly HashSet<string> _genericNames = [];
+
+    /// <summary>Whether two types are one. That they are written in the same way is not enough: two assemblies can have a type with one name.</summary>
+    public static bool IsOne(CilType a, CilType b)
+        => ReferenceEquals(a, b) || (a.Text == b.Text && a.Kind == b.Kind && a.Kind switch
+        {
+            CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
+            CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
+            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null,
+        });
+
+    /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
+    public static IEqualityComparer<CilType> ByHome { get; } = EqualityComparer<CilType>.Create(static (a, b) => a is null ? b is null : b is not null && IsOne(a, b), static t => t.Text.GetHashCode(StringComparison.Ordinal));
+
+    private static bool HaveOneHome(CilType a, CilType b)
+    {
+        try
+        {
+            return a.Assembly!.Resolve(a.Handle) == b.Assembly!.Resolve(b.Handle);
+        }
+        catch (NotModeledException)
+        {
+            // An assembly that is not there. Nobody can say that the two are one.
+            return false;
+        }
+    }
+
+    /// <summary>Where the types are defined that other assemblies name.</summary>
+    public Dictionary<(CodeAssembly From, EntityHandle Type), (CodeAssembly Assembly, TypeDefinitionHandle Type)> Homes { get; } = [];
+
+    /// <summary>Whether two lists have the same types.</summary>
+    public static bool AreOne(IReadOnlyList<CilType> a, IReadOnlyList<CilType> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (!IsOne(a[i], b[i])) return false;
+        return true;
+    }
+
+    /// <summary>The type that has a name in a memory, or null when no model has named it.</summary>
+    public CilType? TypeNamed(string name) => _typeNames.TryGetValue(name, out (string, CilType? Type) found) ? found.Type : null;
+
+    /// <summary>Type arguments as a key. Two that are written in the same way are not the same.</summary>
+    public string KeyOf(IReadOnlyList<CilType> arguments) => string.Join(", ", arguments.Select(a => NameOf(a) ?? a.Text));
 
     /// <summary>Where a type is defined, and which one it is there. Null for one that is not known.</summary>
     private static string? IdentityOf(CilType type)
@@ -629,7 +735,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             case CilTypeKind.AnyClass:
                 return type.Text;
             default:
-                return null;
+                // An array with several dimensions, or a pointer. What a function pointer takes and gives is not in the text.
+                return type.Element is not null && type.Modifier is null && IdentityOf(type.Element) is { } of ? $"{type.Text} ({of})" : null;
         }
     }
 
@@ -714,6 +821,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             assembly.Dispose();
             throw;
         }
+        if (_loaded.TryGetValue(name, out CodeAssembly? before) && before != assembly) Homes.Clear();
         _loaded[name] = assembly;
         return assembly;
     }
@@ -1213,12 +1321,15 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
             && a.ParameterTypes.Zip(b.ParameterTypes).All(static p => p.First.SameAs(p.Second));
 
     public bool Equals(CilMethod? other) => other is not null && other.Assembly == Assembly && other.Handle == Handle
-        && CilContext.TextOf(Context.OfType) == CilContext.TextOf(other.Context.OfType) && CilContext.TextOf(TypeArguments) == CilContext.TextOf(other.TypeArguments)
+        && CodeLibrary.AreOne(Context.OfType, other.Context.OfType) && CodeLibrary.AreOne(TypeArguments, other.TypeArguments)
         && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && On?.Text == other.On?.Text && (On?.Element ?? On)?.Assembly == (other.On?.Element ?? other.On)?.Assembly;
 
     public override bool Equals(object? obj) => Equals(obj as CilMethod);
 
-    public override int GetHashCode() => HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text);
+    // A generic method can be there for thousands of types.
+    public override int GetHashCode() => _hash ??= HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text, CilContext.TextOf(Context.OfType), CilContext.TextOf(TypeArguments));
+
+    private int? _hash;
 }
 
 /// <summary>Something that a call hands to a method.</summary>

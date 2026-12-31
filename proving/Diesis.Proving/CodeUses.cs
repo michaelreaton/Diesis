@@ -45,15 +45,8 @@ internal sealed class CodeUses
     /// <summary>The methods that the code gives to delegates of a type.</summary>
     public IReadOnlyList<CilMethod> GivenTo(CilType @delegate) => _delegates.TryGetValue(@delegate.Text, out List<CilMethod>? found) ? found : [];
 
-    /// <summary>The methods of the assembly that have type arguments, themselves or by their type.</summary>
-    public IEnumerable<CilMethod> Generic
-    {
-        get
-        {
-            foreach (CilMethod method in _seen)
-                if (method.TypeArguments.Count > 0 || method.Context.OfType.Count > 0) yield return method;
-        }
-    }
+    /// <summary>For each generic method of the assembly, itself or by its type, the method with the types that are used.</summary>
+    public ILookup<MethodDefinitionHandle, CilMethod> Generic => field ??= _seen.Where(static m => m.TypeArguments.Count > 0 || m.Context.OfType.Count > 0).ToLookup(static m => m.Handle);
 
     private void Reach(CilMethod method)
     {

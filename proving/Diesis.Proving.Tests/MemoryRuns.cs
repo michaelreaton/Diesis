@@ -40,7 +40,7 @@ internal sealed class RealCall
         Returns = method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
         Given = method.IsStatic ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
-        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType()!.IsByRefLike) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
+        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
         for (int i = 0; i < Given.Length; i++)
@@ -134,7 +134,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var runs = new List<ModelRun>();
         var open = new Queue<bool[]>([[]]);
         string why = "";
-        while (runs.Count < MostAnswers && open.TryDequeue(out bool[]? answers))
+        int lost = 0;
+        while (runs.Count + lost < MostAnswers && open.TryDequeue(out bool[]? answers))
         {
             ModelRun? run;
             try
@@ -146,7 +147,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 return (MemoryRunOutcome.NotRun, problem.Message);
             }
             if (run is null) return (MemoryRunOutcome.NotRun, why);
-            if (run.End.Memory is null) return (MemoryRunOutcome.Lost, "");
+            for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
+            if (run.End.Memory is null)
+            {
+                lost++;
+                continue;
+            }
             if (run.End.Memory.Asked > 0)
             {
                 // What differs between runs with other bytes in unwritten memory, nobody can compare. In two runs one byte can be the same by chance.
@@ -160,8 +166,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 run = run with { Others = others };
             }
             runs.Add(run);
-            for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
         }
+        if (runs.Count == 0) return (MemoryRunOutcome.Lost, "");
         Tells?.Invoke(runs[0].End.IsThrown ? "throws" : "returns");
         bool isPlace = call.Returns.IsByRef || RealCall.IsSpan(call.Returns);
         object? within = null;
@@ -178,6 +184,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             if (Different(run, call, result, thrown, within is not null) is not { } different) return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
             first ??= different;
+        }
+        // The system may have given the answer with which the model says nothing.
+        if (lost > 0)
+        {
+            Tells?.Invoke($"lost, and otherwise {first}");
+            return (MemoryRunOutcome.Lost, "");
         }
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }

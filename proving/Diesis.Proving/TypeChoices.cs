@@ -51,7 +51,7 @@ internal static class TypeChoices
         return [.. all.Select(static m => AnyClass.Shared(m).Method).Distinct()];
 
         CilType[][] UsesOf(CodeUses uses)
-            => [.. uses.Generic.Where(u => u.Handle == method.Handle && !GrowingTypes.IsTooLong(u)).Select(static u => (CilType[])[.. u.Context.OfType, .. u.TypeArguments]).Where(t => t.Length == parameters.Length)];
+            => [.. uses.Generic[method.Handle].Where(static u => !GrowingTypes.IsTooLong(u)).Select(static u => (CilType[])[.. u.Context.OfType, .. u.TypeArguments]).Where(t => t.Length == parameters.Length)];
     }
 
     private static bool NamesOther(CodeAssembly assembly, GenericParameter parameter)

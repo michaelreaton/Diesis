@@ -28,26 +28,24 @@ internal sealed partial class MemoryTranslator
     /// <summary>What a type is called in a memory.</summary>
     private ModelValue NameIn(CilType type, CilInstruction instruction)
     {
-        type = MemoryLayouts.Unmarked(type);
-        if (!_method.Assembly.Library.HasOneName(type)) throw Refuse("two types with one name", instruction);
-        return NameOf(type);
+        return Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction));
     }
 
-    private ModelValue NameOf(CilType type)
-        => AnyClass.IsIn(type) ? _values.Joined(AnyClass.PartsOf(type).Select(p => p.Parameter is { } parameter ? _names[parameter.Text] : Constant(p.Text!))) : Constant(type.Text);
+    private ModelValue NameOf(CilType type) => Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw new NotModeledException("a type that nobody can tell from others", _method.Display));
+
+    /// <summary>The name of a type, with the names that the model is given in the place of its type parameters.</summary>
+    private ModelValue Name(string name)
+        => name.Contains(AnyClass.Mark, StringComparison.Ordinal) ? _values.Joined(AnyClass.PartsOf(name).Select(p => p.IsParameter ? _names[p.Text] : Constant(p.Text))) : Constant(name);
 
     /// <summary>What a method is called in a delegate.</summary>
     private ModelValue NameIn(CilMethod method, CilInstruction instruction)
     {
-        CilType type = MemoryCode.TypeOf(method);
-        NameIn(type, instruction);
-        if (!AnyClass.IsIn(method)) return Constant(method.NameInCode);
-        var parts = new List<(string? Text, CilType? Type)> { (null, type), ("." + method.Name, null) };
+        var parts = new List<(string? Text, CilType? Type)> { (null, MemoryCode.TypeOf(method)), ("." + method.Name, null) };
         if (method.TypeArguments.Count > 0) Add("<", method.TypeArguments, ">");
         Add("(", method.Signature.ParameterTypes, ")");
-        // With a name put in for a type parameter, this has to be the name that the method has for that type.
+        // With the names of other types put in, this is the name that the method has for those.
         if (string.Concat(parts.Select(static p => p.Text ?? p.Type!.Text)) != method.NameInCode) throw Refuse("the name of a method", instruction);
-        return _values.Joined(parts.Select(p => p.Type is { } one ? NameOf(one) : Constant(p.Text!)));
+        return _values.Joined(parts.Select(p => p.Type is { } one ? NameIn(one, instruction) : Constant(p.Text!)));
 
         void Add(string begin, IReadOnlyList<CilType> types, string end)
         {
