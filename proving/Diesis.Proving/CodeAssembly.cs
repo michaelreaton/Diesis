@@ -585,16 +585,37 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>The same with the structs, and with the generic types that the assembly makes objects of.</summary>
     public Dictionary<CodeAssembly, CilType[]> AllClassesOf { get; } = [];
 
-    /// <summary>The first type that had a name. A memory knows the type of an object by its name.</summary>
-    private readonly Dictionary<string, string> _typeNames = [];
+    /// <summary>
+    /// The types that have a name in a memory. A memory knows the type of an object by it, so no two types may have one name. What C# writes for its own types belongs to these: a class can be called <c>@int</c>.
+    /// </summary>
+    private readonly Dictionary<string, (string Identity, CilType? Type)> _typeNames = s_ownNames.ToDictionary(static n => n, static n => (n, (CilType?)null));
 
-    /// <summary>Whether no other type than this one had its name so far.</summary>
-    public bool HasOneName(CilType type)
+    private static readonly string[] s_ownNames = ["bool", "char", "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong", "nint", "nuint", "float", "double", "string", "object", "void", "variables"];
+
+    private readonly Dictionary<string, string> _namesOfTypes = [];
+
+    /// <summary>
+    /// What a type is called in a memory. It is how C# writes it, and when another type is written in the same way, the second one of them has its assembly behind that. Null for a type that nobody can tell from others.
+    /// </summary>
+    public string? NameOf(CilType type)
     {
-        if (IdentityOf(type) is not { } identity) return false;
-        _typeNames.TryAdd(type.Text, identity);
-        return _typeNames[type.Text] == identity;
+        if (IdentityOf(type) is not { } identity) return null;
+        if (_namesOfTypes.TryGetValue(identity, out string? known)) return known;
+        string name = type.Text;
+        if (!IsFree()) name = $"{type.Text} of {(type.Kind == CilTypeKind.Named ? type.Assembly!.Resolve(type.Handle).Assembly.Name : identity)}";
+        while (!IsFree()) name += " (another one)";
+        _typeNames[name] = (identity, type);
+        _namesOfTypes.Add(identity, name);
+        return name;
+
+        bool IsFree() => !_typeNames.TryGetValue(name, out var taken) || taken.Identity == identity;
     }
+
+    /// <summary>The type that has a name in a memory, or null when no model has named it.</summary>
+    public CilType? TypeNamed(string name) => _typeNames.TryGetValue(name, out (string, CilType? Type) found) ? found.Type : null;
+
+    /// <summary>Type arguments as a key. Two that are written in the same way are not the same.</summary>
+    public string KeyOf(IReadOnlyList<CilType> arguments) => string.Join(", ", arguments.Select(a => NameOf(a) ?? a.Text));
 
     /// <summary>Where a type is defined, and which one it is there. Null for one that is not known.</summary>
     private static string? IdentityOf(CilType type)
@@ -612,7 +633,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
                 string?[] parts = [.. type.Arguments.Prepend(type.Element!).Select(IdentityOf)];
                 return parts.Contains(null) ? null : $"<{string.Join(' ', parts)}>";
             default:
-                return null;
+                // An array with several dimensions, or a pointer. What a function pointer takes and gives is not in the text.
+                return type.Element is not null && type.Modifier is null && IdentityOf(type.Element) is { } of ? $"{type.Text} ({of})" : null;
         }
     }
 

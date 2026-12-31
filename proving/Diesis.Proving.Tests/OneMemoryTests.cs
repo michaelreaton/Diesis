@@ -1,0 +1,140 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata.Ecma335;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>Models with one memory for what ordinary libraries do, each beside its method: with numbers at the limits, with values that are no number, and with objects that are null, the same or of another class.</summary>
+public sealed class OneMemoryTests : IDisposable
+{
+    /// <summary>With how many inputs a method runs at most.</summary>
+    private const int MostInputs = 400;
+
+    /// <summary>Methods whose model is lost on some inputs, with the reason. On all others it has to say what happens.</summary>
+    private static readonly Dictionary<string, string> s_lost = new()
+    {
+        // The code reads the two bytes in front of an empty text, and nobody knows what stands there.
+        [nameof(OneMemorySamples.EndsWithB)] = "a place in front of a text",
+        // With an empty array both pointers are null, and the model asks for a place there.
+        [nameof(OneMemorySamples.SumByPointer)] = "a null pointer that is moved",
+        // Where an address leads nobody knows once it was a number in memory.
+        [nameof(OneMemorySamples.ThroughTwoPointers)] = "a pointer that was in memory",
+    };
+
+    private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
+    private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(OneMemorySamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
+
+    public void Dispose() => _library.Dispose();
+
+    public static TheoryData<string> Names => [.. Methods().Select(static m => m.Name)];
+
+    private static IEnumerable<MethodInfo> Methods() => typeof(OneMemorySamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+
+    [Theory, MemberData(nameof(Names))]
+    public void A_model_with_one_memory_does_what_the_method_does(string name)
+    {
+        MethodInfo method = Methods().Single(m => m.Name == name);
+        MethodModel model = ModelOf(method);
+        var call = new RealCall(method);
+        var runs = new MemoryRuns(_library, _loaded);
+        (int same, int lost) = (0, 0);
+        foreach (Func<object?>[] input in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
+        {
+            object?[] given = [.. input.Select(static make => make())];
+            (MemoryRunOutcome outcome, string about) = runs.Compare(model, call, given);
+            string shown = $"{name}({string.Join(", ", given.Select(static g => g is null ? "null" : g is Array all ? $"[{string.Join(", ", all.Cast<object>())}]" : g.ToString()))}): {about}";
+            Assert.False(outcome == MemoryRunOutcome.Different, shown);
+            Assert.False(outcome == MemoryRunOutcome.NotRun, "not run: " + shown);
+            if (outcome == MemoryRunOutcome.Lost) lost++;
+            else same++;
+            Assert.True(lost == 0 || s_lost.ContainsKey(name), "lost: " + shown);
+        }
+        Assert.True(same > 0 || s_lost.ContainsKey(name), "no input could be compared");
+        // A reason that is not one any more leaves the list.
+        Assert.True(lost > 0 || !s_lost.ContainsKey(name), "the model is lost no more");
+    }
+
+    private MethodModel ModelOf(MethodInfo method)
+    {
+        CodeAssembly assembly = _library.Open(_loaded.Location);
+        CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        CodeModels.InMemoryWithCallees(compiled);
+        return CodeModels.InMemoryOf(compiled);
+    }
+
+    // ---- inputs ---------------------------------------------------------------------------
+
+    /// <summary>All combinations of the values for the parameters, or a part of them that stays the same from run to run.</summary>
+    private static IEnumerable<Func<object?>[]> Inputs(Type[] parameters)
+    {
+        Func<object?>[][] values = [.. parameters.Select(ValuesOf)];
+        long all = values.Aggregate(1L, static (n, v) => n * v.Length);
+        var random = new Random(1);
+        for (long i = 0; i < Math.Min(all, MostInputs); i++)
+        {
+            long rest = all <= MostInputs ? i : random.NextInt64(all);
+            var one = new Func<object?>[values.Length];
+            for (int p = 0; p < one.Length; p++)
+            {
+                one[p] = values[p][rest % values[p].Length];
+                rest /= values[p].Length;
+            }
+            yield return one;
+        }
+    }
+
+    private static readonly double[] s_doubles =
+    [
+        0, -0.0, 1, -1, 0.5, -0.5, 1.5, 2.5, 254.9, 255, 255.5, 256, -128, -128.9, -129, 127.9, 128, 32767, 32767.9, 32768, -32768, -32768.9, -32769, 65535, 65535.9, 65536,
+        2147483647, 2147483647.9, 2147483648, -2147483648, -2147483648.9, -2147483649, 4294967295, 4294967295.9, 4294967296, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854777856,
+        18446744073709549568, 18446744073709551616, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
+    ];
+
+    private static readonly long[] s_numbers = [0, 1, 2, 3, 5, 7, -1, -2, 30, 31, 64, 97, 255, 256, 1023, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, 0x0123456789abcdef, 0x7ff0000000000001];
+
+    private static readonly OneMemorySamples.Dog s_dog = new() { Legs = 4, Name = "Rex" };
+
+    private static Func<object?>[] ValuesOf(Type type)
+    {
+        if (type == typeof(double)) return Given(s_doubles);
+        if (type == typeof(float)) return Given(s_doubles.Select(static d => (float)d).Append(BitConverter.UInt32BitsToSingle(0x7f800001)));
+        if (type == typeof(Int128)) return Given<Int128>([0, 1, -1, Int128.MaxValue, new Int128(0x0123456789abcdef, 0xfedcba9876543210)]);
+        if (Nullable.GetUnderlyingType(type) is { } content) return [static () => null, .. ValuesOf(content)];
+        if (type.IsEnum) return [.. Enumerable.Range(-1, 8).Select(n => (Func<object?>)(() => Enum.ToObject(type, n)))];
+        if (type == typeof(nint)) return Given(s_numbers.Select(static n => (nint)n));
+        if (type.IsPrimitive) return Given(s_numbers.Select(n => type == typeof(ulong) ? (ulong)n : type == typeof(uint) ? (uint)n : type == typeof(int) ? (int)n : type == typeof(byte) ? (object)(byte)n : n));
+        if (type == typeof(string)) return Given<object?>([null, "", "a", "ab", "abc", "b", "A", "\0a", "ß", "ss", new string(['a', 'b'])]);
+        if (type == typeof(Type)) return Given<object?>([null, typeof(int), typeof(string), typeof(double), typeof(int[]), typeof(OneMemorySamples.Animal), typeof(OneMemorySamples.Dog), typeof(OneMemorySamples.Color), typeof(List<int>), typeof(IDisposable), typeof(object)]);
+        if (type == typeof(object) || type == typeof(OneMemorySamples.Animal))
+        {
+            Func<object?>[] animals = [static () => null, static () => s_dog, static () => new OneMemorySamples.Dog { Legs = 3 }, static () => new OneMemorySamples.Cat { Weight = 4.5 }, static () => new OneMemorySamples.Animal { Legs = 6 }];
+            return type != typeof(object) ? animals : [.. animals, static () => "a text", static () => 7, static () => new int[2], static () => OneMemorySamples.Color.Blue, static () => typeof(int)];
+        }
+        if (type == typeof(OneMemorySamples.Measure)) return [static () => null, static () => new OneMemorySamples.Measure { Value = 1.5, Small = -2, Maybe = 3 }];
+        if (type == typeof(OneMemorySamples.Point[])) return [static () => null, static () => Array.Empty<OneMemorySamples.Point>(), static () => s_doubles.Select(static d => new OneMemorySamples.Point { X = d, Y = -d, Z = (float)d }).ToArray()];
+        if (type == typeof(OneMemorySamples.Large[])) return [static () => null, static () => Larges(1), static () => Larges(3)];
+        if (type == typeof(object[])) return [static () => null, static () => Array.Empty<object>(), static () => new object?[] { "a", null, s_dog }];
+        if (type == typeof(double[])) return [static () => null, static () => Array.Empty<double>(), static () => new double[] { 1, 2 }, static () => (double[])s_doubles.Clone(), static () => s_doubles.Reverse().ToArray(), static () => s_doubles[..45]];
+        if (type == typeof(float[])) return [static () => null, static () => new float[] { 1, 2 }];
+        if (type == typeof(int[])) return [static () => null, static () => Array.Empty<int>(), static () => new[] { 1, -2, 0x01020304 }];
+        if (type == typeof(short[])) return [static () => null, static () => new short[] { 1, -2, 0x0102, 9, 8 }];
+        if (type == typeof(byte[])) return [static () => null, static () => Array.Empty<byte>(), static () => new byte[] { 1 }, static () => Enumerable.Range(1, 40).Select(static n => (byte)n).ToArray()];
+        if (type == typeof(ReadOnlySpan<char>)) return [static () => new RealSpan(null, 0, 0), static () => new RealSpan("abc".ToCharArray(), 0, 3), static () => new RealSpan("aab".ToCharArray(), 1, 2), static () => new RealSpan("a".ToCharArray(), 0, 1)];
+        throw new NotSupportedException($"no inputs for {type}");
+    }
+
+    private static Func<object?>[] Given<T>(IEnumerable<T> values) => [.. values.Select(static v => (Func<object?>)(() => v))];
+
+    private static OneMemorySamples.Large[] Larges(int count)
+    {
+        var all = new OneMemorySamples.Large[count];
+        for (int i = 0; i < count; i++) (all[i].First, all[i].Last) = (i + 5, i - 5);
+        return all;
+    }
+}

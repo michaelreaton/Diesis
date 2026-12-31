@@ -48,8 +48,78 @@ internal sealed partial class MemoryTranslator
             : Of("clearCells", state.Memory, place.Leaves[0]!, place.Leaves[1]!, count, _values.Cells(MemoryLayout.TextOf(layout.Cells)));
     }
 
+    /// <summary><c>cpblk</c> and <c>initblk</c>: a block of bytes that is copied, or gets one value.</summary>
+    private void Block(CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        MemorySlot size = Pop(state, instruction);
+        if (instruction.Operation == ILOpCode.Cpblk)
+        {
+            MemorySlot from = PopPlace(state, instruction), into = PopPlace(state, instruction);
+            CopyBlock(into, from, size, instruction, state, ref at);
+            return;
+        }
+        MemorySlot value = Pop(state, instruction), place = PopPlace(state, instruction);
+        FillBlock(place, value, size, instruction, state, ref at);
+    }
+
+    private void CopyBlock(MemorySlot into, MemorySlot from, MemorySlot size, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue bytes = SizeOf(size, instruction);
+        // Which byte is read first is not said anywhere, so two blocks that share some may give anything.
+        if (from.Variable is null && into.Variable is null && !Require(_values.Or(_values.Equal(bytes, Number(0)), AreApart(from, into, bytes)), ref at, Lost, state)) return;
+        CopyElements(into, from, bytes, _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), instruction, state, ref at);
+    }
+
+    private void FillBlock(MemorySlot place, MemorySlot value, MemorySlot size, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue bytes = SizeOf(size, instruction);
+        if (value.Kind != StackKind.Int32) throw Refuse("a number of another type than its parameter", instruction);
+        if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
+        MemoryLayout one = _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
+        if (!Require(_values.Or(_values.Equal(bytes, Number(0)), HasElements(state.Memory, place, bytes, one, instruction)), ref at, Lost, state)) return;
+        state.Memory = Of("fill", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, _values.Resize(_values.Resize(value.Single, 8, signed: false), 64, signed: false), Number(1), bytes);
+    }
+
+    private ModelValue SizeOf(MemorySlot size, CilInstruction instruction)
+        => size.Kind == StackKind.Int32 ? _values.Resize(size.Single, 64, signed: false) : throw Refuse("a number of another type than its parameter", instruction);
+
+    /// <summary>Whether two blocks of bytes share none.</summary>
+    private ModelValue AreApart(MemorySlot a, MemorySlot b, ModelValue bytes)
+    {
+        ModelValue isOne = _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!));
+        ModelValue isBefore = _values.Not(UnsignedLess(b.Leaves[2]!, Plus(a.Leaves[2]!, bytes))), isBehind = _values.Not(UnsignedLess(a.Leaves[2]!, Plus(b.Leaves[2]!, bytes)));
+        return _values.Or(_values.Not(isOne), _values.Or(isBefore, isBehind));
+    }
+
+    /// <summary>Whether an object has elements: an array, or a text.</summary>
+    private ModelValue HasElements(ModelValue number, MemoryState state, CilInstruction instruction)
+    {
+        if (_exactTypes.TryGetValue(number, out CilType? exact)) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
+        ModelValue memory = WithoutWrites(state.Memory);
+        return _values.Or(Of("isOf", memory, number, _values.Text(ModelType.Text, "string")), IsKind(memory, number, CoreType("System.Array"), instruction));
+    }
+
+    /// <summary><c>Buffer.BlockCopy</c>: bytes of one array of numbers into another one.</summary>
+    private static void CopyBytes(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        (MemorySlot from, MemorySlot to) = (call.Given[0], call.Given[2]);
+        MemoryLayout first = t.ElementsOf(from, call.Instruction), second = t.ElementsOf(to, call.Instruction);
+        if (first.Type.Kind != CilTypeKind.Primitive || second.Type.Kind != CilTypeKind.Primitive || !first.IsBytes || !second.IsBytes) throw t.Refuse("a copy of the bytes of something that is no number", call.Instruction);
+        if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
+        ModelValue begin = call.Given[1].Single, into = call.Given[3].Single, count = call.Given[4].Single;
+        if (!t.Fails(t._values.Or(t.IsNegative(begin), t._values.Or(t.IsNegative(into), t.IsNegative(count))), "System.ArgumentOutOfRangeException", state, ref at)) return;
+        ModelValue bytes = Long(count), isLong = t._values.Or(t.UnsignedLess(BytesIn(from, first), t.Plus(Long(begin), bytes)), t.UnsignedLess(BytesIn(to, second), t.Plus(Long(into), bytes)));
+        if (!t.Fails(isLong, "System.ArgumentException", state, ref at)) return;
+        t.CopyElements(PlaceAt(to.Single, t.Number(0), Long(into), null), PlaceAt(from.Single, t.Number(0), Long(begin), null), bytes, t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), call.Instruction, state, ref at);
+
+        ModelValue Long(ModelValue number) => t._values.Resize(number, 64, signed: false);
+
+        ModelValue BytesIn(MemorySlot array, MemoryLayout element) => t.Times(Long(t.LengthOf(state, array.Single)), (ulong)element.Size);
+    }
+
     private static Meaning? MeaningOfBuffer(CilMethod called, int count) => called.Name switch
     {
+        "BlockCopy" when count == 5 && called.Signature.ParameterTypes[0].Text == "System.Array" => CopyBytes,
         "Memmove" or "BulkMoveWithWriteBarrier" when count == 3 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             MemoryLayout layout = c.Method.TypeArguments.Count == 1 ? t.LayoutOf(c.TypeArgument, c.Instruction) : t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
@@ -153,7 +223,7 @@ internal sealed partial class MemoryTranslator
         (MemorySlot from, MemorySlot to) = (call.Given[0], call.Given[isShort ? 1 : 2]);
         ModelValue zero = t._values.Literal(32, 0), first = isShort ? zero : call.Given[1].Single, second = isShort ? zero : call.Given[3].Single, length = call.Given[^1].Single;
         MemoryLayout layout = t.ElementsOf(from, call.Instruction);
-        if (t.ElementsOf(to, call.Instruction).Type.Text != layout.Type.Text) throw t.Refuse("a copy between arrays of two types", call.Instruction);
+        if (!t.ElementsOf(to, call.Instruction).Type.SameAs(layout.Type)) throw t.Refuse("a copy between arrays of two types", call.Instruction);
         if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
         if (!t.IsExact(from, call.Instruction, state, ref at) || !t.IsExact(to, call.Instruction, state, ref at)) return;
         ModelValue negative = t._values.Or(t.IsNegative(length), t._values.Or(t.IsNegative(first), t.IsNegative(second)));
@@ -185,6 +255,35 @@ internal sealed partial class MemoryTranslator
             t.PushBool(s, c.Method.Name == "op_Inequality" ? t._values.Not(same) : same);
         }
         : null;
+
+    /// <summary>The kinds of <c>StringComparison</c>: two for the culture of the user, two for none, and two that go by the numbers of the characters.</summary>
+    private const int LastOfUser = 1, ByNumbers = 4, LastComparison = 5;
+
+    /// <summary><c>string.Equals</c> with a kind of comparison. What two texts are in a culture nobody knows, but a text is always equal to itself, and never to null.</summary>
+    private static void EqualTexts(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue a = call.Given[0].Single, b = call.Given[1].Single, kind = call.Given[2].Single;
+        if (!t.Fails(t.UnsignedLess(t._values.Literal(32, LastComparison), kind), "System.ArgumentException", state, ref at)) return;
+        ModelValue byNumbers = t.Of("sameText", state.Memory, a, b), isByNumbers = t._values.Equal(kind, t._values.Literal(32, ByNumbers));
+        if (kind.IsLiteral && kind.Literal == ByNumbers)
+        {
+            t.PushBool(state, byNumbers);
+            return;
+        }
+        ModelValue isSame = t._values.Or(t.IsOneObject(a, b), t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), t.Says("whether two texts are equal in a culture", state)));
+        // The first question for the culture of the user leaves the answer in static fields.
+        if (!kind.IsLiteral || kind.Literal <= LastOfUser) t.ForgetStatics("System.Globalization.CultureInfo", call.Instruction, state);
+        t.PushBool(state, kind.IsLiteral ? isSame : t._values.Select(isByNumbers, byNumbers, isSame));
+    }
+
+    /// <summary>Forgets the static fields of a type of .NET, also those of this thread.</summary>
+    private void ForgetStatics(string name, CilInstruction instruction, MemoryState state)
+    {
+        CilType type = CoreType(name);
+        ModelValue count = Number((ulong)_layouts.OfStatics(type).Cells.Length);
+        string own = NameOf(type, instruction);
+        foreach (string one in (string[])[own, own + " (of a thread)"]) state.Memory = Of("forgetCells", state.Memory, _values.Calculate(RealFunction.Named("Dotnet.staticsOf"), _values.Text(ModelType.Text, one)), Number(0), count);
+    }
 
     // ---- comparers ------------------------------------------------------------------------
 

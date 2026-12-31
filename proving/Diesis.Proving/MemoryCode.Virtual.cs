@@ -237,6 +237,10 @@ internal sealed partial class MemoryCode
                     break;
             }
         }
+        else if (on.Text is "System.Type" or "System.Reflection.TypeInfo" or "System.Reflection.MemberInfo")
+        {
+            yield return NamedOfNet(core, "System.RuntimeType");
+        }
         else if (on.Text == "System.Text.Encoding")
         {
             yield return NamedOfNet(core, "System.Text.UTF8Encoding.UTF8EncodingSealed");

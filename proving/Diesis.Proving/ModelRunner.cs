@@ -524,6 +524,11 @@ internal sealed class ModelRunner(CodeModels models)
                     => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
                 ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.staticsOf" or "Dotnet.literal" or "Dotnet.dataOf"
                     => (UInt128)(name == "Dotnet.staticsOf" ? world.StaticsOf(value.Arguments[0].Name!) : name == "Dotnet.dataOf" ? world.DataOf(value.Arguments[0].Name!) : world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!)),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeOf" => (UInt128)world.TypeOf(value.Arguments[0].Name!),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeSays"
+                    => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
+                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeGives"
+                    => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
                 ModelOperation.CellNumber => (UInt128)(ulong)value.Literal,
                 ModelOperation.Cells => value.Name!,
                 ModelOperation.Names => value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries),
