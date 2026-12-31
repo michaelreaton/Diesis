@@ -17,11 +17,15 @@ internal static unsafe class OneMemorySamples
     public class Animal
     {
         public int Legs;
+
+        public virtual int CountLegs() => Legs;
     }
 
     public sealed class Dog : Animal
     {
         public string? Name;
+
+        public override int CountLegs() => Legs + 1;
     }
 
     public sealed class Cat : Animal
@@ -228,6 +232,32 @@ internal static unsafe class OneMemorySamples
 
     public static double DoubleIn(Holder at) => at.One.Double + at.Two.Real;
 
+    /// <summary>Two structs of one shape over each other. Which of them is there, only the program knows.</summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct Parts
+    {
+        [FieldOffset(0)] public ArraySegment<byte> Bytes;
+        [FieldOffset(0)] public ArraySegment<char> Characters;
+    }
+
+    public sealed class PartsHolder
+    {
+        public int Kind;
+        public Parts Parts;
+    }
+
+    public static Parts PartsOf(char[] all, int count) => new() { Characters = new ArraySegment<char>(all, 0, count) };
+
+    public static int BytesIn(PartsHolder at) => at.Kind == 1 ? at.Parts.Bytes.Count : at.Kind == 2 ? at.Parts.Characters.Count + at.Parts.Characters.Array!.Length : -at.Kind;
+
+    public static void PutCharacters(PartsHolder at, char[] all)
+    {
+        at.Parts.Characters = all;
+        at.Kind = 2;
+    }
+
+    public static int FirstOfAny(Parts one) => one.Bytes.Array is { Length: > 0 } all ? all[0] : one.Bytes.Offset;
+
     public static uint WholeOf(float value) => BitsOfReal(value).Whole;
 
     public static int LastOf(float value) => BitsOfReal(value).Last;
@@ -285,7 +315,120 @@ internal static unsafe class OneMemorySamples
 
     public static long LengthOf(int[] all) => all.LongLength;
 
+    // ---- arrays with several dimensions ---------------------------------------------------
+
+    public static int[,] GridOf(int rows, int columns)
+    {
+        var all = new int[rows % 5, columns % 5];
+        for (int i = 0; i < all.GetLength(0); i++)
+            for (int j = 0; j < all.GetLength(1); j++) all[i, j] = (i * 10) + j;
+        return all;
+    }
+
+    public static int AtInGrid(int[,] all, int row, int column) => all[row, column];
+
+    public static string? PutInGrid(string?[,] all, int row, int column, string? value)
+    {
+        string? old = all[row, column];
+        all[row, column] = value;
+        return old;
+    }
+
+    public static void PutObjectInGrid(object?[,] all, object? one) => all[1, 0] = one;
+
+    public static void AddInGrid(double[,] all, int row) => all[row, 1] += 1.5;
+
+    public static int SumOfGrid(int[,] all)
+    {
+        int sum = 0;
+        foreach (int one in all) sum = unchecked((sum * 3) + one);
+        return sum;
+    }
+
+    public static int SizesOf(long[,,] all) => (all.GetLength(0) * 100) + (all.GetUpperBound(1) * 10) + all.GetLowerBound(2) + all.Rank + all.Length;
+
+    public static int LengthInGrid(int[,] all, int dimension) => all.GetLength(dimension);
+
+    public static int[,] FixedGrid() => new[,] { { 1, 2, 3 }, { 4, 5, 6 } };
+
+    public static int[,] CopyOfGrid(int[,] all) => (int[,])all.Clone();
+
+    public static bool[,,] NegativeGrid(int count) => new bool[2, count & 3, -(count % 1000)];
+
+    // ---- what a model can only say in part ------------------------------------------------
+
+    public sealed class Code
+    {
+        public nint At = (nint)(delegate*<int, int>)&Twice;
+
+        private static int Twice(int value) => value * 2;
+    }
+
+    /// <summary>What the code at an address does, nobody knows. The rest can be said.</summary>
+    public static int CallsByAddress(Code code, int value)
+    {
+        if (value < 0) return -1;
+        return ((delegate*<int, int>)code.At)(value) + 1;
+    }
+
+    /// <summary>A model cannot follow an address of code that is a value. The rest can be said.</summary>
+    public static nint AddressOfCode(int value)
+    {
+        if (value < 0) return -1;
+        return (nint)(delegate*<Code, int, int>)&CallsByAddress ^ value;
+    }
+
+    public static Func<string?> NamerOf(object one) => one.ToString;
+
+    public static Func<int> LegsOf(Animal one) => one.CountLegs;
+
+    public static int CatchesWithALoop(int value, int[] log)
+    {
+        int result = 0;
+        try
+        {
+            try
+            {
+                result = 100 / value;
+            }
+            finally
+            {
+                log[0]++;
+            }
+        }
+        catch (DivideByZeroException) when (HasMany(log))
+        {
+            result = -1;
+        }
+        return result;
+    }
+
+    private static bool HasMany(int[] all)
+    {
+        int sum = 0;
+        foreach (int one in all) sum += one;
+        return sum > 3;
+    }
+
     // ---- pointers and numbers -------------------------------------------------------------
+
+    public struct WithPointer
+    {
+        public short First;
+        public byte* At;
+        public byte Last;
+    }
+
+    public static int SizeOfWithPointer() => sizeof(WithPointer) + sizeof(WithPointer*);
+
+    public static int ThroughOneOrTheOther(byte[] all, bool isFirst)
+    {
+        fixed (byte* first = all)
+        {
+            byte* at = isFirst ? first : null;
+            return at == null ? -1 : *at;
+        }
+    }
 
     public static nint NativeOf(int value) => new(value);
 

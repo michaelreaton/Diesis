@@ -2063,4 +2063,28 @@ opaque Memory.leadsTo (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 6
 /-- A number as a pointer. -/
 def Memory.placeAt (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64 := if address = 0#64 then (0#64, 0#64, 0#64) else m.leadsTo address
 
+/-! Arrays with several dimensions. The elements stand one after the other, as in any other array, and behind all that an array can have stands one cell for each dimension: how many elements it has, and its first index. -/
+
+/-- The cell of a dimension. -/
+def Memory.cellOfDimension (dimension : BitVec 64) : BitVec 64 := 0x8000000000000000#64 + dimension
+
+/-- The memory with the number of elements in one dimension of a new array. Its first index is 0. -/
+def Memory.setDimension (m : Memory) (object dimension : BitVec 64) (count : BitVec 32) : Memory :=
+  { m with objects := fun o =>
+      if o = object then { m.objects o with cells := fun c => if c = Memory.cellOfDimension dimension then .bytes 8 count.toNat else (m.objects o).cells c } else m.objects o }
+
+/-- How many elements an array has in one dimension. -/
+def Memory.dimension (m : Memory) (object dimension : BitVec 64) : BitVec 32 := m.read32 object (Memory.cellOfDimension dimension) 0#64
+
+/-- The first index in one dimension. It is 0 for all that C# makes. -/
+def Memory.firstIndex (m : Memory) (object dimension : BitVec 64) : BitVec 32 := m.read32 object (Memory.cellOfDimension dimension) 4#64
+
+/-! Delegates of virtual methods. -/
+
+/-- The method that a class has for a virtual one. A program can have classes that a model does not know, so nobody says which one it is. -/
+opaque codeFor (type method : String) : String
+
+/-- The method that runs when a virtual one is called on an object. -/
+def Memory.virtualCode (m : Memory) (object : BitVec 64) (method : String) : String := codeFor (m.objects object).type method
+
 end Dotnet

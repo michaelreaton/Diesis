@@ -22,23 +22,33 @@ internal sealed partial class MemoryTranslator
 
     private void NewDelegate(CilType type, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
+        if (call.Given is [{ Kind: StackKind.Object } self, { Known: VirtualCode code }] && self.Single == code.Object)
+        {
+            Make(self, Of("virtualCode", WithoutWrites(state.Memory), self.Single, _values.Text(ModelType.Text, NameOf(code.Method, call.Instruction))));
+            return;
+        }
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
         // C# makes such ones of extension methods.
         if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
         if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
-        ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
-        _calls.TryAdd(made, runs);
-        state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), target.Single, _values.Text(ModelType.Text, NameOf(runs, call.Instruction)));
-        Push(state, OnObject(type, made));
+        _calls.TryAdd(Make(target, _values.Text(ModelType.Text, NameOf(runs, call.Instruction))), runs);
+
+        ModelValue Make(MemorySlot on, ModelValue method)
+        {
+            ModelValue made = New(state);
+            _exactTypes.TryAdd(made, type);
+            state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), on.Single, method);
+            Push(state, OnObject(type, made));
+            return made;
+        }
     }
 
+    /// <summary>What <c>ldvirtftn</c> gives: the method that an object has for a virtual one.</summary>
+    private sealed record VirtualCode(CilMethod Method, ModelValue Object);
+
     private string NameOf(CilMethod method, CilInstruction instruction)
-    {
-        NameOf(MemoryCode.TypeOf(method), instruction);
-        return method.NameInCode;
-    }
+        => _method.Assembly.Library.NameOf(method) ?? throw Refuse("a method that nobody can tell from others", instruction);
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
@@ -92,7 +102,7 @@ internal sealed partial class MemoryTranslator
 
     // ---- tables in the file ---------------------------------------------------------------
 
-    /// <summary>A table with more bytes would make a model that nobody can read.</summary>
+    /// <summary>A table with more bytes would make a model that nobody can read. What is in such a one the model does not say.</summary>
     private const int MostBytesOfData = 1 << 16;
 
     /// <summary>The place of the bytes that stand in the file for a field.</summary>
@@ -101,12 +111,13 @@ internal sealed partial class MemoryTranslator
         FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
         if ((field.Attributes & FieldAttributes.HasFieldRVA) == 0 || (field.Attributes & FieldAttributes.Static) == 0) throw Refuse("a field without bytes in the file", instruction);
         size = SizeOfData(assembly, field.DecodeSignature(assembly.Types, CilContext.None), instruction);
-        if (size > MostBytesOfData) throw Refuse("a table that is too long", instruction);
         ImmutableArray<byte> bytes = assembly.DataAt(field.GetRelativeVirtualAddress(), size);
         if (bytes.Length != size) throw Refuse("a table that is not in the file", instruction);
         ModelValue name = _values.Text(ModelType.Text, $"{assembly.Name} {assembly.NameOf(field.GetDeclaringType())}.{assembly.Metadata.GetString(field.Name)}"), number = _values.Calculate(RealFunction.Named("Dotnet.dataOf"), name);
         _new.Add(number);
-        state.Memory = Of("withData", state.Memory, name, _values.Cells(string.Create(CultureInfo.InvariantCulture, $"{size}={new BigInteger(bytes.AsSpan(), isUnsigned: true)}")));
+        bool isSaid = size <= MostBytesOfData;
+        state.Memory = Of("withData", state.Memory, name, _values.Cells(string.Create(CultureInfo.InvariantCulture, $"{size}={(isSaid ? new BigInteger(bytes.AsSpan(), isUnsigned: true) : BigInteger.Zero)}")));
+        if (!isSaid) state.Memory = Of("forget", state.Memory, number, Number(0), Number(0), Number((ulong)size));
         return PlaceAt(number, Number(0), Number(0), BytesOf(size)) with { IsPinned = true };
     }
 
@@ -144,7 +155,7 @@ internal sealed partial class MemoryTranslator
     /// <summary><c>RuntimeHelpers.InitializeArray</c>: copies a table in the file into an array.</summary>
     private static void ArrayOfData(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        MemoryLayout element = t.ElementsOf(call.Given[0], call.Instruction);
+        MemoryLayout element = t.ElementsOf(call.Given[0], call.Instruction, ofAny: true);
         if (!element.IsBytes) throw t.Refuse("a table of objects", call.Instruction);
         ModelValue array = call.Given[0].Single;
         if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", state, ref at)) return;

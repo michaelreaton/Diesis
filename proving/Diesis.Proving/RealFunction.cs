@@ -138,6 +138,10 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("isSameType", ModelType.Bool, number, number);
         yield return Make("placeAt", place, number);
         yield return Make("forgetKept", memory, number);
+        yield return Make("virtualCode", name, number, name);
+        yield return Make("setDimension", memory, number, number, ModelType.Bits32);
+        yield return Make("dimension", ModelType.Bits32, number, number);
+        yield return Make("firstIndex", ModelType.Bits32, number, number);
         yield return Make("writeDouble", memory, number, number, number, ModelType.Double);
         yield return Make("writeSingle", memory, number, number, number, ModelType.Single);
         yield return Make("bitsOfDouble", number, ModelType.Double);

@@ -71,7 +71,7 @@ internal sealed partial class MemoryTranslator
     {
         if (ThrownBy(called) is { } thrown)
         {
-            Raise(NameOf(thrown, instruction), state, at!);
+            Raise(thrown, state, at!);
             at = null;
             return;
         }

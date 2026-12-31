@@ -617,6 +617,30 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         bool IsFree() => !_typeNames.TryGetValue(name, out var taken) || taken.Identity == identity;
     }
 
+    private readonly Dictionary<string, string> _namesOfMethods = [], _methodNames = [];
+    private readonly Dictionary<string, CilMethod> _methodsByName = [];
+
+    /// <summary>The method that has a name in a model, or null when none was named so.</summary>
+    public CilMethod? MethodNamed(string name) => _methodsByName.GetValueOrDefault(name);
+
+    /// <summary>What a method is called in a model: as C# writes it, and when another method is written in the same way, the second one of them has its assembly behind that. Null for a method that nobody can tell from others.</summary>
+    public string? NameOf(CilMethod method)
+    {
+        string?[] types = [.. method.TypeArguments.Prepend(MemoryCode.TypeOf(method)).Select(static t => IdentityOf(MemoryLayouts.Unmarked(t)))];
+        if (types.Contains(null)) return null;
+        string identity = $"{method.Assembly.ModuleId:n}:{MetadataTokens.GetRowNumber(method.Handle).ToString(CultureInfo.InvariantCulture)} {string.Join(' ', types)}";
+        if (_namesOfMethods.TryGetValue(identity, out string? known)) return known;
+        string name = method.NameInCode;
+        if (!_methodNames.TryAdd(name, identity))
+        {
+            name += method.Name is "op_Implicit" or "op_Explicit" or "op_CheckedExplicit" ? $" to {method.Signature.ReturnType.Text}" : $" of {method.Assembly.Name}";
+            while (!_methodNames.TryAdd(name, identity)) name += " (another one)";
+        }
+        _namesOfMethods.Add(identity, name);
+        _methodsByName.Add(name, method);
+        return name;
+    }
+
     /// <summary>The type that has a name in a memory, or null when no model has named it.</summary>
     public CilType? TypeNamed(string name) => _typeNames.TryGetValue(name, out (string, CilType? Type) found) ? found.Type : null;
 
@@ -1194,7 +1218,14 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         CilType owner = CodeTypes.AsInSignature(TypeAt(from, reference.Parent, context));
         (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(owner, from);
         CilMethod[] all = [.. OfType(assembly, type, name).Where(m => SameSignature(m.Signature, signature))];
-        if (all.Length == 0) throw new NotModeledException($"the missing method {assembly.NameOf(type)}.{name}");
+        // A library can name a method by a class that has it only from one below. .NET looks there as well.
+        for (int i = 0; all.Length == 0 && i < 100 && assembly.Metadata.GetTypeDefinition(type).BaseType is { IsNil: false, Kind: not HandleKind.TypeSpecification } below; i++)
+        {
+            (assembly, type) = assembly.Resolve(below);
+            all = [.. OfType(assembly, type, name).Where(m => !m.IsConstructor && SameSignature(m.Signature, signature))];
+            if (all.Length > 0) owner = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, type, 0));
+        }
+        if (all.Length == 0) throw new NotModeledException($"the missing method {owner.Text}.{name}");
         // Their types have one name, and stand in different assemblies.
         if (all.Length > 1) throw new NotModeledException($"one of two methods {assembly.NameOf(type)}.{name} with types of the same names");
         CilMethod found = all[0];

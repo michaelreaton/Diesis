@@ -85,7 +85,7 @@ internal sealed partial class MemoryTranslator
     private static void CopyBytes(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         (MemorySlot from, MemorySlot to) = (call.Given[0], call.Given[2]);
-        MemoryLayout first = t.ElementsOf(from, call.Instruction), second = t.ElementsOf(to, call.Instruction);
+        MemoryLayout first = t.ElementsOf(from, call.Instruction, ofAny: true), second = t.ElementsOf(to, call.Instruction, ofAny: true);
         if (first.Type.Kind != CilTypeKind.Primitive || second.Type.Kind != CilTypeKind.Primitive || !first.IsBytes || !second.IsBytes) throw t.Refuse("a copy of the bytes of something that is no number", call.Instruction);
         if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
         ModelValue begin = call.Given[1].Single, into = call.Given[3].Single, count = call.Given[4].Single;
@@ -146,8 +146,11 @@ internal sealed partial class MemoryTranslator
     // ---- arrays ---------------------------------------------------------------------------
 
     /// <summary>The elements of an array that is given as an <c>Array</c>. What it has is known from the variable that it comes from.</summary>
-    private MemoryLayout ElementsOf(MemorySlot array, CilInstruction instruction)
-        => array is { Kind: StackKind.Object, Layout.Type: { Kind: CilTypeKind.Array, Element: { } element } } ? LayoutOf(element, instruction) : throw Refuse("an array of which the code does not say the type", instruction);
+    /// <param name="array">The array.</param>
+    /// <param name="instruction">Who asks.</param>
+    /// <param name="ofAny">Whether an array with several dimensions will do. What is done with some of its elements has other rules there.</param>
+    private MemoryLayout ElementsOf(MemorySlot array, CilInstruction instruction, bool ofAny = false)
+        => array is { Kind: StackKind.Object, Layout.Type: { Element: { } element } type } && (type.Kind == CilTypeKind.Array || (ofAny && ArrayMethod.DimensionsOf(type) > 0)) ? LayoutOf(element, instruction) : throw Refuse("an array of which the code does not say the type", instruction);
 
     private ModelValue IsNull(ModelValue number) => IsNew(number) ? _values.False : _values.Equal(number, Number(0));
 
@@ -157,12 +160,12 @@ internal sealed partial class MemoryTranslator
     {
         "get_Length" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            t.ElementsOf(c.Given[0], c.Instruction);
+            t.ElementsOf(c.Given[0], c.Instruction, ofAny: true);
             Push(s, StackKind.Int32, t.LengthOf(s, c.Given[0].Single));
         },
         "Clear" when count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            MemoryLayout layout = t.ElementsOf(c.Given[0], c.Instruction);
+            MemoryLayout layout = t.ElementsOf(c.Given[0], c.Instruction, ofAny: true);
             ModelValue array = c.Given[0].Single;
             if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", s, ref at) || !t.IsExact(c.Given[0], c.Instruction, s, ref at)) return;
             t.ClearElements(PlaceAt(array, t.Number(0), t.Number(0), null), t._values.Resize(t.LengthOf(s, array), 64, signed: false), layout, c.Instruction, s, ref at);
@@ -178,7 +181,7 @@ internal sealed partial class MemoryTranslator
         },
         "Clone" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
         {
-            t.ElementsOf(c.Given[0], c.Instruction);
+            t.ElementsOf(c.Given[0], c.Instruction, ofAny: true);
             ModelValue copy = t.New(s);
             if (t._exactTypes.TryGetValue(c.Given[0].Single, out CilType? exact)) t._exactTypes.TryAdd(copy, exact);
             s.Memory = t.Of("addCopy", s.Memory, c.Given[0].Single);
@@ -189,12 +192,19 @@ internal sealed partial class MemoryTranslator
             ModelValue length = t.LengthOf(s, c.Given[0].Single);
             CopyArray(t, c with { Given = [c.Given[0], new MemorySlot(StackKind.Int32, [t._values.Literal(32, 0)]), c.Given[1], c.Given[2], new MemorySlot(StackKind.Int32, [length])] }, s, ref at);
         },
+        "GetLength" or "GetLowerBound" or "GetUpperBound" when count == 1 => AskForDimension,
+        "get_Rank" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            int dimensions = c.Given[0].Layout?.Type is { } type ? type.Kind == CilTypeKind.Array ? 1 : ArrayMethod.DimensionsOf(type) : 0;
+            if (dimensions == 0) t.CallAsItIs(c, s, ref at);
+            else Push(s, StackKind.Int32, t._values.Literal(32, (ulong)dimensions));
+        },
         "Copy" when count is 3 or 5 && called.Signature.ParameterTypes[^1].Is(PrimitiveTypeCode.Int32) => CopyArray,
         _ => null,
     };
 
     /// <summary>An array of objects can be one of a more exact type. What is done with many elements then is another thing, and the model does not say it.</summary>
-    private bool IsExact(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at) => AskForExactArray(array.Single, array.Layout!.Type.Element!, instruction, state, ref at);
+    private bool IsExact(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at) => AskForExactArray(array.Single, array.Layout!.Type, instruction, state, ref at);
 
     private MemorySlot ElementAt(ModelValue array, ModelValue index, MemoryLayout layout)
         => layout.IsBytes ? PlaceAt(array, Number(0), CountOf(_values.Resize(index, 64, signed: false), layout), null) : PlaceAt(array, CountOf(_values.Resize(index, 64, signed: false), layout), Number(0), null);

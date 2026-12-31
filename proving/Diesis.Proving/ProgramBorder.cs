@@ -1,6 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -60,7 +61,10 @@ internal static class ProgramBorder
     /// <param name="called">The method that the code names.</param>
     /// <param name="isNew">Whether it makes the object.</param>
     /// <param name="isOfAnyClass">Whether the object decides which method runs.</param>
+    /// <exception cref="NotModeledException">Another method can have the same name, and the two would have one answer.</exception>
     public static string NameOf(CilMethod called, bool isNew, bool isOfAnyClass)
-        => isNew ? $"new {MemoryCode.TypeOf(called).Text}({string.Join(", ", called.Signature.ParameterTypes.Select(static p => p.Text))})"
-            : $"{(isOfAnyClass ? "virtual " : "")}{called.Signature.ReturnType.Text} {called.NameInCode}";
+    {
+        string name = called.Assembly.Library.NameOf(called) ?? throw new NotModeledException("a method that nobody can tell from others", called.Display);
+        return isNew ? "new " + name.Replace("..ctor(", "(", StringComparison.Ordinal) : $"{(isOfAnyClass ? "virtual " : "")}{called.Signature.ReturnType.Text} {name}";
+    }
 }

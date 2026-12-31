@@ -136,6 +136,14 @@ internal sealed partial class MemoryTranslator
         public Turn Turn { get; } = turn;
     }
 
+    /// <summary>The ways that lead to a block cannot be brought together there. The method is followed again then, and each of them ends there.</summary>
+    private sealed class NeedsEnd(int block, NotModeledException reason) : Exception
+    {
+        public int Block { get; } = block;
+
+        public NotModeledException Reason { get; } = reason;
+    }
+
     /// <summary>A part of a variable in the rounds of the loop that begins with a block.</summary>
     private readonly record struct Turn(int Block, int Variable, int Leaf);
 
@@ -167,8 +175,12 @@ internal sealed partial class MemoryTranslator
 
     private readonly bool _knowsBegin;
 
-    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<Turn> turns, bool knowsBegin)
+    /// <summary>The blocks before which every way ends, with the reason. Null as long as a method has a model that says all of it, or none.</summary>
+    private readonly IReadOnlyDictionary<int, NotModeledException>? _ends;
+
+    private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<Turn> turns, bool knowsBegin, IReadOnlyDictionary<int, NotModeledException>? ends)
     {
+        _ends = ends;
         _turns = turns;
         _knowsBegin = knowsBegin;
         _code = code;
@@ -218,11 +230,21 @@ internal sealed partial class MemoryTranslator
         var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => IsOnlyPlace(code.Variables[v].Type)));
         var turns = new HashSet<Turn>();
         bool knowsBegin = false;
+        Dictionary<int, NotModeledException>? ends = null;
         while (true)
         {
             try
             {
-                return new MemoryTranslator(code, blocks, homes, turns, knowsBegin).Run();
+                return new MemoryTranslator(code, blocks, homes, turns, knowsBegin, ends).Run();
+            }
+            catch (NotModeledException) when (ends is null && method.Assembly.Library.IsOfProgram(method.Assembly))
+            {
+                // What the method does up to there can be said. Of a method of .NET that would be about the inside of one release.
+                ends = [];
+            }
+            catch (NeedsEnd need)
+            {
+                if (!ends!.TryAdd(need.Block, need.Reason)) throw new InvalidOperationException("No way goes on at this block.");
             }
             catch (NeedsPlace need)
             {
@@ -291,12 +313,25 @@ internal sealed partial class MemoryTranslator
             else if (!_code.Variables[i].IsZero) Forget(state, i);
         }
 
-        Enter(0, state, _root);
+        _root.Step = new MemoryJump(0, state);
+        _open.Add(0, [_root]);
         while (_open.Count > 0)
         {
             (int target, List<StepPlace> places) = _open.First();
             _open.Remove(target);
-            Follow(target, places);
+            if (_ends is null) Follow(target, places);
+            else if (_ends.TryGetValue(target, out NotModeledException? why)) EndBefore(target, places, why);
+            else
+            {
+                try
+                {
+                    Follow(target, places);
+                }
+                catch (NotModeledException problem)
+                {
+                    throw new NeedsEnd(target, problem);
+                }
+            }
         }
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
@@ -376,7 +411,7 @@ internal sealed partial class MemoryTranslator
     private static string KnownText(MemorySlot value) => value.Known switch
     {
         CilType => "a type as a value",
-        CilMethod => "the address of a method",
+        CilMethod or VirtualCode => "the address of a method",
         _ => "a value of which no model speaks",
     };
 
@@ -644,7 +679,9 @@ internal sealed partial class MemoryTranslator
     private bool Fails(ModelValue condition, string exception, MemoryState state, ref StepPlace? at)
         => Require(_values.Not(condition), ref at, (t, s, there) => t.Raise(exception, s, there), state);
 
-    private void Raise(string exception, MemoryState state, StepPlace at) => Throw(Of("next", state.Memory), Of("addThrown", state.Memory, _values.Text(ModelType.Text, _method.Assembly.Library.NameOf(CoreType(exception))!)), state, at, CoreType(exception));
+    private void Raise(string exception, MemoryState state, StepPlace at) => Raise(CoreType(exception), state, at);
+
+    private void Raise(CilType exception, MemoryState state, StepPlace at) => Throw(Of("next", state.Memory), Of("addThrown", state.Memory, _values.Text(ModelType.Text, NameOf(exception, _now))), state, at, exception);
 
     /// <summary>Goes on where a <c>catch</c> or <c>finally</c> takes an exception, or ends the method with it.</summary>
     /// <param name="exception">Its number.</param>
@@ -654,9 +691,18 @@ internal sealed partial class MemoryTranslator
     /// <param name="type">Its class, when that is known.</param>
     private void Throw(ModelValue exception, ModelValue memory, MemoryState state, StepPlace at, CilType? type = null)
     {
-        foreach ((CilType? caught, int start) in _code.HandlersAt(_now.Offset))
+        (CilType? Type, int Start, NotModeledException? Refusal)[] handlers = [.. _code.HandlersAt(_now.Offset)];
+        for (int i = 0; i < handlers.Length; i++)
         {
+            (CilType? caught, int start, _) = handlers[i];
             var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)]) { Pins = state.Pins };
+            // A condition that nobody can follow is asked before a `finally` runs that stands in between.
+            if (caught is null && handlers[i..].TakeWhile(h => h.Type is null || type is null || !IsBelow(type, h.Type)).FirstOrDefault(static h => h.Refusal is not null).Refusal is { } why)
+            {
+                if (_ends is null) throw why;
+                EndUnknown(_now.Offset, why, 0, there, at);
+                return;
+            }
             ModelValue takes = caught is null ? _values.True : type is not null ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(memory, exception, caught, _now), at);
             if (takes == _values.False) continue;
             if (takes == _values.True)
@@ -955,7 +1001,7 @@ internal sealed partial class MemoryTranslator
         MemorySlot Meet(MemorySlot[] ways, string? name)
         {
             // `(void*)0` where another way has a pointer.
-            if (ways.Any(static w => w.Kind == StackKind.Place)) ways = [.. ways.Select(w => w is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 0 ? NullPlace() : w)];
+            if (ways.Any(static w => w.Kind == StackKind.Place)) ways = [.. ways.Select((w, i) => w is { Kind: StackKind.Native, Leaves: [{ } number] } ? PointerTo(number, states[i]) : w)];
             MemorySlot first = ways[0];
             foreach (MemorySlot way in ways)
                 if (way.Variable is { } variable && ways.Any(w => w.Variable != variable)) throw new NeedsPlace(variable.Variable);

@@ -343,6 +343,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             RunObject model = after.Find(number)!;
             (string type, uint length, object?[] cells) = world.Read(real);
             if (model.Type != type || model.Length != length) return $"{path}: the model has {model.Type} with {model.Length} elements, the method {type} with {length}";
+            if (!model.Dimensions.AsSpan().SequenceEqual(RealMemory.DimensionsOf(real))) return $"{path}: the model has an array of {string.Join(", ", model.Dimensions)}, the method one of {string.Join(", ", RealMemory.DimensionsOf(real))}";
             if (model.Cells.Length < cells.Length) return $"{path}: the model has {model.Cells.Length} cells for a {type}, the method {cells.Length}";
             RunObject?[] second = [.. others.Select(o => o.Find(number))];
             for (int i = 0; i < cells.Length; i++)

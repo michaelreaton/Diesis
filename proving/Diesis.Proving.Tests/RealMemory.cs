@@ -48,8 +48,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     {
         if (!_objects.TryGetValue(number, out object? one)) return null;
         (string type, uint length, object?[] cells) = Read(one);
-        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]);
+        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one) };
     }
+
+    /// <summary>For an array with several dimensions, how many elements each has, and its first index.</summary>
+    public static (uint Count, uint First)[] DimensionsOf(object one)
+        => one is Array { Rank: > 1 } array ? [.. Enumerable.Range(0, array.Rank).Select(d => ((uint)array.GetLength(d), (uint)array.GetLowerBound(d)))] : [];
 
     public ulong StaticsOf(string type)
     {
@@ -118,6 +122,17 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
 
     public bool TypeSays(ulong type, string question, ulong other)
         => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+
+    public string CodeFor(string type, string method)
+    {
+        (CilType of, CilMethod called) = (library.TypeNamed(type)!, library.MethodNamed(method)!);
+        bool isOfInterface = CodeTypes.IsInterface(called.Assembly, called.DeclaringType);
+        // What an array has for the interfaces of collections, .NET keeps in a class of its own.
+        if (of.Kind == CilTypeKind.Array && isOfInterface) throw new NotSupportedException($"the method that {type} has for {method}");
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(of.Kind == CilTypeKind.Array ? TypeOf(typeof(Array)) : of, called.Assembly);
+        CilMethod? runs = CodeTypes.IsStruct(of) ? CilMethod.InsteadOf(called, of) : isOfInterface ? CilMethod.InsteadOf(assembly, handle, of.Arguments, called) : VirtualMethods.On(assembly, handle, of.Arguments, called);
+        return runs is not null && library.NameOf(runs) is { } name ? name : throw new NotSupportedException($"the method that {type} has for {method}");
+    }
 
     public ulong TypeGives(ulong type, string question)
         => question == "GetTypeCode" ? (ulong)Type.GetTypeCode((Type)_objects[type]) : NumberOf(typeof(Type).GetProperty(question) is { } property ? property.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [])!.Invoke(_objects[type], null));
@@ -217,6 +232,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         CodeAssembly core = library.Load("System.Private.CoreLib");
         CilType found;
         if (type.IsSZArray) found = core.Types.GetSZArrayType(TypeOf(type.GetElementType()!));
+        else if (type.IsArray && type.GetArrayRank() > 1) found = core.Types.GetArrayType(TypeOf(type.GetElementType()!), new ArrayShape(type.GetArrayRank(), [], []));
         else if (type == typeof(object)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         else if (type == typeof(string)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
         else if (type.IsPrimitive) found = core.Types.GetPrimitiveType(Enum.Parse<PrimitiveTypeCode>(type.Name));
@@ -344,7 +360,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             case Delegate called:
             {
                 // One that calls several methods, or has the first argument of its method, is none that a model knows.
-                bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null && !called.Method.DeclaringType!.IsValueType;
+                bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null;
                 return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:
@@ -388,7 +404,8 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private string NameOf(MethodInfo method)
     {
         CodeAssembly assembly = library.Load(method.DeclaringType!.Assembly.GetName().Name!);
-        return new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext([.. method.DeclaringType.GetGenericArguments().Select(TypeOf)], [.. method.GetGenericArguments().Select(TypeOf)])).NameInCode;
+        return library.NameOf(new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext([.. method.DeclaringType.GetGenericArguments().Select(TypeOf)], [.. method.GetGenericArguments().Select(TypeOf)])))
+            ?? throw new NotSupportedException($"a name for {method}");
     }
 
     private static int SizeOf(Type type, MemoryLayout layout)
