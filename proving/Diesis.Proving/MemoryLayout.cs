@@ -419,6 +419,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         var key = (assembly, handle, library.KeyOf(type.Arguments), isStatic);
         if (_objects.TryGetValue(key, out MemoryLayout? known)) return known;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException("types that are nested too deep");
+        // A text has its characters, and an array its elements.
         // In a memory a delegate has its object and its method, and .NET keeps more.
         if (!isStatic && CodeTypes.IsDelegate(assembly, handle)) throw new NotModeledException("the fields of a delegate");
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);

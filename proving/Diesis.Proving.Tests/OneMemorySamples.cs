@@ -368,6 +368,12 @@ internal static unsafe class OneMemorySamples
 
     public static bool EndsWithText(string text, string with) => text.EndsWith(with, StringComparison.Ordinal);
 
+    public static bool StartsWithAnyCase(string text, string with) => text.StartsWith(with, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsEqualByNumbers(string? one, string? other) => string.Equals(one, other, StringComparison.Ordinal);
+
+    public static bool IsEqualInAnyCase(string? one, string? other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+
     public static bool IsEqualInKind(string? one, string? other, StringComparison kind) => string.Equals(one, other, kind);
 
     public static bool IsEqualOrdinal(string one, string? other) => one.Equals(other, StringComparison.Ordinal);

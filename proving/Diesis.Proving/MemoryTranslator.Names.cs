@@ -16,7 +16,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>For each type parameter that any class can stand for, the parameter of the model with its name.</summary>
     private readonly Dictionary<string, ModelValue> _names = [];
 
-    /// <summary>The parameters of the model that come before the memory.</summary>
+    /// <summary>The parameters of the model that come behind the memory.</summary>
     private ModelValue[] ParametersForTypes()
     {
         foreach (CilType parameter in AnyClass.ParametersOf(_method)) _names.Add(parameter.Text, _values.Variable(ModelType.Text, AnyClass.NameOf(parameter)));

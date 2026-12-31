@@ -128,6 +128,8 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("isHandle", ModelType.Bool, number);
         yield return Make("targetOf", number, number);
         yield return Make("dependentOf", number, number);
+        yield return Make("keep", memory, memory, number);
+        yield return Make("keepCells", memory, memory, number, number, number);
         yield return Make("addBlankText", memory, ModelType.Bits32);
         yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
         yield return Make("fill", memory, number, number, number, number, number, number);

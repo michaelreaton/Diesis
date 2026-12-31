@@ -167,6 +167,9 @@ internal sealed partial class MemoryTranslator
 
     private readonly bool _knowsBegin;
 
+    /// <summary>The arrays that the method gives back to an <c>ArrayPool</c>.</summary>
+    private readonly HashSet<ModelValue> _givenBack = [];
+
     private MemoryTranslator(MemoryCode code, CodeBlocks blocks, IEnumerable<int> homes, IReadOnlySet<Turn> turns, bool knowsBegin)
     {
         _turns = turns;
@@ -260,8 +263,7 @@ internal sealed partial class MemoryTranslator
     private MethodModel Run()
     {
         ModelValue memory = _values.Variable(ModelType.Memory, "m");
-        ModelValue[] types = ParametersForTypes();
-        List<ModelValue> parameters = [.. types, memory];
+        List<ModelValue> parameters = [memory, .. ParametersForTypes()];
         var given = new MemorySlot[_code.Parameters];
         for (int i = 0; i < given.Length; i++)
         {
@@ -276,7 +278,7 @@ internal sealed partial class MemoryTranslator
         ModelValue? frame = null;
         if (_homes.Count > 0 || _reserves) frame = Of("top", memory);
         if (_homes.Count > 0) memory = Of("push", memory, _values.Cells(MemoryLayout.TextOf(_cells)));
-        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Begin = _knowsBegin ? parameters[types.Length] : null };
+        var state = new MemoryState(memory, frame, new MemorySlot?[_code.Variables.Count], []) { Begin = _knowsBegin ? parameters[0] : null };
         for (int i = 0; i < _code.Variables.Count; i++)
         {
             if (i < given.Length)
@@ -302,7 +304,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays) };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays) };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
