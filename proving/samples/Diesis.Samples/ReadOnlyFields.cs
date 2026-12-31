@@ -262,6 +262,73 @@ internal static class RefusedReadOnlyFields
     internal static class ReadsAnAssignedBox { private static readonly int X; static ReadsAnAssignedBox() { for (int i = 0; i < 1; i++) X += AssignedBox<int>.Value; } public static int Of() => X; }
 }
 
+/// <summary>
+/// Constructors that hand on a reference to a <c>readonly</c> field of their object while they run. Whoever is given the object as well sees the field change. <c>Seen</c> is what such a method gave.
+/// </summary>
+internal static class FieldsHandedOn
+{
+    public static int Beside(Counting it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInASetter(Setting it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInAnother(Holder it, ref int number) { number = 5; return it.Of.Value; }
+    public static int BesideOfItself(Filling it, ref int number) => it.Fill(ref number);
+    public static int Alone(Placed it, ref int number) { number = 5; return it.Value; }
+    public static int AloneInAStruct(Placed it, ref Spot spot) { spot = new Spot(5); return it.First; }
+
+    internal readonly struct Spot(int value)
+    {
+        public int Value { get; } = value;
+    }
+
+    internal sealed class Counting
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Counting(int value) { _value = value; Seen = Beside(this, ref _value); }
+    }
+
+    internal sealed class Setting
+    {
+        private readonly int _value;
+        public int Seen { get; private set; }
+        public int Value { get => _value; init { _value = value; Seen = BesideInASetter(this, ref _value); } }
+        public Setting(int value) => _value = value;
+    }
+
+    internal sealed class Held
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Held(int value) { _value = value; Seen = BesideInAnother(new Holder(this), ref _value); }
+    }
+
+    internal sealed class Holder(Held of)
+    {
+        public Held Of { get; } = of;
+    }
+
+    internal sealed class Filling
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Filling(int value) { _value = value; Seen = Fill(ref _value); }
+        public int Fill(ref int number) { number = 5; return _value; }
+    }
+
+    /// <summary>Nobody here has the object beside a field of it. The place of a struct goes to its constructor in every such line of C#.</summary>
+    internal sealed class Placed
+    {
+        private readonly int _value;
+        private readonly Spot _spot;
+        public int Value => _value;
+        public int First => _spot.Value;
+        public Placed(int value) { Set(ref _value, value); _spot = new Spot(value); }
+        private static void Set(ref int number, int value) => number = value;
+    }
+}
+
 /// <summary>Fields that other assemblies can name. The one with the old tests reads all of them, and writes to some.</summary>
 internal static class SharedFields
 {

@@ -172,7 +172,8 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
         var random = new Random(1);
         // A model with the condition of two different places is silent about a call where they are one.
         bool mayShare = model.Apart.Count == 0;
-        var sharing = new SameObjects(random, f => HandleOf(f) is { } field ? CodeTypes.MayBeReferredTo(assembly, field) : f.IsPublic || !IsOfNet(f.Module.Assembly), f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
+        var sharing = new SameObjects(random, f => HandleOf(f) is { } field ? CompiledCodeSupport.MayBeWrittenByReference(assembly, field) : !f.IsInitOnly && (f.IsPublic || !IsOfNet(f.Module.Assembly)),
+            f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
         {
             RunsAnyway = true,
             OnlyOfTheVeryType = model.ExactClasses.Count > 0,

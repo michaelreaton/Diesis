@@ -85,7 +85,7 @@ public sealed class KeptTests(ITestOutputHelper output)
         MethodModel model = models.Methods.Select(static m => m.Model).Single(m => m.Method.Display == method.Display);
         MethodBase compiled = CompiledCodeSupport.Loaded(loaded, method);
         var runner = new ModelRunner(models);
-        var sharing = new SameObjects(new Random(3), f => CodeTypes.MayBeReferredTo(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
+        var sharing = new SameObjects(new Random(3), f => CompiledCodeSupport.MayBeWrittenByReference(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
             f => samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)));
         string? wrong = null;
         int runs = 0;

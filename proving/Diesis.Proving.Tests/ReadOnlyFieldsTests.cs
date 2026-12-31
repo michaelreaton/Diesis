@@ -115,6 +115,39 @@ public class ReadOnlyFieldsTests
         return across.CreateDelegate<Across<T>>()(made, rest);
     }
 
+    /// <summary>
+    /// While a constructor or an <c>init</c> setter runs, a <c>readonly</c> field can change like any other one for a method that is given the object and a reference to the field. A theorem about that method says that
+    /// they are apart.
+    /// </summary>
+    [Theory]
+    [InlineData("Beside", "it and number", "Counting")]
+    [InlineData("BesideInASetter", "it and number", "Setting")]
+    [InlineData("BesideInAnother", "it.Of and number", "Held")]
+    [InlineData("BesideOfItself", "it and number", "Filling")]
+    [InlineData("Alone", "", null)]
+    [InlineData("AloneInAStruct", "", null)]
+    public void A_readonly_field_can_change_when_its_constructor_hands_it_on_with_the_object(string name, string apart, string? made)
+    {
+        const string Here = "Diesis.Samples.FieldsHandedOn";
+        foreach (bool optimized in new[] { true, false })
+        {
+            string path = CompiledCodeSupport.Samples(optimized);
+            using (CodeLibrary library = CodeLibrary.Beside(path))
+            {
+                CilMethod method = Assert.Single(CodeModels.Find(library.Open(path), $"{Here}.{name}"));
+                Assert.Equal(apart, string.Join("; ", CodeModels.ModelOf(method).DifferentPlaces().Select(static p => $"{p.First} and {p.Second}")));
+            }
+            if (made is null) continue;
+            InDotnet(path, assembly =>
+            {
+                Type type = assembly.GetType($"{Here}+{made}")!;
+                object it = Activator.CreateInstance(type, 1)!;
+                if (made == "Setting") type.GetProperty("Value")!.SetValue(it, 1);
+                Assert.Equal(5, type.GetProperty("Seen")!.GetValue(it));
+            });
+        }
+    }
+
     /// <summary>C# lets the static constructor of <c>Box&lt;string&gt;</c> write to a <c>readonly</c> field of <c>Box&lt;int&gt;</c>, through a span and also with an ordinary assignment.</summary>
     [Theory]
     [InlineData("Boxes")]

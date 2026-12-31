@@ -340,7 +340,8 @@ public class VirtualCallsTests
             if ((compiled.DeclaringType!.IsAbstract && !compiled.IsStatic) || compiled.Name == "OfHalfDone") continue;
             CodeAssembly samples = model.Method.Assembly;
             // Never two places for what an object made for itself: no call has that twice, and a model does not ask for it.
-            var sharing = new SameObjects(random, static _ => true, f => f.Module.Assembly == loaded && samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))) { OnlyOfTheVeryType = true };
+            var sharing = new SameObjects(random, f => !f.IsInitOnly || (f.Module.Assembly == loaded && CompiledCodeSupport.MayBeWrittenByReference(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))),
+                f => f.Module.Assembly == loaded && samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))) { OnlyOfTheVeryType = true };
             int tried = 0, shared = 0;
             foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, 300))
             {

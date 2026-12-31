@@ -47,7 +47,7 @@ public sealed class SameObjectTests
             if (compiled.GetParameters().Select(static p => p.ParameterType).Append(compiled.IsStatic ? typeof(object) : compiled.DeclaringType!).Any(static t => t is { IsClass: true, IsAbstract: true })) continue;
             ModelRunner? runner = null;
             int shared = 0, tried = 0;
-            var sharing = new SameObjects(random, f => f.Module.Assembly == loaded && CodeTypes.MayBeReferredTo(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
+            var sharing = new SameObjects(random, f => f.Module.Assembly == loaded && CompiledCodeSupport.MayBeWrittenByReference(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
                 f => f.Module.Assembly == loaded && samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)));
             foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, 100))
             {

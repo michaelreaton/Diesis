@@ -707,6 +707,8 @@ internal sealed partial class StaticFields
             }
             int number = called.Signature.ParameterTypes.Length + (called.IsStatic ? 0 : 1) - 1 - above;
             string type = CodeTypes.WithoutNumbers(called.Assembly.NameOf(called.DeclaringType)), name = $"{type}.{called.Name}";
+            // A method that also has the object may only read what is there.
+            if (mayWrite && MayHaveObject(called, number, call.Operation == ILOpCode.Newobj)) return new ArrayUses(home, element, isDeep).IsArgumentOnlyRead(method, code, at, above, lead);
             if (mayWrite && LeavesNothing(called, call.Operation == ILOpCode.Newobj)) return true;
             CilInstruction? named = CilStack.TypeBefore(code, at);
             if (lead == Lead.Place && named is not null && !called.IsStatic) return number == 0 && IsAskedInPlace(CilStack.TokenOf(named.Value), CilStack.TokenOf(call));
@@ -772,6 +774,39 @@ internal sealed partial class StaticFields
                 if ((type.Kind == CilTypeKind.Generic ? type.Element! : type) is not { Kind: CilTypeKind.Named, Assembly: { } from } declared) return true;
                 (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
                 return CodeTypes.IsRefStruct(assembly, handle);
+            }
+        }
+
+        /// <summary>
+        /// Whether a method of the program that is handed the place of a field could have the object with the field as well, by something else that it is given. Then it can write to one and read the other, and see a
+        /// <c>readonly</c> field change. What .NET does with the place is in no model, and no code of the program sees both there.
+        /// </summary>
+        /// <param name="called">The method.</param>
+        /// <param name="place">Which of its parameters is the place, <c>this</c> first.</param>
+        /// <param name="isNew">Whether it is a constructor that makes a new object. Nobody has had that one before.</param>
+        private static bool MayHaveObject(CilMethod called, int place, bool isNew)
+        {
+            if (called.Assembly.IsPartOfDotnet) return false;
+            int own = called.IsStatic ? 0 : 1;
+            return called.Signature.ParameterTypes.Where((_, i) => i + own != place).Any(static p => MayHaveIn(p, []))
+                || (own == 1 && place != 0 && !isNew && MayHaveIn(CodeTypes.AsInSignature(CilMethod.TypeAt(called.Assembly, called.DeclaringType, CilContext.None)), []));
+
+            static bool MayHaveIn(CilType type, HashSet<string> open)
+            {
+                try
+                {
+                    if (type.Element is { } element && (type.IsPlace || type.Kind == CilTypeKind.Array)) return MayHaveIn(element, open);
+                    if (type.Kind == CilTypeKind.Primitive) return type.Primitive is PrimitiveTypeCode.Object or PrimitiveTypeCode.TypedReference;
+                    if ((type.Kind == CilTypeKind.Generic ? type.Element! : type) is not { Kind: CilTypeKind.Named, IsValueType: true, Assembly: { } from } declared) return true;
+                    if (!open.Add(type.Key)) return false;
+                    (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
+                    return assembly.Metadata.GetTypeDefinition(handle).GetFields().Select(assembly.Metadata.GetFieldDefinition).Where(static f => (f.Attributes & FieldAttributes.Static) == 0)
+                        .Any(f => MayHaveIn(f.DecodeSignature(assembly.Types, new CilContext(type.Arguments, [])), open));
+                }
+                catch (NotModeledException)
+                {
+                    return true;
+                }
             }
         }
 

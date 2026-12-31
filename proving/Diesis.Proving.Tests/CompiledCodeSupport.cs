@@ -9,6 +9,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -231,6 +232,13 @@ internal static class CompiledCodeSupport
             found = MethodBase.GetMethodFromHandle(found.MethodHandle, found.DeclaringType!.MakeGenericType([.. method.Context.OfType.Select(t => TypeOf(assembly, t))]).TypeHandle)!;
         return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(t => TypeOf(assembly, t))]) : found;
     }
+
+    /// <summary>
+    /// Whether a method can change a field with a reference while it also has the object. A <c>readonly</c> field changes like that only in calls that a constructor makes.
+    /// </summary>
+    internal static bool MayBeWrittenByReference(CodeAssembly assembly, FieldDefinitionHandle field)
+        => CodeTypes.MayBeReferredTo(assembly, field)
+            && ((assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.InitOnly) == 0 || assembly.Library.StaticFields.MayBeWritten(assembly, field));
 
     /// <summary>A type that a method is used for, or for which it tests a parameter.</summary>
     internal static Type TypeOf(Assembly assembly, CilType type) => type.Kind switch
