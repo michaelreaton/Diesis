@@ -2,6 +2,16 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 2.3.0
+
+**Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
+for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
+([details](lean-versions.md#lean-4331-to-4350)).
+
+**A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
+than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
+`no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
+
 ## Changes in 2.2.0
 
 This version is about [proofs of C# methods](../proving/docs/compiled-code.md): more methods have a model, more claims are proved without help, and the
@@ -180,14 +190,6 @@ every round of a loop. Of 500 true claims about public libraries that we work wi
 a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now it accepts Mathlib in 2,580 s with 11.9 GB of memory, and gives the right answer
 for 551 of 564 tests of the Lean Kernel Arena, up from 542. The other 13 are declined, and none is wrong. The rules of con-leche stand as methods in C# now, each
 one proved, and a search without a proof asks for one after the other. The claim is about what a theorem says, not about which proof of it was checked.
-
-**Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
-for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
-([details](lean-versions.md#lean-4331-to-4350)).
-
-**A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
-than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
-`no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
 
 **New commands and tools:**
 
