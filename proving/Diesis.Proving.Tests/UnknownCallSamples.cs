@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
 namespace Diesis.Proving.Tests;
@@ -32,11 +33,11 @@ internal static class UnknownCallSamples
         public static int Count;
     }
 
-    public class Node
+    public class Holder
     {
         public int Value;
         public int[]? Array;
-        public Node? Next;
+        public Holder? Next;
     }
 
     /// <summary>An object that others know as soon as it is there.</summary>
@@ -82,13 +83,13 @@ internal static class UnknownCallSamples
         {
             return 1;
         }
-        catch (ArgumentException problem)
+        catch (ArgumentException)
         {
-            return problem.ParamName is null ? 2 : 3;
+            return 2;
         }
         catch (Exception)
         {
-            return 4;
+            return 3;
         }
         finally
         {
@@ -169,8 +170,8 @@ internal static class UnknownCallSamples
     [NobodyKnows(Action, Keeps = 2)]
     public static int KeepsTwoObjects(Action act, int n)
     {
-        var one = new Node { Value = n };
-        var other = new Node { Value = 2 };
+        var one = new Holder { Value = n };
+        var other = new Holder { Value = 2 };
         act();
         return one.Value + other.Value;
     }
@@ -229,7 +230,7 @@ internal static class UnknownCallSamples
     }
 
     [NobodyKnows(Action)]
-    public static int GivesIntoAnObject(Action act, Node to)
+    public static int GivesIntoAnObject(Action act, Holder to)
     {
         int[] own = [1, 2];
         to.Array = own;
@@ -438,5 +439,43 @@ internal static class UnknownCallSamples
         int[] made = Made(4);
         Kept.Array = made;
         return made;
+    }
+}
+
+/// <summary>Calls that can keep a reference to a variable of the method in what they give back. A run cannot follow them, so only the models are read.</summary>
+internal static class KeptPlaceSamples
+{
+    public delegate ref int Picker(ref int one);
+
+    public delegate void Storer(ref Place to, [UnscopedRef] ref int one);
+
+    public delegate void Changer(ref int number);
+
+    public ref struct Place
+    {
+        public ref int At;
+    }
+
+    public static int GivesAReferenceBack(Picker pick, Changer change, int n)
+    {
+        ref int same = ref pick(ref n);
+        change(ref same);
+        return n;
+    }
+
+    public static int GivesAReferenceInAPlace(Storer store, Changer change, int n)
+    {
+        scoped Place place = default;
+        store(ref place, ref n);
+        change(ref place.At);
+        return n;
+    }
+
+    public static int GivesNoReference(Changer first, Changer change, int n)
+    {
+        int other = 1;
+        first(ref n);
+        change(ref other);
+        return n;
     }
 }

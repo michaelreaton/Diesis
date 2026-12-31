@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -76,6 +75,18 @@ public sealed class UnknownCallTests : IDisposable
     public void Only_a_call_that_can_write_to_a_text_changes_one(string name, int written)
         => Assert.Equal(written, Assert.Single(UnknownIn(ModelOf(Methods().Single(m => m.Name == name)))).Written!.Count);
 
+    /// <summary>A reference to a variable is in the hands of a call only while it runs, unless it can put it somewhere.</summary>
+    [Theory]
+    [InlineData(nameof(KeptPlaceSamples.GivesNoReference), true)]
+    [InlineData(nameof(KeptPlaceSamples.GivesAReferenceBack), false)]
+    [InlineData(nameof(KeptPlaceSamples.GivesAReferenceInAPlace), false)]
+    public void A_variable_stays_only_when_no_call_can_have_kept_a_reference_to_it(string name, bool stays)
+    {
+        MemoryCallStep[] calls = UnknownIn(ModelOf(typeof(KeptPlaceSamples).GetMethod(name)!));
+        Assert.Equal(2, calls.Length);
+        Assert.Equal(stays, calls[1].Untouched.Any());
+    }
+
     private static MemoryCallStep[] UnknownIn(MethodModel model) => [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.Unknown is not null).Distinct()];
 
     private MethodModel ModelOf(MethodInfo method)
@@ -97,64 +108,132 @@ public sealed class UnknownCallTests : IDisposable
     private static Func<object?>[] ValuesOf(Type type)
     {
         if (type == typeof(int)) return [static () => 0, static () => 1, static () => 7];
-        // All code that is given from outside, and what it does to whatever it can reach.
-        if (type == typeof(Action)) return Given<Action?>(null, Nothing, ChangeAll, TakeAway, static () => throw new InvalidOperationException("one"), static () => throw new ArgumentException("two", "name"), static () => throw new ArgumentException("three"), ChangeAndThrow);
-        if (type == typeof(Func<int, int>)) return Given<Func<int, int>?>(null, static n => n + 1, static n => Kept.Count += n, static n => n == 7 ? throw new TimeoutException() : 1);
-        if (type == typeof(Func<object?>)) return Given<Func<object?>>(static () => null, static () => "text", static () => 12, static () => new[] { 1, 2 }, static () => new int[1], static () => new List<int>(), static () => throw new Carrier([1]));
-        if (type == typeof(Action<int[]>)) return Given<Action<int[]>>(static all => all[0] = 9, static all => Kept.Array = all, static _ => { });
-        if (type == typeof(Action<int[][]>)) return Given<Action<int[][]>>(static all => all[0][0] = 9, static all => all[0] = [8]);
-        if (type == typeof(Action<(int, int[])>)) return Given<Action<(int Number, int[] All)>>(static both => both.All[0] = both.Number + 8, static both => Kept.Array = both.All);
-        if (type == typeof(Action<Action>)) return Given<Action<Action>>(static act => act(), static act => Kept.One = act);
-        if (type == typeof(Action<Memory<int>>)) return Given<Action<Memory<int>>>(static all => all.Span[0] = 9, static all => Kept.One = all);
-        if (type == typeof(Changer)) return Given<Changer>((ref n) => n += 5, (ref n) => n = n > 1 ? throw new InvalidOperationException() : 4);
-        if (type == typeof(Filler)) return Given<Filler>(static to => to.Fill('b'), static to => to[1] = 'c', static _ => { });
-        if (type == typeof(Reader)) return Given<Reader>(static from => from[1], static from => from.Length);
-        if (type == typeof(SpanAction<char, int>)) return Given<SpanAction<char, int>>(static (to, n) => to.Fill((char)('a' + n)), static (to, n) => to[n] = 'x');
+        if (type.IsAssignableTo(typeof(Delegate))) return [static () => null, .. OutsideFor(type)];
         if (type == typeof(IEnumerable<int>)) return [static () => null, static () => Array.Empty<int>(), static () => new List<int> { 1, 2, 3 }, static () => new HashSet<int> { 4, 5 }, static () => Enumerable.Range(1, 5).Select(static n => 12 / (4 - n))];
         if (type == typeof(IDictionary<int, int>)) return [static () => null, static () => new Dictionary<int, int> { [1] = 5 }, static () => new SortedList<int, int> { [7] = 8 }];
         if (type == typeof(IFormattable)) return [static () => null, static () => 255, static () => 1.5, static () => new DateTime(2)];
         if (type == typeof(object)) return [static () => null, static () => Kept.Array, static () => new int[3], static () => "text"];
-        if (type == typeof(Node)) return [static () => null, static () => new Node(), static () => Kept.One = new Node()];
+        if (type == typeof(Holder)) return [static () => null, static () => new Holder(), static () => Kept.One = new Holder()];
         throw new NotSupportedException($"no inputs for {type}");
     }
 
-    private static Func<object?>[] Given<T>(params T[] values) => [.. values.Select(static v => (Func<object?>)(() => v))];
-
-    private static void Nothing()
+    /// <summary>All methods outside that can be a delegate of a type. No code here makes one of them: a model follows those that the code of the assembly makes.</summary>
+    private static Func<object?>[] OutsideFor(Type type)
     {
+        Delegate[] all = [.. typeof(Outside).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly).Select(m => Delegate.CreateDelegate(type, m, throwOnBindFailure: false)).OfType<Delegate>().Where(d => Fits(type, d.Method))];
+        Assert.NotEmpty(all);
+        return [.. all.Select(static d => (Func<object?>)(() => d))];
     }
 
-    /// <summary>Writes to everything that it can find.</summary>
-    private static void ChangeAll()
+    private static bool Fits(Type type, MethodInfo method)
     {
-        Kept.Count += 3;
-        if (Kept.Array is { } all) Array.Fill(all, 77);
-        switch (Kept.One)
+        MethodInfo wanted = type.GetMethod("Invoke")!;
+        return wanted.ReturnType == method.ReturnType && wanted.GetParameters().Select(static p => p.ParameterType).SequenceEqual(method.GetParameters().Select(static p => p.ParameterType));
+    }
+
+    /// <summary>The code of which nobody knows what it does. It does what it can to all that it can reach.</summary>
+    private static class Outside
+    {
+        public static void DoNothing()
         {
-            case Node node:
-                node.Value = 66;
-                if (node.Array is { } inside) Array.Fill(inside, 55);
-                break;
-            case Registered one:
-                one.Value = 44;
-                break;
-            case Carrier carrier:
-                carrier.Load[0] = 33;
-                break;
-            case Action act:
-                act();
-                break;
-            case Memory<int> memory:
-                memory.Span[0] = 22;
-                break;
         }
-    }
 
-    private static void TakeAway() => (Kept.Array, Kept.One, Kept.Count) = (null, null, -1);
+        /// <summary>Writes to everything that it can find.</summary>
+        public static void ChangeAll()
+        {
+            Kept.Count += 3;
+            if (Kept.Array is { } all) Array.Fill(all, 77);
+            switch (Kept.One)
+            {
+                case Holder holder:
+                    holder.Value = 66;
+                    if (holder.Array is { } inside) Array.Fill(inside, 55);
+                    break;
+                case Registered one:
+                    one.Value = 44;
+                    break;
+                case Carrier carrier:
+                    carrier.Load[0] = 33;
+                    break;
+                case Action act:
+                    act();
+                    break;
+                case Memory<int> memory:
+                    memory.Span[0] = 22;
+                    break;
+            }
+        }
 
-    private static void ChangeAndThrow()
-    {
-        ChangeAll();
-        throw new Carrier([1, 2]);
+        public static void TakeAway() => (Kept.Array, Kept.One, Kept.Count) = (null, null, -1);
+
+        public static void ThrowOne() => throw new InvalidOperationException("one");
+
+        public static void ThrowTwo() => throw new ArgumentOutOfRangeException("name", "two");
+
+        public static void ChangeAndThrow()
+        {
+            ChangeAll();
+            throw new Carrier([1, 2]);
+        }
+
+        public static int Next(int n) => n + 1;
+
+        public static int Count(int n) => Kept.Count += n;
+
+        public static int Refuse(int n) => n == 7 ? throw new TimeoutException() : 1;
+
+        public static object? GiveNull() => null;
+
+        public static object? GiveText() => "text";
+
+        public static object? GiveNumber() => 12;
+
+        public static object? GiveArray() => new[] { 1, 2 };
+
+        public static object? GiveShortArray() => new int[1];
+
+        public static object? GiveList() => new List<int>();
+
+        public static object? GiveNothing() => throw new Carrier([1]);
+
+        public static void Write(int[] all) => all[0] = 9;
+
+        public static void Take(int[] all) => Kept.Array = all;
+
+        public static void Leave(int[] all) => _ = all.Length;
+
+        public static void Write(int[][] all) => all[0][0] = 9;
+
+        public static void Replace(int[][] all) => all[0] = [8];
+
+        public static void Write((int Number, int[] All) both) => both.All[0] = both.Number + 8;
+
+        public static void Take((int Number, int[] All) both) => Kept.Array = both.All;
+
+        public static void Run(Action act) => act();
+
+        public static void Take(Action act) => Kept.One = act;
+
+        public static void Write(Memory<int> all) => all.Span[0] = 9;
+
+        public static void Take(Memory<int> all) => Kept.One = all;
+
+        public static void Add(ref int n) => n += 5;
+
+        public static void WriteAndThrow(ref int n)
+        {
+            n += 4;
+            if (n > 5) throw new InvalidOperationException();
+        }
+
+        public static void Fill(Span<char> to) => to.Fill('b');
+
+        public static void Fill(Span<char> to, int n) => to.Fill((char)('a' + n));
+
+        public static void FillOne(Span<char> to, int n) => to[n] = 'x';
+
+        public static int Second(ReadOnlySpan<char> from) => from[1];
+
+        public static int Length(ReadOnlySpan<char> from) => from.Length;
     }
 }

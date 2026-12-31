@@ -164,26 +164,33 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <param name="make">Makes what both are given, and each time the same.</param>
     public (MemoryRunOutcome Outcome, string About) CompareInPieces(MethodModel model, RealCall call, Func<object?[]> make)
     {
-        // What the first call of all puts into static fields, all others find there.
-        call.Run(make());
-        object?[] given = make();
-        var world = new RealMemory(library, loaded);
-        LookAt(new RunMemory(world), PartsOf(world, call, given));
-        if (RunsOf(model, call, make, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
-        (MemoryRunOutcome outcome, string about) = CompareWith(runs, lost, world, call, given);
-        if (outcome != MemoryRunOutcome.Different) return (outcome, about);
-        if (runs.Any(static r => r.World.HasGivenUnknown)) return (MemoryRunOutcome.NotRun, "a call was given what the model does not know");
+        // No code runs before a model has said that it is not lost: with an impossible object the real method could write anywhere. What the first run puts into static fields is new to it, and the second one finds it there.
+        (MemoryRunOutcome Outcome, string About) found = Once();
+        if (found.Outcome == MemoryRunOutcome.Different) found = Once();
+        if (found.Outcome != MemoryRunOutcome.Different) return found;
         // A method that itself does something else the next time says nothing about its model.
-        object?[] again = make(), second = make();
-        world = new RealMemory(library, loaded);
-        LookAt(new RunMemory(world), PartsOf(world, call, again));
         var other = new RealMemory(library, loaded);
-        object[] values = PartsOf(other, call, second);
+        object[] values = PartsOf(other, call, make());
         var memory = new RunMemory(other);
         LookAt(memory, values);
         RunEnd end = other.Do(call, memory, NumbersOf(other, values));
-        (outcome, string changed) = CompareWith([new ModelRun(other, end)], 0, world, call, again);
-        return outcome == MemoryRunOutcome.Same ? (MemoryRunOutcome.Different, about) : (MemoryRunOutcome.NotRun, $"the method does not do the same each time: {changed}");
+        (MemoryRunOutcome outcome, string changed) = CompareWithReal([new ModelRun(other, end)], 0);
+        return outcome == MemoryRunOutcome.Same ? found : (MemoryRunOutcome.NotRun, $"the method does not do the same each time: {changed}");
+
+        (MemoryRunOutcome, string) Once()
+        {
+            if (RunsOf(model, call, make, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
+            (MemoryRunOutcome Outcome, string) one = CompareWithReal(runs, lost);
+            return one.Outcome == MemoryRunOutcome.Different && runs.Any(static r => r.World.HasGivenUnknown) ? (MemoryRunOutcome.NotRun, "a call was given what the model does not know") : one;
+        }
+
+        (MemoryRunOutcome Outcome, string About) CompareWithReal(List<ModelRun> runs, int lost)
+        {
+            object?[] given = make();
+            var world = new RealMemory(library, loaded);
+            LookAt(new RunMemory(world), PartsOf(world, call, given));
+            return CompareWith(runs, lost, world, call, given);
+        }
     }
 
     private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
