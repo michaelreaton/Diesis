@@ -276,6 +276,8 @@ internal sealed partial class MemoryTranslator
             "System.Environment" => called.Name switch
             {
                 "get_SystemPageSize" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize"))),
+                // Before .NET 11 it stands in no field.
+                "get_CurrentManagedThreadId" when called.Address == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t.Of("threadNumber", s.Memory)),
                 "get_TickCount64" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time in milliseconds", s)),
                 "get_TickCount" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("the time in milliseconds", s), 32, signed: false)),
                 _ => null,

@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
@@ -322,6 +323,16 @@ internal static class UnknownCallSamples
         return own[0];
     }
 
+    /// <summary>The method gives back what it was given, under another name.</summary>
+    [NobodyKnows(Action)]
+    public static int GivesWhatAMethodReturns(Action act)
+    {
+        int[] own = [1, 2];
+        Kept.Array = Raised(own);
+        act();
+        return own[0];
+    }
+
     [NobodyKnows(Action)]
     public static int GivesItselfAway(Action act, int n)
     {
@@ -388,6 +399,26 @@ internal static class UnknownCallSamples
         Kept.Array = given;
         act();
         return one[0];
+    }
+
+    /// <summary>The ways only ask something, and so the memory is the same on both.</summary>
+    [NobodyKnows(Action)]
+    public static int GivesTheOneOfItsWay(Action act, int n)
+    {
+        int[] one = [1, 2], other = [3, 4], chosen;
+        if (n > 1)
+        {
+            if (n > 5) throw new ArgumentException("too large");
+            chosen = one;
+        }
+        else
+        {
+            if (n < 1) throw new ArgumentNullException(nameof(n));
+            chosen = other;
+        }
+        Kept.Array = chosen;
+        act();
+        return (one[0] * 10) + other[0];
     }
 
     [NobodyKnows(Action)]
@@ -530,6 +561,12 @@ internal static class UnknownCallSamples
         return made;
     }
 
+    private static int[] Raised(int[] all)
+    {
+        for (int i = 0; i < all.Length; i++) all[i] += 10;
+        return all;
+    }
+
     private static int SumOf(int[] all)
     {
         int sum = 0;
@@ -587,5 +624,46 @@ internal static class KeptPlaceSamples
         first(ref n);
         change(ref other);
         return n;
+    }
+}
+
+/// <summary>Calls of a method in which something runs that nobody knows.</summary>
+internal static class UnknownInsideSamples
+{
+    public static int KeepsItsOwnBesideAMethod(Action act, int n)
+    {
+        int[] own = [n, 2];
+        RunsOften(act, own[1]);
+        return own[0];
+    }
+
+    private static void RunsOften(Action act, int times)
+    {
+        for (int i = 0; i < times; i++) act();
+    }
+}
+
+/// <summary>Methods that ask for the clock and for the thread. Nobody knows the answer, but nothing changes with the question.</summary>
+internal static class SystemSamples
+{
+    public static int[] Array = [1, 2];
+
+    public static int KeepsAllBesideTheClock(int n)
+    {
+        Array[0] = n;
+        return DateTime.UtcNow.Kind == DateTimeKind.Utc ? Array[0] : -1;
+    }
+
+    public static int KeepsAllBesideAStopwatch(int n)
+    {
+        Array[0] = n;
+        return Stopwatch.GetTimestamp() == long.MinValue ? -1 : Array[0];
+    }
+
+    public static int IsOnOneThread(int n)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        Array[0] = n;
+        return thread == Environment.CurrentManagedThreadId ? Array[0] : -1;
     }
 }
