@@ -23,11 +23,11 @@ The claim is about what a theorem says. That the proof in the file is the one th
 ## What you trust
 
 1. **The step from compiled C# to Lean.** [`diesis --model`](../docs/compiled-code.md#what-you-trust) reads the compiled methods and writes down what they do. It is a program of ours, and this is the largest gap. Wrong models of other methods were found and repaired in 2026. [None of the patterns behind them](DETAILS.md#wrong-models-that-were-found-and-this-machine) is in this machine. The models of .NET's own classes are written by hand.
-   **One condition stands outside of the theorem:** no shift makes a number of more than 2,147,483,584 bits. The machine sees to that itself, before each shift, so whoever calls it has nothing to do. That is [explained](DETAILS.md#one-condition-without-a-proof), not proved.
-2. **The reader** ([ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs)), and a few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs).
+   **One condition stands outside of the theorem:** no number that is made by a shift, or from bytes, has more than 2,147,483,584 bits. The machine makes none from bytes, and it looks at the sizes before each shift, so whoever calls it has nothing to do. That is [explained](DETAILS.md#one-condition-without-a-proof), not proved.
+2. **The reader.** [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs) reads the file, [LineReader.cs](Diesis.Largo.Checker/LineReader.cs) most of its lines, and [Trees.cs](Diesis.Largo.Checker/Trees.cs) builds the values that the machine gets. With `--trees`, [TreeFile.cs](Diesis.Largo.Checker/TreeFile.cs) takes the place of the first two. A few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs) hand the values over and print the answer.
 3. **The C# compiler, .NET and the hardware.**
 4. **Set theory:** like con-leche's own theorem, ours assumes a model of set theory with an endless chain of universes. Lean's axioms in the proof are the three usual ones.
-5. **How the machine is used:** one thread, no reflection, and nothing accepted after it has thrown. The checker here does that. [All conditions](DETAILS.md#what-is-trusted)
+5. **How the machine is used:** one thread, no reflection, no number of more than 2,147,483,584 bits handed in, and nothing accepted after it has thrown. The checker here does that. [All conditions](DETAILS.md#what-is-trusted)
 
 ## Try it
 
