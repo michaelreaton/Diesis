@@ -256,12 +256,34 @@ public sealed class LevelFactsTests
         IsMade([2, 2, 1, 1], () => Constant(same, Level(5)));
     }
 
+    /// <summary>What was noted for a declaration goes when the search gives it up. Otherwise the next one would keep facts for it.</summary>
+    [Fact]
+    public void WhatWasAskedForADeclarationThatIsGivenUpIsNotNoted()
+    {
+        Assert.True(Declare("first"));
+        int kept = _steps.LevelFacts.Count, none = _trees.Tree(0), level = none;
+        for (int i = 0; i < 9; i++) level = _trees.Tree(1, level);
+        // "Levels.Same.{9}" is no proposition.
+        int same = _trees.Tree(3, _trees.Tree(1, _trees.Tree(1, none, _trees.Text("Levels")), _trees.Text("Same")), _trees.Tree(1, level, none));
+        for (int i = 0; i < 3; i++) Assert.False(Declare($"wrong{i}", _trees.Tree(2, none), same));
+        Assert.Equal(3, _answers.Refused["the value has another type"]);
+        Assert.True(Declare("second"));
+        Assert.True(Declare("third"));
+        Assert.Equal(kept, _steps.LevelFacts.Count);
+    }
+
     /// <summary>Whether the rules answer for a theorem with this name that says <c>∀ (p : Prop), p → p</c>.</summary>
     private bool Declare(string name)
     {
-        End();
         int none = _trees.Tree(0), one = _trees.Tree(0, _trees.Number(0)), two = _trees.Tree(0, _trees.Number(1)), proposition = _trees.Tree(2, none);
-        int type = _trees.Tree(6, proposition, _trees.Tree(6, one, two)), value = _trees.Tree(5, proposition, _trees.Tree(5, one, one));
+        return Declare(name, _trees.Tree(6, proposition, _trees.Tree(6, one, two)), _trees.Tree(5, proposition, _trees.Tree(5, one, one)));
+    }
+
+    /// <summary>The same for any theorem, by the values of its type and its proof.</summary>
+    private bool Declare(string name, int type, int value)
+    {
+        End();
+        int none = _trees.Tree(0);
         return _answers.TryDeclare(_trees.Tree(2, _trees.Tree(0, _trees.Tree(1, none, _trees.Text(name)), none, type), value));
     }
 }

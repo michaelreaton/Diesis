@@ -26,6 +26,7 @@ public sealed partial class Steps
     public const int MostFacts = 1 << 26;
 
     private readonly Rules.Rules _rules;
+    private readonly int _mostTerms;
 
     // Finds terms again: those that stay, which are the ones below _kept, and those of this declaration. A large declaration would slow down the next ones if all stood in one table.
     private readonly TermTable _old, _new;
@@ -35,9 +36,9 @@ public sealed partial class Steps
     private readonly List<BigInteger> _largeNumbers = [];
     private readonly Dictionary<BigInteger, int> _largeNumberTerms = [];
 
-    public Steps(Rules.Rules rules)
+    public Steps(Rules.Rules rules, int mostTerms = MostTerms)
     {
-        _rules = rules;
+        (_rules, _mostTerms) = (rules, mostTerms);
         (_old, _new, LevelFacts) = (new TermTable(rules), new TermTable(rules), new LevelFacts(rules));
         Zero = Zeroth();
         NoValues = Must(_rules.AddNoValues());
@@ -51,6 +52,8 @@ public sealed partial class Steps
     internal LevelFacts LevelFacts { get; }
 
     public int TermCount => _rules.NodeCount;
+    /// <summary>How many terms there are that do not stay.</summary>
+    public int NewTermCount => _rules.NodeCount - _kept;
     public int LargeNumberCount => _largeNumbers.Count;
 
     // Names that the rules know. Zero is none.
@@ -130,7 +133,7 @@ public sealed partial class Steps
     /// <summary>The term is found from now on.</summary>
     private int Enter(uint mark, int term)
     {
-        if (term - _kept >= MostTerms) Refuse("too many terms");
+        if (term - _kept >= _mostTerms) Refuse("too many terms");
         _new.Add(mark, Taken(term));
         return term;
     }

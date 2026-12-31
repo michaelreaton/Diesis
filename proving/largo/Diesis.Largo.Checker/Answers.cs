@@ -31,7 +31,7 @@ public sealed class Answers
     private readonly Dictionary<int, int> _levels = [], _levelLists = [], _levelTerms = [];
     private readonly List<(Dictionary<int, int> Table, int Key)> _new = [];
     private int _read;
-    private int _keptTerms, _keptLargeNumbers;
+    private int _keptLargeNumbers;
     private readonly int _successor, _ofBytes;
     private bool _hasTexts;
 
@@ -44,10 +44,11 @@ public sealed class Answers
     /// <summary>The pair of a value that is a term.</summary>
     internal int PairOf(int value) => Expression(value);
 
-    public Answers(Core core, Trees trees)
+    /// <param name="mostTerms">A declaration for which the search needs more new terms is for the interpreter alone.</param>
+    public Answers(Core core, Trees trees, int mostTerms = Steps.MostTerms)
     {
         (_core, _trees) = (core, trees);
-        _steps = new Steps(core);
+        _steps = new Steps(core, mostTerms);
         _search = new Search(_steps);
         int nat = trees.Tree(1, trees.Tree(0), trees.Text("Nat"));
         _successor = trees.Tree(1, nat, trees.Text("succ"));
@@ -72,9 +73,33 @@ public sealed class Answers
     private void Keep()
     {
         _steps.Keep();
-        (_keptTerms, _keptLargeNumbers) = (_steps.TermCount, _steps.LargeNumberCount);
+        _keptLargeNumbers = _steps.LargeNumberCount;
         _newExpressions.MoveTo(_expressions);
         _new.Clear();
+    }
+
+    /// <summary>What was made since the last <see cref="Keep"/> goes, here and in the rules.</summary>
+    private void GiveUp()
+    {
+        Drop();
+        _core.Release();
+    }
+
+    /// <summary>What this makes stays. If there is no term for a part of it, or it is too large for the search or too deep for the stack, nothing of it stays, and the answer is zero.</summary>
+    /// <remarks>What has been declared is read only through this. What gets any further would stop the search at each declaration from now on.</remarks>
+    private T? Stays<T>(Func<T> make) where T : struct
+    {
+        try
+        {
+            T made = make();
+            Keep();
+            return made;
+        }
+        catch (Exception stop) when (stop is NoAnswerException or InsufficientExecutionStackException)
+        {
+            GiveUp();
+            return null;
+        }
     }
 
     /// <summary>The interpreter has checked the declaration alone.</summary>
@@ -119,9 +144,9 @@ public sealed class Answers
             reason = "too deep";
         }
         Refused[reason] = Refused.GetValueOrDefault(reason) + 1;
-        if (Trace) Console.WriteLine($"  {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}: {reason}, terms {_steps.TermCount - _keptTerms} facts {_core.FactCount} {_where}");
-        Drop();
-        _core.Release();
+        if (Trace) Console.WriteLine($"  {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}: {reason}, terms {_steps.NewTermCount} facts {_core.FactCount} {_where}");
+        GiveUp();
+        _steps.LevelFacts.ForgetNotes();
         return false;
     }
 
@@ -137,7 +162,7 @@ public sealed class Answers
         int other = _core.Fact(valueHasType).Right;
         int same = _search.Equal(other, typeTerm);
         if (!Search.IsEqual(same)) { reason = "the value has another type"; return false; }
-        if (Trace && _steps.TermCount - _keptTerms + _core.FactCount > 1 << 18) Console.WriteLine($"  terms {_steps.TermCount - _keptTerms} facts {_core.FactCount} {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}");
+        if (Trace && _steps.NewTermCount + _core.FactCount > 1 << 18) Console.WriteLine($"  terms {_steps.NewTermCount} facts {_core.FactCount} {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}");
         int level = FromLevel(_core.Term(reduced).First);
         (_walked, _walkedNow) = (0, _walkedNow + 1);
         int typeAt = Walk(typeTerm), valueAt = Walk(valueTerm);
@@ -185,36 +210,25 @@ public sealed class Answers
         if (_core.Unread() < 0) return;
         int first = _trees.Part(_core.Environment(), 0);
         if (first == _read) return;
-        List<(int Name, int Levels, int Type, int Body, int Constant, int[] Rules, int[] RuleLevels)> read = [];
+        List<(int Name, int Levels, int Type, int Body, int Constant, (int RightSide, int Levels)[] Rules)> read = [];
         for (int list = first; list != _read && _trees.Tag(list) == 1; list = _trees.Part(list, 1))
         {
-            int constant = _trees.Part(list, 0), declared = _trees.Part(constant, 0);
-            int name = Name(_trees.Part(declared, 0)), levels = _steps.NoLevels;
-            List<int> parameters = _trees.Items(_trees.Part(declared, 1));
-            for (int i = parameters.Count - 1; i >= 0; i--) levels = _steps.Levels(_steps.Parameter(Name(parameters[i])), levels);
-            int type = 0, body = 0;
-            try
-            {
-                type = Expression(_trees.Part(declared, 2));
-                if (_trees.Tag(constant) == 1) body = Expression(_trees.Part(constant, 1));
-            }
-            catch (Exception stop) when (HasNoTerm(stop))
-            {
-                // There is no term for this yet, or it is too deep for the stack. A definition without a value is only never unfolded.
-            }
-            read.Add((name, levels, type, body, constant, _trees.Tag(constant) == 5 ? RightSides(_trees.Part(constant, 4)) : [], _trees.Tag(constant) == 5 ? [.. _trees.Items(_trees.Part(constant, 4)).Select(RuleLevels)] : []));
+            int constant = _trees.Part(list, 0), declared = _trees.Part(constant, 0), name = Name(_trees.Part(declared, 0));
+            // A constant without a type is not known to the search. A definition without a value is only never unfolded.
+            (int levels, int type) = Stays(() => (Parameters(_trees.Part(declared, 1)), Expression(_trees.Part(declared, 2)))) ?? default;
+            int body = _trees.Tag(constant) == 1 ? StaysAsPair(_trees.Part(constant, 1)) : 0;
+            read.Add((name, levels, type, body, constant, _trees.Tag(constant) == 5 ? [.. _trees.Items(_trees.Part(constant, 4)).Select(rule => Stays(() => (Expression(_trees.Part(rule, 3)), RuleLevels(rule))) ?? default)] : []));
         }
         List<(int Name, int Table, int[] Fields)> structures = [];
         int tables = _trees.Part(_core.Environment(), 1);
         for (int list = tables; list != _readTables && _trees.Tag(list) == 1; list = _trees.Part(list, 1))
         {
             int table = _trees.Part(list, 0);
-            structures.Add((Name(_trees.Part(table, 0)), table, [.. _trees.Items(_trees.Part(_trees.Part(table, 5), 0)).Select(TryExpression)]));
+            structures.Add((Name(_trees.Part(table, 0)), table, [.. _trees.Items(_trees.Part(_trees.Part(table, 5), 0)).Select(StaysAsPair)]));
         }
         _readTables = tables;
-        Keep();
         _read = first;
-        foreach (var (name, levels, type, body, constant, right, ruleLevels) in read)
+        foreach (var (name, levels, type, body, constant, rules) in read)
         {
             int value = _nameValues[name];
             if (type == 0) { _core.Skip(); continue; }
@@ -231,7 +245,7 @@ public sealed class Answers
                 Kind = body == 0 ? ConstantKind.Other : ConstantKind.Definition,
                 Height = Height(constant),
             };
-            Shape(_steps.Constants.Known(name), constant, right, ruleLevels);
+            Shape(_steps.Constants.Known(name), constant, rules);
         }
         for (int i = 0; i < structures.Count; i++)
         {
@@ -241,7 +255,7 @@ public sealed class Answers
         }
         foreach (KnownConstant recursor in _families) recursor.Family = _steps.Constants[recursor.Rules[0].Constructor]?.Family ?? 0;
         _families.Clear();
-        foreach (var (name, _, _, _, _, _, _) in read) _hasTexts |= _nameValues[name] == _ofBytes;
+        foreach (var (name, _, _, _, _, _) in read) _hasTexts |= _nameValues[name] == _ofBytes;
         if (_hasTexts && _steps.StringName == 0)
         {
             int value = _trees.Part(_ofBytes, 0), name = Name(value);
@@ -249,7 +263,7 @@ public sealed class Answers
             if (_core.Used(20) == name) (_steps.StringName, _steps.BytesOfText) = (name, BytesOfText);
             Keep();
         }
-        foreach (var (name, _, _, _, _, _, _) in read) if (_nameValues[name] == _successor || _steps.SuccessorName != 0) Use();
+        foreach (var (name, _, _, _, _, _) in read) if (_nameValues[name] == _successor || _steps.SuccessorName != 0) Use();
     }
 
     /// <summary>The pair of this term, which is the first field of the first field of a text, and the pair of the list of the bytes of the text.</summary>
@@ -272,28 +286,29 @@ public sealed class Answers
     private string _where = "";
     private int _at = -1;
     /// <summary>Where the check has stopped. Only for the trace, and a block has no name of its own.</summary>
-    internal string At() => (_trees.Tag(_at) is Definition or Theorem or Opaque ? NameText(_trees.Part(_trees.Part(_at, 0), 0)) : "another declaration") + $", {_steps.TermCount - _keptTerms} terms";
+    internal string At() => (_trees.Tag(_at) is Definition or Theorem or Opaque ? NameText(_trees.Part(_trees.Part(_at, 0), 0)) : "another declaration") + $", {_steps.NewTermCount} terms";
 
     private string NameText(int name) => _trees.Tag(name) == 0 ? "" : NameText(_trees.Part(name, 0)) + "." + (_trees.Tag(name) == 1 ? _trees.TextOf(_trees.Part(name, 1)) : _core.GetNumber(_trees.Part(name, 1)).ToString());
 
     private int _readTables = -1;
 
-    private int TryExpression(int value)
-    {
-        try { return Expression(value); }
-        catch (Exception stop) when (HasNoTerm(stop)) { return 0; }
-    }
+    /// <summary>The pair of a value that is a term, or zero.</summary>
+    private int StaysAsPair(int value) => Stays(() => Expression(value)) ?? 0;
 
-    /// <summary>What <see cref="Expression"/> throws. For what has been declared already it must not get any further: it would stop each declaration from now on.</summary>
-    private static bool HasNoTerm(Exception stop) => stop is NoAnswerException or InsufficientExecutionStackException;
+    /// <summary>The list of these level parameters, as levels.</summary>
+    private int Parameters(int names)
+    {
+        List<int> parameters = _trees.Items(names);
+        int levels = _steps.NoLevels;
+        for (int i = parameters.Count - 1; i >= 0; i--) levels = _steps.Levels(_steps.Parameter(Name(parameters[i])), levels);
+        return levels;
+    }
 
     /// <summary>The levels that a rule of a quotient has for the constructor.</summary>
     private int RuleLevels(int rule) => _trees.Tag(_trees.Part(rule, 2)) == 2 ? LevelList(_trees.Part(_trees.Part(rule, 2), 0)) : 0;
 
-    private int[] RightSides(int rules) => [.. _trees.Items(rules).Select(rule => TryExpression(_trees.Part(rule, 3)))];
-
     /// <summary>What the search has to know of a family, a constructor or a recursor.</summary>
-    private void Shape(KnownConstant known, int constant, int[] right, int[] ruleLevels)
+    private void Shape(KnownConstant known, int constant, (int RightSide, int Levels)[] right)
     {
         int Small(int part) => (int)_core.GetNumber(_trees.Part(constant, part));
         switch (_trees.Tag(constant))
@@ -318,9 +333,9 @@ public sealed class Answers
                 known.Rules = new KnownRule[rules.Count];
                 for (int i = 0; i < rules.Count; i++)
                 {
-                    int fields = (int)_core.GetNumber(_trees.Part(rules[i], 1)), body = _core.PairAt(right[i]).Term;
+                    int fields = (int)_core.GetNumber(_trees.Part(rules[i], 1)), body = _core.PairAt(right[i].RightSide).Term;
                     for (int j = 0; j < known.Leading + fields; j++) body = _core.Term(body).Second;
-                    known.Rules[i] = new KnownRule { Constructor = Name(_trees.Part(rules[i], 0)), Fields = fields, RightSide = right[i], Body = body, Levels = ruleLevels[i] };
+                    known.Rules[i] = new KnownRule { Constructor = Name(_trees.Part(rules[i], 0)), Fields = fields, RightSide = right[i].RightSide, Body = body, Levels = right[i].Levels };
                 }
                 // The constructors may stand behind the recursor in the list.
                 if (rules.Count > 0) _families.Add(known);

@@ -85,6 +85,9 @@ internal sealed class LevelFacts(Rules.Rules rules) : NumberTable
             || (NoteLevel(node.First, end) && (node.Kind == Kinds.Successor || NoteLevel(node.Second, end)));
     }
 
+    /// <summary>What was noted for a declaration goes with it, if the search has given it up.</summary>
+    public void ForgetNotes() => _notes.Clear();
+
     /// <summary>Makes the facts that were asked for a second time. The rules must have no terms that do not stay.</summary>
     public void KeepAsked(Steps steps)
     {

@@ -527,6 +527,54 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
     }
 
+    /// <summary>What the search can't read of a constant goes as a whole, and it goes on with the rest: with the other constants that were declared at the same time, and with the next declarations.</summary>
+    /// <param name="stack">With half a megabyte the type of the field is too deep.</param>
+    /// <param name="mostTerms">With a thousand it has too many terms.</param>
+    [Theory]
+    [InlineData(1 << 19, Steps.MostTerms)]
+    [InlineData(1 << 26, 1_000)]
+    public void AStructureThatTheSearchCannotReadStopsNoOtherDeclaration(int stack, int mostTerms)
+    {
+        string path = Path.Combine(_folder, "structure.ndjson");
+        File.WriteAllLines(path, FileWithAStructure(0, 10_000));
+        var checker = new Checker(AppContext.BaseDirectory) { MostTerms = mostTerms };
+        Verdict verdict = Verdict.Declined;
+        var thread = new Thread(() => verdict = checker.Check(path), stack);
+        thread.Start();
+        thread.Join();
+        Assert.Equal((Verdict.Accepted, 4, 2, 0), (verdict, checker.Declarations, checker.Answers!.Answered, checker.Answers.Refused.Count));
+        // There are about a hundred others.
+        Assert.InRange(checker.Answers.Steps.TermCount, 50, 500);
+    }
+
+    /// <summary><c>Nothing.{w} : Type w</c> without a constructor, <c>Deep : Type</c> with one field of the type <c>Prop → Prop → ... → Prop</c>, and theorems that all say <c>∀ p : Prop, p → p</c>: so many before the two, and two after them.</summary>
+    private static string[] FileWithAStructure(int theorems, int depth)
+    {
+        static string Binder(int index, string kind, int type, int body) => $$"""{"{{kind}}":{"binderInfo":"default","body":{{body}},"name":0,"type":{{type}}},"ie":{{index}}}""";
+        static string Theorem(int name) => $$$"""{"thm":{"levelParams":[],"name":{{{name}}},"type":12,"value":14}}""";
+        static string Family(int name, string constructor, string constructors, string recursor, int type, string parameters) =>
+            $$$"""{"inductive":{"all":[{{{name}}}],"ctors":[{{{constructor}}}],"isUnsafe":false,"recs":[{"all":[{{{name}}}],"isUnsafe":false,"k":false,{{{recursor}}},"numIndices":0,"numMotives":1,"numParams":0}],"types":[{"all":[{{{name}}}],"ctors":[{{{constructors}}}],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[{{{parameters}}}],"name":{{{name}}},"numIndices":0,"numNested":0,"numParams":0,"type":{{{type}}}}]}}""";
+        (int Before, string Name)[] names = [(0, "Nothing"), (1, "rec"), (0, "Deep"), (3, "mk"), (3, "rec"), (0, "first"), (0, "second"), (0, "u"), (0, "v"), (0, "w"), .. Enumerable.Range(0, theorems).Select(i => (0, $"theorem{i}"))];
+        // The type of the field.
+        int field = depth == 0 ? 0 : 99 + depth;
+        return
+        [
+            Sample()[0], .. names.Select((x, i) => $$$"""{"in":{{{i + 1}}},"str":{"pre":{{{x.Before}}},"str":"{{{x.Name}}}"}}"""),
+            """{"il":1,"succ":0}""", """{"il":2,"param":8}""", """{"il":3,"param":9}""", """{"il":4,"param":10}""", """{"il":5,"succ":4}""",
+            """{"ie":0,"sort":0}""", """{"ie":1,"sort":1}""", """{"ie":2,"sort":2}""", """{"ie":3,"sort":3}""", """{"ie":4,"sort":5}""",
+            """{"bvar":0,"ie":5}""", """{"bvar":1,"ie":6}""", """{"bvar":2,"ie":7}""", """{"const":{"name":1,"us":[4]},"ie":8}""", """{"const":{"name":3,"us":[]},"ie":9}""", """{"const":{"name":4,"us":[]},"ie":10}""",
+            Binder(11, "forallE", 5, 6), Binder(12, "forallE", 0, 11), Binder(13, "lam", 5, 5), Binder(14, "lam", 0, 13),
+            .. Enumerable.Range(11, theorems).Select(Theorem),
+            Binder(15, "forallE", 8, 3), """{"app":{"arg":5,"fn":6},"ie":16}""", Binder(17, "forallE", 8, 16), Binder(18, "forallE", 15, 17),
+            Family(1, "", "", """ "levelParams":[9,10],"name":2,"numMinors":0,"rules":[],"type":18""", 4, "10"),
+            .. Enumerable.Range(100, depth).Select(i => Binder(i, "forallE", 0, i == 100 ? 0 : i - 1)),
+            Binder(20, "forallE", field, 9), Binder(21, "forallE", 9, 2), """{"app":{"arg":5,"fn":10},"ie":22}""", """{"app":{"arg":22,"fn":6},"ie":23}""", Binder(24, "forallE", field, 23),
+            """{"app":{"arg":5,"fn":7},"ie":25}""", Binder(26, "forallE", 9, 25), Binder(27, "forallE", 24, 26), Binder(28, "forallE", 21, 27), Binder(29, "lam", field, 16), Binder(30, "lam", 24, 29), Binder(31, "lam", 21, 30),
+            Family(3, """{"cidx":0,"induct":3,"isUnsafe":false,"levelParams":[],"name":4,"numFields":1,"numParams":0,"type":20}""", "4", """ "levelParams":[8],"name":5,"numMinors":1,"rules":[{"ctor":4,"nfields":1,"rhs":31}],"type":28""", 1, ""),
+            Theorem(6), Theorem(7),
+        ];
+    }
+
     /// <summary>What comes before every file is written down as trees, and it can be checked like a file.</summary>
     [Fact]
     public void AFileWithTreesIsReadAsItStandsThere()
