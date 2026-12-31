@@ -9,6 +9,9 @@
 - **[Tenet](https://github.com/keithadler/tenet)** is another independent C# kernel
   in the [Lean 4.36 comparison](results.md#historical-results-on-lean-4360). It can also check compiled
   `.olean` files directly. The kernels share no code.
+- **[Rattle](https://github.com/anthropics/rattle)** by Anthropic is a programming language with a proof assistant of its own, AnTT, published as a research
+  preview that is not maintained. It comes with proofs in Lean 4.33.1 too, which anybody can check with Diesis: at commit `3237c14`, `lake build` and then
+  `diesis` in `x86-model/x86-demo` checks the 426 theorems around a verified compiler.
 
 ## Other C# projects for Lean
 
