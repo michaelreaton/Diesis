@@ -1,0 +1,267 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>What a run gives for a function of the library, and the same as a term of Lean. A test compares both.</summary>
+/// <param name="About">What was asked, for a reader.</param>
+/// <param name="Asked">The question as a term: the function with the memory and what it is given.</param>
+/// <param name="Given">What the run gives.</param>
+internal sealed record MemoryAnswer(string About, LeanTerm Asked, LeanTerm Given);
+
+/// <summary>
+/// Random histories of a memory: objects are made, written, copied and forgotten, and in between it is asked what is there. The run and the library do all of it, each in its own way.
+/// </summary>
+internal sealed class MemoryHistories(Random random) : IRunWorld
+{
+    private readonly ModelValues _values = new();
+    private readonly List<(ulong Number, string Type)> _made = [];
+    private readonly List<MemoryAnswer> _answers = [];
+    private RunMemory _memory = null!;
+    private LeanTerm _term = null!;
+
+    /// <summary>A memory in which nothing is, with the numbers from which a run counts.</summary>
+    public static LeanTerm Empty { get; } = LeanTerm.Apply(LeanTerm.Const("Dotnet.Memory.mk"),
+        ForEach(LeanTerm.Apply(LeanTerm.Const("Dotnet.Object.mk"), LeanTerm.Text(""), Bits(32, 0), ForEach(LeanTerm.Const("Dotnet.Cell.nothing")))),
+        Bits(64, RunMemory.FirstNew), Bits(64, RunMemory.FirstTop), LeanSyntax.Nat(0), ForEach(LeanSyntax.Nat(0)),
+        ForEach(LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Option.none", 0), LeanSyntax.TypeOf(ModelType.TupleOf([ModelType.Bits64, ModelType.Bits64]))), "Option.none", LeanTightness.Atom)));
+
+    private static LeanTerm ForEach(LeanTerm body) => LeanTerm.Lambda([new LeanBinder("number", LeanSyntax.TypeOf(ModelType.Bits64))], body);
+
+    private static LeanTerm Bits(int width, UInt128 number) => LeanSyntax.Of(new ModelValues().Literal(width, number), []);
+
+    /// <summary>The questions of one history.</summary>
+    /// <param name="start">The memory that it begins with, as a term.</param>
+    /// <param name="steps">How much happens in it.</param>
+    public IReadOnlyList<MemoryAnswer> Of(LeanTerm start, int steps)
+    {
+        (_memory, _term) = (new RunMemory(this), start);
+        _made.Clear();
+        _answers.Clear();
+        for (int i = 0; i < steps; i++)
+        {
+            Change();
+            Ask();
+        }
+        return [.. _answers];
+    }
+
+    private static readonly string[] s_layouts = ["4", "8 o", "o p 16", "o", "p", "1 o 2", "4=3735928559 o 8=258"];
+
+    private void Change()
+    {
+        ulong next = _memory.Next, top = _memory.Top;
+        switch (random.Next(24))
+        {
+            case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
+            case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
+            case 2: Do("addObject", "X.Node", new Cells(Pick(s_layouts))); break;
+            case 3: Do("addArray", "X.Pair[]", new Cells(Pick(s_layouts)), (uint)random.Next(4)); break;
+            case 4: Do("addThrown", "System.Exception"); break;
+            case 5 when _made.Count > 0: Do("addCopy", Pick(_made).Number); break;
+            case 6: Do("addBlankText", (uint)random.Next(5)); break;
+            case 7: Do("addDelegate", "System.Action", Object(), Pick(["X.A.F", "X.B.G"])); break;
+            case 8: Do("push", new Cells(Pick(s_layouts))); break;
+            case 9: Do("pushBytes", (ulong)random.Next(24)); break;
+            case 10 when Of("variables") is [_, ..] there: Do("pop", Pick(there)); break;
+            case 11: Do("drop", _memory.Top + (ulong)random.Next(2)); break;
+            case 12: Do(random.Next(3) == 0 ? "exit" : "enter", Object()); break;
+            case 13: Do("setHandle", (ulong)random.Next(4), Object(), Object()); break;
+            case 14: Do("freeHandle", (ulong)random.Next(4)); break;
+            case 15: Do("ask"); break;
+            case 16 when Cell<ulong>() is var (on, cell): Do("writeObject", on, cell, Object()); break;
+            case 17 when Cell<RunPlace>() is var (on, cell): Do("writePlace", on, cell, new RunPlace(Object(), (ulong)random.Next(3), (ulong)random.Next(9))); break;
+            case 18 when Bytes(1) is var (on, cell, offset, count): Do("clear", on, cell, offset, count); break;
+            case 19 when Bytes(1) is var (on, cell, offset, count) && Bytes(1) is var (from, there, begin, most):
+                Do("copy", on, cell, offset, from, there, begin, Math.Min(count, most));
+                break;
+            case 20 when Bytes(1) is var (on, cell, offset, count):
+            {
+                ulong size = Pick([1UL, 2UL, 4UL, 8UL]);
+                // A model gives it a value of that size, and no more.
+                Do("fill", on, cell, offset, ulong.MaxValue >> (int)(64 - (8 * size)) & (ulong)random.NextInt64(long.MinValue, long.MaxValue), size, count / size);
+                break;
+            }
+            case 21 when Array() is var (on, type, cells, each): Do("clearCells", on, 0UL, (ulong)(random.Next(cells.Length / each + 1) * each), new Cells(LayoutOf(type))); break;
+            case 22 when Array() is var (on, type, cells, each):
+            {
+                ulong most = (ulong)cells.Length, from = (ulong)random.Next(cells.Length + 1), to = (ulong)random.Next(cells.Length + 1);
+                Do("copyCells", on, to, on, from, (ulong)random.Next((int)(most - Math.Max(from, to)) + 1));
+                break;
+            }
+            default:
+            {
+                int size = 1 << random.Next(5);
+                if (Bytes(size) is var (on, cell, offset, _)) Do($"write{8 * size}", on, cell, offset, new Number(8 * size, ((UInt128)(ulong)random.NextInt64() << 64) | (ulong)random.NextInt64() >> random.Next(64)));
+                break;
+            }
+        }
+        if (_memory.Next != next) _made.Add((next, _memory.Find(next)!.Type));
+        if (_memory.Top != top && _memory.Find(top) is not null) _made.Add((top, "variables"));
+        _made.RemoveAll(m => _memory.Find(m.Number) is null);
+    }
+
+    private void Ask()
+    {
+        Tell("next");
+        Tell("top");
+        foreach ((ulong number, string type) in _made.OrderBy(_ => random.Next()).Take(3))
+        {
+            Tell("length", number);
+            Tell("isOf", number, random.Next(2) == 0 ? type : "X.Other");
+            Tell("isKind", number, "X.Above", new Names([type, "X.One"]), new Names([]));
+            Tell("isKind", number, "X.Above", new Names(["X.One"]), new Names(["X.Two", type]));
+            Tell("isEntered", number);
+            Tell("isCode", number, "X.A.F");
+            Tell("holdsCells", number, type, (ulong)random.Next(4), (ulong)random.Next(2), (ulong)random.Next(6), (ulong)random.Next(4));
+            object?[] cells = _memory.Find(number)!.Cells;
+            for (int i = 0; i < 2; i++)
+            {
+                ulong cell = (ulong)random.Next(cells.Length + 2), offset = (ulong)random.Next(5);
+                Tell("holds", number, cell, random.Next(9) == 0 ? ulong.MaxValue : offset, random.Next(9) == 0 ? ulong.MaxValue : (ulong)random.Next(9));
+                Tell("holdsObject", number, cell, offset / 4);
+                Tell("holdsPlace", number, cell, offset / 4);
+            }
+            if (Of("string") is [_, _, ..] texts) Tell("sameText", Pick(texts), Pick(texts));
+        }
+        Tell("sameText", Object(), 0UL);
+        ulong handle = (ulong)random.Next(4);
+        Tell("isHandle", handle);
+        Tell("targetOf", handle);
+        Tell("dependentOf", handle);
+        if (Cell<ulong>() is var (o, c)) Tell("readObject", o, c);
+        if (Cell<RunPlace>() is var (p, d)) Tell("readPlace", p, d);
+        for (int size = 1; size <= 16; size *= 2)
+            if (Bytes(size) is var (on, cell, offset, _)) Tell($"read{8 * size}", on, cell, offset);
+        if (Bytes(1) is var (one, first, at, count) && Bytes(1) is var (two, second, place, most)) Tell("sameBytes", one, first, at, two, second, place, random.Next(2) == 0 ? Math.Min(2, Math.Min(count, most)) : 0UL);
+    }
+
+    // ---- what can be asked ----------------------------------------------------------------
+
+    private T Pick<T>(IReadOnlyList<T> from) => from[random.Next(from.Count)];
+
+    private ulong[] Of(string type) => [.. _made.Where(m => m.Type == type).Select(static m => m.Number)];
+
+    /// <summary>The number of an object, of none, or null.</summary>
+    private ulong Object() => _made.Count == 0 || random.Next(5) == 0 ? (ulong)random.Next(3) : Pick(_made).Number;
+
+    private (ulong Object, ulong Cell)? Cell<T>()
+    {
+        (ulong, ulong)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c, m.Number, (ulong)i))).Where(static c => c.c is T).Select(static c => (c.Number, c.Item3))];
+        return all.Length == 0 ? null : Pick(all);
+    }
+
+    /// <summary>A place with at least so many bytes, and how many there are from there on.</summary>
+    private (ulong Object, ulong Cell, ulong Offset, ulong Count)? Bytes(int least)
+    {
+        (ulong Number, ulong Cell, int Length)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c as byte[], m.Number, (ulong)i))).Where(c => c.Item1?.Length >= least).Select(static c => (c.Number, c.Item3, c.Item1!.Length))];
+        if (all.Length == 0) return null;
+        (ulong number, ulong cell, int length) = Pick(all);
+        int offset = random.Next(length - least + 1);
+        return (number, cell, (ulong)offset, (ulong)(length - offset));
+    }
+
+    private (ulong Object, string Layout, object?[] Cells, int Each)? Array()
+    {
+        ulong[] all = [.. Of("X.Pair[]").Where(a => _memory.Find(a)!.Cells.Length > 0)];
+        if (all.Length == 0) return null;
+        RunObject one = _memory.Find(Pick(all))!;
+        return (all.First(a => _memory.Find(a) == one), string.Join(' ', one.Cells.Take(one.Cells.Length / (int)one.Length).Select(static c => c switch { ulong => "o", RunPlace => "p", byte[] bytes => $"{bytes.Length}", _ => throw new InvalidOperationException("nothing") })), one.Cells, one.Cells.Length / (int)one.Length);
+    }
+
+    private static string LayoutOf(string cells) => cells;
+
+    // ---- both ways ------------------------------------------------------------------------
+
+    private sealed record Cells(string Text);
+
+    private sealed record Names(string[] All);
+
+    private sealed record Number(int Width, UInt128 Value);
+
+    private void Do(string function, params object[] with)
+    {
+        LeanTerm term = Term(function, with);
+        (_memory, _term) = ((RunMemory)_memory.Calculate(function, Plain(with)), term);
+    }
+
+    private void Tell(string function, params object[] with)
+    {
+        object got = _memory.Calculate(function, Plain(with));
+        RealFunction asked = RealFunction.OfMemory(function);
+        LeanTerm given = got switch
+        {
+            bool yes => LeanSyntax.Of(_values.Bool(yes), []),
+            UInt128 number => Bits(asked.Result.Width, number),
+            object[] parts => Tuple([.. parts.Select(static p => Bits(64, (UInt128)p))]),
+            _ => throw new InvalidOperationException($"{function} gives {got}"),
+        };
+        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
+    }
+
+    private LeanTerm Term(string function, object[] with)
+    {
+        RealFunction asked = RealFunction.OfMemory(function);
+        ModelValue[] variables = [.. asked.Arguments.Select((t, i) => _values.Variable(t, $"a{i}"))];
+        return LeanSyntax.Of(_values.Calculate(asked, variables), [_term, .. with.Select(w => w switch
+        {
+            ulong number => Bits(64, number),
+            uint number => Bits(32, number),
+            Number number => Bits(number.Width, number.Value),
+            string text => LeanTerm.Text(text),
+            Cells cells => LeanSyntax.Of(new ModelValues().Cells(cells.Text), []),
+            Names names => LeanSyntax.Of(new ModelValues().Names(names.All), []),
+            RunPlace place => Tuple([Bits(64, place.Object), Bits(64, place.Cell), Bits(64, place.Offset)]),
+            _ => throw new InvalidOperationException($"{w} has no term."),
+        })]);
+    }
+
+    private LeanTerm Tuple(LeanTerm[] parts)
+    {
+        ModelValue[] three = [.. parts.Select((_, i) => _values.Variable(ModelType.Bits64, $"p{i}"))];
+        return LeanSyntax.Of(_values.Tuple(three)!, parts);
+    }
+
+    private static object[] Plain(object[] with) => [.. with.Select(static w => w switch
+    {
+        ulong number => (UInt128)number,
+        uint number => (UInt128)number,
+        Number number => number.Value,
+        Cells cells => cells.Text,
+        Names names => names.All,
+        RunPlace place => new object[] { (UInt128)place.Object, (UInt128)place.Cell, (UInt128)place.Offset },
+        _ => w,
+    })];
+
+    // ---- a world with nothing in it -------------------------------------------------------
+
+    RunObject? IRunWorld.Load(ulong number) => null;
+
+    ulong IRunWorld.StaticsOf(string type) => throw new NotSupportedException();
+
+    ulong IRunWorld.Literal(string assembly, string text) => throw new NotSupportedException();
+
+    ulong IRunWorld.DataOf(string name) => throw new NotSupportedException();
+
+    int IRunWorld.BytesOf(string type) => throw new NotSupportedException();
+
+    bool IRunWorld.IsBelow(string type, string above) => throw new NotSupportedException();
+
+    byte IRunWorld.Leftover(ulong question) => throw new NotSupportedException();
+
+    bool IRunWorld.Says(string question, ulong time) => throw new NotSupportedException();
+
+    bool IRunWorld.HasInstructions(string group) => throw new NotSupportedException();
+
+    ulong IRunWorld.Answer(string question, ulong time) => throw new NotSupportedException();
+
+    int IRunWorld.IdentityHash(ulong number) => throw new NotSupportedException();
+
+    ulong IRunWorld.AddressOf(ulong number, ulong cell) => throw new NotSupportedException();
+
+    (ulong Target, ulong Dependent)? IRunWorld.HandleOf(ulong number) => null;
+}

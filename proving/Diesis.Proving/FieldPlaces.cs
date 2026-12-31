@@ -38,6 +38,7 @@ internal static class FieldPlaces
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if (!MayHaveOffsets(assembly, definition)) return false;
         var places = new List<(int Start, int End, bool IsObject)>();
+        var structs = new List<(int Start, CilType Type)>();
         foreach (FieldDefinition field in InstanceFields(assembly, definition))
         {
             CilType content = LoadedTypes.Unmarked(field.DecodeSignature(assembly.Types, CilContext.None));
@@ -50,12 +51,22 @@ internal static class FieldPlaces
             }
             else
             {
-                if (!IsOneReference(content) || start < 0 || start > Most || start % 8 != 0) return false;
-                places.Add((start, start + 8, true));
+                if (start < 0 || start > Most || start % 8 != 0) return false;
+                if (IsOneReference(content)) places.Add((start, start + 8, true));
+                else if (IsStructWithObjects(content)) structs.Add((start, content));
+                else return false;
             }
         }
+        // How long a struct with objects is, .NET decides. So it has to be the last one, or several of one shape: then object lies over object.
+        if (structs.Count > 0 && (places.Any(p => p.End > structs[0].Start) || structs.Any(s => s.Start != structs[0].Start || (s != structs[0] && !HaveOneShape(s.Type, structs[0].Type))))) return false;
         return !places.Any(o => o.IsObject && places.Any(p => !p.IsObject && p.Start < o.End && o.Start < p.End));
     }
+
+    private static bool IsStructWithObjects(CilType type) => type.Kind == CilTypeKind.Generic ? type.Element!.IsValueType : type is { Kind: CilTypeKind.Named, IsValueType: true };
+
+    /// <summary>Whether two types are one generic struct, of which each part is the same with the type arguments of both. .NET orders the fields of a struct by what they are, so the order is the same, too.</summary>
+    private static bool HaveOneShape(CilType a, CilType b)
+        => a.Kind == CilTypeKind.Generic && a.Element!.Assembly is { } from && MemoryLayouts.AreOneShape(from.Library.MemoryLayouts.Of(a), from.Library.MemoryLayouts.Of(b));
 
     /// <summary>So many structs may lie in each other. A damaged file could have one that contains itself.</summary>
     private const int Deep = 16;

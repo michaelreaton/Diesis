@@ -47,7 +47,11 @@ internal readonly record struct MemoryLeaf(LeafKind Kind, int Width, int Cell, i
 /// <param name="Cell">Its first cell.</param>
 /// <param name="Offset">How many bytes it stands behind the beginning of that cell.</param>
 /// <param name="Layout">What it has in it.</param>
-internal sealed record MemoryField(string Name, int First, int Cell, int Offset, MemoryLayout Layout);
+internal sealed record MemoryField(string Name, int First, int Cell, int Offset, MemoryLayout Layout)
+{
+    /// <summary>Whether another field with objects of other types stands in the same cells. What was written as one of them and is read as the other is no object of its type.</summary>
+    public bool IsShared { get; init; }
+}
 
 /// <summary>How the values of a type stand in memory, as a model with one memory has it.</summary>
 /// <remarks>
@@ -86,6 +90,9 @@ internal sealed class MemoryLayout
 
     /// <summary>How many bytes it has. Only for a type that <see cref="IsBytes"/>.</summary>
     public int Size => IsBytes ? Cells[0] : throw new NotModeledException($"the number of bytes of {Type.Text}");
+
+    /// <summary>For a struct with pointers and without objects, how many bytes it has in .NET, and what its place is a multiple of. Null when that is not known.</summary>
+    public (int Size, int Multiple)? InNet { get; init; }
 
     /// <summary>Whether a value is an object or null. A struct that has nothing but an object in it is none.</summary>
     public bool IsObject => !IsStruct && Cells is [ObjectCell];
@@ -232,7 +239,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
         if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) return WithOffsets(type, assembly, fields);
         // Where .NET chooses the order, and where there is a reference, each field has cells of its own.
-        if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields);
+        if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields, kind == TypeAttributes.SequentialLayout ? SizeInNet(fields, own) : null);
 
         int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, size = 0, multiple = 1;
         var leaves = new List<MemoryLeaf>();
@@ -252,7 +259,8 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
         int natural = Math.Max(Up(size, multiple), 1);
         bool isLonger = own.Size > natural;
-        size = isLonger ? own.Size : natural;
+        // .NET rounds up what it works out itself, and takes a size that the code gives as it is, unless a field ends behind it.
+        size = own.Size > 0 ? Math.Max(own.Size, size) : natural;
         // Fields over each other, and room without a field as in a buffer, are taken as what they are: bytes.
         (int From, int To)[] order = [.. covered.Order()];
         bool isRaw = isLonger || order.Zip(order.Skip(1)).Any(static p => p.First.To > p.Second.From);
@@ -272,7 +280,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
     private static string NameOf(string field, string? below) => below is null ? field : $"{field}.{below}";
 
     /// <summary>A struct of which each field has cells of its own.</summary>
-    private static MemoryLayout Apart(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields)
+    private static MemoryLayout Apart(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields, (int, int)? inNet)
     {
         var leaves = new List<MemoryLeaf>();
         var cells = new List<int>();
@@ -286,11 +294,29 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             cells.AddRange(layout.Cells);
         }
         if (cells.Count > MostCells) throw new NotModeledException("a struct with more than 4096 fields");
-        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true };
+        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, InNet = inNet };
+    }
+
+    /// <summary>How many bytes a struct has of which .NET leaves the fields in their order: one without objects. A pointer has 8.</summary>
+    private static (int Size, int Multiple)? SizeInNet((string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields, TypeLayout own)
+    {
+        int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, multiple = 1;
+        long size = 0;
+        foreach ((_, _, _, MemoryLayout layout) in fields)
+        {
+            (int Size, int Multiple)? each = layout.IsBytes ? (layout.Size, layout.Multiple) : layout.IsPlace && layout.Type.Text.EndsWith('*') ? (8, 8) : layout.InNet;
+            if (each is not var (bytes, needs)) return null;
+            needs = Math.Min(needs, packing);
+            multiple = Math.Max(multiple, needs);
+            size = ((size + needs - 1) / needs * needs) + bytes;
+        }
+        size = Math.Max((size + multiple - 1) / multiple * multiple, Math.Max(own.Size, 1));
+        return size <= int.MaxValue ? ((int)size, multiple) : null;
     }
 
     /// <summary>
-    /// A struct that says where each of its fields stands, and has references in it. Fields over each other have one cell together, which is so many bytes. .NET loads no struct with a reference over a number.
+    /// A struct that says where each of its fields stands, and has references in it. Fields over each other have one cell together, which is so many bytes. .NET loads no struct with a reference over a number. When they are of one generic
+    /// struct with other type arguments, and its parts are the same with each of them, they have all of these parts together.
     /// </summary>
     private static MemoryLayout WithOffsets(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields)
     {
@@ -302,6 +328,16 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         bool hasLeaves = true, isRaw = false;
         for (int i = 0, next; i < order.Length; i = next)
         {
+            for (next = i + 1; next < order.Length && order[next].Offset == order[i].Offset && AreOneShape(order[i].Layout, order[next].Layout); next++) { }
+            if (next > i + 1 && next == order.Length)
+            {
+                MemoryLayout one = order[i].Layout;
+                for (int k = i; k < next; k++) found.Add((assembly, order[k].Handle), new MemoryField(order[k].Name, leaves.Count, cells.Count, 0, order[k].Layout) { IsShared = true });
+                hasLeaves &= one.HasLeaves && leaves.Count + one.Leaves.Length <= MostLeaves;
+                foreach (MemoryLeaf leaf in hasLeaves ? one.Leaves : []) leaves.Add(leaf with { Cell = cells.Count + leaf.Cell, Name = NameOf(order[i].Name, leaf.Name) });
+                cells.AddRange(one.Cells);
+                break;
+            }
             int begins = order[i].Offset, end = EndOf(i);
             for (next = i + 1; next < order.Length && order[next].Offset < end; next++) end = Math.Max(end, EndOf(next));
             bool isShared = next > i + 1;
@@ -324,6 +360,11 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : throw new NotModeledException("a type with a layout of its own that has a reference");
         }
     }
+
+    /// <summary>Whether two types are one generic struct, and each part of it is the same with the type arguments of both. .NET orders the fields of a struct by what they are, so the order is the same, too.</summary>
+    public static bool AreOneShape(MemoryLayout a, MemoryLayout b)
+        => a is { IsApart: true, IsRaw: false, HasLeaves: true, Type.Kind: CilTypeKind.Generic } && b is { IsApart: true, IsRaw: false, HasLeaves: true, Type.Kind: CilTypeKind.Generic }
+            && a.Type.Element!.Assembly == b.Type.Element!.Assembly && a.Type.Element.Handle == b.Type.Element.Handle && a.Cells.AsSpan().SequenceEqual(b.Cells.AsSpan()) && a.Leaves.Length == b.Leaves.Length && a.BeginsWith(b, 0);
 
     /// <summary>A struct that has its only field many times.</summary>
     private static MemoryLayout Repeated(CilType type, CodeAssembly assembly, string name, FieldDefinitionHandle field, MemoryLayout one, int times)
@@ -424,6 +465,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         if (!isStatic && CodeTypes.IsDelegate(assembly, handle)) throw new NotModeledException("the fields of a delegate");
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (definition.GetGenericParameters().Count != type.Arguments.Length) throw new NotModeledException("a generic type without its type arguments");
+        if (!isStatic && assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) == "System.String") return _objects[key] = OfText(type, assembly, definition);
         var cells = new List<int>();
         var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
         if (!isStatic && !definition.BaseType.IsNil && assembly.NameOf(handle) != "System.Object")
@@ -443,5 +485,14 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         var made = new MemoryLayout { Type = type, Leaves = [], Cells = [.. cells], Fields = found };
         _objects.Add(key, made);
         return made;
+    }
+
+    /// <summary>A text has all its characters in one cell, and its length is not in a field. So only its first character has a place of its own.</summary>
+    private MemoryLayout OfText(CilType type, CodeAssembly assembly, TypeDefinition definition)
+    {
+        var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
+        foreach ((string name, FieldDefinitionHandle at, _, MemoryLayout layout) in FieldsOf(assembly, definition, type.Arguments, isStatic: false))
+            if (name == "_firstChar") found.Add((assembly, at), new MemoryField(name, -1, 0, 0, layout));
+        return new MemoryLayout { Type = type, Leaves = [], Cells = [0], Fields = found };
     }
 }

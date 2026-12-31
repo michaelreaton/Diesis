@@ -12,9 +12,6 @@ namespace Diesis.Proving;
 /// <summary>What the model says of the type of an object: casts, boxes, and which <c>catch</c> takes an exception.</summary>
 internal sealed partial class MemoryTranslator
 {
-    /// <summary>For objects that were made here, their classes.</summary>
-    private readonly Dictionary<ModelValue, CilType> _exactTypes = [];
-
     /// <summary>The exceptions that the runtime and the first lines of a method throw most. Of these the model knows from what they are derived.</summary>
     private static readonly string[] UsualExceptions =
     [
@@ -29,32 +26,41 @@ internal sealed partial class MemoryTranslator
         return core.TryFindType(name, out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, 0)) : throw new NotModeledException($"the type {name}", _method.Display);
     }
 
+    /// <summary>The class of what a value stands for on every way: the object of a type, or the result of one call. What <c>new</c> makes is not among them, see <see cref="MemoryState.Classes"/>.</summary>
+    private readonly Dictionary<ModelValue, CilType> _classesOfValues = [];
+
+    /// <summary>The class of an object, when it is known on this way.</summary>
+    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
+
     /// <summary>Whether an object is exactly of a class.</summary>
-    private ModelValue IsExactly(ModelValue memory, ModelValue number, CilType type, CilInstruction instruction)
+    private ModelValue IsExactly(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         ModelValue name = NameIn(type, instruction);
-        return _exactTypes.TryGetValue(number, out CilType? exact) ? AreOne(exact, type, instruction) : IsUsualComparer(number, type) ?? Of("isOf", WithoutWrites(memory), number, name);
+        return ExactOf(number, state) is { } exact ? AreOne(exact, type, instruction) : IsUsualComparer(number, type) ?? Of("isOf", WithoutWrites(state.Memory), number, name);
     }
 
     /// <summary>From here on it is known that a number is that of an object of a class.</summary>
-    private void IsExactlyNow(ModelValue number, CilType type)
+    private void IsExactlyNow(ModelValue number, CilType type, MemoryState state)
     {
-        _exactTypes.TryAdd(number, type);
+        IsOfClass(number, type, state);
         _new.Add(number);
     }
+
+    /// <summary>Notes the class of an object that was made on this way, and for a delegate what it calls.</summary>
+    private static void IsOfClass(ModelValue number, CilType type, MemoryState state, CilMethod? runs = null) => state.Classes = state.Classes.SetItem(number, new KnownClass(type, runs));
 
     /// <summary>
     /// Notes what class the object in the static field behind <c>EqualityComparer&lt;T&gt;.Default</c>, <c>Comparer&lt;T&gt;.Default</c> or <c>ArrayPool&lt;T&gt;.Shared</c> has. .NET has made it before anybody can ask, and nothing writes there
     /// later. Of any other field nothing is known.
     /// </summary>
-    private void NoteChoice(CilType owner, CodeAssembly assembly, FieldDefinitionHandle field, MemorySlot value)
+    private void NoteChoice(CilType owner, CodeAssembly assembly, FieldDefinitionHandle field, MemorySlot value, MemoryState state)
     {
         if (assembly.Name != "System.Private.CoreLib" || owner is not { Kind: CilTypeKind.Generic, Element.Text: var name, Arguments: [var type] }) return;
         string its = assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(field).Name);
-        if (name == "System.Buffers.ArrayPool`1" && its == "s_shared") IsExactlyNow(value.Single, MemoryCode.SharedPoolOf(type, assembly));
+        if (name == "System.Buffers.ArrayPool`1" && its == "s_shared") IsExactlyNow(value.Single, MemoryCode.SharedPoolOf(type, assembly), state);
         if (name is not ("System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1") || its != "<Default>k__BackingField") return;
         bool isForOrder = name == "System.Collections.Generic.Comparer`1";
-        if (MemoryCode.UsualComparersOf(type, assembly, isForOrder) is [var only]) IsExactlyNow(value.Single, only.Class);
+        if (MemoryCode.UsualComparersOf(type, assembly, isForOrder) is [var only]) IsExactlyNow(value.Single, only.Class, state);
         else
         {
             _usualComparers.TryAdd(value.Single, (type, isForOrder));
@@ -63,11 +69,12 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether an object is of a type or of one below it. It is not null.</summary>
-    private ModelValue IsKind(ModelValue memory, ModelValue number, CilType type, CilInstruction instruction)
+    private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         if (type.Is(PrimitiveTypeCode.Object)) return _values.True;
-        if (_exactTypes.TryGetValue(number, out CilType? exact) && exact.Kind == CilTypeKind.Named && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(exact, type));
+        if (ExactOf(number, state) is { Kind: CilTypeKind.Named } exact && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(exact, type));
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
+        ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);
         if (CodeTypes.IsStruct(type) || IsSealed(type)) return Of("isOf", memory, number, name);
         CilType exception = CoreType("System.Exception");
@@ -178,7 +185,7 @@ internal sealed partial class MemoryTranslator
     private void Cast(CilType type, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         ModelValue number = PopObject(state, instruction);
-        ModelValue fits = _values.Or(_values.Not(IsNotZero(OnObject(type, number), instruction)), IsKind(WithoutWrites(state.Memory), number, type, instruction));
+        ModelValue fits = _values.Or(_values.Not(IsNotZero(OnObject(type, number), instruction)), IsKind(state, number, type, instruction));
         if (Fails(_values.Not(fits), "System.InvalidCastException", state, ref at)) Push(state, OnObject(type, number));
     }
 
@@ -192,7 +199,7 @@ internal sealed partial class MemoryTranslator
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a value with a question mark as an object", instruction);
         ModelValue[] leaves = Written(Narrow(Pop(state, instruction), layout, instruction), instruction);
         ModelValue made = New(state);
-        _exactTypes.TryAdd(made, type);
+        IsOfClass(made, type, state);
         state.Memory = Of("addObject", state.Memory, NameIn(type, instruction), _values.Cells(MemoryLayout.TextOf(layout.Cells)));
         Write(state, PlaceAt(made, Number(0), Number(0), layout), layout, leaves, instruction, ref at);
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), made));

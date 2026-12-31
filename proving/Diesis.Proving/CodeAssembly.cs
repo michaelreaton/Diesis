@@ -641,6 +641,46 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         bool IsFree() => !_typeNames.TryGetValue(name, out var taken) || taken.Identity == identity;
     }
 
+    private readonly Dictionary<string, CilMethod> _methodsByName = [];
+
+    /// <summary>The method that has a name in a model, or null when none was named so.</summary>
+    public CilMethod? MethodNamed(string name) => _methodsByName.GetValueOrDefault(name);
+
+    /// <summary>What a method is called in a model: as C# writes it, with the names of its types. Where another method of the type can have the same name, for some types or for all, the second one has a number behind it. So with the names of other types put in, this is the name that the method has for those. Null for a method that nobody can tell from others.</summary>
+    public string? NameOf(CilMethod method)
+    {
+        string?[] arguments = [.. method.TypeArguments.Select(OfType)], parameters = [.. method.Signature.ParameterTypes.Select(OfType)];
+        if (OfType(MemoryCode.TypeOf(method)) is not { } type || arguments.Contains(null) || parameters.Contains(null)) return null;
+        string name = $"{type}.{method.Name}{(arguments.Length > 0 ? $"<{string.Join(", ", arguments)}>" : "")}({string.Join(", ", parameters)}){NumberOf(method)}";
+        _methodsByName.TryAdd(name, method);
+        return name;
+
+        // The mark of `in` says nothing about which method it is.
+        string? OfType(CilType one) => one.IsPlace && one.Modifier is not null ? OfType(one.Element!) is { } of ? of + "&" : null : NameOf(MemoryLayouts.Unmarked(one));
+    }
+
+    private readonly Dictionary<(CodeAssembly, MethodDefinitionHandle), string> _numbersOfMethods = [];
+
+    /// <summary>What stands behind the name of a method when others of its type can have the same: conversions to several types, or <c>Add&lt;T&gt;(T one)</c> beside <c>Add&lt;T&gt;(int one)</c> when <c>T</c> is <c>int</c>.</summary>
+    private string NumberOf(CilMethod method)
+    {
+        if (_numbersOfMethods.TryGetValue((method.Assembly, method.Handle), out string? known)) return known;
+        CilMethod[] all = [.. CilMethod.OfType(method.Assembly, method.DeclaringType, method.Name)];
+        MethodSignature<CilType> own = all.Single(m => m.Handle == method.Handle).Signature;
+        CilMethod[] alike = [.. all.Where(m => m.Signature.GenericParameterCount == own.GenericParameterCount && m.Signature.ParameterTypes.Length == own.ParameterTypes.Length && m.Signature.ParameterTypes.Zip(own.ParameterTypes).All(static p => CanBeWrittenAlike(p.First, p.Second)))];
+        int at = Array.FindIndex(alike, m => m.Handle == method.Handle);
+        return _numbersOfMethods[(method.Assembly, method.Handle)] = at > 0 ? $" ({(at + 1).ToString(CultureInfo.InvariantCulture)})" : "";
+    }
+
+    private static bool CanBeWrittenAlike(CilType a, CilType b)
+    {
+        if (a.IsPlace && b.IsPlace) return CanBeWrittenAlike(a.Element!, b.Element!);
+        return a.Text == b.Text || HasParameter(a) || HasParameter(b);
+    }
+
+    /// <summary>Whether a type in the signature of a declaration has a type parameter in it, or something of which the text does not say all.</summary>
+    private static bool HasParameter(CilType type) => (type.Kind == CilTypeKind.Other && type.Element is null) || (type.Element is { } element && HasParameter(element)) || type.Arguments.Any(HasParameter);
+
     /// <summary>The name of a type, made of those of its parts.</summary>
     private string? NameOfParts(CilType type)
     {
@@ -1294,7 +1334,14 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         CilType owner = CodeTypes.AsInSignature(TypeAt(from, reference.Parent, context));
         (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(owner, from);
         CilMethod[] all = [.. OfType(assembly, type, name).Where(m => SameSignature(m.Signature, signature))];
-        if (all.Length == 0) throw new NotModeledException($"the missing method {assembly.NameOf(type)}.{name}");
+        // A library can name a method by a class that has it only from one below. .NET looks there as well.
+        for (int i = 0; all.Length == 0 && i < 100 && assembly.Metadata.GetTypeDefinition(type).BaseType is { IsNil: false, Kind: not HandleKind.TypeSpecification } below; i++)
+        {
+            (assembly, type) = assembly.Resolve(below);
+            all = [.. OfType(assembly, type, name).Where(m => !m.IsConstructor && SameSignature(m.Signature, signature))];
+            if (all.Length > 0) owner = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, type, 0));
+        }
+        if (all.Length == 0) throw new NotModeledException($"the missing method {owner.Text}.{name}");
         // Their types have one name, and stand in different assemblies.
         if (all.Length > 1) throw new NotModeledException($"one of two methods {assembly.NameOf(type)}.{name} with types of the same names");
         CilMethod found = all[0];

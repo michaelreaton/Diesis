@@ -40,23 +40,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>What a method is called in a delegate.</summary>
     private ModelValue NameIn(CilMethod method, CilInstruction instruction)
     {
-        var parts = new List<(string? Text, CilType? Type)> { (null, MemoryCode.TypeOf(method)), ("." + method.Name, null) };
-        if (method.TypeArguments.Count > 0) Add("<", method.TypeArguments, ">");
-        Add("(", method.Signature.ParameterTypes, ")");
-        // With the names of other types put in, this is the name that the method has for those.
-        if (string.Concat(parts.Select(static p => p.Text ?? p.Type!.Text)) != method.NameInCode) throw Refuse("the name of a method", instruction);
-        return _values.Joined(parts.Select(p => p.Type is { } one ? NameIn(one, instruction) : Constant(p.Text!)));
-
-        void Add(string begin, IReadOnlyList<CilType> types, string end)
-        {
-            parts.Add((begin, null));
-            for (int i = 0; i < types.Count; i++)
-            {
-                if (i > 0) parts.Add((", ", null));
-                parts.Add((null, types[i]));
-            }
-            parts.Add((end, null));
-        }
+        return Name(_method.Assembly.Library.NameOf(method) ?? throw Refuse("a method that nobody can tell from others", instruction));
     }
 
     /// <summary>Whether two types are one. Of two that name no type parameter it is known. Else the model asks for the names.</summary>

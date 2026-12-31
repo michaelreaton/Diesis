@@ -32,7 +32,7 @@ internal sealed partial class MemoryCode
     /// <summary>The same for a method of .NET.</summary>
     private const int MostBytesOfNet = 100;
 
-    private const int MostDepth = 16, MostInstructions = 12_000;
+    private const int MostDepth = 16, MostInstructions = 30_000;
 
     private readonly Func<CilMethod, bool> _hasMeaning;
     private readonly List<CilInstruction> _code = [];
@@ -81,6 +81,7 @@ internal sealed partial class MemoryCode
             if (_methodsAt.TryGetValue(from, out CilMethod? method)) _methodsAt.Add(copy, method);
             if (_forOneClass.Contains(from)) _forOneClass.Add(copy);
             if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
+            if (_ofDimensions.TryGetValue(from, out ArrayMethod? ofDimensions)) _ofDimensions.Add(copy, ofDimensions);
             if (_readOnly.Contains(from)) _readOnly.Add(copy);
             if (_unknown.TryGetValue(from, out (bool, CilType?) unknown)) _unknown.Add(copy, unknown);
             if (_places.TryGetValue(from, out (Copy Copy, int Offset, int From) place)) _places.Add(copy, place);
@@ -202,14 +203,15 @@ internal sealed partial class MemoryCode
     private readonly Dictionary<int, (Copy Copy, int Offset, int From)> _places = [];
 
     private (Copy Copy, int Offset, int From)? _place;
-    private List<(CilType? Type, int From, int To)> _caught = [];
+    private List<(CilType? Type, int From, int To, NotModeledException? Refusal)> _caught = [];
 
     /// <summary>What takes an exception of an instruction, the nearest first: the type that it takes, or null for everything, and where its code begins.</summary>
-    public IEnumerable<(CilType? Type, int Start)> HandlersAt(int offset)
+    /// <remarks>With a refusal it is a condition that nobody can follow. .NET asks it before anything on the way there runs.</remarks>
+    public IEnumerable<(CilType? Type, int Start, NotModeledException? Refusal)> HandlersAt(int offset)
     {
         if (!_places.TryGetValue(offset, out (Copy Copy, int Offset, int From) place)) yield break;
         for (int i = place.From; i < _caught.Count; i++)
-            if (place.Offset >= _caught[i].From && place.Offset < _caught[i].To) yield return (_caught[i].Type, place.Copy.TakesOf(i));
+            if (place.Offset >= _caught[i].From && place.Offset < _caught[i].To) yield return (_caught[i].Type, place.Copy.TakesOf(i), _caught[i].Refusal);
     }
 
     public bool HasHandlers => _caught.Count > 0;
@@ -248,13 +250,22 @@ internal sealed partial class MemoryCode
         if (body.ExceptionRegions.Length > 0)
         {
             if (end is not null) throw new InvalidOperationException("A method with a try block stays a call.");
-            var caught = new List<(CilType?, int, int)>();
+            var caught = new List<(CilType?, int, int, NotModeledException?)>();
             for (int i = 0; i < exceptions.Length; i++)
             {
                 ExceptionRegion region = body.ExceptionRegions[i];
-                unknown[i] = region.Kind == ExceptionRegionKind.Filter ? UnknownFrom(method, code, body.ExceptionRegions, region) : -1;
+                unknown[i] = -1;
+                NotModeledException? refusal = null;
+                try
+                {
+                    if (region.Kind == ExceptionRegionKind.Filter) unknown[i] = UnknownFrom(method, code, body.ExceptionRegions, region);
+                }
+                catch (NotModeledException problem) when (method.Assembly.Library.IsOfProgram(method.Assembly))
+                {
+                    refusal = problem;
+                }
                 CilType? type = region.Kind == ExceptionRegionKind.Catch ? CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, region.CatchType, method.Context)) : null;
-                caught.Add((type, region.TryOffset, region.TryOffset + region.TryLength));
+                caught.Add((type, region.TryOffset, region.TryOffset + region.TryLength, refusal));
                 exceptions[i] = _variables.Count;
                 _variables.Add(new MemoryVariable(null, type ?? assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), true));
             }
@@ -468,6 +479,12 @@ internal sealed partial class MemoryCode
     private void CallMethod(CilMethod method, CilInstruction instruction, CilType? constrained, CilType? loaded, List<CilMethod> around)
     {
         var origin = new CodeOrigin(method, instruction.Offset);
+        if (ArrayMethod.At(method, instruction) is { } ofDimensions)
+        {
+            _ofDimensions.Add(_next, ofDimensions);
+            Write(origin, ILOpCode.Ckfinite, OfDimensions);
+            return;
+        }
         CilMethod called = Named(method, instruction);
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         bool isVirtual = instruction.Operation == ILOpCode.Callvirt && called.IsVirtual;
@@ -585,6 +602,13 @@ internal sealed partial class MemoryCode
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         Write(origin, ILOpCode.Nop, 0);
     }
+
+    /// <summary>The operand with which <c>ckfinite</c> stands for a call of a method that the runtime gives an array with several dimensions.</summary>
+    public const long OfDimensions = -17;
+
+    private readonly Dictionary<int, ArrayMethod> _ofDimensions = [];
+
+    public ArrayMethod ArrayMethodAt(CilInstruction instruction) => _ofDimensions[instruction.Offset];
 
     /// <summary>The operand with which <c>ckfinite</c>, which C# never writes, stands for the question whether the value on the stack is null.</summary>
     public const long AskForObject = -7;

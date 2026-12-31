@@ -182,13 +182,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var memory = new RunMemory(other);
         LookAt(memory, values);
         RunEnd end = other.Do(call, memory, NumbersOf(other, values));
-        (outcome, string changed) = CompareWith([new ModelRun(other, end)], 0, world, call, again);
+        (outcome, string changed) = CompareWith([new ModelRun(other, memory, end)], 0, world, call, again);
         return outcome == MemoryRunOutcome.Same ? (MemoryRunOutcome.Different, about) : (MemoryRunOutcome.NotRun, $"the method does not do the same each time: {changed}");
     }
 
     private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
     {
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
+        if (WhyNotStarted(model.Method) is { } failed)
+        {
+            (lost, without) = (0, (MemoryRunOutcome.NotRun, failed));
+            return null;
+        }
         var runs = new List<ModelRun>();
         var open = new Queue<bool[]>([[]]);
         string why = "";
@@ -256,8 +261,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         string? first = null;
         foreach (ModelRun run in runs)
         {
-            if (Different(run, own ?? run.World, call, result, thrown, within is not null) is not { } different) return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
-            first ??= different;
+            if (Different(run, own ?? run.World, call, result, thrown, within is not null, out bool isOpen) is { } different) first ??= different;
+            else return isOpen ? (MemoryRunOutcome.NotRun, "where it writes depends on memory that nobody has written") : (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
         }
         // The system may have given the answer with which the model says nothing.
         if (lost > 0)
@@ -271,13 +276,39 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>For a model that is for any class, what the classes are called that it runs for.</summary>
     public IReadOnlyList<string> Types { get; init; } = [];
 
+    /// <summary>Runs the static constructors of which the model says that they have to have ended.</summary>
+    /// <returns>Which one does not. Then the model says nothing.</returns>
+    private string? WhyNotStarted(CilMethod method)
+    {
+        if (_notStarted.TryGetValue(method, out string? known)) return known;
+        var world = new RealMemory(library, loaded, 0);
+        // .NET runs a static constructor before anybody else can call it.
+        foreach (string type in method.IsStaticConstructor ? CodeModels.StartedTypesOf(method).Append(MemoryCode.TypeOf(method).Text) : CodeModels.StartedTypesOf(method))
+        {
+            try
+            {
+                world.StaticsOf(type);
+            }
+            catch (NotSupportedException problem)
+            {
+                known = problem.Message;
+                break;
+            }
+        }
+        _notStarted.Add(method, known);
+        return known;
+    }
+
+    private readonly Dictionary<CilMethod, string?> _notStarted = [];
+
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;
 
     /// <summary>One run of a model.</summary>
     /// <param name="World">What the run began with.</param>
+    /// <param name="Before">The memory with which it began.</param>
     /// <param name="End">How it ended.</param>
-    private sealed record ModelRun(RealMemory World, RunEnd End)
+    private sealed record ModelRun(RealMemory World, RunMemory Before, RunEnd End)
     {
         /// <summary>The same run with other bytes where nobody has written.</summary>
         public ModelRun[] Others { get; init; } = [];
@@ -292,7 +323,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world }.Follow(model, all, MaxSteps);
         why = ended.Ended ? "" : "the model does not end within the steps";
-        return ended.Ended ? new ModelRun(world, (RunEnd)ended.Result!) : null;
+        return ended.Ended ? new ModelRun(world, memory, (RunEnd)ended.Result!) : null;
     }
 
     private static object[] PartsOf(RealMemory world, RealCall call, object?[] given) => [.. given.SelectMany((g, i) => ValuesOf(world, g, call.Given[i]))];
@@ -322,10 +353,11 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     }
 
     /// <summary>What a run of the model leaves behind that the method does not, or null.</summary>
-    private static string? Different(ModelRun run, RealMemory world, RealCall call, object? result, Exception? thrown, bool isKnown)
+    private static string? Different(ModelRun run, RealMemory world, RealCall call, object? result, Exception? thrown, bool isKnown, out bool isOpen)
     {
+        isOpen = false;
         (RunEnd end, RunMemory after) = (run.End, run.End.Memory!);
-        var comparison = new Comparison(run.World, world, after, [.. run.Others.Select(static o => o.End.Memory!)]);
+        var comparison = new Comparison(run.World, world, run.Before, after, [.. run.Others.Select(static o => o.End.Memory!)]);
         if (thrown is not null != end.IsThrown)
             return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
         if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
@@ -333,7 +365,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             : call.Returns.IsByRef || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
             : call.Returns == typeof(void) ? null
             : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
-        return different ?? comparison.FindInOld();
+        different ??= comparison.FindInOld();
+        isOpen = comparison.IsOpen;
+        return different;
     }
 
     private static IEnumerable<object> ValuesOf(RealMemory world, object? given, Type type)
@@ -371,10 +405,14 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>Goes through the objects of the model and of .NET together. Two that belong together stay so.</summary>
     /// <param name="ran">The objects that the run of the model began with, or that a call has left behind in it.</param>
     /// <param name="world">Those that the method was given. Often they are the same.</param>
-    /// <param name="after">The memory of the model.</param>
+    /// <param name="before">The memory with which the model began.</param>
+    /// <param name="after">The one with which it ended.</param>
     /// <param name="others">That of the runs with other bytes where nobody has written.</param>
-    private sealed class Comparison(RealMemory ran, RealMemory world, RunMemory after, RunMemory[] others)
+    private sealed class Comparison(RealMemory ran, RealMemory world, RunMemory before, RunMemory after, RunMemory[] others)
     {
+        /// <summary>Whether the model writes to other places when other bytes stand where nobody has written. Then .NET can have written to one that no run has found.</summary>
+        public bool IsOpen { get; private set; }
+
         private readonly Dictionary<ulong, object> _real = [];
         private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
         private readonly Queue<(ulong Number, object Real, string Path)> _open = [];
@@ -430,11 +468,25 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             RunObject model = after.Find(number)!;
             (string type, uint length, object?[] cells) = world.Read(real);
             if (model.Type != type || model.Length != length) return $"{path}: the model has {model.Type} with {model.Length} elements, the method {type} with {length}";
+            if (!model.Dimensions.AsSpan().SequenceEqual(RealMemory.DimensionsOf(real))) return $"{path}: the model has an array of {string.Join(", ", model.Dimensions)}, the method one of {string.Join(", ", RealMemory.DimensionsOf(real))}";
             if (model.Cells.Length < cells.Length) return $"{path}: the model has {model.Cells.Length} cells for a {type}, the method {cells.Length}";
             RunObject?[] second = [.. others.Select(o => o.Find(number))];
             for (int i = 0; i < cells.Length; i++)
-                if (!world.IsWrittenByRuntime(real, i) && Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong) return wrong;
+                if (!world.IsWrittenByRuntime(real, i) && Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong && !WritesElsewhere(number, i, model.Cells[i], second)) return wrong;
             return null;
+        }
+
+        /// <summary>Whether one run has left bytes of an old cell as they were, to which another one has written.</summary>
+        private bool WritesElsewhere(ulong number, int cell, object? model, RunObject?[] second)
+        {
+            if (number >= RunMemory.FirstNew || model is not byte[] bytes || others.Length == 0 || before.Find(number)?.Cells[cell] is not byte[] old) return false;
+            byte[] was = [.. old];
+            // The objects belong to the newest memory again.
+            after.Find(number);
+            byte[][] all = [bytes, .. second.Select(s => s!.Cells[cell]).OfType<byte[]>()];
+            bool differs = Enumerable.Range(0, was.Length).Any(i => all.Any(a => a[i] == was[i]) && all.Any(a => a[i] != was[i]));
+            IsOpen |= differs;
+            return differs;
         }
 
         public string? Cell(object? model, object? real, object?[] second, string path)

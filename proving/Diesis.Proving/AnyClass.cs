@@ -232,7 +232,7 @@ internal static class AnyClass
     // ---- names ----------------------------------------------------------------------------
 
     /// <summary>The name of a type in parts, one after the other: texts, and the parameters between them, as the names have them.</summary>
-    /// <remarks>No name of a type that a file defines has the mark in it. See <see cref="CodeLibrary.NameOf"/>.</remarks>
+    /// <remarks>No name of a type that a file defines has the mark in it. See <see cref="CodeLibrary.NameOf(CilType)"/>.</remarks>
     public static IEnumerable<(string Text, bool IsParameter)> PartsOf(string name)
     {
         for (int i = 0, end; i < name.Length; i = end)

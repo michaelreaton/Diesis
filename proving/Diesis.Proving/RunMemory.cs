@@ -21,6 +21,9 @@ internal sealed class RunObject(string type, uint length, object?[] cells)
     public uint Length { get; } = length;
 
     public object?[] Cells { get; } = cells;
+
+    /// <summary>For an array with several dimensions, how many elements each of them has, and its first index.</summary>
+    public (uint Count, uint First)[] Dimensions { get; init; } = [];
 }
 
 /// <summary>A reference to a place.</summary>
@@ -81,6 +84,9 @@ internal interface IRunWorld
 
     /// <summary>What belongs to a type: the number of an object, or a number.</summary>
     ulong TypeGives(ulong type, string question);
+
+    /// <summary>The name of the method that a class has for a virtual one.</summary>
+    string CodeFor(string type, string method);
 
     /// <summary>What <c>RuntimeHelpers.GetHashCode</c> gives for an object.</summary>
     int IdentityHash(ulong number);
@@ -377,7 +383,7 @@ internal sealed class RunMemory
                 if (x == 0 || y == 0) return false;
                 (RunObject first, RunObject second) = (Find(x)!, Find(y)!);
                 if (first.Type == UnknownText || second.Type == UnknownText) throw new NotSupportedException("a text of .NET is compared");
-                return first.Length == second.Length && ((byte[])first.Cells[0]!).AsSpan().SequenceEqual((byte[])second.Cells[0]!);
+                return first.Length == second.Length && Characters(first).SequenceEqual(Characters(second));
             }
             case "isKind":
             {
@@ -412,8 +418,19 @@ internal sealed class RunMemory
                 return With(new Several([.. _store.Objects.Where(o => o.Value is not null && o.Key > Top && o.Key <= last).Select(static o => new NewObject(o.Key, null))]));
             }
             case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("a table in a file", 0, Cells((string)a[1]))));
-            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)])) : throw Outside("a copy");
+            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions }) : throw Outside("a copy");
+            case "setDimension":
+            {
+                RunObject grown = Find(U(0)) ?? throw Outside("an array");
+                (uint, uint)[] dimensions = [.. grown.Dimensions];
+                Array.Resize(ref dimensions, Math.Max(dimensions.Length, (int)U(1) + 1));
+                dimensions[(int)U(1)] = ((uint)U(2), 0);
+                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
+            }
+            case "dimension": return (UInt128)(Find(U(0))?.Dimensions is { } counts && U(1) < (ulong)counts.Length ? counts[(int)U(1)].Count : throw Outside("a dimension"));
+            case "firstIndex": return (UInt128)(Find(U(0))?.Dimensions is { } firsts && U(1) < (ulong)firsts.Length ? firsts[(int)U(1)].First : throw Outside("a dimension"));
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
+            case "virtualCode": return Find(U(0)) is { } self ? _store.World.CodeFor(TypeOf(self), (string)a[1]) : throw Outside("a virtual method");
             case "isCode": return CellAt(U(0), 1) is RunCode code && code.Method == (string)a[1];
             case "enter": return With(null, locks: Locks.SetItem(U(0), Locks.GetValueOrDefault(U(0)) + 1));
             case "exit": return With(null, locks: Locks.SetItem(U(0), Math.Max(0, Locks.GetValueOrDefault(U(0)) - 1)));
@@ -438,6 +455,8 @@ internal sealed class RunMemory
 
         ulong U(int i) => (ulong)(UInt128)a[i];
         string[] Names(int i) => (string[])a[i];
+        // Without the zero behind the last one.
+        static Span<byte> Characters(RunObject text) => ((byte[])text.Cells[0]!).AsSpan(0, 2 * (int)text.Length);
         InvalidOperationException Outside(string what) => new($"The model reads or writes {what} at {U(0)} ({Find(U(0))?.Type}), where it is not, and has not asked.");
     }
 

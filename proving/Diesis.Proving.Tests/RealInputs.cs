@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime;
 using System.Runtime.CompilerServices;
@@ -64,6 +65,13 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // A handle is an address, and no number may be taken for one.
         if (type == typeof(DependentHandle)) return random.Next(3) == 0 ? default(DependentHandle) : new DependentHandle(Value(typeof(object), depth + 1), Value(typeof(object), depth + 1));
         if (type == typeof(GCHandle)) return default(GCHandle);
+        // Its fields are not free: .NET has one way only for each number.
+        if (type == typeof(BigInteger))
+        {
+            byte[] bytes = new byte[random.Next(3) switch { 0 => 1, 1 => 5, _ => random.Next(33) }];
+            random.NextBytes(bytes);
+            return new BigInteger(bytes);
+        }
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
@@ -88,7 +96,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // Once more what is there already.
         if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];
         if (type == typeof(string)) return Keep(new string([.. Enumerable.Range(0, random.Next(5)).Select(_ => (char)(random.Next(6) == 0 ? random.Next(0x10000) : 'a' + random.Next(3)))]));
-        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : null;
+        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : type.GetArrayRank() > 1 ? OfDimensions(type, depth) : null;
         if (depth > 5) return null;
         if (type == typeof(object)) return random.Next(3) switch { 0 => Number(typeof(int)), 1 => Object(typeof(string), depth + 1), _ => Object(typeof(int[]), depth + 1) };
         if (type.IsAbstract || type.IsInterface)
@@ -158,6 +166,23 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         Array made = Array.CreateInstance(of, length);
         for (int i = 0; i < length; i++) made.SetValue(Value(of, depth + 1), i);
         Type type = element.MakeArrayType();
+        if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
+        there.Add(made);
+        return made;
+    }
+
+    /// <summary>An array with several dimensions. Some do not begin at 0.</summary>
+    private Array OfDimensions(Type type, int depth)
+    {
+        int rank = type.GetArrayRank();
+        int[] counts = [.. Enumerable.Range(0, rank).Select(_ => depth > 5 ? 0 : random.Next(4))], first = [.. Enumerable.Range(0, rank).Select(_ => random.Next(4) == 0 ? random.Next(-2, 3) : 0)];
+        Array made = Array.CreateInstance(type.GetElementType()!, counts, first);
+        for (int i = 0; i < made.Length; i++)
+        {
+            var at = new int[rank];
+            for (int d = rank - 1, rest = i; d >= 0; rest /= counts[d--]) at[d] = first[d] + (rest % counts[d]);
+            made.SetValue(Value(type.GetElementType()!, depth + 1), at);
+        }
         if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
         there.Add(made);
         return made;

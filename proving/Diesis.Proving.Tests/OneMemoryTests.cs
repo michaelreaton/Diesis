@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using Xunit;
 
@@ -23,6 +24,10 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.EndsWithB)] = "a place in front of a text",
         // With an empty array both pointers are null, and the model asks for a place there.
         [nameof(OneMemorySamples.SumByPointer)] = "a null pointer that is moved",
+        // An array of characters where the field says that it has bytes. .NET does not look, and what it reads there nobody says.
+        [nameof(OneMemorySamples.FirstOfAny)] = "an object of another type than its field",
+        // The array can be a string[,], and .NET asks before it writes.
+        [nameof(OneMemorySamples.PutObjectInGrid)] = "an array of a more exact type",
         // Where an address leads nobody knows once it was a number in memory.
         [nameof(OneMemorySamples.ThroughTwoPointers)] = "a pointer that was in memory",
     };
@@ -32,6 +37,9 @@ public sealed class OneMemoryTests : IDisposable
     {
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
         [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
+        [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
+        [nameof(OneMemorySamples.AddressOfCode)] = "the address of a method as a number",
+        [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
     private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
@@ -69,15 +77,56 @@ public sealed class OneMemoryTests : IDisposable
         Assert.True(unknown > 0 || !s_unknown.ContainsKey(name), "the model knows it now");
     }
 
-    private MethodModel ModelOf(MethodInfo method)
+    /// <summary>What nobody knows of a call hangs on its name, and what a delegate calls is told by it. So two methods with one name would be one method.</summary>
+    [Fact]
+    public void Two_methods_that_are_written_in_the_same_way_have_two_names()
     {
         CodeAssembly assembly = _library.Open(_loaded.Location);
-        CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        CilType number = assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Int32);
+        CilMethod[] put = [.. MethodsOf(typeof(OneMemorySamples.Alike)).Where(static m => m.Name == "Put").Select(m => m.Signature.GenericParameterCount == 0 ? m : new CilMethod(m.Assembly, m.Handle, new CilContext([], [number])))];
+        CilMethod[] conversions = [.. MethodsOf(typeof(OneMemorySamples.Amount)).Where(static m => m.Name == "op_Explicit")];
+
+        Assert.Equal(put[0].NameInCode, put[1].NameInCode);
+        Assert.Equal(3, put.Select(_library.NameOf).Distinct().Count());
+        Assert.Equal(conversions[0].NameInCode, conversions[1].NameInCode);
+        Assert.Equal(2, conversions.Select(_library.NameOf).Distinct().Count());
+        // The first one keeps its name, and so does every method that nobody can mistake for another one.
+        Assert.Equal([put[0].NameInCode, put[2].NameInCode, conversions[0].NameInCode], ((CilMethod[])[put[0], put[2], conversions[0]]).Select(_library.NameOf));
+        Assert.All(((CilMethod[])[.. put, .. conversions]), m => Assert.Equal(m, _library.MethodNamed(_library.NameOf(m)!)));
+
+        IEnumerable<CilMethod> MethodsOf(Type type) => CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(type.MetadataToken));
+    }
+
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AddressOfCode), "because of arithmetic with something that is no number")]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), "because of a catch with a condition")]
+    [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
+    public void Where_a_model_ends_it_says_why(string name, string reason)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
+    }
+
+    private MethodModel ModelOf(MethodInfo method)
+    {
+        CilMethod compiled = CompiledOf(method);
         CodeModels.InMemoryWithCallees(compiled);
         return CodeModels.InMemoryOf(compiled);
     }
 
+    private CilMethod CompiledOf(MethodInfo method)
+        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+
     // ---- inputs ---------------------------------------------------------------------------
+
+    /// <summary>The same numbers in an array of which each dimension begins at 1. C# makes none, but .NET does.</summary>
+    private static int[,] FromOne(int[,] all)
+    {
+        var from = (int[,])Array.CreateInstance(typeof(int), [all.GetLength(0), all.GetLength(1)], [1, 1]);
+        Array.Copy(all, from, all.Length);
+        return from;
+    }
 
     /// <summary>All combinations of the values for the parameters, or a part of them that stays the same from run to run.</summary>
     private static IEnumerable<Func<object?>[]> Inputs(Type[] parameters)
@@ -125,9 +174,17 @@ public sealed class OneMemoryTests : IDisposable
             Func<object?>[] animals = [static () => null, static () => s_dog, static () => new OneMemorySamples.Dog { Legs = 3 }, static () => new OneMemorySamples.Cat { Weight = 4.5 }, static () => new OneMemorySamples.Animal { Legs = 6 }];
             return type != typeof(object) ? animals : [.. animals, static () => "a text", static () => 7, static () => new int[2], static () => OneMemorySamples.Color.Blue, static () => typeof(int)];
         }
+        if (type == typeof(OneMemorySamples.Code)) return [static () => null, static () => new OneMemorySamples.Code()];
         if (type == typeof(OneMemorySamples.Measure)) return [static () => null, static () => new OneMemorySamples.Measure { Value = 1.5, Small = -2, Maybe = 3 }];
         if (type == typeof(OneMemorySamples.Either)) return [static () => default(OneMemorySamples.Either), static () => new OneMemorySamples.Either { Name = "a", Double = -1.25, Tag = s_dog, Kind = 9 }];
         if (type == typeof(OneMemorySamples.Holder)) return [static () => null, static () => new OneMemorySamples.Holder(), static () => new OneMemorySamples.Holder { One = { Name = "b", Double = 1e300, Tag = "c" }, Two = { Real = 0.5f } }];
+        if (type == typeof(int[,])) return [static () => null, static () => new int[0, 3], static () => new[,] { { 5, -6, 7 }, { 8, 9, 10 } }, static () => FromOne(new[,] { { 1, 2 }, { 3, 4 } }), static () => new[,] { { 9 }, { 8 }, { 7 } }];
+        if (type == typeof(double[,])) return [static () => null, static () => new double[0, 0], static () => new[,] { { 1.5, double.NaN }, { -0.0, 2 } }];
+        if (type == typeof(string[,])) return [static () => null, static () => new[,] { { "a", null }, { "b", "c" } }];
+        if (type == typeof(object[,])) return [static () => null, static () => new object?[,] { { "a" }, { 1 } }, static () => new[,] { { "a" }, { "b" } }, static () => new object[1, 1]];
+        if (type == typeof(long[,,])) return [static () => null, static () => new long[2, 3, 4], static () => new long[0, 1, 0]];
+        if (type == typeof(OneMemorySamples.Parts)) return [static () => default(OneMemorySamples.Parts), static () => new OneMemorySamples.Parts { Bytes = new ArraySegment<byte>([5, 6, 7], 1, 2) }, static () => new OneMemorySamples.Parts { Characters = new ArraySegment<char>(['a', 'b'], 1, 1) }];
+        if (type == typeof(OneMemorySamples.PartsHolder)) return [static () => null, static () => new OneMemorySamples.PartsHolder { Kind = 7 }, static () => new OneMemorySamples.PartsHolder { Kind = 1, Parts = { Bytes = new ArraySegment<byte>([5, 6, 7], 1, 2) } }, static () => new OneMemorySamples.PartsHolder { Kind = 2, Parts = { Characters = new ArraySegment<char>(['a', 'b'], 1, 1) } }];
         if (type == typeof(OneMemorySamples.Point[])) return [static () => null, static () => Array.Empty<OneMemorySamples.Point>(), static () => s_doubles.Select(static d => new OneMemorySamples.Point { X = d, Y = -d, Z = (float)d }).ToArray()];
         if (type == typeof(OneMemorySamples.Large[])) return [static () => null, static () => Larges(1), static () => Larges(3)];
         if (type == typeof(object[])) return [static () => null, static () => Array.Empty<object>(), static () => new object?[] { "a", null, s_dog }];
