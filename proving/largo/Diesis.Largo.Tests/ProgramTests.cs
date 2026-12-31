@@ -38,7 +38,7 @@ public class ProgramTests
         int[] numbers = [.. s_tables.SelectMany(Machines.Numbers)];
         Assert.Equal(160_067, numbers.Length);
         // After a wanted change: bash proving/largo/check.sh remake, and then the new fingerprint.
-        Assert.Equal("f26ac1555ce168ec22b0b63fd4804ab0eb1b87350e0620c294f5a92ec86e34ff", Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes<int>(numbers))));
+        Assert.Equal("87006964fa6996448255aea6f157065a9039385af90c366565558edfe910ada0", Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes<int>(numbers))));
     }
 
     [Fact]

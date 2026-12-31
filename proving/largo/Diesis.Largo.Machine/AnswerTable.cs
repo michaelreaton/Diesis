@@ -92,7 +92,7 @@ internal sealed class AnswerTable
 
     // Some functions of three values are only remembered for a while: a new answer takes the place of another one.
 
-    private const int RecentLimit = 1 << 22;
+    private const int RecentLimit = 1 << 18;
     private readonly int[] _recent = new int[RecentLimit * 5];
 
     /// <summary>What this function gives for these three values, or <see cref="None"/>.</summary>
