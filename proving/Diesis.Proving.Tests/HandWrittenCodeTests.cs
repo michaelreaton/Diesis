@@ -348,6 +348,25 @@ public sealed class HandWrittenCodeTests
             Assert.Equal("a variable that is read before it is written", Reason(path, "User.Left"));
         });
 
+    /// <summary>No compiler writes <c>null</c> for a struct. .NET takes what lies there for one, and may end the whole program.</summary>
+    [Theory]
+    [InlineData(typeof(Memory<int>))]
+    [InlineData(typeof(ReadOnlySpan<int>))]
+    [InlineData(typeof(int[]))]
+    public void Null_is_given_back_only_where_the_type_has_it(Type type)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            ILGenerator code = user.DefineMethod("None", Shared, type, []).GetILGenerator();
+            code.Emit(OpCodes.Ldnull);
+            code.Emit(OpCodes.Ret);
+            user.CreateType();
+        }, (path, _) =>
+        {
+            if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
+            else Assert.Equal("a result that is null", Reason(path, "User.None"));
+        });
+
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
     private static ModuleBuilder Second(ModuleBuilder module) => new PersistedAssemblyBuilder(new AssemblyName(module.Assembly.GetName().Name!), typeof(object).Assembly).DefineDynamicModule("Written");
 

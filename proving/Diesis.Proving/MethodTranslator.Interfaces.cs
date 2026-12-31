@@ -22,7 +22,7 @@ internal sealed partial class MethodTranslator
         // In a method that the interface has itself, the object is "this".
         ModelValue asked = state.Stack[^1].Place is null ? state.Stack[^1] : Read(state, state.Stack[^1], instruction);
         if (asked.Type.Record is not { IsInterface: true } record) return null;
-        (CodeAssembly, MethodDefinitionHandle, string) getter = (callee.Assembly, callee.Handle, CilContext.TextOf(callee.Context.OfType));
+        (CodeAssembly, MethodDefinitionHandle, string) getter = (callee.Assembly, callee.Handle, CilContext.KeyOf(callee.Context.OfType));
         for (int i = 0; i < record.Fields.Count; i++)
         {
             if (record.Fields[i].Getter != getter) continue;

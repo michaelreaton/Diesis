@@ -28,7 +28,7 @@ internal enum CilTypeKind
 
 /// <summary>A type as a signature names it.</summary>
 /// <param name="Kind">What it is.</param>
-/// <param name="Text">How it is written, for messages and for comparing signatures.</param>
+/// <param name="Text">How it is written, for messages. Two types can be written in one way: two libraries can each have an <c>enum Level</c>, and <c>A&lt;int&gt;.B</c> is not <c>A.B&lt;int&gt;</c>.</param>
 internal sealed record CilType(CilTypeKind Kind, string Text)
 {
     public PrimitiveTypeCode Primitive { get; init; }
@@ -64,7 +64,20 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
 
     public bool Is(PrimitiveTypeCode code) => Kind == CilTypeKind.Primitive && Primitive == code;
 
-    public bool SameAs(CilType other) => Text == other.Text;
+    /// <summary>Whether this is the same type, and not only one that is written in the same way.</summary>
+    /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
+    public bool SameAs(CilType other) => ReferenceEquals(this, other) || (Text == other.Text && Named().SequenceEqual(other.Named()));
+
+    /// <summary>A text that stands for this type and for no other.</summary>
+    /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
+    public string Key => string.Join(' ', Named().Prepend(Text));
+
+    /// <summary>Which types it names, from left to right, by where they are defined.</summary>
+    private IEnumerable<string> Named()
+    {
+        IEnumerable<string> own = Kind == CilTypeKind.Named && Assembly is not null ? [Assembly.IdentityOf(Handle)] : Element?.Named() ?? [];
+        return [.. own, .. Arguments.SelectMany(static a => a.Named()), .. Modifier?.Type.Named() ?? []];
+    }
 }
 
 /// <summary>What stands for the type parameters of a generic type and of a generic method in it.</summary>
@@ -73,7 +86,14 @@ internal sealed record CilContext(IReadOnlyList<CilType> OfType, IReadOnlyList<C
     /// <summary>For code outside of anything generic. The type parameters stay as they are.</summary>
     public static readonly CilContext None = new([], []);
 
+    /// <summary>How they are written, for messages.</summary>
     public static string TextOf(IReadOnlyList<CilType> types) => string.Join(", ", types.Select(static t => t.Text));
+
+    /// <summary>A text that stands for these types and for no others.</summary>
+    public static string KeyOf(IReadOnlyList<CilType> types) => string.Join(", ", types.Select(static t => t.Key));
+
+    /// <summary>Whether these are the same types.</summary>
+    public static bool AreSame(IReadOnlyList<CilType> a, IReadOnlyList<CilType> b) => ReferenceEquals(a, b) || (a.Count == b.Count && a.Zip(b).All(static p => p.First.SameAs(p.Second)));
 }
 
 /// <summary>Reads the types in signatures.</summary>
@@ -167,7 +187,7 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
         // The mark of `init`, which says who may call.
         if (unmodifiedType.Is(PrimitiveTypeCode.Void)) return unmodifiedType with { Text = modified.Text, Modifier = modified.Modifier };
         // The mark of `in`, which forbids to write there. That can only be less than what a model allows for.
-        return unmodifiedType.IsPlace && modifier.Text == "System.Runtime.InteropServices.InAttribute" ? modified with { Element = unmodifiedType.Element, IsPlace = true } : modified;
+        return unmodifiedType.IsPlace && modifier.Text == "System.Runtime.InteropServices.InAttribute" && assembly.IsOfCoreLib(modifier.Handle) ? modified with { Element = unmodifiedType.Element, IsPlace = true } : modified;
     }
 
     private static CilType Other(string text, CilType? element) => new(CilTypeKind.Other, text) { Element = element is null ? null : Short(element) };

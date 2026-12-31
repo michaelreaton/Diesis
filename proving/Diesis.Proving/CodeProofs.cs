@@ -224,15 +224,15 @@ public sealed class CodeProofs
         var models = new CodeModels();
         Assembly[] assemblies = AssembliesOf(claim);
         LoadedCode code = CodeIn((assemblies.Length > 0 ? AssemblyLoadContext.GetLoadContext(assemblies[0]) : null) ?? AssemblyLoadContext.Default);
-        foreach (string text in claim.AboutNames)
-        {
-            // A name that fits no method is a mistake in the test. The old test must not cover it up.
-            if (code.Named(text, assemblies, out string problem) is not { } method) return new ClaimResult(ClaimStatus.NotProved, problem);
-            found.Named.Add(method);
-        }
         string[] rounds;
         try
         {
+            foreach (string text in claim.AboutNames)
+            {
+                // A name that fits no method is a mistake in the test. The old test must not cover it up.
+                if (code.Named(text, assemblies, out string problem) is not { } method) return new ClaimResult(ClaimStatus.NotProved, problem);
+                found.Named.Add(method);
+            }
             foreach (CilMethod method in claim.About.Select(m => code.MethodOf(m.Method)).Concat(found.Named))
             {
                 string name = models.AddWithCondition(method);
@@ -372,10 +372,10 @@ public sealed class CodeProofs
     private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Dictionary<string, CodeUse> modeled, LoadedCode code)
     {
         CodeUse[] proved = [.. models.Where(modeled.ContainsKey).Select(m => modeled[m])];
-        HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Text)];
+        HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields)) && !apart.Contains(u.Use.Text) && !owners.Contains(u.Use.Owner))
+        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields)) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));

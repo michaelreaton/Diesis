@@ -287,7 +287,7 @@ internal sealed partial class ConstructorRun
             }
             // A struct, or an object that never changes.
             case Thing thing when type.Record is { LeftOut.Count: 0 } record && (record.IsFixed || !record.IsObject) && !type.HasReferences && record.Definition == (thing.Type.Assembly, thing.Type.Handle)
-                && CilContext.TextOf(record.Arguments) == CilContext.TextOf([.. thing.Type.Arguments.Select(static a => a.ToCilType())]):
+                && CilContext.AreSame(record.Arguments, [.. thing.Type.Arguments.Select(static a => a.ToCilType())]):
             {
                 var parts = new List<ModelValue>();
                 foreach (ModelField part in record.Fields)

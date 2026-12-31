@@ -527,12 +527,12 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
 
     // ---- what belongs to whom ---------------------------------------------------------------
 
-    private bool IsOwn(CodeAssembly assembly, TypeDefinitionHandle declaring, IReadOnlyList<CilType> with) => assembly == home && declaring == type && CilContext.TextOf(with) == CilContext.TextOf(arguments);
+    private bool IsOwn(CodeAssembly assembly, TypeDefinitionHandle declaring, IReadOnlyList<CilType> with) => assembly == home && declaring == type && CilContext.AreSame(with, arguments);
 
     /// <summary>A static field, as this run has left it. It begins with zeros.</summary>
     private Slot StaticOf(CodeAssembly owner, FieldDefinitionHandle field, IReadOnlyList<CilType> with)
     {
-        (CodeAssembly, FieldDefinitionHandle, string) key = (owner, field, CilContext.TextOf(with));
+        (CodeAssembly, FieldDefinitionHandle, string) key = (owner, field, CilContext.KeyOf(with));
         if (_statics.TryGetValue(key, out Slot? known)) return known;
         FieldDefinition definition = owner.Metadata.GetFieldDefinition(field);
         CilType declared = definition.DecodeSignature(owner.Types, new CilContext(with, []));

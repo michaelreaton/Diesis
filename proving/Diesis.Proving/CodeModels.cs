@@ -23,6 +23,7 @@ internal sealed class CodeModels
     private readonly Dictionary<ModelRecord, LeanStructure> _structures = [];
     private readonly HashSet<string> _structureNames = [];
     private readonly Dictionary<string, CilMethod> _names = [];
+    private readonly Dictionary<string, (CodeAssembly, TypeDefinitionHandle)> _exceptions = [];
     private readonly List<LeanDefinition> _definitions = [];
     private readonly List<(MethodModel Model, string Name)> _methods = [];
 
@@ -68,6 +69,9 @@ internal sealed class CodeModels
         if (!_added.Add(method)) return name;
         if (Gives(model, ModelTypeKind.Opaque)) throw new NotModeledException("a text that is not known", method.Display);
         if (Gives(model, ModelTypeKind.Exception)) throw new NotModeledException("an exception that is given back", method.Display);
+        // A model has nothing but the name of an exception, and two libraries can each have a type with that name.
+        foreach ((string exception, (CodeAssembly, TypeDefinitionHandle) type) in model.ExceptionTypes ?? new Dictionary<string, (CodeAssembly, TypeDefinitionHandle)>())
+            if (!_exceptions.TryAdd(exception, type) && _exceptions[exception] != type) throw new NotModeledException("an exception with the name of another", method.Display);
         foreach (CilMethod callee in Callees(model.Root)) AddWithCallees(callee);
         if (!_names.TryAdd(name, method)) throw new NotModeledException("two methods with one name in Lean", method.Display);
         foreach (ModelValue parameter in model.Parameters) Add(parameter.Type);

@@ -209,7 +209,7 @@ internal static partial class CodeTypes
     /// <param name="arguments">What stands for its type parameters.</param>
     public static ModelRecord RecordOf(CodeAssembly assembly, TypeDefinitionHandle handle, IReadOnlyList<CilType> arguments)
     {
-        (TypeDefinitionHandle, string) key = (handle, CilContext.TextOf(arguments));
+        (TypeDefinitionHandle, string) key = (handle, CilContext.KeyOf(arguments));
         if (assembly.Records.TryGetValue(key, out ModelRecord? known)) return known;
         MetadataReader metadata = assembly.Metadata;
         TypeDefinition type = metadata.GetTypeDefinition(handle);
@@ -396,7 +396,7 @@ internal static partial class CodeTypes
     public static (CodeAssembly Assembly, FieldDefinitionHandle Field) FieldOf(CodeAssembly from, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (from, (FieldDefinitionHandle)token);
-        (CodeAssembly assembly, TypeDefinitionHandle type) = OwnerOfField(from, token);
+        (CodeAssembly assembly, TypeDefinitionHandle type) = from.Resolve(OwnerOfField(from, token).Handle);
         return (assembly, FieldNamed(from, token, assembly, type));
     }
 
@@ -404,25 +404,26 @@ internal static partial class CodeTypes
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (FieldDefinitionHandle)token;
-        (CodeAssembly Assembly, TypeDefinitionHandle Type) owner;
+        CilType owner = OwnerOfField(assembly, token);
+        CodeAssembly home;
+        TypeDefinitionHandle type;
         try
         {
-            owner = OwnerOfField(assembly, token);
+            (home, type) = assembly.Resolve(owner.Handle);
         }
-        catch (NotModeledException)
+        catch (NotModeledException) when (assembly.LibraryOf(owner.Handle) != assembly.Name && !assembly.HasTwo(owner.Text))
         {
             return null;
         }
-        return owner.Assembly == assembly ? FieldNamed(assembly, token, assembly, owner.Type) : null;
+        return home == assembly ? FieldNamed(assembly, token, assembly, type) : null;
     }
 
-    private static (CodeAssembly Assembly, TypeDefinitionHandle Type) OwnerOfField(CodeAssembly from, EntityHandle token)
+    private static CilType OwnerOfField(CodeAssembly from, EntityHandle token)
     {
         if (token.Kind != HandleKind.MemberReference) throw new NotModeledException("a damaged token");
         CilType owner = CilMethod.TypeAt(from, from.Metadata.GetMemberReference((MemberReferenceHandle)token).Parent, CilContext.None);
         if (owner.Kind == CilTypeKind.Generic) owner = owner.Element!;
-        if (owner.Kind != CilTypeKind.Named) throw new NotModeledException("a damaged token");
-        return owner.Assembly!.Resolve(owner.Handle);
+        return owner.Kind == CilTypeKind.Named ? owner : throw new NotModeledException("a damaged token");
     }
 
     private static FieldDefinitionHandle FieldNamed(CodeAssembly from, EntityHandle token, CodeAssembly assembly, TypeDefinitionHandle type)

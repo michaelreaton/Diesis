@@ -5,10 +5,12 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Resources;
 using System.Runtime.InteropServices;
@@ -22,6 +24,7 @@ internal sealed partial class CodeAssembly : IDisposable
     private readonly PEReader _file;
     private MetadataReader? _metadata;
     private Dictionary<string, TypeDefinitionHandle>? _types;
+    private readonly HashSet<string> _twice = [];
 
     private CodeAssembly(CodeLibrary library, PEReader file, string path)
     {
@@ -320,12 +323,20 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public bool TryFindType(string name, out TypeDefinitionHandle type)
     {
+        if (HasTwo(name)) throw new NotModeledException($"one of two types with the name {name}");
+        return _types!.TryGetValue(name, out type);
+    }
+
+    /// <summary>Whether two types of this assembly have one name: one stands in another type, and one in a namespace. C# does not allow that.</summary>
+    public bool HasTwo(string name)
+    {
         if (_types is null)
         {
             _types = [];
-            foreach (TypeDefinitionHandle handle in Metadata.TypeDefinitions) _types.TryAdd(NameOf(handle), handle);
+            foreach (TypeDefinitionHandle handle in Metadata.TypeDefinitions)
+                if (NameOf(handle) is var own && !_types.TryAdd(own, handle)) _twice.Add(own);
         }
-        return _types.TryGetValue(name, out type);
+        return _twice.Contains(name);
     }
 
     /// <summary>The definition a type token names, wherever it is.</summary>
@@ -341,6 +352,22 @@ internal sealed partial class CodeAssembly : IDisposable
         if (scope.Kind != HandleKind.AssemblyReference) throw new NotModeledException("a type of another module");
         string assembly = Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)scope).Name);
         return Library.Load(assembly).FindOrFollow(name);
+    }
+
+    private readonly Dictionary<EntityHandle, string> _identities = [];
+
+    /// <summary>Which type a token names. The text is the same for every token of the program that names this type, and for no other one.</summary>
+    public string IdentityOf(EntityHandle type)
+    {
+        if (!_identities.TryGetValue(type, out string? known)) _identities.Add(type, known = Library.IdentityOf(this, type));
+        return known;
+    }
+
+    /// <summary>The library that is said to have a type. The type may have moved from there to another one.</summary>
+    public string LibraryOf(EntityHandle type)
+    {
+        while (type.Kind == HandleKind.TypeReference) type = Metadata.GetTypeReference((TypeReferenceHandle)type).ResolutionScope;
+        return type.Kind == HandleKind.AssemblyReference ? Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)type).Name) : Name;
     }
 
     /// <summary>A type of this assembly, or of the one it has moved to.</summary>
@@ -564,6 +591,36 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>Which types .NET loads.</summary>
     public LoadedTypes LoadedTypes { get; } = new();
+
+    /// <summary>The names of all types that were found when somebody asked which one it is, and for those that were not found the library in which they should be.</summary>
+    private readonly HashSet<string> _found = [];
+    private readonly Dictionary<string, string> _notFound = [];
+
+    /// <summary>
+    /// Which type a token of an assembly names: two get one text when they are one type, however the token names it. A type whose library is not there is known by its name and that of the library. When another
+    /// type with this name comes from somewhere else, nobody can tell whether the two are one.
+    /// </summary>
+    public string IdentityOf(CodeAssembly from, EntityHandle type)
+    {
+        string name = from.NameOf(type), library = "";
+        bool isUnclear;
+        string identity;
+        try
+        {
+            (CodeAssembly home, TypeDefinitionHandle found) = from.Resolve(type);
+            identity = string.Create(CultureInfo.InvariantCulture, $"{MetadataTokens.GetRowNumber(found)} of {home.Name} {home.ModuleId:N}");
+            isUnclear = _notFound.ContainsKey(name);
+            if (!isUnclear) _found.Add(name);
+        }
+        catch (NotModeledException)
+        {
+            library = from.LibraryOf(type);
+            identity = $"{name} of {library}";
+            isUnclear = _found.Contains(name) || (_notFound.TryGetValue(name, out string? before) && before != library);
+            if (!isUnclear) _notFound[name] = library;
+        }
+        return isUnclear ? throw new NotModeledException($"a type with the name {name} that is not found") : identity;
+    }
 
     /// <summary>The methods that walk LINQ pipelines, by their names. Each has an assembly of its own, which no other refers to.</summary>
     private readonly Dictionary<string, CodeAssembly> _pipelines = [];
@@ -1125,8 +1182,8 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
             && a.ParameterTypes.Zip(b.ParameterTypes).All(static p => p.First.SameAs(p.Second));
 
     public bool Equals(CilMethod? other) => other is not null && other.Assembly == Assembly && other.Handle == Handle
-        && CilContext.TextOf(Context.OfType) == CilContext.TextOf(other.Context.OfType) && CilContext.TextOf(TypeArguments) == CilContext.TextOf(other.TypeArguments)
-        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && On?.Text == other.On?.Text && (On?.Element ?? On)?.Assembly == (other.On?.Element ?? other.On)?.Assembly;
+        && CilContext.AreSame(Context.OfType, other.Context.OfType) && CilContext.AreSame(TypeArguments, other.TypeArguments)
+        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && On.SameAs(other.On));
 
     public override bool Equals(object? obj) => Equals(obj as CilMethod);
 

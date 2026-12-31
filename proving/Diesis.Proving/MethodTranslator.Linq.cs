@@ -132,6 +132,6 @@ internal sealed partial class MethodTranslator
         static bool IsNumber(CilType type) => IsOrdered(type) || type.Is(PrimitiveTypeCode.Double);
 
         // What is the larger one of two numbers that are none, .NET decides in its own way.
-        static bool IsOrdered(CilType type) => type.Is(PrimitiveTypeCode.Int32) || type.Is(PrimitiveTypeCode.Int64) || type.Text == "System.Decimal";
+        static bool IsOrdered(CilType type) => type.Is(PrimitiveTypeCode.Int32) || type.Is(PrimitiveTypeCode.Int64) || (type.Text == "System.Decimal" && IsCoreNamed(type));
     }
 }

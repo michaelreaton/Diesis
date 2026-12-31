@@ -71,7 +71,8 @@ internal sealed partial class StaticFields
                     if (!CanBeWritten(instruction)) return false;
                     stack.Pop();
                     break;
-                case ILOpCode.Newarr when stack.Peek() is int length && length >= 0 && length <= Array.MaxLength && CilMethod.TypeAt(home, CilStack.TokenOf(instruction), CilContext.None) is { Text: "System.String" or "string" }:
+                case ILOpCode.Newarr when stack.Peek() is int length && length >= 0 && length <= Array.MaxLength && CilMethod.TypeAt(home, CilStack.TokenOf(instruction), CilContext.None) is { Text: "System.String" or "string" } text
+                    && (text.Kind == CilTypeKind.Primitive || (text.Kind == CilTypeKind.Named && home.IsOfCoreLib(text.Handle))):
                     stack.Pop();
                     stack.Push(new ArrayOfTexts(length));
                     break;

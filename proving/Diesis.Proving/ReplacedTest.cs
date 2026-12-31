@@ -32,8 +32,11 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// <summary>For a method that ran: whether it is generic. Then .NET does not say what stood for the type parameters.</summary>
     public bool IsOpen { get; init; }
 
+    /// <summary>A text that no other method, field or type has. Two libraries can each have a type with one name, and <c>F(Level)</c> and <c>Of&lt;Level&gt;</c> are written in one way for both.</summary>
+    public string Key { get; init; } = $"{Text} of {Owner}";
+
     /// <summary>Whether this is what a model was made of. Two names in the code can be one in Lean, so the name of the model is not enough.</summary>
-    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Text == modeled.Text);
+    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Key == modeled.Key);
 }
 
 /// <summary>
@@ -297,10 +300,11 @@ internal sealed class ReplacedTest
         {
             // There is no model of it, but it has a name.
             string text = $"{assembly.NameOf(owner)}.{(name == ".ctor" ? "new" : name)}";
-            Add(new CodeUse(text, null, OwnerOf(assembly, owner)) { Refusal = problem.Construct });
+            var use = new CodeUse(text, null, OwnerOf(assembly, owner)) { Refusal = problem.Construct };
+            Add(use);
             _calledByName.Add((name, parameters));
             if (assembly.Metadata.GetTypeDefinition(owner).GetMethods().Select(assembly.Metadata.GetMethodDefinition)
-                .Any(m => m.RelativeVirtualAddress == 0 && assembly.Metadata.StringComparer.Equals(m.Name, name))) _abstract[text] = (name, parameters);
+                .Any(m => m.RelativeVirtualAddress == 0 && assembly.Metadata.StringComparer.Equals(m.Name, name))) _abstract[use.Key] = (name, parameters);
             return;
         }
         NoteCall(called);
@@ -318,7 +322,17 @@ internal sealed class ReplacedTest
             // A name that Lean cannot write.
         }
         int token = MetadataTokens.GetToken(method.Handle);
-        return new CodeUse(method.Display, model, OwnerOf(method.Assembly, method.DeclaringType)) { Token = token, Method = method };
+        string text = method.Display, owner = OwnerOf(method.Assembly, method.DeclaringType), with;
+        try
+        {
+            with = $"{CilContext.KeyOf(method.Context.OfType)} and {CilContext.KeyOf(method.TypeArguments)}";
+        }
+        catch (NotModeledException)
+        {
+            // Nobody can tell which types these are. So it is like no other use.
+            with = Guid.NewGuid().ToString();
+        }
+        return new CodeUse(text, model, owner) { Token = token, Method = method, Key = $"{text} of {owner}, {token:x8} with {with}" };
     }
 
     private CodeUse Use(CilMethod method)
@@ -326,7 +340,7 @@ internal sealed class ReplacedTest
         CodeUse use = UseOf(method);
         // The methods of a property without a body, for example, follow from the declaration.
         if (!(method.IsMadeByCompiler && method.FollowsFromOtherCode)) Add(use);
-        else if (_madeByCompiler.Add(use.Text)) LookThrough(method, use);
+        else if (_madeByCompiler.Add(use.Key)) LookThrough(method, use);
         return use;
     }
 
@@ -359,7 +373,7 @@ internal sealed class ReplacedTest
     {
         (string, int) key = (called.Name, called.Signature.ParameterTypes.Length);
         if (called.IsOverridable) _calledByName.Add(key);
-        if (called.Address == 0 && called.IsOverridable) _abstract[Use(called).Text] = key;
+        if (called.Address == 0 && called.IsOverridable) _abstract[Use(called).Key] = key;
         else Use(called);
     }
 
@@ -379,7 +393,7 @@ internal sealed class ReplacedTest
         Add(new CodeUse($"typeof({assembly.NameOf(owner)})", null, OwnerOf(assembly, owner)) { Structure = LeanNames.OfType(assembly.NameOf(owner)) });
     }
 
-    private void Add(CodeUse use) => _uses.TryAdd(use.Text, use);
+    private void Add(CodeUse use) => _uses.TryAdd(use.Key, use);
 
     /// <summary>The name with which <see cref="CodeUse.Owner"/> is compared.</summary>
     private static string OwnerOf(CodeAssembly assembly, TypeDefinitionHandle type) => $"{assembly.Name}, {assembly.NameOf(type)}";
