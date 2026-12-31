@@ -55,10 +55,8 @@ public sealed class EarlierLeanTests : IDisposable
 
     private static bool IsCoveringBuild => LeanProfile.Version == "4.36.0";
 
-    private static string Header(string version) => File.ReadAllText(Path.Combine(ProfileFixtures.DirectoryPath, version + ".json")).TrimEnd();
-
     /// <summary>The same export with the first line of another version of Lean.</summary>
-    private static string As(string version, string export) => Header(version) + export[export.IndexOf('\n', StringComparison.Ordinal)..];
+    private static string As(string version, string export) => ProfileFixtures.HeaderOf(version) + export[export.IndexOf('\n', StringComparison.Ordinal)..];
 
     private static string Native(string name)
     {
@@ -109,8 +107,8 @@ public sealed class EarlierLeanTests : IDisposable
     {
         foreach (string covered in Versions)
         {
-            string header = Header(covered).Replace($"\"version\":\"{covered}\"", $"\"version\":\"{version}\"", StringComparison.Ordinal);
-            Assert.NotEqual(Header(covered), header);
+            string header = ProfileFixtures.HeaderOf(covered).Replace($"\"version\":\"{covered}\"", $"\"version\":\"{version}\"", StringComparison.Ordinal);
+            Assert.NotEqual(ProfileFixtures.HeaderOf(covered), header);
             string ofCovered = header.Split("\"githash\":\"")[1][..40];
             foreach (string hash in new[] { ofCovered, commit.Length > 0 ? commit : ofCovered })
             {
@@ -125,12 +123,12 @@ public sealed class EarlierLeanTests : IDisposable
     [MemberData(nameof(Covered))]
     public void It_is_declined_with_the_commit_of_another_version(string version)
     {
-        string own = Header(version).Split("\"githash\":\"")[1][..40];
+        string own = ProfileFixtures.HeaderOf(version).Split("\"githash\":\"")[1][..40];
         foreach (string other in new[] { "4.33.1", "4.34.0", "4.34.1", "4.35.0", "4.36.0" })
         {
             if (other == version) continue;
-            string hash = Header(other).Split("\"githash\":\"")[1][..40];
-            Assert.Equal(CheckExport.ExitDeclined, Cli.Run("--check-export", Write(Header(version).Replace(own, hash, StringComparison.Ordinal) + "\n")).Exit);
+            string hash = ProfileFixtures.HeaderOf(other).Split("\"githash\":\"")[1][..40];
+            Assert.Equal(CheckExport.ExitDeclined, Cli.Run("--check-export", Write(ProfileFixtures.HeaderOf(version).Replace(own, hash, StringComparison.Ordinal) + "\n")).Exit);
         }
     }
 
@@ -143,7 +141,7 @@ public sealed class EarlierLeanTests : IDisposable
     [InlineData("4.35.0", "generated")]
     public void A_header_that_only_the_Arena_has_is_declined_elsewhere(string version, string commit)
     {
-        string covered = Header("4.34.1"), header = covered.Replace("\"version\":\"4.34.1\"", $"\"version\":\"{version}\"", StringComparison.Ordinal)
+        string covered = ProfileFixtures.HeaderOf("4.34.1"), header = covered.Replace("\"version\":\"4.34.1\"", $"\"version\":\"{version}\"", StringComparison.Ordinal)
             .Replace(covered.Split("\"githash\":\"")[1][..40], commit, StringComparison.Ordinal);
         string export = Write(header + Gate[Gate.IndexOf('\n', StringComparison.Ordinal)..]);
         Assert.Equal(CheckExport.ExitDeclined, Cli.Run("--check-export", export).Exit);
