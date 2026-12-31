@@ -305,8 +305,8 @@ internal sealed partial class MemoryTranslator
             if (sameCell) return _values.Equal(a.Leaves[2]!, b.Leaves[2]!);
             if (IsNull(a)) return IsNullPlace(b);
             if (IsNull(b)) return IsNullPlace(a);
-            // Two bytes that are there are two bytes, wherever the collector has put them. Behind the end of one object another one may begin.
-            ModelValue isOneCell = InOneCell(a, b), bothAreThere = _values.And(IsByte(a), IsByte(b));
+            // Two bytes that are there are two bytes, wherever the collector has put them, and two objects or references the same. Behind the end of one object another one may begin.
+            ModelValue isOneCell = InOneCell(a, b), bothAreThere = _values.And(_values.Or(IsByte(a), HoldsReference(state, a)), _values.Or(IsByte(b), HoldsReference(state, b)));
             if (!Require(_values.Or(isOneCell, bothAreThere), ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return null;
             return _values.And(isOneCell, _values.Equal(a.Leaves[2]!, b.Leaves[2]!));
         }
@@ -317,6 +317,13 @@ internal sealed partial class MemoryTranslator
         static bool IsNull(MemorySlot place) => place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
 
         ModelValue IsByte(MemorySlot place) => Of("holds", WithoutNumbers(state.Memory), place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, Number(1));
+    }
+
+    /// <summary>Whether an object, or a reference, stands in a place.</summary>
+    private ModelValue HoldsReference(MemoryState state, MemorySlot place)
+    {
+        ModelValue memory = WithoutNumbers(state.Memory);
+        return _values.Or(Of("holdsObject", memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!), Of("holdsPlace", memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!));
     }
 
     private ModelValue InOneCell(MemorySlot a, MemorySlot b) => _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!));
@@ -525,9 +532,7 @@ internal sealed partial class MemoryTranslator
             // Nobody uses the byte. The compiler only asks in this way whether a reference leads anywhere, and it can lead to an object as well.
             if (place.Variable is null && place.Safe is null)
             {
-                (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
-                ModelValue isReference = _values.Or(Of("holdsObject", state.Memory, on, cell, offset), Of("holdsPlace", state.Memory, on, cell, offset));
-                if (!Require(_values.Or(Inside(state.Memory, place, layout), isReference), ref at, Lost, state)) return;
+                if (!Require(_values.Or(Inside(state.Memory, place, layout), HoldsReference(state, place)), ref at, Lost, state)) return;
             }
             Push(state, OnStack(layout, Zeros(layout), instruction));
             return;

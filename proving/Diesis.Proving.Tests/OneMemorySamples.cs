@@ -799,11 +799,19 @@ internal static unsafe class OneMemorySamples
         return memory.Span.Length > 0 && memory.Span[0] == 1;
     }
 
+    /// <summary>Two references to objects lead to one place only when it is the same element of the same array.</summary>
+    public static bool AreOnePlace(object?[] all, object?[] others, int i, int k) => Unsafe.AreSame(ref all[i], ref others[k]);
+
     // ---- values without a field -------------------------------------------------------------
 
-    public struct Nothing
+    public interface IFollows
     {
-        public readonly int After(int number) => number + 1;
+        int After(int number);
+    }
+
+    public readonly struct Nothing : IFollows
+    {
+        public int After(int number) => number + 1;
     }
 
     private static Nothing Given(int[] log)
