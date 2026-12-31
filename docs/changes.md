@@ -2,6 +2,26 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 2.2.1
+
+This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. The kernel is the one of 2.2.0. If you only check proofs, you do
+not need it.
+
+**Please update if you prove C# methods.** 2.2.0 named the first two of these as known. We found the others beside them, and no user has reported one:
+
+- **Types that are written in one way and are not the same** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
+  `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. A type can have the name `@int`, and `A<int>.B` is not `A.B<int>`. Diesis
+  compared types by their text in many places: where a type stands for a type parameter, in casts and `is`, where it looks for the method that an interface or a `virtual`
+  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there, so that two types
+  could be one, the method is refused.
+- **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)). With
+  `Fill(this, ref _count)` in a constructor or an `init` setter, the method that is called sees the field change. Its theorem now asks that both are different places, as for
+  other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again.
+- **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
+  proved to be the same. Models of both have no place in one file any more.
+- **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
+  itself, which can fail.
+
 ## Changes in 2.2.0
 
 This version is about [proofs of C# methods](../proving/docs/compiled-code.md): more methods have a model, more claims are proved without help, and the

@@ -664,10 +664,8 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   `class Row<T> { (T, Row<T[]>) next; }`. And it refuses a method that reads a static field of a generic type whose constructors read one of a larger one of itself, and so on.
   But it takes for granted that the files were compiled as they lie there together. When a package is replaced by another version without a new build, a class can lack a method that its interface asks for or have
   one in the place of a method that is `sealed` now, a struct can have become a class, and a type may no longer be allowed as a type argument.
-- **Two types with one name.** Two libraries of a program can have an `internal enum Level` each. Where both stand for a type parameter, as in `Level?`, or an object is asked whether it is one, Diesis can take one for the
-  other, and the model can be wrong. The same goes for a type with the name `@int`, and for `A<int>.B` beside `A.B<int>` ([259](https://github.com/michaelreaton/Diesis/issues/259)).
-- **A `readonly` field that its constructor hands on by `ref` or `out`, together with the object.** With `Fill(this, ref _count)` in a constructor or an `init` setter, the model of `Fill` takes for granted that `_count` of
-  the object stays as it is ([260](https://github.com/michaelreaton/Diesis/issues/260)). Until that is repaired, keep a test for such a method.
+- **Two types with one name.** Two libraries of a program can have an `internal enum Level` each. Diesis tells them apart by where they are defined. In one Lean file there is room for one of them only, so prove
+  claims about the two in two files. A method is refused when the library of one of them is not there, because nobody can tell then whether the two are one.
 - **An object after an exception.** The model of a call that throws says which exception, and nothing about what the call had changed before.
 - **An object that is not finished.** A constructor and an `init` setter can write `readonly` fields. While one of them runs, and between `new` and the last `init` setter in the braces behind it, whoever has the
   object already would see that. So it is refused to give the object away before: to store it or to give it back, also by a call that does it, however many methods lie between, such as `Register(rows); _count = count;`
