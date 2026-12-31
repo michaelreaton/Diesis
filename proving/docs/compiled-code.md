@@ -50,7 +50,7 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
 
 So a proof about an example that somebody copied from the product is not taken for one about the product, and nobody can leave a method out without a trace. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
-Properties without a body need no mention, unless they are `static` or the structure of their object leaves their field out: then no theorem says what a method did to them. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
+What the compiler writes by itself, for a property without a body, an event or a record, needs no mention, unless it works with a `static` field or with one that the structure of the object leaves out: then no theorem says what became of that field. So a test that subscribes to an event stays a test. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.

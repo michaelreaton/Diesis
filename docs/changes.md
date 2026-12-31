@@ -23,7 +23,7 @@ known. We and our reviewers found the others beside them, and no user has report
 - **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now what a theorem says about a type in `AboutTypes` has to be about that
   type in its own library. Other methods in the statement are looked for in the libraries that the claim names, then in those that these refer to, and a claim is refused when two fit.
 - **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, and nothing about `static` ones. An old test that reads such a field, by its name or
-  through a property without a body, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name. Both have to stay now.
+  through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name. Both have to stay now.
 - **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
   proved to be the same. Models of both have no place in one file any more.
 - **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.

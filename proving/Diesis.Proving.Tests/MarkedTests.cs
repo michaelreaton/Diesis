@@ -100,13 +100,14 @@ public sealed class MarkedTests
                 Assert.Equal(["Equals", "Equals", "GetHashCode", "ToString", "op_Equality", "op_Inequality"], CodeModels.Find(library.Open(path), type).Select(static m => m.Name).Order(StringComparer.Ordinal));
             CodeAssembly samples = library.Open(path);
             Assert.False(Assert.Single(samples.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(samples, t)), static m => m.TypeName.EndsWith("__MarkedHere", StringComparison.Ordinal)).FollowsFromOtherCode);
-            // The same for the methods that an old test runs, which a proof has to speak of before the test may go.
+            // The same for the methods that an old test runs, which a proof has to speak of before the test may go. `Equals` and `add_Changed` follow from the declaration, too, but they work with the field of the event, which no
+            // structure has. So no theorem about the others says what they did.
             CodeAssembly tests = library.Open(CompiledCodeSupport.OldTests(optimized));
             CilMethod test = Assert.Single(CodeModels.Find(tests, "Diesis.Samples.OldTests.MarkedTests.Prices"));
             string[] used = [.. ReplacedTest.Read(tests, [test.Handle], [], static _ => true, []).Select(static use => use.Text).Where(static text => text.Contains("MarkedPrice", StringComparison.Ordinal))];
-            Assert.Equal(["Gross", "More", "Tell", "Twice", "new"], used.Select(NameIn).Distinct().Order(StringComparer.Ordinal));
+            Assert.Equal(["Equals", "Gross", "More", "Tell", "Twice", "add_Changed", "new"], used.Select(NameIn).Distinct().Order(StringComparer.Ordinal));
         }
 
-        static string NameIn(string text) => ((string[])["Gross", "More", "Tell", "Twice", "new"]).FirstOrDefault(name => text.Contains(name, StringComparison.Ordinal)) ?? text;
+        static string NameIn(string text) => ((string[])["Equals", "Gross", "More", "Tell", "Twice", "add_Changed", "new"]).FirstOrDefault(name => text.Contains(name, StringComparison.Ordinal)) ?? text;
     }
 }
