@@ -9,6 +9,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
+using Diesis.Rules;
 using Xunit;
 using Core = Diesis.Rules.Rules;
 
@@ -545,6 +546,44 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal((Verdict.Accepted, 4, 2, 0), (verdict, checker.Declarations, checker.Answers!.Answered, checker.Answers.Refused.Count));
         // There are about a hundred others.
         Assert.InRange(checker.Answers.Steps.TermCount, 50, 500);
+    }
+
+    /// <summary>The number of a name can be the number of a term, too. Then a fact about a constructor looks like a substitution in all but its kind.</summary>
+    [Fact]
+    public void AFactAboutAConstructorIsNotTakenForASubstitution()
+    {
+        // The theorems have the same terms, and each has a name of its own. So the names of the structure have larger numbers than all terms that stay.
+        (Verdict verdict, Checker checker) = Check(FileWithAStructure(400, 0));
+        Assert.Equal((Verdict.Accepted, 404, 402), (verdict, checker.Declarations, checker.Answers!.Answered));
+        (Core rules, Steps steps) = (checker.Answers.Core, checker.Answers.Steps);
+        var trees = new Trees(rules);
+        int none = trees.Tree(0), deep = trees.Tree(1, none, trees.Text("Deep"));
+        int Constant(int name) => rules.PairAt(checker.Answers.PairOf(trees.Tree(3, name, none))).Term;
+        int constant = Constant(deep), family = rules.Term(constant).First, constructor = rules.Term(Constant(trees.Tree(1, deep, trees.Text("mk")))).First;
+        void Begin()
+        {
+            steps.Forget(0);
+            rules.Release();
+            int variable = steps.Bound(0);
+            Assert.InRange(steps.TermCount, 0, Math.Min(family, constructor));
+            for (int i = 1; steps.TermCount <= Math.Max(family, constructor); i++)
+            {
+                if (steps.TermCount == family) steps.Values(constant, steps.NoValues);
+                else if (steps.TermCount == constructor) steps.Apply(constant, variable);
+                else steps.Bound(i);
+            }
+            Assert.Equal((Kinds.Values, Kinds.Apply), (steps.Kind(family), steps.Kind(constructor)));
+        }
+        void Substitute() => Assert.Equal(new Fact(Says.WithValues | 1 << 5, constructor, steps.Apply(constant, constant), family), rules.Fact(steps.Substitute(constructor, family, 1)));
+
+        Begin();
+        Substitute();
+        int facts = rules.FactCount;
+        Begin();
+        // It gets the number that the substitution had before.
+        Assert.Equal(facts - 1, rules.ConstructorIs(constructor, 0, 1, family));
+        Assert.Equal((constructor, family, 1), (rules.Fact(facts - 1).Left, rules.Fact(facts - 1).Subject, rules.Fact(facts - 1).Number));
+        Substitute();
     }
 
     /// <summary><c>Nothing.{w} : Type w</c> without a constructor, <c>Deep : Type</c> with one field of the type <c>Prop → Prop → ... → Prop</c>, and theorems that all say <c>∀ p : Prop, p → p</c>: so many before the two, and two after them.</summary>

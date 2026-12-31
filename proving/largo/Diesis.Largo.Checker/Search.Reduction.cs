@@ -43,7 +43,7 @@ public sealed partial class Search
                 int of = _steps.Term(now).Third, reduces = cheaply ? Reduce(of, true) : ReduceFully(of);
                 int inside = _steps.After(reduces, of);
                 if (IsConstructor(inside)) return _steps.Project(before, term, reduces);
-                return _steps.Term(now).Second == 0 && IsFieldOfText(inside) ? _steps.TextOpens(before, term, reduces) : 0;
+                return IsFieldOfText(inside) ? _steps.TextOpens(before, term, reduces) : 0;
             case Kinds.Apply:
                 break;
             default:
@@ -75,11 +75,11 @@ public sealed partial class Search
         return known?.Kind == ConstantKind.Constructor && _steps.ArgumentCount(term) == known.LeadingParameters + known.Fields;
     }
 
-    /// <summary>Whether this is the first field of a text: its bytes.</summary>
+    /// <summary>Whether this is a field of a text. The first one has its bytes, and no term with a type looks into the other one.</summary>
     private bool IsFieldOfText(int term)
     {
         Node node = _steps.Term(term);
-        return node.Kind == Kinds.Projection && node.Second == 0 && Kind(node.Third) == Kinds.Text;
+        return node.Kind == Kinds.Projection && Kind(node.Third) == Kinds.Text;
     }
 
     /// <summary>A recursor with its arguments. The answer is zero if it is stuck.</summary>

@@ -186,4 +186,16 @@ public sealed class TableTests
             rules.Release();
         }
     }
+
+    /// <summary>A substitution that is asked for only once takes no place away from the others.</summary>
+    [Fact]
+    public void ASubstitutionForOnceIsNotRemembered()
+    {
+        var steps = new Steps(new Core());
+        int constant = steps.Constant(1, steps.NoLevels), body = steps.Apply(constant, steps.Bound(0)), values = steps.Values(constant, steps.NoValues);
+        int remembered = steps.Substitute(body, values, 1), once = steps.Substitute(body, values, 1, false);
+        Assert.NotEqual(remembered, once);
+        Assert.Equal(steps.Fact(remembered), steps.Fact(once));
+        Assert.Equal(remembered, steps.Substitute(body, values, 1));
+    }
 }

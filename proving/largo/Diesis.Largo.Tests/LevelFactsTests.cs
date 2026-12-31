@@ -48,7 +48,7 @@ public sealed class LevelFactsTests
     }
 
     /// <summary>Lets some declarations one after the other ask the same.</summary>
-    /// <returns>How many facts each of them has made for it.</returns>
+    /// <returns>How many facts about levels each of them has made for it.</returns>
     private int[] Ask(int declarations, Action ask)
     {
         int[] made = new int[declarations];
@@ -57,7 +57,7 @@ public sealed class LevelFactsTests
             _steps.LevelFacts.KeepAsked(_steps);
             int before = _rules.FactCount;
             ask();
-            made[i] = _rules.FactCount - before;
+            made[i] = Enumerable.Range(before, _rules.FactCount - before).Count(fact => _rules.Fact(fact).Kind == Says.WithLevels);
             End();
         }
         return made;
@@ -70,7 +70,7 @@ public sealed class LevelFactsTests
     {
         int same = Name("Levels", "Same");
         End();
-        Assert.Equal([2, 2, 1, 1], Ask(4, () =>
+        Assert.Equal([1, 1, 0, 0], Ask(4, () =>
         {
             int constant = Constant(same, Level(5)), sort = _steps.Sort(Level(5));
             Is(Says.HasType, constant, _steps.Binder(Kinds.ForAll, sort, sort), _steps.Leaf(constant, true));
@@ -82,7 +82,7 @@ public sealed class LevelFactsTests
     {
         int same = Name("Levels", "Same");
         End();
-        Assert.Equal([2, 2, 1, 1], Ask(4, () =>
+        Assert.Equal([1, 1, 0, 0], Ask(4, () =>
         {
             int constant = Constant(same, Level(5)), sort = _steps.Sort(Level(5)), variable = _steps.Bound(0);
             Is(Says.Reduces, constant, _steps.Binder(Kinds.Lambda, sort, Apply(_steps.Binder(Kinds.Lambda, sort, variable), variable)), _steps.Unfold(0, constant));
@@ -103,7 +103,7 @@ public sealed class LevelFactsTests
             int term = Apply(function, Apply(Constant(successor), number), Apply(Constant(more, Level(5)), type, number, first, others));
             Is(Says.Reduces, term, Apply(ifMore, number, first, others, Apply(function, number, others)), new Search(_steps).ReduceFully(term));
         });
-        Assert.Equal((made[0], made[2], 1), (made[1], made[3], made[0] - made[2]));
+        Assert.Equal([1, 1, 0, 0], made);
     }
 
     /// <summary>A constructor that is a proof has to fit to the recursor. For that its levels are compared, and its type is looked at.</summary>
@@ -121,7 +121,7 @@ public sealed class LevelFactsTests
             int term = Apply(Constant(recursor, Level(7), Level(5)), type, motive, ifBoth, Apply(Constant(both, Level(5)), type, first, second));
             Is(Says.Reduces, term, Apply(ifBoth, first, second), new Search(_steps).ReduceFully(term));
         });
-        Assert.Equal((made[0], made[2], 2), (made[1], made[3], made[0] - made[2]));
+        Assert.Equal([2, 2, 0, 0], made);
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class LevelFactsTests
             int term = _steps.Projection(carrier, 0, _steps.Free(0, Constant(carrier, Level(5))));
             Is(Says.WouldHaveType, term, _steps.Sort(Level(6)), new Search(_steps).Infer(term, false));
         });
-        Assert.Equal((made[0], made[2], 1), (made[1], made[3], made[0] - made[2]));
+        Assert.Equal([1, 1, 0, 0], made);
     }
 
     /// <summary>A projection out of a proposition looks at the type of the constructor, too.</summary>
@@ -149,8 +149,7 @@ public sealed class LevelFactsTests
             int expected = _steps.Binder(Kinds.ForAll, type, Apply(Constant(equal, Level(6)), type, _steps.Bound(0), _steps.Bound(0)));
             Is(Says.WouldHaveType, term, expected, new Search(_steps).Infer(term, false));
         });
-        Assert.Equal((made[0], made[2]), (made[1], made[3]));
-        Assert.InRange(made[0] - made[2], 2, made[0]);
+        Assert.Equal([3, 3, 0, 0], made);
     }
 
     /// <summary>The type of this constant is made for each declaration, or only for the first two of them.</summary>
@@ -161,7 +160,7 @@ public sealed class LevelFactsTests
         Assert.Equal(expected, Ask(expected.Length, () => _steps.Leaf(constant(), true)));
         // What was kept is what would be made now.
         int asked = constant(), kept = _steps.LevelFacts.Find(type, asked), made = _steps.PutAllLevels(type, asked);
-        Assert.Equal(expected[^1] == 1, kept != 0);
+        Assert.Equal(expected[^1] == 0, kept != 0);
         if (kept != 0) Assert.Equal(_rules.Fact(made), _rules.LevelFact(kept));
         End();
     }
@@ -183,7 +182,7 @@ public sealed class LevelFactsTests
         ];
         foreach (Func<int> first in levels)
         {
-            foreach (Func<int> second in levels) IsMade([2, 2, 1, 1], () => Constant(recursor, first(), second()));
+            foreach (Func<int> second in levels) IsMade([1, 1, 0, 0], () => Constant(recursor, first(), second()));
         }
     }
 
@@ -193,14 +192,14 @@ public sealed class LevelFactsTests
     {
         int same = Name("Levels", "Same");
         End();
-        IsMade([2, 2, 1, 1], () => Constant(same, Level(60)));
-        IsMade([2, 2, 2, 2], () => Constant(same, Level(70)));
+        IsMade([1, 1, 0, 0], () => Constant(same, Level(60)));
+        IsMade([1, 1, 1, 1], () => Constant(same, Level(70)));
         int[] levels = [7, 80, 8, 90, 9];
         int[] made = Ask(4, () =>
         {
             foreach (int level in levels) _steps.Leaf(Constant(same, Level(level)), true);
         });
-        Assert.Equal([10, 10, 7, 7], made);
+        Assert.Equal([5, 5, 2, 2], made);
     }
 
     /// <summary>The tables for the facts that stay begin with 1,024 places.</summary>
@@ -221,9 +220,9 @@ public sealed class LevelFactsTests
             }
         });
         // Two questions with the same place among the marks push each other out, so a few may be missing.
-        int missing = made[2] - Count;
+        int missing = made[2];
         Assert.InRange(missing, 0, Count / 100);
-        Assert.Equal([2 * Count, 2 * Count, Count + missing, Count + missing], made);
+        Assert.Equal([Count, Count, missing, missing], made);
         Assert.Equal(before + Count - missing, _steps.LevelFacts.Count);
     }
 
@@ -253,7 +252,7 @@ public sealed class LevelFactsTests
         Assert.False(Declare("third"));
         Assert.Equal(1, _answers.Refused["a step is wrong"]);
         Assert.True(Declare("fourth"));
-        IsMade([2, 2, 1, 1], () => Constant(same, Level(5)));
+        IsMade([1, 1, 0, 0], () => Constant(same, Level(5)));
     }
 
     /// <summary>What was noted for a declaration goes when the search gives it up. Otherwise the next one would keep facts for it.</summary>
