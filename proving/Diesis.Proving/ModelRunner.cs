@@ -394,7 +394,6 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.BitOperations.scatter32" => (UInt128)(uint)Scatter((uint)Low(a[0]), (uint)Low(a[1])),
         "Dotnet.BitOperations.scatter64" => (UInt128)Scatter(Low(a[0]), Low(a[1])),
         "Dotnet.Processor.pageSize" => (UInt128)(uint)Environment.SystemPageSize,
-        "Dotnet.Processor.has" => HasInstructions((string)a[0]),
         _ when function.StartsWith(OfVectors, StringComparison.Ordinal) => (UInt128)WithLanes(function[OfVectors.Length..].TrimEnd('1', '2', '3', '6', '8'), int.Parse(function.AsSpan(function.AsSpan().IndexOfAny('1', '3', '8')), NumberStyles.None, CultureInfo.InvariantCulture), Low(a[0]), a.Length > 1 ? Low(a[1]) : 0, a.Length > 2 ? Low(a[2]) : 0),
         "Dotnet.Processor.bmi2X64" => System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported,
         _ => throw new InvalidOperationException($"No calculation {function}."),
@@ -451,14 +450,6 @@ internal sealed class ModelRunner(CodeModels models)
             all |= (lane & ones) << at;
         }
         return all;
-    }
-
-    /// <summary>Whether the processor that runs here has a group of instructions.</summary>
-    private static bool HasInstructions(string group)
-    {
-        Type? type = group.StartsWith("Vector", StringComparison.Ordinal) ? typeof(System.Runtime.Intrinsics.Vector128).Assembly.GetType("System.Runtime.Intrinsics." + group)
-            : typeof(System.Runtime.Intrinsics.X86.X86Base).Assembly.GetType("System.Runtime.Intrinsics.X86." + group.Replace('.', '+'));
-        return (bool)(type?.GetProperty(group.StartsWith("Vector", StringComparison.Ordinal) ? "IsHardwareAccelerated" : "IsSupported")?.GetValue(null) ?? throw new InvalidOperationException($"No instructions {group}."));
     }
 
     private static object[] BytesOf(byte[] bytes) => [.. bytes.Select(static b => (object)(UInt128)b)];
@@ -518,18 +509,7 @@ internal sealed class ModelRunner(CodeModels models)
                 ModelOperation.Real when value.Type == ModelType.BigInteger => ModelValues.BigOf(value),
                 ModelOperation.Real => value.Type == ModelType.Double ? BitConverter.UInt64BitsToDouble((ulong)value.Arguments[0].Literal) : value.Type == ModelType.Single ? BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal) : DecimalOf((ulong)value.Arguments[0].Literal, (ulong)value.Arguments[1].Literal),
                 ModelOperation.Constant => Of(value.Content!),
-                // Where the static fields and the texts of the code are, only the run knows.
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.identityHash"
-                    => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.bytesOf"
-                    => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.staticsOf" or "Dotnet.literal" or "Dotnet.dataOf"
-                    => (UInt128)(name == "Dotnet.staticsOf" ? world.StaticsOf(value.Arguments[0].Name!) : name == "Dotnet.dataOf" ? world.DataOf(value.Arguments[0].Name!) : world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!)),
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeOf" => (UInt128)world.TypeOf(value.Arguments[0].Name!),
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeSays"
-                    => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
-                ModelOperation.Calculate when runner?.World is { } world && RealFunction.All[(int)value.Literal].Name is var name && name is "Dotnet.typeGives"
-                    => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
+                ModelOperation.Calculate when runner?.World is { } world && Told(world, RealFunction.All[(int)value.Literal].Name, value) is { } told => told,
                 ModelOperation.CellNumber => (UInt128)(ulong)value.Literal,
                 ModelOperation.Cells => value.Name!,
                 ModelOperation.Names => value.Name!.Split('\n', StringSplitOptions.RemoveEmptyEntries),
@@ -565,6 +545,21 @@ internal sealed class ModelRunner(CodeModels models)
 
             static double Product(double one, double other) => one + other + (one * other / 16);
         }
+
+        /// <summary>What no calculation gives: where the static fields and the texts of the code are, and what the processor has.</summary>
+        private object? Told(IRunWorld world, string name, ModelValue value) => name switch
+        {
+            "Dotnet.identityHash" => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
+            "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
+            "Dotnet.staticsOf" => (UInt128)world.StaticsOf(value.Arguments[0].Name!),
+            "Dotnet.dataOf" => (UInt128)world.DataOf(value.Arguments[0].Name!),
+            "Dotnet.literal" => (UInt128)world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!),
+            "Dotnet.Processor.has" => world.HasInstructions(value.Arguments[0].Name!),
+            "Dotnet.typeOf" => (UInt128)world.TypeOf(value.Arguments[0].Name!),
+            "Dotnet.typeSays" => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
+            "Dotnet.typeGives" => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
+            _ => null,
+        };
 
         private object[] Counted(ModelValue value, object[] a)
         {

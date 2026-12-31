@@ -48,47 +48,29 @@ internal sealed partial class MemoryTranslator
             : Of("clearCells", state.Memory, place.Leaves[0]!, place.Leaves[1]!, count, _values.Cells(MemoryLayout.TextOf(layout.Cells)));
     }
 
-    /// <summary><c>cpblk</c> and <c>initblk</c>: a block of bytes that is copied, or gets one value.</summary>
-    private void Block(CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private MemoryLayout OneByte => _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
+
+    /// <summary>The instruction that copies bytes. Nobody says what it does with two blocks of which one begins in the other, or with null.</summary>
+    private void CopyBlock(MemorySlot to, MemorySlot from, ModelValue bytes, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        MemorySlot size = Pop(state, instruction);
-        if (instruction.Operation == ILOpCode.Cpblk)
-        {
-            MemorySlot from = PopPlace(state, instruction), into = PopPlace(state, instruction);
-            CopyBlock(into, from, size, instruction, state, ref at);
-            return;
-        }
-        MemorySlot value = Pop(state, instruction), place = PopPlace(state, instruction);
-        FillBlock(place, value, size, instruction, state, ref at);
+        if (Sure(to, state, ref at) is not { } there || Sure(from, state, ref at) is not { } here) return;
+        if ((there.Variable ?? here.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
+        ModelValue count = _values.Resize(bytes, 64, signed: false);
+        ModelValue isOneCell = _values.And(_values.Equal(there.Leaves[0]!, here.Leaves[0]!), _values.Equal(there.Leaves[1]!, here.Leaves[1]!));
+        ModelValue isApart = _values.Or(_values.Not(isOneCell), _values.Or(IsBehind(there.Leaves[2]!, here.Leaves[2]!), IsBehind(here.Leaves[2]!, there.Leaves[2]!)));
+        if (Require(_values.And(_values.And(IsNotZero(there, instruction), IsNotZero(here, instruction)), isApart), ref at, Lost, state)) CopyElements(there, here, count, OneByte, instruction, state, ref at);
+
+        ModelValue IsBehind(ModelValue one, ModelValue other) => _values.Not(UnsignedLess(one, _values.Binary(ModelOperation.Add, other, count)));
     }
 
-    private void CopyBlock(MemorySlot into, MemorySlot from, MemorySlot size, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    /// <summary>The instruction that writes one byte many times.</summary>
+    private void FillBlock(MemorySlot place, ModelValue value, ModelValue bytes, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        ModelValue bytes = SizeOf(size, instruction);
-        // Which byte is read first is not said anywhere, so two blocks that share some may give anything.
-        if (from.Variable is null && into.Variable is null && !Require(_values.Or(_values.Equal(bytes, Number(0)), AreApart(from, into, bytes)), ref at, Lost, state)) return;
-        CopyElements(into, from, bytes, _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), instruction, state, ref at);
-    }
-
-    private void FillBlock(MemorySlot place, MemorySlot value, MemorySlot size, CilInstruction instruction, MemoryState state, ref StepPlace? at)
-    {
-        ModelValue bytes = SizeOf(size, instruction);
-        if (value.Kind != StackKind.Int32) throw Refuse("a number of another type than its parameter", instruction);
-        if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
-        MemoryLayout one = _layouts.Of(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
-        if (!Require(_values.Or(_values.Equal(bytes, Number(0)), HasElements(state.Memory, place, bytes, one, instruction)), ref at, Lost, state)) return;
-        state.Memory = Of("fill", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, _values.Resize(_values.Resize(value.Single, 8, signed: false), 64, signed: false), Number(1), bytes);
-    }
-
-    private ModelValue SizeOf(MemorySlot size, CilInstruction instruction)
-        => size.Kind == StackKind.Int32 ? _values.Resize(size.Single, 64, signed: false) : throw Refuse("a number of another type than its parameter", instruction);
-
-    /// <summary>Whether two blocks of bytes share none.</summary>
-    private ModelValue AreApart(MemorySlot a, MemorySlot b, ModelValue bytes)
-    {
-        ModelValue isOne = _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), EqualCells(a.Leaves[1]!, b.Leaves[1]!));
-        ModelValue isBefore = _values.Not(UnsignedLess(b.Leaves[2]!, Plus(a.Leaves[2]!, bytes))), isBehind = _values.Not(UnsignedLess(a.Leaves[2]!, Plus(b.Leaves[2]!, bytes)));
-        return _values.Or(_values.Not(isOne), _values.Or(isBefore, isBehind));
+        if (Sure(place, state, ref at) is not { } there) return;
+        if (there.Variable is { } variable) throw new NeedsPlace(variable.Variable);
+        ModelValue count = _values.Resize(bytes, 64, signed: false);
+        if (!Require(_values.And(IsNotZero(there, instruction), _values.Or(_values.Equal(count, Number(0)), HasElements(state.Memory, there, count, OneByte, instruction))), ref at, Lost, state)) return;
+        state.Memory = Of("fill", state.Memory, there.Leaves[0]!, there.Leaves[1]!, there.Leaves[2]!, _values.Resize(_values.Resize(value, 8, signed: false), 64, signed: false), Number(1), count);
     }
 
     /// <summary>Whether an object has elements: an array, or a text.</summary>
@@ -110,7 +92,7 @@ internal sealed partial class MemoryTranslator
         if (!t.Fails(t._values.Or(t.IsNegative(begin), t._values.Or(t.IsNegative(into), t.IsNegative(count))), "System.ArgumentOutOfRangeException", state, ref at)) return;
         ModelValue bytes = Long(count), isLong = t._values.Or(t.UnsignedLess(BytesIn(from, first), t.Plus(Long(begin), bytes)), t.UnsignedLess(BytesIn(to, second), t.Plus(Long(into), bytes)));
         if (!t.Fails(isLong, "System.ArgumentException", state, ref at)) return;
-        t.CopyElements(PlaceAt(to.Single, t.Number(0), Long(into), null), PlaceAt(from.Single, t.Number(0), Long(begin), null), bytes, t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), call.Instruction, state, ref at);
+        t.CopyElements(PlaceAt(to.Single, t.Number(0), Long(into), null), PlaceAt(from.Single, t.Number(0), Long(begin), null), bytes, t.OneByte, call.Instruction, state, ref at);
 
         ModelValue Long(ModelValue number) => t._values.Resize(number, 64, signed: false);
 
@@ -122,11 +104,11 @@ internal sealed partial class MemoryTranslator
         "BlockCopy" when count == 5 && called.Signature.ParameterTypes[0].Text == "System.Array" => CopyBytes,
         "Memmove" or "BulkMoveWithWriteBarrier" when count == 3 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            MemoryLayout layout = c.Method.TypeArguments.Count == 1 ? t.LayoutOf(c.TypeArgument, c.Instruction) : t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
+            MemoryLayout layout = c.Method.TypeArguments.Count == 1 ? t.LayoutOf(c.TypeArgument, c.Instruction) : t.OneByte;
             t.CopyElements(t.PlaceIn(c, 0), t.PlaceIn(c, 1), t.NativeIn(c, 2), layout, c.Instruction, s, ref at);
         },
         "ClearWithoutReferences" when count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
-            => t.ClearElements(t.PlaceIn(c, 0), t.NativeIn(c, 1), t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)), c.Instruction, s, ref at),
+            => t.ClearElements(t.PlaceIn(c, 0), t.NativeIn(c, 1), t.OneByte, c.Instruction, s, ref at),
         "Fill" when count == 3 && called.TypeArguments.Count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             MemoryLayout layout = t.LayoutOf(c.TypeArgument, c.Instruction);
@@ -141,7 +123,7 @@ internal sealed partial class MemoryTranslator
         {
             (MemorySlot a, MemorySlot b, ModelValue bytes) = (t.PlaceIn(c, 0), t.PlaceIn(c, 1), t.NativeIn(c, 2));
             if ((a.Variable ?? b.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
-            MemoryLayout one = t._layouts.Of(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Byte));
+            MemoryLayout one = t.OneByte;
             ModelValue isInside = t._values.And(t.HasElements(s.Memory, a, bytes, one, c.Instruction), t.HasElements(s.Memory, b, bytes, one, c.Instruction));
             if (t.Require(t._values.Or(t._values.Equal(bytes, t.Number(0)), isInside), ref at, Lost, s))
                 t.PushBool(s, t.Of("sameBytes", s.Memory, a.Leaves[0]!, a.Leaves[1]!, a.Leaves[2]!, b.Leaves[0]!, b.Leaves[1]!, b.Leaves[2]!, bytes));

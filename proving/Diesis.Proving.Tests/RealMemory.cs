@@ -97,6 +97,13 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         return answer;
     }
 
+    public bool HasInstructions(string group)
+    {
+        bool isOfVectors = group.StartsWith("Vector", StringComparison.Ordinal);
+        Type type = typeof(object).Assembly.GetType($"System.Runtime.Intrinsics.{(isOfVectors ? group : "X86." + group.Replace('.', '+'))}") ?? throw new NotSupportedException($"instructions with the name {group}");
+        return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
+    }
+
     /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
     public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
 

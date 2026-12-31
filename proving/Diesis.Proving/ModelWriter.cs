@@ -55,7 +55,13 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
     }
 
     public string Write()
-        => $"/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {Body.Write(2)}\n";
+    {
+        string body = Body.Write(2);
+        // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more.
+        int depth = body.Split('\n').Max(static line => line.Length - line.AsSpan().TrimStart(' ').Length) / 2;
+        string deep = depth < 100 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
+        return $"{deep}/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {body}\n";
+    }
 
     /// <summary>The parameters with their types, and a blank before each.</summary>
     public string WriteParameters()

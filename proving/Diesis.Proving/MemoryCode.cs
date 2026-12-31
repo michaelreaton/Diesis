@@ -137,7 +137,7 @@ internal sealed partial class MemoryCode
         return body;
     }
 
-    /// <summary>Whether the runtime puts something else in place of a method, so that its code says nothing. That code often only throws.</summary>
+    /// <summary>Whether the runtime may put something else in the place of a method, of which its code says nothing.</summary>
     public static bool IsReplaced(CilMethod method) => (method.IsIntrinsic || IsOfReplacedType(method)) && !KnownIntrinsics.HasOwnCode(method);
 
     /// <summary>Whether the runtime may replace every method of the type that a method stands in, or of one around it.</summary>
@@ -202,7 +202,7 @@ internal sealed partial class MemoryCode
     private readonly Dictionary<int, (Copy Copy, int Offset, int From)> _places = [];
 
     private (Copy Copy, int Offset, int From)? _place;
-    private IReadOnlyList<(CilType? Type, int From, int To)> _caught = [];
+    private List<(CilType? Type, int From, int To)> _caught = [];
 
     /// <summary>What takes an exception of an instruction, the nearest first: the type that it takes, or null for everything, and where its code begins.</summary>
     public IEnumerable<(CilType? Type, int Start)> HandlersAt(int offset)
@@ -614,7 +614,7 @@ internal sealed partial class MemoryCode
     {
         if (method.IsOpen || method.Address == 0 || method.IsAbstract || around.Count > MostDepth || around.Contains(method)) return false;
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged | MethodImplAttributes.Synchronized)) != 0) return false;
-        if (method.IsIntrinsic && !KnownIntrinsics.HasOwnCode(method)) return false;
+        if (IsReplaced(method)) return false;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0 || body.GetILBytes() is not { } bytes || bytes.Length > (method.Assembly.IsPartOfDotnet ? MostBytesOfNet : MostOwnBytes)) return false;
         // A loop has a definition of its own, and is better proved once.

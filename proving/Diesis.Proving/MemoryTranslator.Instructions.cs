@@ -112,7 +112,7 @@ internal sealed partial class MemoryTranslator
 
     private void PushBool(MemoryState state, ModelValue condition) => Push(state, StackKind.Int32, _values.FromBool(condition));
 
-    private void PushObject(MemoryState state, ModelValue number) => Push(state, StackKind.Object, number);
+    private static void PushObject(MemoryState state, ModelValue number) => Push(state, StackKind.Object, number);
 
     private ModelValue PopObject(MemoryState state, CilInstruction instruction)
         => Pop(state, instruction) is { Kind: StackKind.Object } value ? value.Single : throw Refuse("a value that is no object where one has to be", instruction);
@@ -592,9 +592,6 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AnswerOfCondition:
                 PushBool(state, Says("whether the condition of a catch holds", state));
                 return;
-            case ILOpCode.Initblk or ILOpCode.Cpblk:
-                Block(instruction, state, ref at);
-                return;
             case ILOpCode.Localloc:
                 Reserve(instruction, state);
                 return;
@@ -750,6 +747,14 @@ internal sealed partial class MemoryTranslator
                 MemorySlot value = Pop(state, instruction);
                 // Of a pointer the instruction says that it is a native number.
                 Store(PopPlace(state, instruction), operation == ILOpCode.Stind_i && IsPointer(value) ? _layouts.Of(_method.Assembly.Types.GetPointerType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Void))) : ElementOf(instruction), value, instruction, state, ref at);
+                return;
+            }
+            case ILOpCode.Cpblk or ILOpCode.Initblk:
+            {
+                MemorySlot bytes = Pop(state, instruction), second = Pop(state, instruction), into = PopPlace(state, instruction);
+                if (bytes.Kind != StackKind.Int32) throw Refuse("a number of another type than its parameter", instruction);
+                if (operation == ILOpCode.Initblk) FillBlock(into, second.Single, bytes.Single, instruction, state, ref at);
+                else CopyBlock(into, second.Kind == StackKind.Native ? PointerTo(second.Single, state) : second, bytes.Single, instruction, state, ref at);
                 return;
             }
             case ILOpCode.Cpobj:

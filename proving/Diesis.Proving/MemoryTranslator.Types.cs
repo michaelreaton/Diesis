@@ -78,7 +78,7 @@ internal sealed partial class MemoryTranslator
     private readonly HashSet<ModelValue> _exceptions = [];
 
     /// <summary>The classes that objects can have, as far as the assembly of the method says: all of them, or those of exceptions with the usual ones of .NET.</summary>
-    private IEnumerable<CilType> Candidates(CilType? exception)
+    private CilType[] Candidates(CilType? exception)
     {
         CodeAssembly assembly = _method.Assembly;
         if (assembly.Library.ClassesOf.TryGetValue((assembly, exception is not null), out CilType[]? known)) return known;
