@@ -29,8 +29,10 @@ internal sealed class UntouchedObjects
     /// <param name="HasUnknown">Whether there is a call in it, or in what it calls, of which nobody knows what it does.</param>
     public sealed record Manners(ImmutableArray<bool> Keeps, bool ReturnsOwn, bool HasUnknown);
 
-    /// <summary>The objects that belong to the method alone. Each has the number of its cells, or null. A parameter is only taken for one, to see what becomes of it: its caller knows whether it is, and nothing is said of it here.</summary>
-    private sealed record Own(int? Cells, bool IsParameter);
+    /// <summary>An object that belongs to the method alone.</summary>
+    /// <param name="Cells">How many cells it has, or null.</param>
+    /// <param name="Parameter">The parameter that has its number, whatever variable has it now. A parameter is only taken for an object of the method, to see what becomes of it: its caller knows whether it is, and nothing is said of it here.</param>
+    private sealed record Own(int? Cells, ModelValue? Parameter = null);
 
     /// <summary>What is true at one place of the model, beside what is known of each memory.</summary>
     /// <param name="Place">The place.</param>
@@ -79,7 +81,7 @@ internal sealed class UntouchedObjects
     public static Manners Find(MethodModel model, IReadOnlyDictionary<CilMethod, Manners> known)
     {
         var one = new UntouchedObjects(model, known);
-        one.Set(model.Parameters[0], one._parameters.ToImmutableDictionary(static p => p, static _ => new Own(null, true)));
+        one.Set(model.Parameters[0], one._parameters.ToImmutableDictionary(static p => p, static p => new Own(null, p)));
         one.Follow(new Way(model.Root, []));
         return new Manners([.. model.Parameters.Skip(1).Select(p => one._parameters.Contains(p) && !one._notKept.Contains(p))], one._returns && one._returnsOwn, one._hasUnknown);
     }
@@ -207,13 +209,13 @@ internal sealed class UntouchedObjects
         {
             // Texts and delegates stay as they are in any case.
             case "Dotnet.Memory.addObject" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
-                return own.SetItem(made, new Own(null, false));
+                return own.SetItem(made, new Own(null));
             case "Dotnet.Memory.push" when Made("Dotnet.Memory.top", before) is { } frame:
-                return own.SetItem(frame, new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length, false));
+                return own.SetItem(frame, new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));
             case "Dotnet.Memory.pushBytes" when Made("Dotnet.Memory.top", before) is { } bytes:
-                return own.SetItem(bytes, new Own(null, false));
+                return own.SetItem(bytes, new Own(null));
             case "Dotnet.Memory.pop" or "Dotnet.Memory.drop":
-                return own.RemoveRange(own.Where(static o => !o.Value.IsParameter && o.Key.Operation == ModelOperation.Calculate && NameOf(o.Key) == "Dotnet.Memory.top").Select(static o => o.Key));
+                return own.RemoveRange(own.Where(static o => o.Value.Parameter is null && o.Key.Operation == ModelOperation.Calculate && NameOf(o.Key) == "Dotnet.Memory.top").Select(static o => o.Key));
             default:
                 return own;
         }
@@ -283,10 +285,10 @@ internal sealed class UntouchedObjects
         if (end.Operation == ModelOperation.EndValue && end.Arguments.Count > 1)
         {
             _returns = true;
-            _returnsOwn &= own.TryGetValue(end.Arguments[0], out Own? made) && !made.IsParameter;
+            _returnsOwn &= own.TryGetValue(end.Arguments[0], out Own? made) && made.Parameter is null;
         }
         foreach (ModelValue argument in end.Arguments.Take(end.Arguments.Count - 1)) own = own.RemoveRange(NamedIn(argument, own));
-        _notKept.UnionWith(_parameters.Where(p => !own.ContainsKey(p)));
+        _notKept.UnionWith(_parameters.Except(own.Values.Select(static o => o.Parameter).OfType<ModelValue>()));
     }
 
     private ImmutableHashSet<ModelValue> Call(MemoryCallStep call, ImmutableHashSet<ModelValue> given)
@@ -315,11 +317,11 @@ internal sealed class UntouchedObjects
             }
             gifts.RemoveWhere(g => shown.TryGetValue(g, out List<(int First, int Count)>? cells) && cells.Count == named[g]);
         }
-        call.Untouched = manners is { HasUnknown: false } ? [] : [.. own.Where(static o => !o.Value.IsParameter).SelectMany(o => gifts.Contains(o.Key) ? [] : !named.ContainsKey(o.Key) ? [new UntouchedCells(o.Key, 0, null)]
+        call.Untouched = manners is { HasUnknown: false } ? [] : [.. own.Where(static o => o.Value.Parameter is null).SelectMany(o => gifts.Contains(o.Key) ? [] : !named.ContainsKey(o.Key) ? [new UntouchedCells(o.Key, 0, null)]
             : shown.TryGetValue(o.Key, out List<(int First, int Count)>? cells) && o.Value.Cells is { } all ? Beside(o.Key, cells, all) : [])];
         own = own.RemoveRange(gifts);
         Set(call.MemoryOfFailed, own);
-        Set(call.Memory, manners is { ReturnsOwn: true } && call.Result.Type == ModelType.Bits64 ? own.SetItem(call.Result, new Own(null, false)) : own);
+        Set(call.Memory, manners is { ReturnsOwn: true } && call.Result.Type == ModelType.Bits64 ? own.SetItem(call.Result, new Own(null)) : own);
         return given;
     }
 

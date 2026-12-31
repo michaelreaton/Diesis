@@ -198,6 +198,20 @@ internal static class AnyClassSamples
         public bool Has(T other) => EqualityComparer<T>.Default.Equals(_value, other);
     }
 
+    /// <summary>Its static constructor does something that others see, so a model asks that it has ended.</summary>
+    public static class Started<T>
+    {
+        private static readonly int s_at;
+
+        static Started()
+        {
+            Restless.Last = typeof(T);
+            s_at = 3;
+        }
+
+        public static int At() => s_at;
+    }
+
     public class Shelf<T>
     {
         private T?[] _items = new T[1];
@@ -440,6 +454,9 @@ internal static class AnyClassSamples
         Box<TOther>.Made = 2;
         return Box<T>.Made;
     }
+
+    /// <summary>What is <c>T</c> in <see cref="Started{T}"/> is a list here.</summary>
+    public static int AtOfList<T>() => Started<List<T>>.At();
 
     // ---- calls that the class decides -----------------------------------------------------
 

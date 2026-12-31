@@ -147,28 +147,27 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal(1, RunFor(ModelOf(ofOther), typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!, [second], [], 1).Same);
     }
 
-    /// <summary>Such a call is known by the texts of its types, and they would be those of a call for the other class.</summary>
+    /// <summary>Such a call is known by the texts of its types. Two calls with one name would have one answer.</summary>
     [Fact]
-    public void A_call_that_nobody_knows_is_refused_for_a_class_that_is_written_like_another_one()
+    public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one()
     {
-        CilType other = new RealMemory(_library, _loaded).TypeOf(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
-        CilType first = new RealMemory(_library, _loaded).TypeOf(typeof(AnyClassSamples.Small));
+        var world = new RealMemory(_library, _loaded);
         CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Create))!);
-        // One of them has the name alone.
-        int refused = 0;
-        foreach (CilType one in (CilType[])[first, other])
-        {
-            try
-            {
-                ModelOf(AnyClass.Of(declared, [one]));
-            }
-            catch (NotModeledException problem)
-            {
-                Assert.Contains("written like another one", problem.Message, StringComparison.Ordinal);
-                refused++;
-            }
-        }
-        Assert.Equal(1, refused);
+        string[] first = UnknownIn(typeof(AnyClassSamples.Small)), second = UnknownIn(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
+        Assert.NotEmpty(first);
+        Assert.NotEmpty(second);
+        Assert.Empty(first.Intersect(second));
+
+        string[] UnknownIn(Type type) => [.. CodeModels.InMemoryCallsOf(ModelOf(AnyClass.Of(declared, [world.TypeOf(type)]))).Select(static c => c.Unknown).OfType<string>()];
+    }
+
+    /// <summary>What a method calls <c>T</c> can be a list of what its caller calls <c>T</c>. So the condition speaks of each class.</summary>
+    [Fact]
+    public void The_condition_about_a_static_constructor_speaks_of_every_class()
+    {
+        CilMethod method = AnyClass.Of(Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.AtOfList))!), [null]);
+        Assert.All(CodeModels.StartedTypesOf(method), static type => Assert.Contains("any T", type, StringComparison.Ordinal));
+        Assert.NotEmpty(CodeModels.StartedTypesOf(method));
     }
 
     /// <summary>From some length on, nobody knows what the call does. Without an end of this kind, the translator would not come to one.</summary>

@@ -37,6 +37,12 @@ internal static class AnyClass
         return shown.ToString();
     }
 
+    /// <summary>
+    /// A text that is meant for each class in the place of each parameter: <c>Box&lt;any T&gt;</c>. A method has what is asked of it, and what is asked of all that it calls. There <c>T</c> is something else, as <c>List&lt;T&gt;</c>, so a
+    /// text with nothing but <c>T</c> would say less than is asked.
+    /// </summary>
+    public static string ForAll(string text) => Shown(text, "any ");
+
     /// <summary>Whether a type has such a parameter in it.</summary>
     public static bool IsIn(CilType type) => type.Text.Contains(Mark, StringComparison.Ordinal) && (type.Kind == CilTypeKind.AnyClass || type.Arguments.Any(IsIn) || (type.Element is { } element && IsIn(element)));
 
