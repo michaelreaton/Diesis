@@ -24,6 +24,9 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     /// <summary>Objects and structs that a program has made, by their types. Half of the inputs are taken from here where there are some.</summary>
     public Dictionary<Type, List<object>> Found { get; } = [];
 
+    /// <summary>Half of the numbers lie below this one. With objects of a program it is about as much as their arrays are long, so that a number leads to something.</summary>
+    public int Below { get; init; } = 6;
+
     /// <summary>No object from before is given to the next call. Those of a program stay.</summary>
     public void Forget() => _there.Clear();
 
@@ -169,7 +172,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         ulong bits = random.Next(12) switch
         {
             0 => 0, 1 => 1, 2 => ulong.MaxValue, 3 => 1UL << random.Next(64), 4 => (1UL << random.Next(64)) - 1, 5 => (ulong)random.NextInt64(long.MinValue, long.MaxValue), 6 => (ulong)random.Next(256),
-            _ => (ulong)random.Next(6),
+            _ => (ulong)random.Next(random.Next(2) == 0 ? 6 : Below),
         };
         return Type.GetTypeCode(type) switch
         {

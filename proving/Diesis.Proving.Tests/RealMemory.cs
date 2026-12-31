@@ -127,9 +127,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private static readonly ConditionalWeakTable<Assembly, Dictionary<string, Type>> s_named = [];
 
     /// <summary>A type by the name that a model has for it.</summary>
-    private Type? TypeNamed(string name)
+    private Type? TypeNamed(string name) => TypeNamed(loaded, name);
+
+    /// <summary>The same, for an assembly in whose code the name stands.</summary>
+    public static Type? TypeNamed(Assembly loaded, string name)
     {
-        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(name[..^2])?.MakeArrayType();
+        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2])?.MakeArrayType();
         if (name.IndexOf('<', StringComparison.Ordinal) is > 0 and var at && name.EndsWith('>'))
         {
             var parts = new List<Type?>();
@@ -139,12 +142,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                 if (name[i] == '<') depth++;
                 if (depth == 0 && name[i] is ',' or '>')
                 {
-                    parts.Add(TypeNamed(name[from..i].Trim()));
+                    parts.Add(TypeNamed(loaded, name[from..i].Trim()));
                     from = i + 1;
                 }
                 else if (name[i] == '>') depth--;
             }
-            return parts.Contains(null) ? null : (TypeNamed($"{name[..at]}`{parts.Count}") ?? TypeNamed(name[..at]))?.MakeGenericType([.. parts!]);
+            return parts.Contains(null) ? null : (TypeNamed(loaded, $"{name[..at]}`{parts.Count}") ?? TypeNamed(loaded, name[..at]))?.MakeGenericType([.. parts!]);
         }
         foreach (Assembly assembly in (Assembly[])[loaded, typeof(object).Assembly, .. AppDomain.CurrentDomain.GetAssemblies()])
         {
