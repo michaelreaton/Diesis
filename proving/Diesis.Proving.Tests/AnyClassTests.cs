@@ -1,0 +1,262 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata.Ecma335;
+using System.Runtime.CompilerServices;
+using System.Security;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>
+/// A generic method has one model for every class. It runs beside the method for many of them: classes that nothing can be derived from, a <c>string</c>, arrays of which the elements are of a class below, delegates, interfaces, generic
+/// classes, those that say themselves what is equal, and some that are only written while the test runs.
+/// </summary>
+public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpClasses>
+{
+    /// <summary>For so many choices of classes a method runs at most, and with so many inputs for each.</summary>
+    private const int MostChoices = 40, Inputs = 6;
+
+    private static readonly Type[] s_classes =
+    [
+        typeof(string), typeof(object), typeof(int[]), typeof(string[]), typeof(object[]), typeof(List<int>), typeof(List<string>), typeof(IComparable), typeof(IEnumerable<string>), typeof(Func<int>), typeof(Version),
+        typeof(Exception), typeof(ArgumentException), typeof(ArgumentNullException), typeof(InvalidOperationException),
+        typeof(AnyClassSamples.IThing), typeof(AnyClassSamples.Small), typeof(AnyClassSamples.Large), typeof(AnyClassSamples.Ordered), typeof(AnyClassSamples.BelowOrdered), typeof(AnyClassSamples.Equal),
+        typeof(AnyClassSamples.EqualAsObject), typeof(AnyClassSamples.MadeHere), typeof(AnyClassSamples.CountsItself), typeof(AnyClassSamples.Restless), typeof(AnyClassSamples.Forgetful), typeof(AnyClassSamples.TwoBoxes), typeof(AnyClassSamples.TextBox), typeof(AnyClassSamples.Box<string>),
+        typeof(AnyClassSamples.MarkedTwice<string>), typeof(AnyClassSamples.MarkedTwice<object>),
+    ];
+
+    /// <summary>Methods whose model is lost for some inputs, with the reason. For all others it has to say what happens.</summary>
+    private static readonly Dictionary<string, string> s_lost = new()
+    {
+        ["Put"] = OtherElements, ["PlaceIn"] = OtherElements, ["PutAsObject"] = OtherElements,
+    };
+
+    private const string OtherElements = "an array of a class below stands where one of its base class is asked for, so .NET looks at what is stored";
+
+    /// <summary>The types that inputs are made of.</summary>
+    private static readonly Type[] s_samples = [.. typeof(AnyClassSamples).Assembly.GetTypes().Where(static t => t.FullName!.StartsWith(typeof(AnyClassSamples).FullName!, StringComparison.Ordinal))];
+
+    private readonly Assembly _loaded = typeof(AnyClassSamples).Assembly;
+    private readonly CodeLibrary _library = madeUp.Library;
+
+    public static TheoryData<string> Names => [.. MethodsOf(typeof(AnyClassSamples)).Select(NameOf)];
+
+    public static TheoryData<string> NamesForStructs => [.. MethodsOf(typeof(AnyStructSamples)).Select(NameOf)];
+
+    private static string NameOf(MethodBase method) => method.DeclaringType!.IsNested ? $"{method.DeclaringType.Name}.{method.Name}" : method.Name;
+
+    private static IEnumerable<MethodBase> MethodsOf(Type samples)
+        => samples.GetNestedTypes().Where(static t => t is { IsInterface: false, IsGenericType: true }).Prepend(samples)
+            .SelectMany(static t => t.GetMembers(BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)).OfType<MethodBase>().Where(static m => m.ContainsGenericParameters);
+
+    [Theory, MemberData(nameof(Names))]
+    public void A_model_for_any_class_does_what_the_method_does_for_each_class(string name)
+    {
+        MethodBase method = MethodsOf(typeof(AnyClassSamples)).Single(m => NameOf(m) == name);
+        CilMethod declared = Declared(method);
+        MethodModel model = ModelOf(AnyClass.Of(declared, new CilType?[AnyClass.ParametersIn(declared).Count()]));
+        (int same, int classes, List<string> lost) = (0, 0, []);
+        foreach (Type[] types in ChoicesFor(method))
+        {
+            (int sameHere, List<string> lostHere) = RunFor(model, method, types);
+            same += sameHere;
+            lost.AddRange(lostHere);
+            if (sameHere > 0) classes++;
+        }
+        // With one class, a model for that class would do.
+        Assert.True(classes > 1, $"{classes} choices of classes could be compared");
+        Assert.True(lost.Count == 0 || s_lost.ContainsKey(name), $"the same {same} times, and lost {lost.Count} times:\n{string.Join('\n', lost)}");
+        // A reason that is not one any more leaves the list.
+        Assert.True(lost.Count > 0 || !s_lost.ContainsKey(name), "the model is lost no more");
+    }
+
+    [Theory, MemberData(nameof(NamesForStructs))]
+    public void A_struct_has_a_model_of_its_own(string name)
+    {
+        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Single(m => NameOf(m) == name);
+        IReadOnlyList<CilMethod> choices = TypeChoices.Of(Declared(method));
+        Assert.NotEmpty(choices);
+        foreach (CilMethod chosen in choices)
+        {
+            MethodModel model = ModelOf(chosen);
+            IReadOnlyList<CilType> open = AnyClass.ParametersOf(chosen);
+            int same = 0;
+            foreach (Type one in open.Count == 0 ? [typeof(object)] : (Type[])[typeof(string), typeof(object), typeof(int[]), typeof(AnyClassSamples.Small), .. madeUp.Types])
+            {
+                var world = new RealMemory(_library, _loaded);
+                Type[] types = [.. chosen.Context.OfType.Concat(chosen.TypeArguments).Select(t => world.TypeFor(t, [.. open.Select(static o => o.Text)], [.. open.Select(_ => _library.NameOf(world.TypeOf(one))!)]))];
+                same += RunFor(model, method, types, [.. open.Select(_ => one)]).Same;
+            }
+            Assert.True(same > 0, $"{chosen.Display} could not be compared");
+        }
+    }
+
+    [Theory]
+    [InlineData("Same", "!T")]
+    [InlineData("AreOne", "!T, !TOther")]
+    [InlineData("OrNothing", "bool; byte; char; int; long; double; System.Guid; System.DateTime; System.DayOfWeek; System.ValueTuple<int, int>")]
+    [InlineData("CornersOf", "Diesis.Proving.Tests.AnyStructSamples.Triangle; Diesis.Proving.Tests.AnyStructSamples.Named<!T>")]
+    [InlineData("Cache`3.KeyAgain", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>")]
+    [InlineData("Second", "!T, bool; !T, byte; !T, char; !T, int; !T, long; !T, double; !T, System.Guid; !T, System.DateTime; !T, System.DayOfWeek; !T, System.ValueTuple<int, int>")]
+    public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, ChoicesOf(name));
+
+    [Theory]
+    [InlineData(nameof(AnyStructSamples.IsNamed))]
+    [InlineData(nameof(AnyStructSamples.AreEqualEnums))]
+    public void Where_only_an_enum_can_stand_no_other_struct_is_chosen(string name)
+    {
+        string[] chosen = ChoicesOf(name).Split("; ");
+        Assert.Equal("System.DayOfWeek", chosen[0]);
+        // The others are those of this assembly.
+        Assert.All(chosen[1..], one => Assert.True(_loaded.GetType(one.Replace("Samples.", "Samples+", StringComparison.Ordinal))!.IsEnum));
+    }
+
+    private string ChoicesOf(string name)
+    {
+        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).First(m => NameOf(m) == name);
+        return string.Join("; ", TypeChoices.Of(Declared(method)).Select(static c => string.Join(", ", c.Context.OfType.Concat(c.TypeArguments).Select(static t => t.Text))));
+    }
+
+    [Fact]
+    public void The_classes_that_an_assembly_itself_puts_in_are_no_choices_of_their_own()
+    {
+        // `SizeOfThing` is one for every class, and its assembly never uses it. `CornersOf` is used with two structs.
+        IReadOnlyList<CilMethod> all = TypeChoices.Of(Declared(MethodsOf(typeof(AnyClassSamples)).First(static m => m.Name == nameof(AnyClassSamples.SizeOfThing))), withOwnStructs: true);
+        Assert.Equal("!T", Assert.Single(Assert.Single(all).TypeArguments).Text);
+    }
+
+    /// <summary>Two assemblies can each have a class with the same name.</summary>
+    [Fact]
+    public void Two_classes_that_are_written_alike_have_two_names_and_two_models()
+    {
+        Type first = typeof(AnyClassSamples.Small), second = madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small));
+        var world = new RealMemory(_library, _loaded);
+        (CilType one, CilType other) = (world.TypeOf(first), world.TypeOf(second));
+        Assert.Equal(one.Text, other.Text);
+        Assert.NotEqual(_library.NameOf(one), _library.NameOf(other));
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!);
+        (CilMethod ofOne, CilMethod ofOther) = (AnyClass.Of(declared, [one]), AnyClass.Of(declared, [other]));
+        Assert.NotEqual(ofOne, ofOther);
+        Assert.Equal(1, RunFor(ModelOf(ofOne), typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!, [first], [], 1).Same);
+        Assert.Equal(1, RunFor(ModelOf(ofOther), typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!, [second], [], 1).Same);
+    }
+
+    /// <summary>Such a call is known by the texts of its types, and they would be those of a call for the other class.</summary>
+    [Fact]
+    public void A_call_that_nobody_knows_is_refused_for_a_class_that_is_written_like_another_one()
+    {
+        CilType other = new RealMemory(_library, _loaded).TypeOf(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
+        CilType first = new RealMemory(_library, _loaded).TypeOf(typeof(AnyClassSamples.Small));
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Create))!);
+        // One of them has the name alone.
+        int refused = 0;
+        foreach (CilType one in (CilType[])[first, other])
+        {
+            try
+            {
+                ModelOf(AnyClass.Of(declared, [one]));
+            }
+            catch (NotModeledException problem)
+            {
+                Assert.Contains("written like another one", problem.Message, StringComparison.Ordinal);
+                refused++;
+            }
+        }
+        Assert.Equal(1, refused);
+    }
+
+    /// <summary>From some length on, nobody knows what the call does. Without an end of this kind, the translator would not come to one.</summary>
+    [Fact]
+    public void A_method_that_calls_itself_with_a_longer_type_each_time_has_a_model()
+    {
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Depth))!);
+        CilType number = _library.Load("System.Private.CoreLib").Types.GetPrimitiveType(System.Reflection.Metadata.PrimitiveTypeCode.Int32);
+        CilMethod ofNumber = AnyClass.Of(declared, [number]);
+        MethodModel model = ModelOf(ofNumber);
+        var models = new CodeModels();
+        models.AddInMemory(ofNumber);
+        Assert.Contains(".unknown ", models.Write(), StringComparison.Ordinal);
+        Assert.Equal(Inputs, RunFor(model, typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Depth))!, [typeof(int)], []).Same);
+    }
+
+    /// <summary>Runs a model and its method for some types.</summary>
+    /// <param name="model">The model.</param>
+    /// <param name="method">The method as it is declared.</param>
+    /// <param name="types">What stands for its type parameters.</param>
+    /// <param name="named">The types whose names the model is given. Null for all of these.</param>
+    /// <param name="inputs">With how many inputs.</param>
+    private (int Same, List<string> Lost) RunFor(MethodModel model, MethodBase method, Type[] types, Type[]? named = null, int inputs = Inputs)
+    {
+        (int same, List<string> lost) = (0, []);
+        MethodBase compiled = Compiled(method, types)!;
+        var world = new RealMemory(_library, _loaded);
+        var runs = new MemoryRuns(_library, _loaded) { Types = [.. (named ?? types).Select(t => _library.NameOf(world.TypeOf(t))!)], MayRun = static _ => true };
+        var call = new RealCall(compiled);
+        for (int seed = 0; seed < inputs; seed++)
+        {
+            if (InputFor(compiled, call, seed) is null) continue;
+            (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(model, call, () => InputFor(compiled, call, seed)!);
+            string shown = $"{NameOf(method)}<{string.Join(", ", types.Select(static t => t.ToString()))}> with input {seed}: {about}";
+            Assert.False(outcome == MemoryRunOutcome.Different, shown);
+            Assert.False(outcome == MemoryRunOutcome.NotRun, "not run: " + shown);
+            if (outcome == MemoryRunOutcome.Lost) lost.Add(shown);
+            else same++;
+        }
+        return (same, lost);
+    }
+
+    /// <summary>What a method is given, each time the same for a seed. Null when it needs an object and there is none.</summary>
+    private object?[]? InputFor(MethodBase compiled, RealCall call, int seed)
+    {
+        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types] };
+        object?[] given = [.. call.Given.Select(make.For)];
+        if (compiled.IsStatic) return given;
+        if (compiled.IsConstructor) given[0] = RuntimeHelpers.GetUninitializedObject(compiled.DeclaringType!);
+        for (int again = 0; given[0] is null && again < 20; again++) given[0] = make.For(call.Given[0]);
+        return given[0] is null ? null : given;
+    }
+
+    /// <summary>The choices of classes that .NET takes, all of them or a part that stays the same from run to run.</summary>
+    private List<Type[]> ChoicesFor(MethodBase method)
+    {
+        Type[] all = [.. s_classes, .. madeUp.Types];
+        int count = (method.DeclaringType!.IsGenericType ? method.DeclaringType.GetGenericArguments().Length : 0) + (method.IsGenericMethod ? method.GetGenericArguments().Length : 0);
+        if (count == 1) return [.. all.Select(static t => (Type[])[t]).Where(t => Compiled(method, t) is not null)];
+        // Of two, those that are one, and those of which one is above the other, show most.
+        var random = new Random(1);
+        Type[][] pairs = [.. all.SelectMany(a => all.Select(b => (Type[])[a, b])).Where(t => Compiled(method, t) is not null)];
+        random.Shuffle(pairs);
+        return [.. pairs.OrderByDescending(static p => p[1].IsAssignableFrom(p[0])).Take(MostChoices / 2), .. pairs.Take(MostChoices / 2)];
+    }
+
+    /// <summary>The method for some types, or null when .NET does not let them stand there.</summary>
+    private static MethodBase? Compiled(MethodBase method, Type[] types)
+    {
+        try
+        {
+            Type declaring = method.DeclaringType!;
+            int ofType = declaring.IsGenericType ? declaring.GetGenericArguments().Length : 0;
+            if (ofType > 0) method = MethodBase.GetMethodFromHandle(method.MethodHandle, declaring.MakeGenericType(types[..ofType]).TypeHandle)!;
+            return method.IsGenericMethodDefinition ? ((MethodInfo)method).MakeGenericMethod(types[ofType..]) : method;
+        }
+        catch (Exception problem) when (problem is ArgumentException or TypeLoadException or VerificationException)
+        {
+            return null;
+        }
+    }
+
+    private CilMethod Declared(MethodBase method)
+        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+
+    private static MethodModel ModelOf(CilMethod method)
+    {
+        CodeModels.InMemoryWithCallees(method);
+        return CodeModels.InMemoryOf(method);
+    }
+}

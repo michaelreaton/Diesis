@@ -24,6 +24,9 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     /// <summary>Objects and structs that a program has made, by their types. Half of the inputs are taken from here where there are some.</summary>
     public Dictionary<Type, List<object>> Found { get; } = [];
 
+    /// <summary>The types of which there can be objects behind an interface or an abstract class, and whose lambdas a delegate can have.</summary>
+    public IReadOnlyList<Type> Types { get; init; } = loaded.GetTypes();
+
     /// <summary>Half of the numbers lie below this one. With objects of a program it is about as much as their arrays are long, so that a number leads to something.</summary>
     public int Below { get; init; } = 6;
 
@@ -91,7 +94,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsAbstract || type.IsInterface)
         {
             if (!_below.TryGetValue(type, out Type[]? below))
-                _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
+                _below.Add(type, below = [.. Types.Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
             return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
         }
         object made = RuntimeHelpers.GetUninitializedObject(type);
@@ -113,7 +116,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (!type.IsGenericType) yield break;
         Type[] arguments = type.GetGenericArguments();
         if (arguments is [var element] && element.MakeArrayType() is var array && array.IsAssignableTo(type)) yield return array;
-        foreach (Type one in loaded.GetTypes().Append(typeof(List<>)).Where(t => t is { IsAbstract: false, IsValueType: false, IsGenericTypeDefinition: true } && t.GetGenericArguments().Length == arguments.Length))
+        foreach (Type one in Types.Append(typeof(List<>)).Where(t => t is { IsAbstract: false, IsValueType: false, IsGenericTypeDefinition: true } && t.GetGenericArguments().Length == arguments.Length))
         {
             Type? made = null;
             try
@@ -137,7 +140,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         {
             MethodInfo invoke = type.GetMethod("Invoke")!;
             Type[] wanted = [invoke.ReturnType, .. invoke.GetParameters().Select(static p => p.ParameterType)];
-            all = [.. loaded.GetTypes().Where(static t => t is { IsValueType: false, ContainsGenericParameters: false } && t.Name.StartsWith('<'))
+            all = [.. Types.Where(static t => t is { IsValueType: false, ContainsGenericParameters: false } && t.Name.StartsWith('<'))
                 .SelectMany(static t => t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 .Where(m => !m.ContainsGenericParameters && m.Name.Contains("b__", StringComparison.Ordinal) && wanted.SequenceEqual([m.ReturnType, .. m.GetParameters().Select(static p => p.ParameterType)]))];
             _calls.Add(type, all);
@@ -163,7 +166,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     private Type BelowIn(Type element)
     {
         if (element == typeof(object)) return random.Next(2) == 0 ? typeof(string) : typeof(int[]);
-        Type[] below = [.. loaded.GetTypes().Where(t => t is { IsValueType: false, ContainsGenericParameters: false } && t != element && t.IsAssignableTo(element))];
+        Type[] below = [.. Types.Where(t => t is { IsValueType: false, ContainsGenericParameters: false } && t != element && t.IsAssignableTo(element))];
         return below.Length == 0 ? element : below[random.Next(below.Length)];
     }
 

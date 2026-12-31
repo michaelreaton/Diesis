@@ -102,7 +102,7 @@ public sealed class OneMemoryTests : IDisposable
     [
         0, -0.0, 1, -1, 0.5, -0.5, 1.5, 2.5, 254.9, 255, 255.5, 256, -128, -128.9, -129, 127.9, 128, 32767, 32767.9, 32768, -32768, -32768.9, -32769, 65535, 65535.9, 65536,
         2147483647, 2147483647.9, 2147483648, -2147483648, -2147483648.9, -2147483649, 4294967295, 4294967295.9, 4294967296, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854777856,
-        18446744073709549568, 18446744073709551616, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
+        18446744073709549568, 18446744073709551616.0, 1e300, -1e300, double.Epsilon, double.PositiveInfinity, double.NegativeInfinity, double.NaN, BitConverter.UInt64BitsToDouble(0x7ff0000000000001), BitConverter.UInt64BitsToDouble(0xfff8000000000123),
     ];
 
     private static readonly long[] s_numbers = [0, 1, 2, 3, 5, 7, -1, -2, 30, 31, 64, 97, 255, 256, 1023, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, 0x0123456789abcdef, 0x7ff0000000000001];

@@ -149,15 +149,21 @@ internal sealed partial class MemoryTranslator
         return AllAbove(type, wanted.Item1).Where(a => a.Home == wanted).Select(static a => (a.Type, a.Variance));
     }
 
+    private const int MostAbove = 5000;
+
     /// <summary>A type and all that it is derived from or has as interfaces, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
     /// <param name="type">The type.</param>
     /// <param name="assembly">Any assembly of the program.</param>
     public static IEnumerable<(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance)> AllAbove(CilType type, CodeAssembly assembly)
     {
         var open = new Stack<CilType>([type]);
-        for (int steps = 0; steps < 1000 && open.TryPop(out CilType? next); steps++)
+        // The numbers of .NET have some interfaces on hundreds of ways.
+        var seen = new HashSet<CilType>(CodeLibrary.ByHome);
+        while (open.TryPop(out CilType? next))
         {
-            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive)) continue;
+            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive) || !seen.Add(next)) continue;
+            // `interface I<T> : I<I<T>>` has no end, and .NET does not load it. Who stopped here without a word would say of a class that it is not below another one.
+            if (seen.Count > MostAbove) throw new NotModeledException("a type that is derived from more than are followed", type.Text);
             (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? assembly);
             TypeDefinition definition = home.Metadata.GetTypeDefinition(handle);
             yield return (next, (home, handle), next.Arguments.Length == 0 ? [] : [.. definition.GetGenericParameters().Select(p => home.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
