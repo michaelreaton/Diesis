@@ -89,7 +89,8 @@ internal sealed partial class StaticFields
             if (known.Value.Type.Kind == ModelTypeKind.Array && !IsOnlyRead(home, field, known.Initializer?.Initializer is { IsWhole: true })) throw new NotModeledException("a static field for an array that other code can change");
             return known;
         }
-        throw new NotModeledException(!isOwn ? fields.NoRow ?? Unknown : fields.Problems.TryGetValue(field, out string? problem) ? problem : "a static field that is read before it is written");
+        string? problem = fields.Problems.GetValueOrDefault(field);
+        throw new NotModeledException(isOwn ? problem ?? "a static field that is read before it is written" : problem == ConstructorRun.ReadEarly ? problem : fields.NoRow ?? Unknown);
     }
 
     /// <summary>Makes sure that the static constructor of a type ends, and does nothing of which a model would have to speak.</summary>
@@ -578,7 +579,7 @@ internal sealed partial class StaticFields
     /// <param name="home">The assembly with the code.</param>
     /// <param name="element">The type of the elements, or null when it is not known.</param>
     /// <param name="isDeep">Whether the arrays in the array have to stay the same, too.</param>
-    /// <param name="mayWrite">Whether it may be written to, as a constructor may write to its fields. Then the question is whether anybody has what leads there when the method ends.</param>
+    /// <param name="mayWrite">Whether it may be written to, as a constructor may write to its fields while nobody else has the object. Then the question is whether anybody has what leads there when the method ends.</param>
     private sealed class ArrayUses(CodeAssembly home, CilType? element, bool isDeep, bool mayWrite = false)
     {
         private const string Span = "System.ReadOnlySpan";
@@ -707,8 +708,6 @@ internal sealed partial class StaticFields
             }
             int number = called.Signature.ParameterTypes.Length + (called.IsStatic ? 0 : 1) - 1 - above;
             string type = CodeTypes.WithoutNumbers(called.Assembly.NameOf(called.DeclaringType)), name = $"{type}.{called.Name}";
-            // A method that also has the object may only read what is there.
-            if (mayWrite && MayHaveObject(called, number, call.Operation == ILOpCode.Newobj)) return new ArrayUses(home, element, isDeep).IsArgumentOnlyRead(method, code, at, above, lead);
             if (mayWrite && LeavesNothing(called, call.Operation == ILOpCode.Newobj)) return true;
             CilInstruction? named = CilStack.TypeBefore(code, at);
             if (lead == Lead.Place && named is not null && !called.IsStatic) return number == 0 && IsAskedInPlace(CilStack.TokenOf(named.Value), CilStack.TokenOf(call));
@@ -778,36 +777,47 @@ internal sealed partial class StaticFields
         }
 
         /// <summary>
-        /// Whether a method of the program that is handed the place of a field could have the object with the field as well, by something else that it is given. Then it can write to one and read the other, and see a
-        /// <c>readonly</c> field change. What .NET does with the place is in no model, and no code of the program sees both there.
+        /// Whether a constructor hands the object that it makes to nobody: it only reads and writes the fields, and gives it to the constructor of the base class, which does the same. Then nobody else can have it before the
+        /// constructor ends, whatever it calls. Where the object goes in the other direction, into a static field, a delegate, another object or a call, somebody may have it from then on.
         /// </summary>
-        /// <param name="called">The method.</param>
-        /// <param name="place">Which of its parameters is the place, <c>this</c> first.</param>
-        /// <param name="isNew">Whether it is a constructor that makes a new object. Nobody has had that one before.</param>
-        private static bool MayHaveObject(CilMethod called, int place, bool isNew)
+        public bool KeepsItsObject(CilMethod constructor)
         {
-            if (called.Assembly.IsPartOfDotnet) return false;
-            int own = called.IsStatic ? 0 : 1;
-            return called.Signature.ParameterTypes.Where((_, i) => i + own != place).Any(static p => MayHaveIn(p, []))
-                || (own == 1 && place != 0 && !isNew && MayHaveIn(CodeTypes.AsInSignature(CilMethod.TypeAt(called.Assembly, called.DeclaringType, CilContext.None)), []));
+            if (constructor.Address == 0 || !Seen.Add((constructor.Assembly, constructor.Handle, true, 0, Lead.Place))) return false;
+            CodeAssembly from = constructor.Assembly;
+            List<CilInstruction> code = CilCode.Read(from.BodyAt(constructor.Address).GetILReader(), "");
+            return HasOneThis(code) && Enumerable.Range(0, code.Count).All(i => CilStack.ArgumentOf(code[i]) != 0 || StaysHere(i, 0));
 
-            static bool MayHaveIn(CilType type, HashSet<string> open)
+            bool StaysHere(int at, int above) => TakersOf(from, code, at, above) is { } takers && takers.All(t => code[t.Key].Operation switch
+            {
+                ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldobj or ILOpCode.Initobj or ILOpCode.Pop => true,
+                // Not when it is what is written.
+                ILOpCode.Stfld or ILOpCode.Stobj => t.Value == 1,
+                ILOpCode.Dup => StaysHere(t.Key, 0) && StaysHere(t.Key, 1),
+                ILOpCode.Call => IsGivenToKeeper(t.Key, t.Value),
+                _ => false,
+            });
+
+            bool IsGivenToKeeper(int at, int above)
             {
                 try
                 {
-                    if (type.Element is { } element && (type.IsPlace || type.Kind == CilTypeKind.Array)) return MayHaveIn(element, open);
-                    if (type.Kind == CilTypeKind.Primitive) return type.Primitive is PrimitiveTypeCode.Object or PrimitiveTypeCode.TypedReference;
-                    if ((type.Kind == CilTypeKind.Generic ? type.Element! : type) is not { Kind: CilTypeKind.Named, IsValueType: true, Assembly: { } from } declared) return true;
-                    if (!open.Add(type.Key)) return false;
-                    (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
-                    return assembly.Metadata.GetTypeDefinition(handle).GetFields().Select(assembly.Metadata.GetFieldDefinition).Where(static f => (f.Attributes & FieldAttributes.Static) == 0)
-                        .Any(f => MayHaveIn(f.DecodeSignature(assembly.Types, new CilContext(type.Arguments, [])), open));
+                    CilMethod called = CilMethod.Resolve(from, CilStack.TokenOf(code[at]), CilContext.None);
+                    return called.IsConstructor && above == called.Signature.ParameterTypes.Length && KeepsItsObject(called);
                 }
                 catch (NotModeledException)
                 {
-                    return true;
+                    return false;
                 }
             }
+        }
+
+        /// <summary>Whether an instruction that writes a field writes one of <c>this</c>. C# lets a constructor write to no other object, and other languages do.</summary>
+        public bool IsWrittenToThis(List<CilInstruction> code, int at)
+        {
+            if (!HasOneThis(code)) return false;
+            for (int i = at - 1; i >= 0; i--)
+                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return !IsEnteredWithin(code, i, at);
+            return false;
         }
 
         /// <summary>
@@ -850,7 +860,9 @@ internal sealed partial class StaticFields
 
         /// <summary>The instructions that can take what another one has put on the stack, and how many values lie above it then. Code that branches on the way can have one for each way.</summary>
         /// <returns>Null for code that no compiler writes: two ways to one place with a different number of values.</returns>
-        private Dictionary<int, int>? TakersOf(List<CilInstruction> code, int from, int above)
+        private Dictionary<int, int>? TakersOf(List<CilInstruction> code, int from, int above) => TakersOf(home, code, from, above);
+
+        private static Dictionary<int, int>? TakersOf(CodeAssembly home, List<CilInstruction> code, int from, int above)
         {
             var takers = new Dictionary<int, int>();
             var before = new Dictionary<int, int>();

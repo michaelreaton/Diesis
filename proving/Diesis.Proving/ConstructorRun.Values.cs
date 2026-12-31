@@ -121,7 +121,8 @@ internal sealed partial class ConstructorRun
     /// <param name="Read">Gives it, and not a copy of it.</param>
     /// <param name="Write">Puts something there.</param>
     /// <param name="Owner">The object or array it is in, or null for a variable.</param>
-    private sealed record Place(CilType Type, Func<object?> Read, Action<object?> Write, object? Owner);
+    /// <param name="Within">What changes with it: the static field, object or array it is in, or null for a variable.</param>
+    private sealed record Place(CilType Type, Func<object?> Read, Action<object?> Write, object? Owner, object? Within = null);
 
     // ---- what a variable has --------------------------------------------------------------
 
@@ -259,17 +260,28 @@ internal sealed partial class ConstructorRun
     // ---- a value for a model ---------------------------------------------------------------
 
     /// <summary>What a static field of the type has when the constructor has ended. Null when a model cannot say it, or when something else could have changed it since then.</summary>
-    /// <exception cref="NotModeledException">The field has a type without a model.</exception>
+    /// <exception cref="NotModeledException">
+    /// The field has a type without a model. Or a method has read it while the constructor was running, and found something else there: then what a model says of this method is not so for that call.
+    /// </exception>
     public ModelValue? ModelOf(FieldDefinitionHandle field)
     {
         Slot slot = StaticOf(home, field, arguments);
-        return ModelOf(slot.Value, slot.Type);
+        _lastChange = _changed.GetValueOrDefault(slot);
+        ModelValue? value = ModelOf(slot.Value, slot.Type);
+        return _readEarly.TryGetValue(slot, out int read) && _lastChange > read ? throw Refuse(ReadEarly) : value;
     }
+
+    /// <summary>Why a field has no value when a method finds something else in it while the static constructor runs.</summary>
+    public const string ReadEarly = "a static field that a method reads before it has its value";
+
+    /// <summary>When something was changed last of what <see cref="ModelOf(object?, CilType)"/> has looked at.</summary>
+    private int _lastChange;
 
     private ModelValue? ModelOf(object? value, CilType declared)
     {
         ModelType type = CodeTypes.Of(declared);
         ModelValues values = fields.Values;
+        if (value is Items or Thing) _lastChange = Math.Max(_lastChange, _changed.GetValueOrDefault(value));
         switch (value)
         {
             case int number when type == ModelType.Bool: return values.Bool(number != 0);

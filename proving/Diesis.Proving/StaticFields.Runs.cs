@@ -96,9 +96,10 @@ internal sealed partial class StaticFields
                 else if (parts.TryGetValue(field, out (ModelValue Value, CilMethod? Initializer) part)) fields.Values.Add(field, part);
                 else fields.Problems.TryAdd(field, Unknown);
             }
-            catch (NotModeledException)
+            catch (NotModeledException problem)
             {
-                fields.Problems.TryAdd(field, Unknown);
+                if (problem.Construct == ConstructorRun.ReadEarly) fields.Problems[field] = problem.Construct;
+                else fields.Problems.TryAdd(field, Unknown);
             }
         }
         return true;

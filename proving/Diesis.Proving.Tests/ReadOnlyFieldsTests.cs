@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Reflection.Metadata;
 using System.Runtime.Loader;
 using Xunit;
 
@@ -124,6 +125,11 @@ public class ReadOnlyFieldsTests
     [InlineData("BesideInASetter", "it and number", "Setting")]
     [InlineData("BesideInAnother", "it.Of and number", "Held")]
     [InlineData("BesideOfItself", "it and number", "Filling")]
+    [InlineData("BesideInACollection", "it and number", "Finding")]
+    [InlineData("BesideOfAKnownOne", "it and number", "KnownToAll")]
+    [InlineData("BesideOfAHandle", "it and number", "ByAHandle")]
+    [InlineData("BesideInABaseClass", "it and number", "BelowAKnownOne")]
+    [InlineData("AloneWhileItReads", "", null)]
     [InlineData("Alone", "", null)]
     [InlineData("AloneInAStruct", "", null)]
     public void A_readonly_field_can_change_when_its_constructor_hands_it_on_with_the_object(string name, string apart, string? made)
@@ -144,6 +150,91 @@ public class ReadOnlyFieldsTests
                 object it = Activator.CreateInstance(type, 1)!;
                 if (made == "Setting") type.GetProperty("Value")!.SetValue(it, 1);
                 Assert.Equal(5, type.GetProperty("Seen")!.GetValue(it));
+            });
+        }
+    }
+
+    private static readonly string[] s_writers = ["Own", "Another", "Either"];
+
+    /// <summary>A constructor in CIL can write to a <c>readonly</c> field of another object of its class, which is finished. C# does not allow that.</summary>
+    [Fact]
+    public void A_readonly_field_can_be_written_by_the_constructor_of_another_object()
+        => TwinTypesTests.InAFolder(static folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", static module =>
+            {
+                foreach (string name in s_writers)
+                {
+                    TypeBuilder type = module.DefineType(name, TypeAttributes.Public);
+                    FieldBuilder field = type.DefineField("N", typeof(int), FieldAttributes.Public | FieldAttributes.InitOnly);
+                    ILGenerator code = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [type]).GetILGenerator();
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Call, typeof(object).GetConstructor([])!);
+                    Label own = code.DefineLabel(), write = code.DefineLabel();
+                    if (name == "Either")
+                    {
+                        code.Emit(OpCodes.Ldarg_1);
+                        code.Emit(OpCodes.Brfalse, own);
+                        code.Emit(OpCodes.Ldarg_1);
+                        code.Emit(OpCodes.Br, write);
+                        code.MarkLabel(own);
+                    }
+                    code.Emit(name == "Another" ? OpCodes.Ldarg_1 : OpCodes.Ldarg_0);
+                    code.MarkLabel(write);
+                    code.Emit(OpCodes.Ldc_I4_7);
+                    code.Emit(OpCodes.Stfld, field);
+                    code.Emit(OpCodes.Ret);
+                    type.CreateType();
+                }
+            });
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            foreach (string name in s_writers)
+            {
+                Assert.True(read.TryFindType(name, out TypeDefinitionHandle type));
+                Assert.Equal(name != "Own", library.StaticFields.MayBeWritten(read, Assert.Single(read.Metadata.GetTypeDefinition(type).GetFields())));
+            }
+        });
+
+    /// <summary>A struct in a field answers a question of .NET where it stands. It can change there, and the question can have the object with the field in it.</summary>
+    [Fact]
+    public void A_readonly_field_can_change_while_a_struct_in_it_is_asked()
+    {
+        const string Here = "Diesis.Samples.FieldsHandedOn";
+        foreach (bool optimized in new[] { true, false })
+        {
+            string path = CompiledCodeSupport.Samples(optimized);
+            using (CodeLibrary library = CodeLibrary.Beside(path))
+                Assert.NotEmpty(CodeModels.ModelOf(Assert.Single(CodeModels.Find(library.Open(path), $"{Here}.BesideInAQuestion"))).DifferentPlaces());
+            InDotnet(path, assembly =>
+            {
+                Type answer = assembly.GetType($"{Here}+Answer")!;
+                Activator.CreateInstance(assembly.GetType($"{Here}+Asking`1")!.MakeGenericType(answer), Activator.CreateInstance(answer, 1));
+                Assert.Equal(5, answer.GetProperty("Seen")!.GetValue(null));
+            });
+        }
+    }
+
+    /// <summary>A static constructor calls a method that reads a field, and writes the field once more after that. No model can say of that method what the field has.</summary>
+    [Theory]
+    [InlineData("ReadTooEarly", false, 1, 10)]
+    [InlineData("ReadThroughAPlace", false, 1, 5)]
+    [InlineData("TableReadTooEarly", false, 0, 4)]
+    [InlineData("ReadInTime", true, 10, 10)]
+    [InlineData("TableReadInTime", true, 4, 4)]
+    public void A_static_field_that_a_method_reads_before_it_has_its_value_has_none(string name, bool hasModel, int seen, int read)
+    {
+        const string Here = "Diesis.Samples.StillStarting";
+        foreach (bool optimized in new[] { true, false })
+        {
+            string path = CompiledCodeSupport.Samples(optimized);
+            if (hasModel) Assert.NotEmpty(CompiledCodeTests.ModelsOf(path, $"{Here}.Of{name}").Methods);
+            else Assert.Equal("a static field that a method reads before it has its value", Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, $"{Here}.Of{name}")).Construct);
+            InDotnet(path, assembly =>
+            {
+                MethodInfo of = assembly.GetType(Here)!.GetMethod("Of" + name)!;
+                Assert.Equal(read, of.Invoke(null, of.GetParameters().Length == 0 ? null : [2]));
+                Assert.Equal(seen, assembly.GetType($"{Here}+{name}")!.GetField("Seen")!.GetValue(null));
             });
         }
     }

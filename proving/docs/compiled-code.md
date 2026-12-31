@@ -654,6 +654,7 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   - when it asks for the time, a thread or a hash code, writes to a field or object of another type, makes an object with a finalizer, or reads something that can change,
   - when its type and another one need each other: what they find depends on which of them the program uses first,
   - when an array that it has made is known by a second name, so that somebody else could write to it,
+  - when a method that it calls reads the field, or what is in it, and that changes afterwards: for this call the model of the method would be wrong,
   - and when the number has more than 8,192 bits.
 - **Module initializers.** Code that a `[ModuleInitializer]` runs when the assembly is loaded is not looked at. When it throws, .NET ends every use of the assembly.
 - **Types that .NET cannot load.** Where a method names one, .NET can end it with an exception, also in code that never runs. Diesis refuses such a method. The C# compiler says nothing of some of these types: one with an object over a number,
@@ -665,7 +666,8 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   But it takes for granted that the files were compiled as they lie there together. When a package is replaced by another version without a new build, a class can lack a method that its interface asks for or have
   one in the place of a method that is `sealed` now, a struct can have become a class, and a type may no longer be allowed as a type argument.
 - **Two types with one name.** Two libraries of a program can have an `internal enum Level` each. Diesis tells them apart by where they are defined. In one Lean file there is room for one of them only, so prove
-  claims about the two in two files. A method is refused when the library of one of them is not there, because nobody can tell then whether the two are one.
+  claims about the two in two files. A method is refused when it names a type of a library that is not there, or that the program refers to in two versions, and the model depends on which type that
+  is: nobody can tell then whether two of them are one. A claim is about the library that it names, or else about one that this library refers to, and it is refused when two of these fit.
 - **An object after an exception.** The model of a call that throws says which exception, and nothing about what the call had changed before.
 - **An object that is not finished.** A constructor and an `init` setter can write `readonly` fields. While one of them runs, and between `new` and the last `init` setter in the braces behind it, whoever has the
   object already would see that. So it is refused to give the object away before: to store it or to give it back, also by a call that does it, however many methods lie between, such as `Register(rows); _count = count;`

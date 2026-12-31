@@ -72,12 +72,17 @@ internal sealed partial class StaticFields
 
             bool MayWriteAt(List<CilInstruction> code, int at) => code[at].Operation switch
             {
-                ILOpCode.Stfld => !writesOwn,
-                // A static constructor may write to its own fields in every way: nobody has a reference that it makes when it ends.
+                ILOpCode.Stfld => !(writesOwn && new ArrayUses(from, null, isDeep: false).IsWrittenToThis(code, at)),
+                // A static constructor may write to its own fields in every way: nobody has a reference that it makes when it ends. Who reads a field before that is seen by the ConstructorRun.
                 ILOpCode.Stsfld => !(isOwn && IsOfThisType()),
+                // This is how `_field = default` is written for a struct. Nobody gets the reference.
+                ILOpCode.Ldflda when writesOwn && at + 1 < code.Count && code[at + 1].Operation == ILOpCode.Initobj && IsOfThis(code, at) && !IsEnteredWithin(code, at, at + 1) => false,
                 ILOpCode.Ldsflda => !(isOwn && IsOfThisType()) && !new ArrayUses(from, null, isDeep: false).IsOnlyRead(handle, code, at, 0, Lead.Place),
-                _ => !new ArrayUses(from, null, isDeep: false, mayWrite: writesOwn && IsOfThis(code, at)).IsOnlyRead(handle, code, at, 0, Lead.Place),
+                _ => !new ArrayUses(from, null, isDeep: false, mayWrite: writesOwn && IsOfThis(code, at) && IsAlone()).IsOnlyRead(handle, code, at, 0, Lead.Place),
             };
+
+            // While nobody else has the object, nobody can see that a method changes the field that it is handed. An `init` setter works on an object that others may have.
+            bool IsAlone() => method.IsConstructor && new ArrayUses(from, null, isDeep: false).KeepsItsObject(method);
 
             // C# lets the static constructor of `Box<string>` write to the fields of `Box<int>`, which has its own one and may have ended it.
             bool IsOfThisType()
@@ -95,8 +100,18 @@ internal sealed partial class StaticFields
         }
     }
 
-    /// <summary>Whether the object whose field an instruction takes is the one that a constructor or an <c>init</c> setter works on, whatever way led to the instruction.</summary>
-    private static bool IsOfThis(List<CilInstruction> code, int at)
-        => at > 0 && code[at - 1].Operation is ILOpCode.Ldarg_0 && !code.Any(i => (i.IsBranch && i.Operand == code[at].Offset) || i.Targets.Contains(code[at].Offset)
-            || (i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0));
+    /// <summary>Whether the object whose field an instruction takes is the one that a constructor works on, whatever way led to the instruction.</summary>
+    private static bool IsOfThis(List<CilInstruction> code, int at) => at > 0 && CilStack.ArgumentOf(code[at - 1]) == 0 && !CilStack.IsStore(code[at - 1].Operation) && !IsEnteredWithin(code, at - 1, at) && HasOneThis(code);
+
+    /// <summary>Whether <c>this</c> stays what it was when the method began.</summary>
+    private static bool HasOneThis(List<CilInstruction> code) => !code.Any(static i => i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0);
+
+    /// <summary>Whether a way leads to one of the instructions after the first one up to the last one without coming through the first one.</summary>
+    private static bool IsEnteredWithin(List<CilInstruction> code, int first, int last)
+    {
+        (int from, int to) = (code[first].Offset, code[last].Offset);
+        for (int i = 0; i < code.Count; i++)
+            if ((i < first || i > last) && ((code[i].IsBranch && code[i].Operand > from && code[i].Operand <= to) || code[i].Targets.Any(t => t > from && t <= to))) return true;
+        return false;
+    }
 }

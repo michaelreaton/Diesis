@@ -41,6 +41,13 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
     /// <summary>The arrays of other types that nobody changes.</summary>
     private readonly HashSet<object> _unchanged = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>When a static field, an object or an array was changed last, by the number of changes before it.</summary>
+    private readonly Dictionary<object, int> _changed = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>For each own field that a method has read while the constructor was still running: how many changes there had been.</summary>
+    private readonly Dictionary<Slot, int> _readEarly = [];
+
+    private int _changes;
     private int _steps;
     private int _depth;
 
@@ -73,6 +80,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
         private readonly List<CilInstruction> _code;
         private readonly Dictionary<int, int> _at = [];
         private readonly ImmutableArray<ExceptionRegion> _regions;
+        private readonly bool _isConstructorItself;
         private readonly Slot[] _locals;
         private readonly Slot[] _arguments;
         private readonly Stack<object?> _stack = new();
@@ -91,6 +99,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
         public Frame(ConstructorRun run, CilMethod method, object?[] given)
         {
             (_run, _method, _assembly, _context) = (run, method, method.Assembly, method.Context);
+            _isConstructorItself = run._depth == 1;
             MethodBodyBlock body = _assembly.BodyAt(method.Address);
             _regions = body.ExceptionRegions;
             _code = CilCode.Read(body.GetILReader(), method.Display);
@@ -297,6 +306,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                     RequireSame(TypeAt(now), place.Type);
                     _run.RequireMine(place.Owner);
                     place.Write(_run.ZeroOf(place.Type));
+                    _run.NoteChange(place.Within);
                     break;
                 }
                 case ILOpCode.Ldobj or (>= ILOpCode.Ldind_i1 and <= ILOpCode.Ldind_ref):
@@ -394,6 +404,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
             object? fitted = Fitted(value, place.Type);
             _run.Hold(fitted);
             place.Write(fitted);
+            _run.NoteChange(place.Within);
         }
 
         // ---- fields and elements -----------------------------------------------------------
@@ -414,7 +425,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                 return;
             }
             if (around is null && !thing.IsObject) throw Refuse("a place in a value");
-            var place = new Place(slot.Type, () => slot.Value, v => slot.Value = Written(slot.Value, v), owner);
+            var place = new Place(slot.Type, () => slot.Value, v => slot.Value = Written(slot.Value, v), owner, around is null ? thing : around.Within);
             if (now.Operation == ILOpCode.Ldflda) _stack.Push(place);
             else Put(place, value);
         }
@@ -444,13 +455,15 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
             if (_run.IsOwn(owner, declaring, with) || IsForDelegate(owner, field, definition))
             {
                 Slot slot = _run.StaticOf(owner, field, with);
-                if (isPlace) _stack.Push(new Place(slot.Type, () => slot.Value, v => slot.Value = Written(slot.Value, v), null));
+                if (now.Operation != ILOpCode.Stsfld && !_isConstructorItself) _run._readEarly.TryAdd(slot, _run._changes);
+                if (isPlace) _stack.Push(new Place(slot.Type, () => slot.Value, v => slot.Value = Written(slot.Value, v), null, slot));
                 else if (now.Operation == ILOpCode.Ldsfld) Push(Copied(slot.Value));
                 else
                 {
                     object? value = Fitted(Pop(), slot.Type);
                     _run.Hold(value);
                     slot.Value = Written(slot.Value, value);
+                    _run.NoteChange(slot);
                 }
                 return;
             }
@@ -495,7 +508,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
             (Items items, int index) = ElementAt();
             if (!_run._made.Contains(items) && !_run._unchanged.Contains(items)) throw Refuse("an array of another type that can change");
             if (now.Operation is ILOpCode.Ldelem or ILOpCode.Ldelema) RequireSame(TypeAt(now), items.Element);
-            if (now.Operation == ILOpCode.Ldelema) _stack.Push(new Place(items.Element, () => items.All[index], v => items.All[index] = Written(items.All[index], v), items));
+            if (now.Operation == ILOpCode.Ldelema) _stack.Push(new Place(items.Element, () => items.All[index], v => items.All[index] = Written(items.All[index], v), items, items));
             else Push(Copied(ReadAs(now.Operation, items.All[index], items.Element)));
         }
 
@@ -507,7 +520,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
             else RequireWidth(now.Operation, items.Element);
             // The runtime asks whether an object has the type of the elements.
             if (value is not null && IsForObjects(items.Element) && (KnownType.TryFrom(_assembly, items.Element) is not { } wanted || _run.Is(value, wanted) != true)) throw Refuse("an element that may have another type");
-            Put(new Place(items.Element, () => items.All[index], v => items.All[index] = Written(items.All[index], v), items), value);
+            Put(new Place(items.Element, () => items.All[index], v => items.All[index] = Written(items.All[index], v), items, items), value);
         }
     }
 
@@ -546,6 +559,12 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
     private void RequireMine(object? owner)
     {
         if (owner is not null && !_made.Contains(owner)) throw Refuse("a write to an object of another type");
+    }
+
+    /// <summary>Notes that something of a static field, an object or an array is another value now. Null for a variable, of which nobody else has anything.</summary>
+    private void NoteChange(object? within)
+    {
+        if (within is not null) _changed[within] = ++_changes;
     }
 
     /// <summary>Notes that an array is in one more field or element. Those of other types stay as they are: nobody has them but these types.</summary>

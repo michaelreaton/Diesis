@@ -236,6 +236,10 @@ internal static class CompiledCodeSupport
     /// <summary>
     /// Whether a method can change a field with a reference while it also has the object. A <c>readonly</c> field changes like that only in calls that a constructor makes.
     /// </summary>
+    /// <remarks>
+    /// For a <c>readonly</c> field the translator itself is asked, since no other call than these can do it. So the comparison with .NET finds a wrong model of such a call, and not a field that the translator
+    /// takes for one that stays. For that there are the tests of <see cref="ReadOnlyFieldsTests"/>, which run the constructors.
+    /// </remarks>
     internal static bool MayBeWrittenByReference(CodeAssembly assembly, FieldDefinitionHandle field)
         => CodeTypes.MayBeReferredTo(assembly, field)
             && ((assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.InitOnly) == 0 || assembly.Library.StaticFields.MayBeWritten(assembly, field));
