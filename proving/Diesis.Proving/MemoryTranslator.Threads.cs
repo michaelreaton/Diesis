@@ -65,11 +65,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>For what is so rare that a model may leave it open: the model is lost there, and names the method.</summary>
     private static void SaysNothing(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-    {
-        t._silentAbout.Add(call.Method.Display);
-        Lost(t, state, at!);
-        at = null;
-    }
+        => t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
 
     // ---- the collector --------------------------------------------------------------------
 

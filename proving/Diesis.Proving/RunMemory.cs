@@ -348,7 +348,7 @@ internal sealed class RunMemory
                 Return();
                 return With(new Several([.. _store.Objects.Where(o => o.Value is not null && o.Key > Top && o.Key <= last).Select(static o => new NewObject(o.Key, null))]));
             }
-            case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("data", 0, Cells((string)a[1]))));
+            case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("a table in a file", 0, Cells((string)a[1]))));
             case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)])) : throw Outside("a copy");
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
             case "isCode": return CellAt(U(0), 1) is RunCode code && code.Method == (string)a[1];

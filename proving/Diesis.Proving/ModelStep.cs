@@ -142,7 +142,7 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 {
     public CilMethod Method { get; } = method;
 
-    /// <summary>The memory first, then the parameters.</summary>
+    /// <summary>The names of the classes that stand for its type parameters, where it has a model for any class. Then the memory, and then the parameters.</summary>
     public IReadOnlyList<ModelValue> Arguments { get; } = arguments;
 
     /// <summary>The variable for what the call returns.</summary>
@@ -153,8 +153,11 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 
     public StepPlace Next { get; } = next;
 
-    /// <summary>Whether the method runs only for objects of one class. When it has no model, nothing is said about these.</summary>
+    /// <summary>Whether the method runs only for objects of one class. When it has no model, nobody knows what the call does for these.</summary>
     public bool IsForOneClass { get; init; }
+
+    /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
+    public string? Unknown { get; set; }
 
     /// <summary>The variable for the number of the exception that it throws.</summary>
     public ModelValue Exception { get; } = exception;

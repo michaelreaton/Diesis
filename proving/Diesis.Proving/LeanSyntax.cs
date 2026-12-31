@@ -100,6 +100,20 @@ internal static class LeanSyntax
             : LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.andThen"), from, to, call, next, failed, lost), "{0}.andThen {1} {2} {3}", LeanTightness.Application,
                 (call, LeanTightness.Name), (next, LeanTightness.Atom), (failed, LeanTightness.Atom), (lost, LeanTightness.Atom));
 
+    /// <summary>A call of which nobody knows what it does.</summary>
+    /// <param name="result">The type of what it returns.</param>
+    /// <param name="name">What it is called.</param>
+    /// <param name="memory">Where the memory stands in what it is given. The names of types stand before it.</param>
+    /// <param name="types">The types of what it is given.</param>
+    /// <param name="given">What it is given.</param>
+    public static LeanTerm Unknown(LeanTerm result, string name, int memory, LeanTerm[] types, LeanTerm[] given)
+    {
+        types = [.. types[..memory], .. types[(memory + 1)..]];
+        LeanTerm text = Of(new ModelValues().Text(ModelType.Text, name), []), all = All(types, [.. given[..memory], .. given[(memory + 1)..]]);
+        return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Memory.unknown"), TypeOfAll(types), given[memory], result, text, all), "{0}.unknown {1} {2} {3}", LeanTightness.Application,
+            (given[memory], LeanTightness.Name), (result, LeanTightness.Atom), (text, LeanTightness.Atom), (all, LeanTightness.Atom));
+    }
+
     private static LeanTerm Plain(LeanTerm term) => term is LeanNotation written ? Plain(written.Term) : term;
 
     /// <summary>The cells of a new object as a list.</summary>
@@ -754,7 +768,7 @@ internal static class LeanSyntax
         yield return LeanTerm.Const("Dotnet.Outcome.returns");
         yield return LeanTerm.Const("Dotnet.Outcome.ifReturns");
         // How a call ends that works in a memory, and what stands in a new object.
-        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes" }) yield return LeanTerm.Const("Dotnet." + name);
+        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes", "Memory.unknown" }) yield return LeanTerm.Const("Dotnet." + name);
     }
 
     /// <summary>The operations that Lean has as functions of two numbers.</summary>

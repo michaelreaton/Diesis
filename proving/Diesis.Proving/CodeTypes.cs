@@ -179,7 +179,8 @@ internal static partial class CodeTypes
     }
 
     public static bool IsStruct(CodeAssembly assembly, TypeDefinitionHandle type)
-        => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.ValueType";
+        // `System.Enum` itself is a class, though what is derived from it is not.
+        => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.ValueType" && !(assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.Enum");
 
     /// <summary>Whether a type is a number, an enum or a struct, so that a variable of it has the value itself.</summary>
     public static bool IsStruct(CilType type)
@@ -188,7 +189,7 @@ internal static partial class CodeTypes
         if (type.Kind == CilTypeKind.Generic) type = type.Element!;
         if (type.Kind != CilTypeKind.Named) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
-        return BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) is "System.ValueType" or "System.Enum";
+        return IsStruct(assembly, handle) || BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) == "System.Enum";
     }
 
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
