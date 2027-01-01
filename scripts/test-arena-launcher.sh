@@ -74,6 +74,22 @@ check 75 2 "4.37.0/native/diesis"
 # Converted examples keep older exporter and Lean metadata but use the 3.2 format.
 sed 's/"format":{"version":"3.1.0"/"format":{"version":"3.2.0"/' tests/fixtures/profiles/4.37.0.json > "$IN"
 check 1 1 "4.38.0-rc1/native/diesis"
+# The header is JSON: what stands before the versions, and how far away they are, does not matter.
+header() { printf '%s\n{"in":1}\n' "$1" > "$IN"; check 0 0 "$2/native/diesis"; }
+header '{"meta":{"format":{"note":"old","version":"3.1.0"},"lean":{"githash":"x","of":{"version":"4.36.0"},"version":"4.37.1"}}}' 4.37.1
+header '{"meta":{"lean":{"from":["{","4.37.0",{"version":"4.37.0"}],"version":"4.36.0"},"format":{"version":"3.1.0"}}}' 4.36.0
+header "{\"meta\":{\"exporter\":{\"name\":\"$(printf '%5000s' '')\",\"version\":\"3.1.0\"},\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.0\"}}}" 4.37.0
+# A text that looks like a header is a text, and a version somewhere else is not the one of the format.
+header '{"meta":{"note":"\"format\":{\"version\":\"3.1.0\"}","format":{"version":"3.2.0"},"lean":{"version":"4.38.0-rc1"}}}' 4.38.0-rc1
+header '{"meta":{"note\":{":"\\","format":{"version":"3.1.0"}}}' 4.36.0
+header '{"meta":{"note":"\\\"","files":"* /*","format":{"version":"3.1.0"}}}' 4.36.0
+header '{"meta":{"exporter":{"format":{"version":"3.1.0"}},"format":{"version":"3.2.0"},"lean":{"version":"4.37.0"}}}' 4.38.0-rc1
+header '{"meta":{"a/b":{"format":{"version":"3.1.0"}},"format":{"version":"3.2.0"}}}' 4.38.0-rc1
+header '{"meta":{"format":"3.1.0","version":"3.1.0"}}' 4.38.0-rc1
+# What is no JSON gets the newest rules and the answer of the checker.
+for odd in '' '{' '}' ']]' '"format' '\' '{"meta":*}'; do header "$odd" 4.38.0-rc1; done
+# A line that was cut off behind the version still says it. The checker refuses it then.
+header '{"meta":{"format":{"version":"3.1.0' 4.36.0
 echo '{"format": {"version": "3.1.0"}}' > "$IN"
 check 1 1 "4.36.0/native/diesis"
 
@@ -133,4 +149,8 @@ bash scripts/arena-check.sh "$IN" > "$tmp/actual" 2> /dev/null || status=$?
 # code is an error's, not the 1 of a rejection.
 status=0
 (ulimit -n 5; exec bash scripts/arena-check.sh "$IN") > /dev/null 2>&1 || status=$?
+[[ $status == 70 ]]
+# Nor is it 1 if nobody says which file, or if a variable is missing.
+status=0
+env -u IN bash scripts/arena-check.sh > /dev/null 2>&1 || status=$?
 [[ $status == 70 ]]

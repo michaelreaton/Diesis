@@ -4,22 +4,50 @@
 # the first line of the file says by which Lean version's rules it has to be checked, and the processor
 # says whether the native code can run on it.
 set -euo pipefail
-# The Arena reads exit code 1 as a rejection. Only the checker may say that.
-trap 'exit 70' ERR
+# The Arena reads exit code 1 as a rejection. Only the checker may say that, and whatever goes wrong here ends with 70.
+trap 'exit 70' ERR EXIT
 bin=${DIESIS_ARENA_BIN:-arena-bin}
 file=${1:-${IN:?pass an export path or set IN}}
-# Read only a bounded prefix. A header written in another way gets the newest rules, and the checker,
-# which reads the whole header itself, declines a file that is not for the rules it was built with.
-header=
-IFS= read -r -n 4096 header < "$file" || true
-legacy='"format"[[:space:]]*:[[:space:]]*\{[[:space:]]*"version"[[:space:]]*:[[:space:]]*"3\.1\.0"'
+# The header is the first line, and it is read as JSON: the order of the members, blanks,
+# and whatever else stands in it do not matter. This only chooses the build. The checker reads the header
+# again itself, and declines a file that is not for its rules. So what cannot be read here, or comes after
+# 65,536 characters, gets the build with the newest rules and its answer.
+header='' format='' lean='' path='' key='' text=''
+IFS= read -r -n 65536 header < "$file" || true
+# Between two quotes stands a text, and outside of them what gives the header its shape. No file name is meant by any of it.
+set -f
+IFS='"'
+parts=($header)
+unset IFS
+set +f
+for ((i = 0; i < ${#parts[@]}; i++)); do
+    shape=${parts[i]}
+    for ((at = 0; at < ${#shape}; at++)); do
+        case ${shape:at:1} in
+            '{' | '[') path+=/$key key='' ;;
+            '}' | ']') path=${path%/*} key='' ;;
+            :) key=${text//\//} ;;
+            ,) key='' ;;
+        esac
+    done
+    if ((++i >= ${#parts[@]})); then break; fi
+    text=${parts[i]}
+    # A quote after an odd number of backslashes belongs to the text.
+    while slashes=${text##*[!\\]}; ((${#slashes} % 2 && i + 1 < ${#parts[@]})); do text+='"'${parts[++i]}; done
+    case $path/$key in
+        //meta/format/version | //format/version) format=$text ;;
+        //meta/lean/version | //lean/version) lean=$text ;;
+    esac
+    # Only for format 3.1 the version of Lean is asked for as well.
+    if [[ -n $format && ($format != 3.1.0 || -n $lean) ]]; then break; fi
+done
+# Lean 4.36 and 4.37 share format 3.1. A file that was converted to 3.2 can still name one of them, and is for the newest rules.
 profile=4.38.0-rc1
-if [[ $header == *3.1.0* && $header =~ $legacy ]]; then
-    # Lean 4.36 and 4.37 share format 3.1. Converted 3.2 files can still
-    # name Lean 4.37, so only use this hint inside the 3.1 branch.
-    profile=4.36.0
-    lean437='"lean"[[:space:]]*:[[:space:]]*\{[^{}]*"version"[[:space:]]*:[[:space:]]*"(4\.37\.[01])"'
-    if [[ $header =~ $lean437 ]]; then profile=${BASH_REMATCH[1]}; fi
+if [[ $format == 3.1.0 ]]; then
+    case $lean in
+        4.37.0 | 4.37.1) profile=$lean ;;
+        *) profile=4.36.0 ;;
+    esac
 fi
 # The native build is compiled for x86-64-v3. Look before starting it: a processor without these
 # instructions, or one that cannot be read, gets the managed build of the same source. A missing
@@ -40,7 +68,8 @@ for flag in avx2 bmi1 bmi2 fma movbe abm; do
 done
 # One kernel decides every file: the second one would only have the time for small ones.
 # Only one checker runs, including on failure.
-"$@" --arena-export "$file" --jobs 8 --second off && exit 0
-status=$?
+status=0
+"$@" --arena-export "$file" --jobs 8 --second off || status=$?
+trap - EXIT
 if [[ $status == 75 ]]; then exit 2; fi
 exit "$status"
