@@ -184,6 +184,22 @@ public sealed class OneMemoryTests : IDisposable
         Assert.DoesNotContain("addressOf", models.Write(), StringComparison.Ordinal);
     }
 
+    /// <summary>An array keeps its length and its type. So an index that stands in the code needs no question after a call either, unless the array has another length on another way.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.LastOfThree), false)]
+    [InlineData(nameof(OneMemorySamples.ThirdOfTwoOrThree), true)]
+    [InlineData(nameof(OneMemorySamples.ThirdOfTwoOrThreeAfterAnother), true)]
+    [InlineData(nameof(OneMemorySamples.FirstOfARow), false)]
+    public void A_model_knows_how_long_an_array_is_that_was_made_in_it(string name, bool asks)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        string text = models.Write(), own = text[text.IndexOf($"OneMemorySamples.{name}.inMemory (m", StringComparison.Ordinal)..];
+        Assert.Equal(asks, own.Contains("IndexOutOfRangeException", StringComparison.Ordinal));
+        Assert.DoesNotContain("ArrayTypeMismatchException", own, StringComparison.Ordinal);
+        Assert.DoesNotContain(".lost", own, StringComparison.Ordinal);
+    }
+
     /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
     [Fact]
     public void Structs_over_each_other_whose_fields_stand_in_another_order_have_no_model()

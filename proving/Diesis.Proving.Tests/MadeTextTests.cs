@@ -265,6 +265,18 @@ public sealed class MadeTextTests : IDisposable
         Assert.Equal(isCall ? 2 : 1, Regex.Count(text + "System.SR.Format(", @"System\.SR\.Format\("));
     }
 
+    /// <summary>Some messages get their objects in an array. The code that fills the holes is not followed then, either.</summary>
+    [Fact]
+    public void A_message_with_an_array_of_objects_is_one_text_of_Dotnet()
+    {
+        MethodInfo method = typeof(MessageSamples).GetMethod(nameof(MessageSamples.WithARow))!;
+        Compare(method);
+        string text = WithAll(method);
+        Assert.Contains(".tellName \"System.SR.Format(string, object[])\"", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("AppendFormatHelper", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(".unknown ", text, StringComparison.Ordinal);
+    }
+
     /// <summary>A number below zero is written as the culture of the thread has it. A builder is asked for its text, and the message has that in it.</summary>
     [Fact]
     public void A_message_with_a_number_and_a_builder_asks_the_culture_and_no_call_that_nobody_knows()
@@ -367,6 +379,7 @@ public sealed class MadeTextTests : IDisposable
         if (type == typeof(string)) return text;
         if (type == typeof(char[])) return new char[random.Next(16)];
         if (type == typeof(byte[])) return kind switch { 0 => null, < 4 => Encoding.UTF8.GetBytes(text + number), 4 => [], _ => [.. Enumerable.Range(0, random.Next(40)).Select(_ => (byte)random.Next(256))] };
+        if (type == typeof(string[])) return kind < 2 ? null : new[] { text };
         if (type == typeof(Encoding)) return kind switch { 0 => null, 1 => Encoding.UTF8, 2 => new UTF8Encoding(false, true), 3 => Encoding.ASCII, 4 => Encoding.Latin1, 5 => Encoding.Unicode, 6 => WithOther("x\0y"), _ => WithOther("<>") };
         if (type == typeof(ReadOnlySpan<char>)) return new RealSpan((text ?? "abcdef").ToCharArray(), 0, (text ?? "abcdef").Length);
         if (type == typeof(StringBuilder)) return kind == 0 ? null : new StringBuilder(text, random.Next(1, 20));

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -103,9 +104,25 @@ internal sealed partial class MemoryTranslator
             else if (ConditionOf(instruction, state, ref at) is { } condition) Choose(condition, _blocks.BlockAt((int)instruction.Operand), _blocks.BlockAt(instruction.Next), state, at!);
             return false;
         }
+        _taken.Clear();
         Execute(instruction, state, ref at);
+        if (_taken.Count > 0 && !KeepsHere(instruction, state)) state.Forget([.. _taken]);
         return at is not null;
     }
+
+    /// <summary>The arrays among <see cref="MemoryState.Filled"/> that the instruction has taken from the stack.</summary>
+    private readonly HashSet<ModelValue> _taken = [];
+
+    /// <summary>Whether an instruction gives what it takes from the stack to nobody else. One that writes into an array says itself what it does.</summary>
+    private bool KeepsHere(CilInstruction instruction, MemoryState state) => instruction.Operation switch
+    {
+        ILOpCode.Pop or ILOpCode.Ldlen or ILOpCode.Ldelem_ref or (>= ILOpCode.Stelem_i and <= ILOpCode.Stelem_ref) or ILOpCode.Stelem => true,
+        // For an object these are questions.
+        ILOpCode.Ckfinite => true,
+        // A variable that stands in memory can be read and written by others.
+        ILOpCode.Stloc => state.Variables[(int)instruction.Operand] is { } held && _taken.All(held.Leaves.Contains),
+        _ => false,
+    };
 
     private void Return(MemoryState state, CilInstruction instruction, StepPlace at)
     {
@@ -169,6 +186,7 @@ internal sealed partial class MemoryTranslator
         if (state.Stack.Count == 0) throw Refuse("an empty stack", instruction);
         MemorySlot value = state.Stack[^1];
         state.Stack.RemoveAt(state.Stack.Count - 1);
+        if (!state.Filled.IsEmpty) _taken.UnionWith(value.Leaves.OfType<ModelValue>().Where(state.Filled.ContainsKey));
         return value;
     }
 
@@ -684,7 +702,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The struct of a library whose file is not there that an array has as elements.</summary>
     private MemoryLayout? ElementOfMissing(MemorySlot array) => array.Layout?.Type is { Kind: CilTypeKind.Array, Element: { IsReference: false } of } && _layouts.Of(of) is { IsUnknown: true, IsStruct: true } missing ? missing : null;
 
-    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? (KnownTextOf(array) is { } text ? _values.Literal(32, (UInt128)text.Length) : Of("length", WithoutWrites(state.Memory), array));
+    private ModelValue LengthOf(MemoryState state, ModelValue array) => state.Classes.GetValueOrDefault(array)?.Length ?? _lengths.GetValueOrDefault(array) ?? (KnownTextOf(array) is { } text ? _values.Literal(32, (UInt128)text.Length) : Of("length", WithoutWrites(state.Memory), array));
 
     /// <summary>The place of an element, after .NET has asked whether there is one.</summary>
     /// <returns>Null when the way ends here.</returns>
@@ -722,7 +740,7 @@ internal sealed partial class MemoryTranslator
     private bool AskForExactArray(ModelValue array, CilType type, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         if (!_layouts.Of(type.Element!).IsObject || IsSealed(type.Element!)) return true;
-        ModelValue isExact = Of("isOf", WithoutWrites(state.Memory), array, NameIn(type, instruction));
+        ModelValue isExact = IsExactly(state, array, type, instruction);
         return Require(isExact, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state);
     }
 
@@ -760,8 +778,10 @@ internal sealed partial class MemoryTranslator
     private ModelValue AddArray(CilType element, ModelValue length, CilInstruction instruction, MemoryState state)
     {
         MemoryLayout layout = LayoutOf(element, instruction);
-        ModelValue name = NameIn(_method.Assembly.Types.GetSZArrayType(element), instruction);
+        CilType array = _method.Assembly.Types.GetSZArrayType(element);
+        ModelValue name = NameIn(array, instruction);
         ModelValue made = New(state);
+        state.Classes = state.Classes.SetItem(made, new KnownClass(array, Length: length.IsLiteral ? length : null));
         state.Memory = layout.IsBytes ? Of("addNumbers", state.Memory, name, Number((ulong)layout.Size), length)
             : Of("addArray", state.Memory, name, _values.Cells(MemoryLayout.TextOf(layout.Cells)), length);
         return made;
@@ -811,7 +831,8 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsOfThatClass:
             {
                 ModelValue number = PopObject(state, instruction);
-                if (ExactOf(number, state) is null) IsOfClass(number, _code.TypeAt(instruction)!, state);
+                CilType type = _code.TypeAt(instruction)!;
+                if (ExactOf(number, state) is null) state.Classes = state.Classes.SetItem(number, ClassOf(number, state) is { } known && CodeLibrary.IsOne(known.Type, type) ? known with { OrNull = false } : new KnownClass(type));
                 return;
             }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForCode:
@@ -931,7 +952,7 @@ internal sealed partial class MemoryTranslator
             {
                 ModelValue text = LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction);
                 _classesOfValues.TryAdd(text, _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String));
-                PushObject(state, text);
+                Push(state, OnObject(TypeOfText, text));
                 return;
             }
             case ILOpCode.Ldtoken:
@@ -1055,6 +1076,7 @@ internal sealed partial class MemoryTranslator
 
             case ILOpCode.Newarr:
                 NewArray(TypeAt(instruction), Pop(state, instruction), instruction, state, ref at);
+                if (at is not null && _layouts.Of(TypeAt(instruction)).IsObject) state.Filled = state.Filled.SetItem(state.Stack[^1].Single, ImmutableDictionary<ulong, ModelValue>.Empty);
                 return;
             case ILOpCode.Ldlen:
             {
@@ -1147,6 +1169,11 @@ internal sealed partial class MemoryTranslator
         if (!(value.Single.IsLiteral && value.Single.Literal == 0) && !IsArrayFor(array, instruction, state, ref at)) return;
         KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
+        // From here on somebody can find the one that is written.
+        state.Forget([value.Single]);
+        if (!state.Filled.TryGetValue(array.Single, out ImmutableDictionary<ulong, ModelValue>? filled)) return;
+        if (index.Single.IsLiteral) state.Filled = state.Filled.SetItem(array.Single, filled.SetItem((ulong)index.Single.Literal, value.Single));
+        else state.Forget([array.Single]);
     }
 
     /// <summary>Whether an array takes the object that the compiler lets the code write to it. That is so when it is exactly of the type that the code knows.</summary>

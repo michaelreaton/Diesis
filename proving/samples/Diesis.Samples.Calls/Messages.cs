@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 
 namespace Diesis.Samples.Calls;
 
@@ -26,6 +27,9 @@ public static class MessageSamples
         var all = new Dictionary<string, int> { { "a", 1 }, { a, 2 } };
         return all.Count;
     }
+
+    /// <summary>The message names the number and its two limits.</summary>
+    public static int WithARow(int a) => Color.FromArgb(a, 1, 2).R;
 
     public static int WithAnyObject(object a)
     {

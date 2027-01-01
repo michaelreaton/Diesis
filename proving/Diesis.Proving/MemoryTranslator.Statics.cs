@@ -13,7 +13,7 @@ namespace Diesis.Proving;
 /// </summary>
 internal sealed partial class MemoryTranslator
 {
-    /// <summary>The arrays of which it is known how long they are. No array ever changes its length.</summary>
+    /// <summary>How long an array is that stands in a field which is written once. What is known of an object that the method makes belongs to the way, see <see cref="MemoryState.Classes"/>.</summary>
     private readonly Dictionary<ModelValue, ModelValue> _lengths = [];
 
     /// <summary>Reads a field that has been written once.</summary>
