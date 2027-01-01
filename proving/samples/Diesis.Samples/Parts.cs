@@ -83,6 +83,8 @@ internal static class Parts
     public static void FilledBehindOrNull(int[]? a, int i, int value) => a.AsSpan(i).Fill(value);
     public static void CopiedIntoOrNull(int[]? a, int i, int n, int value) { Span<int> two = stackalloc int[2]; two[1] = value; two.CopyTo(a.AsSpan(i, n)); }
     public static int WrittenOrNull(int[]? a, int i, int n) { Span<int> part = a.AsSpan(i, n); part[0] = 7; return part.Length; }
+    public static int NumberedOrNull(int[]? a, int i, int n) { Span<int> rest = a.AsSpan(i, n); int written = 0; while (rest.Length > 0) { rest[0] = written++; rest = rest[1..]; } return written; }
+    public static int NumberedInAMemoryOrNull(int[]? a, int i) { Memory<int> rest = a.AsMemory(i); int written = 0; while (rest.Length > 0) { rest.Span[0] = written++; rest = rest[1..]; } return written; }
     public static int InAMemoryOrNull(int[]? a, int i, int n) { Memory<int> part = a.AsMemory(i, n); part.Span[0] = 7; return part.Length; }
 
     // ---- nothing yet ----

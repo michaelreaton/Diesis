@@ -397,8 +397,10 @@ Refused too are a loop in which a span is over one array first and over another 
 later, `a.AsSpan(1..3)` and `a.AsSpan(^2)` (`a.AsSpan()[1..3]` has a model), a span or memory of objects, a parameter `ref Span<T>` or `ref Memory<T>`, a span in a field,
 `Memory<T>.Pin`, a write through a `ReadOnlySpan<T>`, for which C# needs `Unsafe` or `MemoryMarshal`, and searches over elements that are floating-point numbers, `decimal`s, arrays or objects other than texts, or that have an `IEquatable<T>` of their own (or with `SearchValues<T>`, an `IEqualityComparer<T>` other than null and `EqualityComparer<T>.Default`, or any `StringComparison` other than `Ordinal`).
 
-An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. So a method has a model only when each of them goes where one of its own type belongs, or where .NET takes it without a question, as an array for an
-`IReadOnlyList<T>`. C# sees to that. In CIL that no C# compiler wrote, an array can stand where a list belongs, and .NET reads the one as the other. Such a method is refused.
+An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. C# sees to it that none of them stands where another one belongs. In CIL that no C# compiler wrote, an array can stand where a list belongs, and .NET
+reads the one as the other. So Diesis compares the types where a method hands one of the five to another method, puts it into a variable, a field or an array, gives it back or calls something on it. The method is refused unless the types
+are the same or .NET takes the one for the other without a question, as an array for an `IReadOnlyList<T>`. This is not done everywhere yet: an array in a variable for an `IEnumerator<T>`, a span that is put into an `object`, and the
+code of static constructors, of the constructors of exceptions and of the equality of records are not looked at in this way. Proofs about code from a C# compiler do not need it.
 
 A span or memory shows memory that is somewhere else: an array, but also a field of an object (`new Span<int>(ref stock.Count)`), a field of a struct in an array, or the same bytes as numbers of another type (`MemoryMarshal.AsBytes(values)`). So the
 rule for two references holds for it and for everything in which it could lie. A method that writes to one of the two has a model for a caller that gives it two different places, and one [for calls with different places](#two-places-and-not-one).

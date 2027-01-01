@@ -121,9 +121,11 @@ internal sealed partial class MethodTranslator
     private ModelValue ExactSpanOf(ModelValue value, CilType resultType, CodeState state, CilInstruction instruction)
     {
         ModelValue span = SpanOf(value, state, instruction);
-        if (resultType.Element?.Text is "System.Span`1" or "System.Memory`1" && TypeAt(span, instruction).Kind == CilTypeKind.Array) RequireExactArray(span, Read(state, span, instruction), instruction);
+        if (CanBeWritten(resultType) && TypeAt(span, instruction).Kind == CilTypeKind.Array) RequireExactArray(span, Read(state, span, instruction), instruction);
         return span;
     }
+
+    private static bool CanBeWritten(CilType type) => type.Element?.Text is "System.Span`1" or "System.Memory`1";
 
     private ModelType EmptyElementOf(CilType resultType, CilInstruction instruction)
     {
@@ -222,7 +224,10 @@ internal sealed partial class MethodTranslator
             // Of null there is only the empty part, whatever the two numbers are called.
             ModelValue empty = _values.EmptyArray(EmptyElementOf(type, instruction));
             if (!IsPartOf(empty, start, ref length, instruction, ref place)) return false;
-            if (place is not null) MakeImmutableSpan(empty, type, instruction, state);
+            if (place is null) return true;
+            // In a loop, the one variable for it and for a part of an array can be written to.
+            if (CanBeWritten(type)) Make(empty, type, instruction, state);
+            else MakeImmutableSpan(empty, type, instruction, state);
             return true;
         }
         return PartOf(ExactSpanOf(raw, type, state, instruction), start, length, type, instruction, state, ref place);

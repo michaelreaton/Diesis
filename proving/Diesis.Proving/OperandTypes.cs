@@ -105,7 +105,7 @@ internal sealed class OperandTypes
         return true;
     }
 
-    /// <summary>Whether the model has the same type for values of other types than this one, which .NET takes for something else. For a class or an interface that is no array in a model, the model says which one it is.</summary>
+    /// <summary>Whether the model has the same type for values of other types than this one, which .NET takes for something else. For a class or an interface that is no array in a model, the model mostly says which one it is. For an enumerator it does not, and nothing here asks.</summary>
     private static bool IsAsked(CilType type) => IsStruct(type) || CodeTypes.IsArrayInModels(type);
 
     /// <summary>Whether it is a struct and no number. What <c>ldtoken</c> gives is none here: the translator knows which one it is.</summary>
