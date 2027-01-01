@@ -9,7 +9,7 @@ namespace Diesis.Samples.Memory;
 /// <summary>Writes nothing into a text, and remembers how much room it was given.</summary>
 public struct Ruler : ISpanFormattable
 {
-    public static int Seen;
+    internal static int Seen;
     public readonly bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider) { Seen = destination.Length; charsWritten = 0; return true; }
     public readonly string ToString(string? format, IFormatProvider? formatProvider) => "";
 }
@@ -17,7 +17,7 @@ public struct Ruler : ISpanFormattable
 /// <summary>Writes each part of a text itself, and fails for a number below zero.</summary>
 public sealed class OwnFormatter : IFormatProvider, ICustomFormatter
 {
-    public static int Asked;
+    internal static int Asked;
     public object? GetFormat(Type? formatType) { Asked++; return formatType == typeof(ICustomFormatter) ? this : null; }
     public string Format(string? format, object? arg, IFormatProvider? formatProvider) { if (arg is < 0) throw new InvalidOperationException(); Asked += 100; return ""; }
 }
@@ -25,7 +25,7 @@ public sealed class OwnFormatter : IFormatProvider, ICustomFormatter
 /// <summary>Has nothing to say, and counts how often it is asked.</summary>
 public sealed class CountingProvider : IFormatProvider
 {
-    public static int Asked;
+    internal static int Asked;
     public object? GetFormat(Type? formatType) { Asked++; return null; }
 }
 
