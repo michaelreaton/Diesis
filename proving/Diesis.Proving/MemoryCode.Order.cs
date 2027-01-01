@@ -82,8 +82,8 @@ internal sealed partial class MemoryCode
         if (kind is null) return;
         int count = called.Signature.ParameterTypes.Length + (called.IsStatic ? 0 : 1);
         if (BeginningsOf(body, at, count) is not var (statement, operands)) return;
-        // Without an operand to its left, nothing can run before it.
-        if (kind != OrderKind.Reals && statement == operands[0]) return;
+        // Without an operand to its left, nothing can run before it. Those from an earlier block are in variables that nobody else sets.
+        if (kind != OrderKind.Reals && statement == operands.First(static o => o >= 0)) return;
         bool[] isReferred = ReferredIn(body);
         CilInstruction[][] parts = [.. operands.Select((o, i) => o < 0 ? [] : body.Code[o..(i + 1 < count ? operands[i + 1] : at)].Where(static i => i.Operation is not (ILOpCode.Nop or ILOpCode.Constrained or ILOpCode.Tail)).ToArray())];
         int begins = WrittenAt(statement);

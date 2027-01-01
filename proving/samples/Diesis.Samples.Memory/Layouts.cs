@@ -44,7 +44,11 @@ internal struct Outer { public Spread Inside; public byte Mark; public Key Key; 
 [StructLayout(LayoutKind.Auto)]
 internal struct Alone { public short Number; }
 
-/// <summary>What is in it has places that a model knows, and .NET chooses the order of these three.</summary>
+/// <summary>.NET puts the long number first, then the short one and the mark, and the struct last.</summary>
+[StructLayout(LayoutKind.Auto)]
+internal struct Free { public byte Mark; public Key Key; public short Number; public long Long; }
+
+/// <summary>These three keep their order, though .NET chooses the order in one of them.</summary>
 internal struct AroundAlone { public byte Mark; public Alone Alone; public DateTime Time; }
 
 /// <summary>A time is one number, so it can lie over others.</summary>
@@ -83,7 +87,7 @@ internal static unsafe class Layouts
     public static int Sizes(int which) => which switch
     {
         0 => sizeof(Spread), 1 => sizeof(Packed), 2 => sizeof(HalfPacked), 3 => sizeof(Key), 4 => sizeof(Longer), 5 => sizeof(Shorter),
-        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), 14 => sizeof(Alone), 15 => sizeof(AroundAlone), _ => sizeof(bool),
+        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), 14 => sizeof(Alone), 15 => sizeof(AroundAlone), 16 => sizeof(Free), 17 => sizeof((byte, int, short)), _ => sizeof(bool),
     };
 
     /// <summary>A value on the stack may have anything between its fields, and this writes all of it.</summary>
@@ -128,6 +132,11 @@ internal static unsafe class Layouts
     public static byte ByteOf(DateTime[] all, int at) => MemoryMarshal.AsBytes(MemoryMarshal.Cast<DateTime, long>(all.AsSpan()))[at];
     public static ulong Seen(ref DateTime time) => Unsafe.As<DateTime, ulong>(ref time);
     public static AroundAlone Around(AroundAlone it, short number, DateTime time) { it.Alone.Number = number; it.Mark++; it.Time = time; return it; }
+    public static byte ByteOf(Free[] all, int at) => MemoryMarshal.AsBytes<Free>(all)[at];
+    public static byte ByteOf(AroundAlone[] all, int at) => MemoryMarshal.AsBytes<AroundAlone>(all)[at];
+    public static byte ByteOf((byte, int, short)[] all, int at) => MemoryMarshal.AsBytes<(byte, int, short)>(all)[at];
+    public static long BothOf((int, int) pair) => Unsafe.As<(int, int), long>(ref pair);
+    public static (int, int) PairIn(ref long both) => Unsafe.As<long, (int, int)>(ref both);
     public static int Fill(Buffers it, byte[] all) { it.Bytes = all; it.Count = all.Length; it.High++; return it.Count; }
     public static int LengthIn(Buffers it) => it.Any is byte[] ? it.Bytes!.Length : it.Any is float[] ? it.Reals!.Length : -1;
     public static float RealAt(Buffers it, int at) => it.Reals![at];

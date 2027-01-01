@@ -142,7 +142,7 @@ internal sealed class MemoryLayout
     /// <summary>Whether each of its fields has cells of its own, so that nobody says how many bytes it has.</summary>
     public bool IsApart { get; init; }
 
-    /// <summary>Whether it is a struct that leaves the order of its fields to .NET, or has one that does. Then .NET also chooses the order in each struct that has it in a field.</summary>
+    /// <summary>Whether it is a struct with references or pointers that leaves the order of its fields to .NET, or has such a one in a field.</summary>
     public bool IsFree { get; init; }
 
     /// <summary>Whether a struct with references says itself where its fields stand.</summary>
@@ -326,20 +326,24 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
         if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) return WithOffsets(type, assembly, fields);
-        // A single number stands at the beginning, whoever chooses the order: `DateTime` is one.
-        bool isOneNumber = fields is [{ Layout: { IsBytes: true, IsStruct: false } }] && own is { Size: 0, PackingSize: 0 };
-        // Where .NET chooses the order, and where there is a reference, each field has cells of its own. It also does so for a struct with such a struct in it.
-        bool isFree = fields.Any(static f => f.Layout.IsFree) || kind == TypeAttributes.AutoLayout;
-        if (!hasOffsets && ((isFree && !(isOneNumber && kind == TypeAttributes.AutoLayout)) || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields, (kind, own.PackingSize, own.Size), kind == TypeAttributes.SequentialLayout && !isFree ? SizeInNet(fields, own) : null);
+        // Where there is a reference, each field has cells of its own. Else everybody can know where .NET puts the fields, also when it chooses the order itself, as in a `ValueTuple<int, byte>`.
+        bool isFree = kind == TypeAttributes.AutoLayout;
+        (int[] Places, int Size, int Multiple)? inNet = isFree && own is { Size: 0, PackingSize: 0 } && fields.All(static f => f.Layout.IsBytes) ? StructSizes.InOrderOfNet(fields.Select(static f => f.Layout)) : null;
+        if (!hasOffsets && ((isFree && inNet is null) || !fields.All(static f => f.Layout.IsBytes)))
+        {
+            isFree |= fields.Any(static f => f.Layout.IsFree);
+            return Apart(type, assembly, fields, (kind, own.PackingSize, own.Size), kind == TypeAttributes.SequentialLayout && !isFree ? SizeInNet(fields, own) : null);
+        }
 
         int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, size = 0, multiple = 1;
         var leaves = new List<MemoryLeaf>();
         var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
         var covered = new List<(int From, int To)>();
         bool hasLeaves = true;
-        foreach ((string field, FieldDefinitionHandle at, int offset, MemoryLayout layout) in fields)
+        for (int i = 0; i < fields.Length; i++)
         {
-            int each = Math.Min(packing, layout.Multiple), begins = hasOffsets ? offset : Up(size, each);
+            (string field, FieldDefinitionHandle at, int offset, MemoryLayout layout) = fields[i];
+            int each = Math.Min(packing, layout.Multiple), begins = hasOffsets ? offset : inNet is { } places ? places.Places[i] : Up(size, each);
             multiple = Math.Max(multiple, each);
             found.Add((assembly, at), new MemoryField(field, leaves.Count, 0, begins, layout));
             hasLeaves &= layout.HasLeaves && leaves.Count + layout.Leaves.Length <= MostLeaves;
@@ -347,6 +351,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             covered.Add((begins, begins + layout.Size));
             size = Math.Max(size, begins + layout.Size);
         }
+        if (inNet is { } chosen) (_, size, multiple) = chosen;
         if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
         int natural = Math.Max(Up(size, multiple), 1);
         bool isLonger = own.Size > natural;
@@ -360,7 +365,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             hasLeaves = size <= 8 * MostLeaves;
             leaves = hasLeaves ? [.. Words(size)] : [];
         }
-        return new MemoryLayout { Type = type, Leaves = [.. leaves], HasLeaves = hasLeaves, Cells = [size], Multiple = multiple, IsStruct = true, Fields = found, IsRaw = isRaw, IsFree = isFree, Gaps = isRaw ? [] : hasLeaves ? GapsIn(leaves, size) : GapsIn(found.Values, size) };
+        return new MemoryLayout { Type = type, Leaves = [.. leaves], HasLeaves = hasLeaves, Cells = [size], Multiple = multiple, IsStruct = true, Fields = found, IsRaw = isRaw, Gaps = isRaw ? [] : hasLeaves ? GapsIn(leaves, size) : GapsIn(found.Values, size) };
     }
 
     private const int MostLeaves = 256;

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
@@ -19,8 +20,61 @@ public sealed class StructSizeTests
     [Fact]
     public void The_structs_of_dotnet_are_as_long_as_a_model_takes_them()
     {
+        using CodeLibrary library = Library();
+        var wrong = new List<string>();
+        int same = 0;
+        foreach ((CilType ours, Type real) in Structs(library))
+        {
+            if (LayoutOf(library, ours) is not { } layout || StructSizes.Of(layout) is not { } said) continue;
+            int size = RuntimeHelpers.SizeOf(real.TypeHandle);
+            if (said == size) same++;
+            else wrong.Add($"{ours.Text}: {said}, and not {size}");
+        }
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(same, 1000, int.MaxValue);
+    }
+
+    [Fact]
+    public void The_fields_of_structs_without_references_stand_where_a_model_takes_them()
+    {
+        using CodeLibrary library = Library();
+        var wrong = new List<string>();
+        int same = 0, chosenByNet = 0;
+        foreach ((CilType ours, Type real) in Structs(library))
+        {
+            if (LayoutOf(library, ours) is not { IsBytes: true, Times: null } layout) continue;
+            foreach (((_, FieldDefinitionHandle handle), MemoryField field) in layout.Fields)
+            {
+                int place = PlaceOf(real, FieldInfo.GetFieldFromHandle(real.Module.ResolveField(MetadataTokens.GetToken(handle))!.FieldHandle, real.TypeHandle));
+                if (place == field.Offset) same++;
+                else wrong.Add($"{field.Name} of {ours.Text}: {field.Offset}, and not {place}");
+                if (real.IsAutoLayout && layout.Fields.Count > 1) chosenByNet++;
+            }
+        }
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(same, 1000, int.MaxValue);
+        Assert.InRange(chosenByNet, 100, int.MaxValue);
+    }
+
+    private static CodeLibrary Library() => CodeLibrary.Beside(typeof(object).Assembly.Location, Path.GetDirectoryName(typeof(object).Assembly.Location));
+
+    /// <returns>Null for the few of which nobody says how long they are, as for a vector that is as long as the processor has it.</returns>
+    private static MemoryLayout? LayoutOf(CodeLibrary library, CilType type)
+    {
+        try
+        {
+            return library.MemoryLayouts.Of(type);
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The structs of the library that every program has, the generic ones with several types.</summary>
+    private static IEnumerable<(CilType Ours, Type Real)> Structs(CodeLibrary library)
+    {
         Assembly real = typeof(object).Assembly;
-        using CodeLibrary library = CodeLibrary.Beside(real.Location, Path.GetDirectoryName(real.Location));
         CodeAssembly core = library.Open(real.Location);
         (CilType, Type)[] some =
         [
@@ -28,8 +82,6 @@ public sealed class StructSizeTests
             (core.Types.GetPrimitiveType(PrimitiveTypeCode.String), typeof(string)), (StructOf("System.DateTime"), typeof(DateTime)), (StructOf("System.Guid"), typeof(Guid)), (StructOf("System.Int128"), typeof(Int128)),
         ];
         var random = new Random(3);
-        var wrong = new List<string>();
-        int same = 0;
         foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions)
         {
             if (!CodeTypes.IsStruct(core, handle)) continue;
@@ -39,33 +91,39 @@ public sealed class StructSizeTests
             for (int i = 0; i < (count == 0 ? 1 : 12); i++)
             {
                 (CilType Ours, Type Real)[] chosen = [.. Enumerable.Range(0, count).Select(_ => some[random.Next(some.Length)])];
-                if (SizeOf(type, [.. chosen.Select(static c => c.Real)]) is not { } size) continue;
-                CilType ours = count == 0 ? declared : core.Types.GetGenericInstantiation(declared, [.. chosen.Select(static c => c.Ours)]);
-                try
-                {
-                    if (StructSizes.Of(library.MemoryLayouts.Of(ours)) is not { } said) continue;
-                    if (said == size) same++;
-                    else wrong.Add($"{ours.Text}: {said}, and not {size}");
-                }
-                catch (NotModeledException)
-                {
-                    // Of a few nobody says how long they are, as of a vector that is as long as the processor has it.
-                }
+                if (Closed(type, [.. chosen.Select(static c => c.Real)]) is { } closed) yield return (count == 0 ? declared : core.Types.GetGenericInstantiation(declared, [.. chosen.Select(static c => c.Ours)]), closed);
             }
         }
-        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
-        Assert.InRange(same, 1000, int.MaxValue);
 
         CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType) : throw new InvalidOperationException(name);
     }
 
+    /// <summary>How many bytes a field stands behind the beginning of its struct.</summary>
+    private static int PlaceOf(Type type, FieldInfo field)
+    {
+        var method = new DynamicMethod("Place", typeof(int), [], typeof(StructSizeTests).Module, skipVisibility: true);
+        ILGenerator code = method.GetILGenerator();
+        LocalBuilder one = code.DeclareLocal(type);
+        code.Emit(OpCodes.Ldloca, one);
+        code.Emit(OpCodes.Ldflda, field);
+        code.Emit(OpCodes.Conv_U);
+        code.Emit(OpCodes.Ldloca, one);
+        code.Emit(OpCodes.Conv_U);
+        code.Emit(OpCodes.Sub);
+        code.Emit(OpCodes.Conv_I4);
+        code.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<int>>()();
+    }
+
     /// <returns>Null for a type that .NET makes no value of, and for one that cannot be a type argument.</returns>
-    private static int? SizeOf(Type type, Type[] arguments)
+    private static Type? Closed(Type type, Type[] arguments)
     {
         try
         {
             Type closed = arguments.Length == 0 ? type : type.MakeGenericType(arguments);
-            return closed.IsByRefLike || closed == typeof(void) ? null : RuntimeHelpers.SizeOf(closed.TypeHandle);
+            if (closed.IsByRefLike || closed == typeof(void)) return null;
+            _ = RuntimeHelpers.SizeOf(closed.TypeHandle);
+            return closed;
         }
         catch (Exception problem) when (problem is ArgumentException or TypeLoadException)
         {

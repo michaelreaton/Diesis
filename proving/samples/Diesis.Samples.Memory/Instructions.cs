@@ -22,6 +22,9 @@ internal static class Instructions
 
     public static Vector128<byte> AesKeygenAssist(Vector128<byte> a) => Aes.KeygenAssist(a, 27);
 
+    // .NET has all 256 of them where the code does not say the number.
+    public static Vector128<byte> AesKeygenAssistInARound(Vector128<byte> a, [ConstantExpected] byte round) => Aes.KeygenAssist(a, round);
+
     public static Vector256<float> AvxAdd(Vector256<float> a, Vector256<float> b) => Avx.Add(a, b);
 
     public static Vector256<float> AvxAddSubtract(Vector256<float> a, Vector256<float> b) => Avx.AddSubtract(a, b);
