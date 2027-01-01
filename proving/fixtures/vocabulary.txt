@@ -183,7 +183,6 @@ Dotnet.Exn.other
 Dotnet.Exn.overflow
 Dotnet.Ordinal.compare
 Dotnet.Ordinal.compareNull
-Dotnet.Ordinal.compareSpans
 Dotnet.Ordinal.compareWithNull
 Dotnet.Outcome
 Dotnet.Outcome.bind
@@ -254,6 +253,10 @@ Dotnet.Unicode.compareWithNull
 Dotnet.Unicode.isWhiteSpace
 Dotnet.Unicode.sameIgnoringCase
 Dotnet.UsualKeys
+Dotnet.Way.compare
+Dotnet.Way.compareOrdinal
+Dotnet.Way.comparer
+Dotnet.Way.spans
 Dotnet.boolLe
 Dotnet.copy
 Dotnet.down

@@ -69,8 +69,14 @@ internal sealed record MethodModel(
     /// <summary>Whether its result is a part of the array that it is given, as with <c>Trim</c> of a span. The model says what is in that part when the method ends, and only a caller that knows this may go on with it.</summary>
     public bool GivesPart { get; init; }
 
-    /// <summary>Whether each new array or text in it is at most as long as one that it is given. .NET has a limit for the length, and those stay below it.</summary>
+    /// <summary>
+    /// Whether each new array or text that it or a callee makes is short, or at most as long as one that is there. .NET has a limit for the length, and those stay below it. Nothing but this makes a call of it safe
+    /// where the end of the memory is caught, so it is said only of a method whose makers were all looked at.
+    /// </summary>
     public bool MakesNoLonger { get; init; }
+
+    /// <summary>How many characters its result has at most, if that is a text of which nothing is known. See <see cref="MakesNoLonger"/>.</summary>
+    public int MostOfUnknown { get; init; } = int.MaxValue;
 
     /// <summary>Whether it is what a test asks, with the unknown values in the test as its inputs, and not the parameters of the method.</summary>
     public bool IsOfTest { get; init; }
@@ -357,7 +363,9 @@ internal sealed partial class MethodTranslator
     /// <param name="roundsMeet">Whether ways out of different loops meet also where the model has few copies without that.</param>
     public static MethodModel Translate(CilMethod method, Func<CilMethod, MethodModel> models, bool roundsMeet = false)
     {
-        if ((SpanSearchModel(method) ?? SearchIgnoringCaseModel(method) ?? ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
+        // These two only look for something.
+        if ((SpanSearchModel(method) ?? SearchIgnoringCaseModel(method)) is { } search) return search with { MakesNoLonger = true };
+        if ((ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
         MethodTranslator translator;
         MethodModel? model = null;
         bool asksForNull = false;
@@ -398,6 +406,8 @@ internal sealed partial class MethodTranslator
             {
                 // Nothing depends on an object of an unknown type or an uninspected exception argument. The model has no place for it, and none for a text that is not read.
                 arguments[i] = parameter.Type.Is(PrimitiveTypeCode.Object) || IsExceptionType(parameter.Type) ? _opaque : inputs[i] = _values.Variable(TypeOfParameter(parameter), parameter.Name);
+                // An object can be a text. An exception is none, and its message is not read.
+                if (parameter.Type.Is(PrimitiveTypeCode.Object)) NoteUnknown(Long);
                 if (inputs[i] is { } input) _parameterOf.Add(input, i);
                 continue;
             }
@@ -486,6 +496,8 @@ internal sealed partial class MethodTranslator
             LeftOut = leftOut,
             HasPower = _hasPower,
             MakesOfBits = _makesOfBits,
+            MakesNoLonger = _makesNoLonger,
+            MostOfUnknown = _mostUnknown,
         };
     }
 
@@ -1212,7 +1224,7 @@ internal sealed partial class MethodTranslator
             MeetFormatArrays([a.State, b.State]),
             MeetMessageHandlers([a.State, b.State]),
             [.. a.State.LocalHasEffect.Zip(b.State.LocalHasEffect, static (x, y) => x || y)],
-            [.. a.State.StackHasEffect.Zip(b.State.StackHasEffect, static (x, y) => x || y)]) { KeptBelow = a.State.KeptBelow };
+            [.. a.State.StackHasEffect.Zip(b.State.StackHasEffect, static (x, y) => x || y)]) { KeptBelow = a.State.KeptBelow, Written = MeetWritten([a.State, b.State]) };
         place.Step = new JumpStep(target, state);
         return true;
 
@@ -1305,7 +1317,7 @@ internal sealed partial class MethodTranslator
         Enter(target, new CodeState(joinedArguments, joinedLocals, joinedPlaces, [.. joinedStack.OfType<ModelValue>()],
             MeetFormatArrays(states), MeetMessageHandlers(states),
             [.. Enumerable.Range(0, joinedLocals.Length).Select(k => states.Any(s => s.LocalHasEffect[k]))],
-            [.. Enumerable.Range(0, joinedStack.Length).Select(k => states.Any(s => s.StackHasEffect[k]))]) { KeptBelow = states[0].KeptBelow }, join.Joined);
+            [.. Enumerable.Range(0, joinedStack.Length).Select(k => states.Any(s => s.StackHasEffect[k]))]) { KeptBelow = states[0].KeptBelow, Written = MeetWritten(states) }, join.Joined);
 
         ModelValue?[] Meet(Func<CodeState, ModelValue?[]> part, Func<int, string?> name)
         {
@@ -1372,7 +1384,13 @@ internal sealed partial class MethodTranslator
 
         ModelValue InRound(ModelValue value, string? name, int number, ImmutableArray<int> path)
         {
-            if (IsAnyText(value) || IsBoxedValue(value)) return _blocks.ChangesInLoop(block, number) ? _opaque : IsBoxedValue(value) ? BoxInRound(value, number) : value;
+            if (IsAnyText(value) || IsBoxedValue(value))
+            {
+                if (!_blocks.ChangesInLoop(block, number)) return IsBoxedValue(value) ? BoxInRound(value, number) : value;
+                // Each round can make it longer.
+                NoteUnknown(Long);
+                return _opaque;
+            }
             if ((value == _culture || value == _invariantCulture || IsComparer(value)) && !_blocks.ChangesInLoop(block, number)) return value;
             if (IsKnownType(value) || IsTypeHandle(value))
             {
@@ -1696,7 +1714,7 @@ internal sealed partial class MethodTranslator
 
             int operands = _operands = state.Stack.Count - state.KeptBelow;
             if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt && TryCallExceptionFactory(instruction, state, block, i, place!)) return;
-            if (_handled.Count > 0) RequireRoom(instruction, state);
+            RequireRoom(instruction, state);
             Execute(instruction, state, ref place);
             if (place is null)
             {
@@ -2505,7 +2523,11 @@ internal sealed partial class MethodTranslator
             if (_localTypes[number].IsPlace && value.Place is { Path.IsEmpty: false } && IsMemoryAt(value, instruction)) throw Refuse("a reference to a Memory", instruction);
             if (TryStoreMessageHandler(number, value, state)) return true;
             // What is put together for a text is nowhere read as a value.
-            if (value == _opaque && _localTypes[number].Text == Interpolation) return true;
+            if (value == _opaque && _localTypes[number].Text == Interpolation)
+            {
+                state.Written = state.Written.SetItem(_parameters.Count + number, 0);
+                return true;
+            }
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
             bool isQuery = value.Pipeline is not null && ElementOfQuery(_localTypes[number]) is not null;
             bool isException = (value.Type.Kind == ModelTypeKind.Exception && _localTypes[number].IsReference)
@@ -2898,6 +2920,7 @@ internal sealed partial class MethodTranslator
         HashSet<ModelValue> objects = [];
         bool isNewVariable = false;
         // A property that only reads or writes a field is that field.
+        RequireRoom(model, instruction);
         ModelValue? result = GivesOnlyUnknownText(model) ? _opaque : isAccessor && model.Root.Step is ReturnStep { Result: { } plain } ? _values.Explained(() => Replace(plain, arguments), objects) : null;
         // What the model of the method takes is looked at with everything else that is used. What it leaves out has to be looked at here: the method may have asked whether it is null.
         if (model.FollowsFields && NullsIn([.. arguments.Where(a => result is not null || !model.Parameters.Contains(a.Key)).Select(static a => a.Value)]).Count > 0)
@@ -2908,7 +2931,6 @@ internal sealed partial class MethodTranslator
         {
             if (place is null) return false;
             if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
-            if (_handled.Count > 0) RequireRoom(model, instruction);
             result = _values.Variable(model.Result, null);
             isNewVariable = true;
             if (!knowsOthers) _madeOfNothingGiven.Add(result);

@@ -102,7 +102,7 @@ group() ( # NAME
             ;;
         anycase)
             # StringComparison.OrdinalIgnoreCase, with texts of the code and with any two.
-            for name in AFileInCapitalsIsAPdf APdfEndsInTheseFour ASchemeIsOneOfTwo YesHasThreeLetters EqualIsEqualInAnyCase EqualInAnyCaseBothWays EqualInAnyCaseHaveOneLength ComparedAsEqualIsEqualInAnyCase NullIsBeforeEveryText EveryTextIsAfterNull; do
+            for name in AFileInCapitalsIsAPdf APdfEndsInTheseFour ASchemeIsOneOfTwo YesHasThreeLetters EqualIsEqualInAnyCase EqualInAnyCaseBothWays EqualInAnyCaseHaveOneLength ComparedAsEqualIsEqualInAnyCase TheWaysSayTheSame TheSpansSayTheSame NullIsBeforeEveryText EveryTextIsAfterNull; do
                 try PROVED "ProposedInAnyCase.$name"
                 theorems+=("${name}_holds")
             done
@@ -113,11 +113,12 @@ group() ( # NAME
             ;;
         inorder)
             # StringComparison.Ordinal: which of two texts comes first, by the numbers of their characters.
-            for name in NoneComesFirstWhenTheyAreEqual OnlyOneComesFirst SpansAreEqualWhenNoneComesFirst NeitherBeforeNorBehindItIsIt TheComparerSaysTheSame NullIsBeforeEveryText CapitalsComeFirst SmallAndCapitalLettersInOrder; do
+            for name in NoneComesFirstWhenTheyAreEqual OnlyOneComesFirst SpansAreEqualWhenNoneComesFirst NeitherBeforeNorBehindItIsIt TheComparerSaysTheSame TheSpansSayTheSame NullIsBeforeEveryText CapitalsComeFirst SmallAndCapitalLettersInOrder; do
                 try PROVED "ProposedInOrder.$name"
                 theorems+=("${name}_holds")
             done
-            try OPEN ProposedInOrder.NullGivesMinusOne
+            # .NET promises the sign of such a number only, and not that two ways to ask give one number.
+            for name in NullGivesMinusOne TheComparerGivesTheSameNumber; do try OPEN "ProposedInOrder.$name"; done
             for name in TheShorterOneComesFirst CaseMakesNoDifference AnEmptyTextComesFirst; do try NO "ProposedInOrder.${name}Wrong"; done
             ;;
         paths)

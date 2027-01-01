@@ -365,7 +365,7 @@ macOS.
 A model is there for `Equals`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf` and `LastIndexOf` of a `string` and of a span of characters, for `string.Compare` of two whole texts, for `CompareTo` of two spans, and for `Equals` and
 `Compare` of `StringComparer.OrdinalIgnoreCase`. A search gives the first or the last place where the part that begins there is equal. Of the number that `Compare` and `CompareTo` give, .NET promises the sign
 only, so the model says no more, also where one of two texts is null: 0 for equal texts and for no others, and below or above 0 for the first characters that differ. Not even that is known when both of these are `U+D800` or above, for
-characters with two halves stand before some others on one system and behind them on another.
+characters with two halves stand before some others on one system and behind them on another. But the order is the same in whatever way .NET is asked, since in .NET 10 and 11 all of them end in one function.
 
 | Theorem, in `Dotnet.Unicode` | It says |
 |---|---|
@@ -374,6 +374,7 @@ characters with two halves stand before some others on one system and behind the
 | `size_eq_of_sameIgnoringCase` | equal texts have one length |
 | `sameIgnoringCase_ascii` | the whole answer beside a text in ASCII, character by character |
 | `compareIgnoringCase_eq_zero` | `Compare` gives 0 for equal texts only |
+| `same_sign` | two ways to ask give numbers with the same sign |
 | `compareNull_slt`, `compareWithNull_slt` | it gives a number below 0 for null and a text, and one above 0 for a text and null |
 
 The tactic `by_its_characters` uses these. Beside a text in the code it asks for each character whether it is the capital or the small letter, and `--propose` tries it. Refused are `Replace`, hash codes and a comparison that only the
@@ -383,12 +384,14 @@ caller names.
 
 `string.CompareOrdinal(a, b)`, `string.Compare` and `CompareTo` of two spans with `StringComparison.Ordinal`, and `StringComparer.Ordinal.Compare` go by the numbers of the characters. The first place at which two texts differ decides, and
 when one is the beginning of the other, the shorter one comes first. So it is on every computer, and `Dotnet.Ordinal.order` says it. The number that says it is not always the same: .NET 10 and 11 give different ones, and so do a `string` and a
-span with the same characters. .NET promises its sign only, and the model knows no more. Three ways to ask for two texts give one number, and have one name in the model. The number for two spans has another one.
+span with the same characters. .NET promises its sign only, and the model knows no more. It does not promise either that two ways to ask give one number. So each way has a number of its own in the model, and
+`Dotnet.Way` names it: `compare`, `compareOrdinal`, `comparer` or `spans`. That all of them have the same sign can be proved, and that the numbers are equal cannot.
 
 | Theorem, in `Dotnet.Ordinal` | It says |
 |---|---|
-| `compare_eq_zero`, `compareSpans_eq_zero` | the number is 0 for equal texts, and for no others |
-| `compare_slt`, `compare_sgt`, `compareSpans_slt`, `compareSpans_sgt` | it is below 0 or above 0 as `order` says |
+| `compare_eq_zero` | the number is 0 for equal texts, and for no others |
+| `compare_slt`, `compare_sgt` | it is below 0 or above 0 as `order` says |
+| `same_sign` | two ways to ask give numbers with the same sign |
 | `compareNull_slt`, `compareWithNull_slt` | it is below 0 for null and a text, and above 0 for a text and null |
 | `order_swap`, `order_trans` | the order is the other way round for two texts that change places, and it goes on: what comes before a second text comes before all that come behind that one |
 
@@ -728,7 +731,11 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
 - **The end of the stack.** A method that calls itself has as many calls inside each other in its model as it needs. .NET ends the whole program when the stack of the thread is full, often after some ten thousand calls
   (one megabyte is a common size), and no `catch` stops that. So a proof about `SumTo(int n)` can hold for every `n`, and `SumTo(1_000_000)` still ends the program. If callers can give large numbers, write a loop,
   or put a limit for the number into the method and prove what it does with that.
-- **Time and memory.** That a method ends says nothing about how long it takes. An end of the memory that the method itself catches is not in the model either. A new array of any length is refused there, and so are `new string(c, count)`, `PadLeft` and `PadRight` with a number that the code does not say, since .NET has a limit for that. `Trim` and the name of a file out of a path stay below it: what they make is no longer than what they are given. It has one for a `string` too, 1,073,741,791 characters. A method that makes a longer one and catches the end of the memory gives something else than its model, which has the long text. That can happen with `+`, `string.Concat` of texts, `Insert` and `Replace`, with `new string` of an array or a span and `ToString` of a span, which can be longer than any text, and with `Path.Combine` and `Path.Join`. It makes no difference whether the method does this itself or calls another one that does. Only where the method itself joins spans with `string.Concat` in such a `try` is it refused.
+- **Time and memory.** That a method ends says nothing about how long it takes. An end of the memory is not in the model either. .NET also has a limit for the length of each array, list and `string`: no `string` has more than 1,073,741,791
+  characters. What is longer ends with an `OutOfMemoryException`, however much memory there is, and a method that catches it goes on. So where the end of the memory is caught, also by `catch (Exception)` or by a `catch` without a type,
+  nothing has a model that could reach such a limit: an array or text whose length the code does not say, `+` and `string.Concat`, `Insert`, `Replace` with texts, `new string` of an array or a span, `Path.Combine` and `Path.Join`, a list or
+  dictionary that gets longer, and a message with a text in it. It makes no difference whether the method does this itself or calls another one that does. What the code itself keeps short has a model there, and so has what is no longer than
+  something that is there, such as `Substring`, `Trim` and the name of a file out of a path. A `catch` for another exception, such as `FormatException`, changes nothing.
 - **Damaged code.** .NET reads a whole method before it runs, and refuses it when an instruction is given something that it cannot take. No compiler writes such code. Where Diesis comes across it, there is no model, but in
   a block for an exception that never comes it looks only at how many values an instruction takes and whether each variable is there, and not at their types.
 - **Other threads.** What has a model today reads no shared state that can change. A finalizer runs on a thread of its own as soon as nobody needs its object any more, and it can change what the method still works with, such as an array out of the object.

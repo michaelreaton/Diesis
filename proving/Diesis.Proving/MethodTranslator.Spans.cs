@@ -350,7 +350,7 @@ internal sealed partial class MethodTranslator
                 NoteExactType(state);
                 return true;
             case ("ToString", 0) when selfElem.Is(PrimitiveTypeCode.Char):
-                Push(state, _values.TextOf(Read(state, Self(), instruction)));
+                PushText(Read(state, Self(), instruction), state, instruction);
                 return true;
             case ("Clear", 0) when isSpan:
             {
@@ -447,7 +447,7 @@ internal sealed partial class MethodTranslator
             if (place is null) return false;
             if (callee.Name == "CompareTo")
             {
-                Push(state, _values.Calculate(ignoresCase ? RealFunction.OrderIgnoringCase.Texts : RealFunction.OrderOfSpans, Read(state, first, instruction), Read(state, second, instruction)));
+                Push(state, _values.Calculate(RealFunction.Order(TextOrder.Spans, ignoresCase), Read(state, first, instruction), Read(state, second, instruction)));
                 return true;
             }
             if (ignoresCase)

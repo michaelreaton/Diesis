@@ -206,7 +206,9 @@ internal sealed partial class MethodTranslator
                 ModelValue value = Pop(state, instruction);
                 value = element.IsReference ? GiveAway(value, element, instruction, state) : NarrowTo(value);
                 Pop(state, instruction);
-                Write(state, list, _values.Push(content, value), instruction);
+                content = _values.Push(content, value);
+                RequireRoomForMore(content, instruction);
+                Write(state, list, content, instruction);
                 return true;
             }
             case "AddRange" when callee.Signature.ParameterTypes is [var only] && CodeTypes.ElementOfList(only) is not null:
@@ -216,7 +218,9 @@ internal sealed partial class MethodTranslator
                 if (others.Type != content.Type) throw Refuse("a value of another type than its place", instruction);
                 if (element.IsReference || element.HasReferences) throw Refuse("an array or object that others have in a list or dictionary", instruction);
                 Pop(state, instruction);
-                Write(state, list, _values.Append(content, others), instruction);
+                content = _values.Append(content, others);
+                RequireRoomForMore(content, instruction);
+                Write(state, list, content, instruction);
                 return true;
             }
             case "Sort" when count == 0 && element.IsFloating:
@@ -520,7 +524,9 @@ internal sealed partial class MethodTranslator
         void Put()
         {
             if (value!.Type != kept) throw Refuse("a value of another type than its place", instruction);
-            Write(state, dictionary, _values.Push(content, _values.Tuple([key, value])!), instruction);
+            content = _values.Push(content, _values.Tuple([key, value])!);
+            RequireRoomForMore(content, instruction);
+            Write(state, dictionary, content, instruction);
         }
 
         // Lean has no text with half of a letter.

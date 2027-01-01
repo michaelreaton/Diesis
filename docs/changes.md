@@ -10,6 +10,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
 - **Damaged code gets a reason in place of an internal error.** A file in which a method is called with too few values ended in an internal error for some methods of .NET, such as
   `string.Concat(string[])` and `BitOperations.LeadingZeroCount`. No compiler writes such a file. It never got a model, and now it is refused with its reason.
+- **Where a method catches the end of the memory, nothing of any length has a model.** .NET ends with an `OutOfMemoryException` when a text gets longer than 1,073,741,791 characters, or an array than
+  2,147,483,591 elements. A model has no such limit. So a method with `try { return (a + b).Length; } catch (OutOfMemoryException) { return -1; }` had a model that never said `-1`, and our documents named
+  this as known. Now such a method is refused when it makes a text, an array or a longer list in that `try`, or calls a method that does. Short ones, such as `new int[4]`, and a `catch` for another exception keep their
+  model. None of the 161,766 methods of 85 public libraries lost its model by it.
 
 **Methods that have a model now:**
 
@@ -28,7 +32,7 @@ The newest come first. Lines about speed are explained in [performance](performa
   characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only, also for null. `Replace`, and
   dictionaries and sets with such a comparer, stay refused. Of the 161,766 methods of 85 public libraries, 40,813 have a model now, 59 more than without this.
 - [Which of two texts comes first](../proving/docs/compiled-code.md#which-text-comes-first) by the numbers of their characters: `string.CompareOrdinal`, `string.Compare` and `CompareTo` of two spans with `StringComparison.Ordinal`,
-  and `StringComparer.Ordinal`. The model knows the order, and of the number its sign. In .NET 11 also `StartsWith` and `EndsWith` of a character with a `StringComparison`. Both comparers can be kept in a variable or in a
+  and `StringComparer.Ordinal`. The model knows the order, and of the number its sign. Each way to ask has a number of its own, and all have the same sign. In .NET 11 also `StartsWith` and `EndsWith` of a character with a `StringComparison`. Both comparers can be kept in a variable or in a
   `static readonly` field, and `new Dictionary<string, int>(StringComparer.Ordinal)` has the model of one without a comparer.
   Fourteen more methods of the same libraries have a model with it.
 - `string.Concat` of spans, and with it `Path.Combine` and `Path.Join` of two or three parts, on Linux, macOS and Windows, each with its own rules ([265](https://github.com/michaelreaton/Diesis/issues/265)). `diesis --propose` finds that

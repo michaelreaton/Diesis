@@ -245,6 +245,9 @@ internal sealed class CodeState(
     /// <summary>Live <c>DefaultInterpolatedStringHandler</c> locals on throw-only paths, mapped to whether the provider is <c>CultureInfo.InvariantCulture</c>.</summary>
     public Dictionary<int, bool>? MessageHandlers { get; set; } = messageHandlers;
 
+    /// <summary>For each variable in which an interpolated text is put together, how many characters it has by now at most. One that is not here can be of any length.</summary>
+    public ImmutableDictionary<int, int> Written { get; set; } = ImmutableDictionary<int, int>.Empty;
+
     /// <summary>Whether the value in each local came from an effect since the last branch. The code of a value that is read from there counts as if it did the same.</summary>
     public bool[] LocalHasEffect { get; } = localHasEffect ?? new bool[locals.Length];
 
@@ -349,7 +352,7 @@ internal sealed class CodeState(
         var copy = new CodeState(
             [.. Arguments], [.. Locals], [.. Places], [.. Stack],
             FormatArrays is null ? null : FormatArrays.ToDictionary(static kv => kv.Key, static kv => (ModelValue?[])[.. kv.Value]),
-            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, _untouched = _untouched };
+            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, Written = Written, _untouched = _untouched };
         copy._begins.AddRange(_begins);
         return copy;
     }

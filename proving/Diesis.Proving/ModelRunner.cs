@@ -300,13 +300,6 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.Unicode.category" => (UInt128)(uint)CharUnicodeInfo.GetUnicodeCategory((int)(uint)Low(a[0])),
         "Dotnet.Unicode.isWhiteSpace" => char.IsWhiteSpace((char)Low(a[0])),
         "Dotnet.Unicode.sameIgnoringCase" => Characters(a[0]).Equals(Characters(a[1]), StringComparison.OrdinalIgnoreCase),
-        "Dotnet.Unicode.compareIgnoringCase" => (UInt128)(uint)Characters(a[0]).CompareTo(Characters(a[1]), StringComparison.OrdinalIgnoreCase),
-        "Dotnet.Unicode.compareNull" => (UInt128)(uint)string.Compare(null, Characters(a[0]).ToString(), StringComparison.OrdinalIgnoreCase),
-        "Dotnet.Unicode.compareWithNull" => (UInt128)(uint)string.Compare(Characters(a[0]).ToString(), null, StringComparison.OrdinalIgnoreCase),
-        "Dotnet.Ordinal.compare" => (UInt128)(uint)string.CompareOrdinal(Characters(a[0]).ToString(), Characters(a[1]).ToString()),
-        "Dotnet.Ordinal.compareNull" => (UInt128)(uint)string.CompareOrdinal(null, Characters(a[0]).ToString()),
-        "Dotnet.Ordinal.compareWithNull" => (UInt128)(uint)string.CompareOrdinal(Characters(a[0]).ToString(), null),
-        "Dotnet.Ordinal.compareSpans" => (UInt128)(uint)Characters(a[0]).CompareTo(Characters(a[1]), StringComparison.Ordinal),
         "Dotnet.BitOperations.popCount32" => (UInt128)(uint)BitOperations.PopCount((uint)Low(a[0])),
         "Dotnet.BitOperations.popCount64" => (UInt128)(uint)BitOperations.PopCount(Low(a[0])),
         "Dotnet.BitOperations.leadingZeros32" => (UInt128)(uint)BitOperations.LeadingZeroCount((uint)Low(a[0])),
@@ -381,6 +374,21 @@ internal sealed class ModelRunner(CodeModels models)
 
     private static ReadOnlySpan<char> Characters(object units) => ((object[])units).Select(static c => (char)Low(c)).ToArray();
 
+    /// <summary>The number of .NET for two texts, or for one and null, asked for in this way.</summary>
+    private static UInt128 Order(RealFunction function, TextOrder way, object[] a)
+    {
+        string first = Characters(a[0]).ToString();
+        (string? x, string? y) = a.Length == 2 ? (first, Characters(a[1]).ToString()) : function.Name.EndsWith(".compareNull", StringComparison.Ordinal) ? ((string?)null, first) : (first, null);
+        StringComparison how = function.Name.StartsWith("Dotnet.Unicode.", StringComparison.Ordinal) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return (uint)(way switch
+        {
+            TextOrder.Compare => string.Compare(x, y, how),
+            TextOrder.CompareOrdinal => string.CompareOrdinal(x, y),
+            TextOrder.Comparer => StringComparer.FromComparison(how).Compare(x, y),
+            _ => x.AsSpan().CompareTo(y, how),
+        });
+    }
+
     private static object[] Sorted<T>(object[] numbers)
     {
         T[] sorted = [.. numbers.Cast<T>()];
@@ -436,6 +444,7 @@ internal sealed class ModelRunner(CodeModels models)
                 ModelOperation.Real when value.Type == ModelType.BigInteger => ModelValues.BigOf(value),
                 ModelOperation.Real => value.Type == ModelType.Double ? BitConverter.UInt64BitsToDouble((ulong)value.Arguments[0].Literal) : value.Type == ModelType.Single ? BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal) : DecimalOf((ulong)value.Arguments[0].Literal, (ulong)value.Arguments[1].Literal),
                 ModelOperation.Constant => Of(value.Content!),
+                ModelOperation.Calculate when RealFunction.All[(int)value.Literal] is { Way: { } way } asked => Order(asked, way, [.. value.Arguments.Select(Of)]),
                 ModelOperation.Calculate => Calculate(RealFunction.All[(int)value.Literal].Name, Counted(RealFunction.All[(int)value.Literal].Name, [.. value.Arguments.Select(Of)])),
                 _ => Calculated(value, Counted(value, [.. value.Arguments.Select(Of)])),
             };

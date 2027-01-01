@@ -400,7 +400,7 @@ internal static class LeanSyntax
             case ModelOperation.Real:
                 return NumberOf(value);
             case ModelOperation.Calculate:
-                return LeanTerm.Apply(LeanTerm.Const(RealFunction.All[(int)value.Literal].Name), a);
+                return LeanTerm.Apply(RealFunction.All[(int)value.Literal].Term, a);
             case ModelOperation.EmptyArray:
             {
                 LeanTerm element = TypeOf(value.Type.Element!);
@@ -591,7 +591,7 @@ internal static class LeanSyntax
         foreach (ModelType real in new[] { ModelType.Double, ModelType.Single, ModelType.Decimal }) yield return LeanTerm.Apply(TypeOf(real), Of(values.Real(real, 0), []));
         yield return Of(values.Real(ModelType.Decimal, UInt128.One << 127), []);
         foreach (int whole in new[] { 0, -1 }) yield return LeanTerm.Apply(TypeOf(ModelType.BigInteger), Of(values.Big(whole), []));
-        foreach (RealFunction function in RealFunction.All) yield return LeanTerm.Const(function.Name);
+        foreach (RealFunction function in RealFunction.All) yield return function.Term;
         // The kernel reads a text that is written out as a call of these two.
         yield return LeanTerm.Apply(TypeOf(ModelType.Text), LeanTerm.Const("String.ofList"), LeanTerm.Const("Char.ofNat"));
         ModelValue text = values.Variable(ModelType.Characters, null);

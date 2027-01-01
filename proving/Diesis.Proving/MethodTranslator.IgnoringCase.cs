@@ -58,17 +58,16 @@ internal sealed partial class MethodTranslator
         if (!callee.IsStatic || types.Length != (saysHow ? 3 : 2) || callee.Name != (saysHow ? "Compare" : "CompareOrdinal") || !IsString(types[0]) || !IsString(types[1])) return null;
         bool ignoresCase = saysHow && IgnoresCase(callee, Pop(state, instruction), instruction);
         ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
-        Push(state, OrderOfTexts(a, b, ignoresCase));
+        Push(state, OrderOfTexts(a, b, saysHow ? TextOrder.Compare : TextOrder.CompareOrdinal, ignoresCase));
         return true;
     }
 
     /// <summary>Null comes before every text. Of the number for it no more is known than its sign either.</summary>
-    private ModelValue OrderOfTexts(ModelValue a, ModelValue b, bool ignoresCase)
+    private ModelValue OrderOfTexts(ModelValue a, ModelValue b, TextOrder way, bool ignoresCase)
     {
-        var order = ignoresCase ? RealFunction.OrderIgnoringCase : RealFunction.OrderByNumber;
         ModelValue first = _values.Units(a), second = _values.Units(b);
-        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), _values.Literal(32, 0), _values.Calculate(order.NullFirst, second)),
-            _values.Select(_values.IsNull(b), _values.Calculate(order.NullLast, first), _values.Calculate(order.Texts, first, second)));
+        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), _values.Literal(32, 0), _values.Calculate(RealFunction.OrderOfNull(way, ignoresCase, isFirst: true), second)),
+            _values.Select(_values.IsNull(b), _values.Calculate(RealFunction.OrderOfNull(way, ignoresCase, isFirst: false), first), _values.Calculate(RealFunction.Order(way, ignoresCase), first, second)));
     }
 
     /// <summary>Whether a value is <c>StringComparer.Ordinal</c> or <c>StringComparer.OrdinalIgnoreCase</c>.</summary>
@@ -96,7 +95,7 @@ internal sealed partial class MethodTranslator
         if (!IsString(one) || !IsString(other) || callee.Name is not ("Equals" or "Compare")) throw Refuse($"the method {callee.Display}", instruction);
         ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
         Pop(state, instruction);
-        Push(state, callee.Name == "Compare" ? OrderOfTexts(a, b, comparer == _ignoringCase) : _values.FromBool(comparer == _ordinal ? _values.Equal(a, b) : SameTextIgnoringCase(a, b)));
+        Push(state, callee.Name == "Compare" ? OrderOfTexts(a, b, TextOrder.Comparer, comparer == _ignoringCase) : _values.FromBool(comparer == _ordinal ? _values.Equal(a, b) : SameTextIgnoringCase(a, b)));
         return true;
     }
 

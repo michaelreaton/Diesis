@@ -100,11 +100,45 @@ internal sealed partial class MethodTranslator
         TypeDefinition def = constructor.Assembly.Metadata.GetTypeDefinition(constructor.DeclaringType);
         if (def.GetGenericParameters().Count > 0 || HasSerializationParameter(constructor))
             throw Refuse("an exception with a type of its own", instruction);
+        ModelValue[] given = [.. constructor.Signature.ParameterTypes.Select(_ => Pop(state, instruction))];
+        _joinsTexts = false;
+        _writtenInException = 0;
+        _mostInException = given.Aggregate(MostOfNumber, (most, g) => Math.Max(most, g == _null || IsAnyText(g) || IsCharacters(g) || g.Type.IsBits || g.Type.Kind is ModelTypeKind.Real or ModelTypeKind.Exception ? MostOfPart(g) : Long));
         if (!IsPureExceptionConstructor(constructor, [], 0))
             throw Refuse("an exception with a type of its own", instruction);
-        for (int i = 0; i < constructor.Signature.ParameterTypes.Length; i++) Pop(state, instruction);
+        RequireRoom(!_joinsTexts || _mostInException <= MostInShort, AnyText, instruction);
         Push(state, MakeExceptionValue(ReflectedName(constructor.Assembly, constructor.DeclaringType), (constructor.Assembly, constructor.DeclaringType)));
         return true;
+    }
+
+    /// <summary>Whether a constructor of an exception that was looked at makes a text of others, as in <c>: Exception("no row " + name)</c>.</summary>
+    private bool _joinsTexts;
+
+    /// <summary>How many characters each finished text in such a constructor has at most, and all together that were put into unfinished ones.</summary>
+    private int _mostInException, _writtenInException;
+
+    /// <summary>A constructor of an exception calls a method that gives a text, or adds to one.</summary>
+    private void NoteJoin(CilMethod called, CtorSlot[] given)
+    {
+        _joinsTexts |= given.Length > 0;
+        long sum = 0;
+        for (int i = 0; i < given.Length; i++)
+        {
+            CilType type = i == 0 && called.TypeArguments is [var only] ? only : called.Signature.ParameterTypes[i];
+            sum += given[i] switch
+            {
+                { Kind: CtorSlotKind.Null } => 0,
+                // A format can have several places for what comes behind it.
+                { Kind: CtorSlotKind.Literal, Text: { } text } => text.Length + (called.Name == "Format" ? (long)text.Count(static c => c == '{') * MostOfNumber : 0),
+                { Kind: CtorSlotKind.Number or CtorSlotKind.Boxed } => MostOfNumber,
+                _ when CodeTypes.ElementOfSpan(type) is not null => Long,
+                _ when (type.Kind == CilTypeKind.Primitive && !type.Is(PrimitiveTypeCode.String) && !type.Is(PrimitiveTypeCode.Object)) || type.IsValueType => MostOfNumber,
+                _ => _mostInException,
+            };
+        }
+        // To an interpolated text it is added, with a width perhaps.
+        if (called.TypeName == Interpolation) sum = _writtenInException = (int)Math.Min(Long, _writtenInException + sum + (given.Length > 0 ? MostOfNumber : 0));
+        if (called.TypeName != Interpolation || called.Name == "ToStringAndClear") _mostInException = (int)Math.Min(Long, Math.Max(_mostInException, sum));
     }
 
     private static bool HasSerializationParameter(CilMethod method)
@@ -320,6 +354,7 @@ internal sealed partial class MethodTranslator
                     if (!OnlyWritesText(called, receiver.Kind == CtorSlotKind.LocalAddress, callArgs)
                         && !TrySafeExceptionCtorCall(ctor, called, receiver, callArgs, ins.Operation == ILOpCode.Callvirt, visited, depth, out returned))
                         return false;
+                    if (!called.IsConstructor && called.TypeName is "System.String" or "System.SR" or Interpolation) NoteJoin(called, callArgs);
                     if (!called.IsConstructor && !called.Signature.ReturnType.Is(PrimitiveTypeCode.Void))
                         stack.Add(returned);
                     break;
@@ -524,7 +559,7 @@ internal sealed partial class MethodTranslator
         _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
         AskKeysOf(model, given);
         if (model.Written.Count > 0 || model.WrittenPlaces.Count > 0) throw Refuse("an exception from a method that changes state", instruction);
-        if (_handled.Count > 0) RequireRoom(model, instruction);
+        RequireRoom(model, instruction);
         foreach (PlacesApart asked in model.Apart) RequireApart(asked, given, state, instruction);
 
         var arguments = new Dictionary<ModelValue, ModelValue>();
@@ -607,9 +642,7 @@ internal sealed partial class MethodTranslator
                 {
                     if (call.Method is not null)
                     {
-                        MethodModel sub = _models(call.Method);
-                        RequireNothingCaught(ThrownBy(sub), instruction);
-                        RequireRoom(sub, instruction);
+                        RequireNothingCaught(ThrownBy(_models(call.Method)), instruction);
                     }
                     else if (call.Function is not null)
                     {

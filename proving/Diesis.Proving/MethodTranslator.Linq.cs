@@ -258,7 +258,7 @@ internal sealed partial class MethodTranslator
                     Push(state, _values.Length(content));
                     return true;
                 case PipelineEnd.ToArray when isJoined:
-                    Push(state, _values.TextOf(content));
+                    PushJoined(content);
                     return true;
                 // What was put in order is a new array already, which nobody else has, and so is that of a text.
                 case PipelineEnd.ToArray or PipelineEnd.ToList when (hasOrder || isText) && !content.Type.Element!.IsReference && !content.Type.HasReferences:
@@ -274,14 +274,24 @@ internal sealed partial class MethodTranslator
                     throw Refuse("a sum of whole numbers that .NET adds in another order on each kind of processor (Sum(x => x) goes from the first to the last)", instruction);
             }
         }
+        // LINQ can leave out a lambda, and its model is then nowhere called.
+        foreach ((_, ModelValue? given) in whole.Steps)
+            if (given is not null && IsFunction(given)) RequireRoom(_models(given.Function!), instruction);
         string steps = whole.Letters;
         if (LinqPipelines.MayLeaveOut(steps, end) && HasEffectIn(whole))
             throw Refuse($"{callee.Name} of a query with a lambda that can fail or change something, which LINQ does not always call", instruction);
         if (place is null) return false;
 
         if (!Walk(whole, end, isAboutNumbers, !hasOrder, instruction, state, ref place)) return false;
-        if (isJoined && place is not null) Push(state, _values.TextOf(Read(state, Pop(state, instruction), instruction)));
+        if (isJoined && place is not null) PushJoined(Read(state, Pop(state, instruction), instruction));
         return true;
+
+        // No step of a query gives more than it gets. So what comes out of a text is no longer than the text.
+        void PushJoined(ModelValue characters)
+        {
+            if (isText) Push(state, _values.TextOf(characters));
+            else PushText(characters, state, instruction);
+        }
 
         LinqPipeline Longer(char kind)
         {

@@ -24,6 +24,8 @@ internal static class ProposedInAnyCase
     public static bool EqualInAnyCaseBothWays(string? a, string? b) => string.Equals(a, b, AnyCase) == string.Equals(b, a, AnyCase);
     public static bool EqualInAnyCaseHaveOneLength(string? a, string? b) => a is null || b is null || !a.Equals(b, AnyCase) || a.Length == b.Length;
     public static bool ComparedAsEqualIsEqualInAnyCase(string? a, string? b) => string.Compare(a, b, AnyCase) is 0 == string.Equals(a, b, AnyCase);
+    public static bool TheWaysSayTheSame(string? a, string? b) => string.Compare(a, b, AnyCase) < 0 == StringComparer.OrdinalIgnoreCase.Compare(a, b) < 0;
+    public static bool TheSpansSayTheSame(string a, string b) => a is null || b is null || string.Compare(a, b, AnyCase) > 0 == a.AsSpan().CompareTo(b, AnyCase) > 0;
     public static bool NullIsBeforeEveryText(string? name) => name is null || string.Compare(null, name, AnyCase) < 0;
     public static bool EveryTextIsAfterNull(string? name) => name is null || StringComparer.OrdinalIgnoreCase.Compare(name, null) > 0;
     /// <summary>It is so today, and .NET promises the sign only. So there is neither a proof nor an example against it.</summary>
@@ -199,8 +201,8 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             int order = string.Compare(a, b, AnyCase);
             if (Order(a, b) is { } sign) Assert.True(Math.Sign(order) == sign, $"{Shown(a)} and {Shown(b)}: {order}, not {sign}");
             else Assert.NotEqual(0, order);
-            // One number for the three ways to ask.
-            Assert.True(order == MemoryExtensions.CompareTo(a, b, AnyCase) && order == StringComparer.OrdinalIgnoreCase.Compare(a, b), $"{Shown(a)} and {Shown(b)}");
+            // The other two ways to ask say the same. Of their numbers no more than the sign is in the model.
+            Assert.True(Math.Sign(order) == Math.Sign(MemoryExtensions.CompareTo(a, b, AnyCase)) && Math.Sign(order) == Math.Sign(StringComparer.OrdinalIgnoreCase.Compare(a, b)), $"{Shown(a)} and {Shown(b)}");
         }
         output.WriteLine($"{equal} equal, {found} found");
         Assert.True(equal > 50_000 && found > 50_000);
@@ -208,13 +210,13 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
 
     /// <summary>Of the number that .NET gives for null and a text it promises the sign only, as for two texts. So the model has no -1 and no 1.</summary>
     [Theory]
-    [InlineData("InOrder")]
-    [InlineData("InOrderForTheComparer")]
-    public void The_number_for_null_is_not_in_the_model(string method)
+    [InlineData("InOrder", "compare")]
+    [InlineData("InOrderForTheComparer", "comparer")]
+    public void The_number_for_null_is_not_in_the_model(string method, string way)
     {
         string text = CompiledCodeTests.ModelsOf(CompiledCodeSupport.Samples(true), $"{Samples}.{method}").Write();
-        Assert.Contains("Dotnet.Unicode.compareNull ", text, StringComparison.Ordinal);
-        Assert.Contains("Dotnet.Unicode.compareWithNull ", text, StringComparison.Ordinal);
+        Assert.Contains($"Dotnet.Unicode.compareNull Dotnet.Way.{way} ", text, StringComparison.Ordinal);
+        Assert.Contains($"Dotnet.Unicode.compareWithNull Dotnet.Way.{way} ", text, StringComparison.Ordinal);
         Assert.DoesNotContain("4294967295#32", text, StringComparison.Ordinal);
         Assert.DoesNotContain(" 1#32", text, StringComparison.Ordinal);
     }
@@ -238,7 +240,7 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             {
                 bool same = string.Equals(a, b, AnyCase);
                 if (!checker.IsDefEq(terms.Of(Asked("Dotnet.Unicode.sameIgnoringCase", a, b)), terms.Of(Is(same)))) wrong.Add($"{a} and {b}: not {same}");
-                if (same && !checker.IsDefEq(terms.Of(Asked("Dotnet.Unicode.compareIgnoringCase", a, b)), terms.Of(CompiledCodeSupport.Term(values.Literal(32, 0))))) wrong.Add($"{a} and {b}: not 0");
+                if (same && !checker.IsDefEq(terms.Of(LeanTerm.Apply(RealFunction.Order(TextOrder.Comparer, ignoresCase: true).Term, Units(a), Units(b))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, 0))))) wrong.Add($"{a} and {b}: not 0");
             }
 
             // Of a letter outside of ASCII the kernel knows neither that it is equal to its capital nor that it is not.
@@ -246,9 +248,9 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             foreach (bool answer in (bool[])[true, false])
                 if (checker.IsDefEq(terms.Of(unknown), terms.Of(Is(answer)))) wrong.Add($"a letter with an accent: {answer}");
             // Nor the number for null, which .NET does not promise.
-            foreach ((string function, ulong today) in ((string, ulong)[])[("Dotnet.Unicode.compareNull", uint.MaxValue), ("Dotnet.Unicode.compareWithNull", 1)])
-                foreach (ulong number in (ulong[])[today, 0])
-                    if (checker.IsDefEq(terms.Of(LeanTerm.Apply(LeanTerm.Const(function), Units("a"))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, number))))) wrong.Add($"{function} is {number}");
+            foreach (bool isFirst in (bool[])[true, false])
+                foreach (ulong number in (ulong[])[isFirst ? uint.MaxValue : 1, 0])
+                    if (checker.IsDefEq(terms.Of(LeanTerm.Apply(RealFunction.OrderOfNull(TextOrder.Compare, ignoresCase: true, isFirst).Term, Units("a"))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, number))))) wrong.Add($"the number with null is {number}, {isFirst}");
         });
         Assert.Empty(wrong);
     }
@@ -273,6 +275,8 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     [InlineData(nameof(ProposedInAnyCase.EqualInAnyCaseBothWays))]
     [InlineData(nameof(ProposedInAnyCase.EqualInAnyCaseHaveOneLength))]
     [InlineData(nameof(ProposedInAnyCase.ComparedAsEqualIsEqualInAnyCase))]
+    [InlineData(nameof(ProposedInAnyCase.TheWaysSayTheSame))]
+    [InlineData(nameof(ProposedInAnyCase.TheSpansSayTheSame))]
     [InlineData(nameof(ProposedInAnyCase.NullIsBeforeEveryText))]
     [InlineData(nameof(ProposedInAnyCase.EveryTextIsAfterNull))]
     [InlineData(nameof(ProposedInAnyCase.NullGivesMinusOne))]

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -512,39 +513,120 @@ internal sealed partial class MethodTranslator
         return all;
     }
 
+    /// <summary>Whether everything that was made until now is short, or no longer than something that is there. See <see cref="MethodModel.MakesNoLonger"/>.</summary>
+    private bool _makesNoLonger = true;
+
     /// <summary>
-    /// The end of the memory is not in a model. Where nobody catches it, it ends the call. But a method that catches it goes on, and an array that is too long for .NET is enough for that.
+    /// How many characters a text has at most of which a model knows nothing. That is one number for all of them, since a model does not tell them apart, and it only grows. So a text that is joined to itself again and
+    /// again gets long, also when it is another method each time that does it. It begins with the text of one number.
     /// </summary>
+    private int _mostUnknown = MostOfNumber;
+
+    /// <summary>What a number, a date, a place for one with its width, or the name of an enum has at most. A name of several thousand letters does no harm: what .NET allows is a thousand times more than what is short here.</summary>
+    private const int MostOfNumber = MostFormatAlignment;
+
+    private const int Long = MostInShort + 1;
+
+    private const string AnyLength = "a new array of any length where the end of the memory is caught";
+    private const string AnyText = "a new text of any length where the end of the memory is caught";
+
+    /// <summary>
+    /// The end of the memory is not in a model. Where nobody catches it, it ends the call. But a method that catches it goes on, and an array or text that is too long for .NET is enough for that. So each place that
+    /// makes one says here whether there is room for it, and a caller that catches the end of the memory asks for it, too.
+    /// </summary>
+    /// <param name="fits">Whether it is short, or no longer than something that is there.</param>
+    /// <param name="construct">What is made.</param>
+    /// <param name="instruction">The instruction that makes it.</param>
+    private void RequireRoom(bool fits, string construct, CilInstruction instruction)
+    {
+        if (fits) return;
+        _makesNoLonger = false;
+        if (CatchesEndOfMemory(instruction)) throw Refuse(construct, instruction);
+    }
+
+    /// <summary>Asks for a new array, and for the room that a new list or dictionary is told to have.</summary>
     private void RequireRoom(CilInstruction instruction, CodeState state)
     {
-        if (instruction.Operation is not (ILOpCode.Newarr or ILOpCode.Newobj) || state.Stack.Count == 0 || !CatchesEndOfMemory(instruction)) return;
+        if (instruction.Operation is not (ILOpCode.Newarr or ILOpCode.Newobj) || state.Stack.Count == 0 || !state.Stack[^1].Type.IsBits) return;
         if (instruction.Operation == ILOpCode.Newobj && (Resolve(instruction) is var made) && (made.Signature.ParameterTypes is not [var only] || !only.Is(PrimitiveTypeCode.Int32) || !made.TypeName.StartsWith("System.Collections.", StringComparison.Ordinal))) return;
-        if (!IsShort(state.Stack[^1])) throw Refuse(AnyLength, instruction);
+        RequireRoom(IsShort(state.Stack[^1]), AnyLength, instruction);
     }
 
     private void RequireRoom(MethodModel model, CilInstruction instruction)
     {
-        if (!CatchesEndOfMemory(instruction)) return;
-        var seen = new HashSet<ModelValue>();
-        var open = new Stack<ModelValue>(WithCallees(model).Where(static m => !m.MakesNoLonger).SelectMany(static m => EveryPlace(m.Root)).SelectMany(static p => p.Step.Values));
-        while (open.TryPop(out ModelValue? value))
-        {
-            if (!seen.Add(value)) continue;
-            if (value.Operation == ModelOperation.NewArray && !IsShort(value.Arguments[0])) throw Refuse(AnyLength, instruction);
-            foreach (ModelValue argument in value.Arguments) open.Push(argument);
-        }
+        RequireRoom(model.MakesNoLonger, "a call that makes a text or an array of any length where the end of the memory is caught", instruction);
+        if (!model.MakesNoLonger || model.Result.Kind == ModelTypeKind.Opaque || GivesOnlyUnknownText(model)) NoteUnknown(model.MakesNoLonger ? model.MostOfUnknown : Long);
     }
 
-    /// <summary>The same for a text, which a method makes of one character as often as it is told.</summary>
-    private void RequireRoomForText(ModelValue length, CilInstruction instruction)
+    /// <summary>The same for a list or dictionary that got more, and now has this.</summary>
+    private void RequireRoomForMore(ModelValue content, CilInstruction instruction) => RequireRoom(HasFew(content), "a list of any length that gets longer where the end of the memory is caught", instruction);
+
+    /// <summary>The same for a text with these characters.</summary>
+    private void RequireRoomForText(ModelValue units, CilInstruction instruction) => RequireRoom(HasFew(units) || IsOfOneText(units), AnyText, instruction);
+
+    /// <summary>The same for a text of which a model knows nothing, and that has at most so many characters.</summary>
+    private void RequireRoomForUnknown(long most, CilInstruction instruction)
     {
-        if (_handled.Count > 0 && !IsShort(length) && CatchesEndOfMemory(instruction)) throw Refuse("a new text of any length where the end of the memory is caught", instruction);
+        NoteUnknown(most);
+        RequireRoom(most <= MostInShort, AnyText, instruction);
     }
 
-    private const string AnyLength = "a new array of any length where the end of the memory is caught";
+    private void NoteUnknown(long most) => _mostUnknown = Math.Max(_mostUnknown, (int)Math.Min(most, Long));
+
+    /// <summary>How many characters come from one part of such a text: another text, or the text of a number.</summary>
+    private int MostOfPart(ModelValue part) => part == _null ? 0 : IsAnyText(part) ? _mostUnknown : IsCharacters(part) ? MostOf(part) : MostOfNumber;
+
+    /// <summary>Something is added to an interpolated text. A loop begins without any such text, so one that goes on from round to round can be of any length.</summary>
+    private void AddTo(CodeState state, int variable, int most, CilInstruction instruction)
+    {
+        most = Math.Min(Long, state.Written.GetValueOrDefault(variable, Long) + most);
+        state.Written = state.Written.SetItem(variable, most);
+        RequireRoom(most <= MostInShort, AnyText, instruction);
+    }
+
+    /// <summary>An interpolated text is finished, and becomes one of which nothing is known.</summary>
+    private void Finish(CodeState state, int variable, CilInstruction instruction) => RequireRoomForUnknown(state.Written.GetValueOrDefault(variable, Long), instruction);
+
+    private static ImmutableDictionary<int, int> MeetWritten(CodeState[] states)
+        => states[0].Written.Where(w => states.All(s => s.Written.ContainsKey(w.Key))).ToImmutableDictionary(static w => w.Key, w => states.Max(s => s.Written[w.Key]));
+
+    /// <summary>Whether these are the characters of one text, or some of them in a row. No text is longer than .NET allows.</summary>
+    private static bool IsOfOneText(ModelValue units)
+        => units.Operation == ModelOperation.Units || (units is { Operation: ModelOperation.Copy, Arguments: [var from, _, { Operation: ModelOperation.NewArray } made, { IsLiteral: true, Literal: var at }, var many] }
+            && at == 0 && made.Arguments[0] == many && IsOfOneText(from));
+
+    private const int MostInShort = 1 << 20;
 
     /// <summary>With a number that is less than zero nothing is made: that was asked before.</summary>
-    private static bool IsShort(ModelValue length) => length is { IsLiteral: true } && (length.Literal <= 1 << 20 || length.Literal >> (length.Type.Width - 1) != 0);
+    private static bool IsShort(ModelValue length) => length is { IsLiteral: true } && (length.Literal <= MostInShort || length.Literal >> (length.Type.Width - 1) != 0);
+
+    /// <summary>Whether the code itself says that an array or a text is short.</summary>
+    private bool HasFew(ModelValue value) => MostOf(value) <= MostInShort;
+
+    private readonly Dictionary<ModelValue, int> _most = [];
+
+    /// <summary>How many elements an array can have, or characters a text, and one more than a short one has where the code does not say it.</summary>
+    private int MostOf(ModelValue value)
+    {
+        if (_most.TryGetValue(value, out int known)) return known;
+        int most = value.Operation switch
+        {
+            ModelOperation.EmptyArray => 0,
+            ModelOperation.Text => value.Name?.Length ?? 0,
+            ModelOperation.Elements => value.Arguments.Count,
+            ModelOperation.NewArray when IsShort(value.Arguments[0]) => (int)value.Arguments[0].Literal,
+            ModelOperation.Units or ModelOperation.TextOf or ModelOperation.SetElement or ModelOperation.Fill or ModelOperation.Reverse => MostOf(value.Arguments[0]),
+            ModelOperation.Push => MostOf(value.Arguments[0]) + 1,
+            ModelOperation.Append => MostOf(value.Arguments[0]) + MostOf(value.Arguments[1]),
+            ModelOperation.Select => Math.Max(MostOf(value.Arguments[1]), MostOf(value.Arguments[2])),
+            // What is copied goes into places that are there.
+            ModelOperation.Copy => MostOf(value.Arguments[2]),
+            _ => int.MaxValue,
+        };
+        most = most is >= 0 and <= MostInShort ? most : Long;
+        _most.Add(value, most);
+        return most;
+    }
 
     private bool CatchesEndOfMemory(CilInstruction instruction)
         => HandledAt(instruction.Offset).Any(h => h.Kind != HandlerKind.Finally && (h.Type is not { } caught || IsOrDerivesFrom("System.OutOfMemoryException", caught, instruction)));

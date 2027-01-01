@@ -55,8 +55,21 @@ internal sealed partial class MethodTranslator
                 throw Refuse($"the method {callee.Display}", instruction);
         }
         for (int i = 0; i < types.Length; i++) Pop(state, instruction);
-        RequireInterpolation(Pop(state, instruction), instruction);
-        if (callee.Name == "ToStringAndClear") Push(state, _opaque);
+        int variable = RequireInterpolation(Pop(state, instruction), instruction);
+        switch (callee.Name)
+        {
+            case ".ctor":
+                state.Written = state.Written.SetItem(variable, 0);
+                break;
+            case "ToStringAndClear":
+                Finish(state, variable, instruction);
+                Push(state, _opaque);
+                break;
+            default:
+                // A text can have a width, too.
+                AddTo(state, variable, MostOfPart(given[0]) + (callee.Name == "AppendLiteral" ? 0 : MostOfNumber), instruction);
+                break;
+        }
         return true;
     }
 
@@ -86,18 +99,21 @@ internal sealed partial class MethodTranslator
         }
         if (callee is not { TypeName: "System.String", Name: "Create" } || callee.Signature.ParameterTypes is not [var provider, { IsPlace: true } text]
             || provider.Text != FormatProvider || text.Element?.Text != Interpolation) return false;
-        RequireInterpolation(Pop(state, instruction), instruction);
+        int variable = RequireInterpolation(Pop(state, instruction), instruction);
         if (!IsCulture(Pop(state, instruction))) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
+        Finish(state, variable, instruction);
         Push(state, _opaque);
         return true;
     }
 
     private bool IsCulture(ModelValue value) => value == _culture || value == _invariantCulture || value == _null;
 
-    private void RequireInterpolation(ModelValue address, CilInstruction instruction)
+    /// <returns>The number of that variable.</returns>
+    private int RequireInterpolation(ModelValue address, CilInstruction instruction)
     {
         int variable = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
         if (variable < 0 || variable >= _localTypes.Length || _localTypes[variable].Text != Interpolation) throw Refuse("an interpolated text in another place than a variable", instruction);
+        return _parameters.Count + variable;
     }
 
     // ---- five parts or more with a plus ---------------------------------------------------
@@ -168,14 +184,21 @@ internal sealed partial class MethodTranslator
     /// <summary>The text of all parts in such an array. A null among them adds nothing.</summary>
     private ModelValue Joined(ModelValue parts, int place, CilInstruction instruction)
     {
-        if (_unknownParts.Contains(place)) return _opaque;
         // The last thing that was stored is the outermost. Each element is stored once.
         var stored = new SortedDictionary<UInt128, ModelValue>();
         ModelValue array = parts;
         for (; array.Operation == ModelOperation.SetElement; array = array.Arguments[0])
             if (!array.Arguments[1].IsLiteral || !stored.TryAdd(array.Arguments[1].Literal, array.Arguments[2])) throw Refuse("a text of parts that are not stored one by one", instruction);
         if (array.Operation != ModelOperation.NewArray) throw Refuse("a text of parts that are not stored one by one", instruction);
-        return _values.TextOf(stored.Values.Aggregate(_values.EmptyArray(ModelType.Bits16), (all, part) => _values.Append(all, _values.Units(part))));
+        if (_unknownParts.Contains(place))
+        {
+            // Those that are not stored here are the ones of which nothing is known.
+            RequireRoomForUnknown(IsShort(array.Arguments[0]) ? stored.Values.Sum(part => (long)MostOfPart(part)) + ((long)array.Arguments[0].Literal * _mostUnknown) : Long, instruction);
+            return _opaque;
+        }
+        ModelValue all = stored.Values.Aggregate(_values.EmptyArray(ModelType.Bits16), (before, part) => _values.Append(before, _values.Units(part)));
+        RequireRoomForText(all, instruction);
+        return _values.TextOf(all);
     }
 
     /// <summary><c>ToString()</c> of a number, also with a format or a culture, and of one that can be missing.</summary>

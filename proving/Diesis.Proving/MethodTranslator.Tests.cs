@@ -45,6 +45,8 @@ internal sealed partial class MethodTranslator
 
     private TestCode ReadTest()
     {
+        // A test does not say what its texts have.
+        NoteUnknown(Long);
         var arguments = new ModelValue?[_parameters.Count];
         var places = new ModelValue?[_parameters.Count + _madeAt.Count];
         for (int i = 0; i < arguments.Length; i++)

@@ -609,22 +609,51 @@ theorem order_eq : ∀ a b : List (BitVec 16), order a b = some .eq ↔ a = b
 /-- Null comes before every text, and every text after null. -/
 theorem belowZero_slt (number : BitVec 32) : (belowZero number).slt 0#32 = true := by unfold belowZero; split <;> simp_all
 theorem aboveZero_slt (number : BitVec 32) : (0#32).slt (aboveZero number) = true := by unfold aboveZero; split <;> simp_all
-theorem compareNull_slt (text : Array (BitVec 16)) : (compareNull text).slt 0#32 = true := belowZero_slt _
-theorem compareWithNull_slt (text : Array (BitVec 16)) : (0#32).slt (compareWithNull text) = true := aboveZero_slt _
+theorem compareNull_slt (way : Way) (text : Array (BitVec 16)) : (compareNull way text).slt 0#32 = true := belowZero_slt _
+theorem compareWithNull_slt (way : Way) (text : Array (BitVec 16)) : (0#32).slt (compareWithNull way text) = true := aboveZero_slt _
 theorem belowZero_ne (number : BitVec 32) : belowZero number ≠ 0#32 := by intro h; have := belowZero_slt number; rw [h] at this; exact absurd this (by decide)
 theorem aboveZero_ne (number : BitVec 32) : aboveZero number ≠ 0#32 := by intro h; have := aboveZero_slt number; rw [h] at this; exact absurd this (by decide)
 
 /-- `string.Compare` gives 0 for equal texts only. -/
-theorem compareIgnoringCase_eq_zero (a b : Array (BitVec 16)) : compareIgnoringCase a b = 0#32 ↔ sameIgnoringCase a b = true := by
+theorem compareIgnoringCase_eq_zero (way : Way) (a b : Array (BitVec 16)) : compareIgnoringCase way a b = 0#32 ↔ sameIgnoringCase a b = true := by
   rw [sameIgnoringCase_iff, ← order_eq]
   unfold compareIgnoringCase
   split
   · next h => simp [h]
   · next h => rw [h]; simp [belowZero_ne]
   · next h => rw [h]; simp [aboveZero_ne]
-  · next h => rw [h]; split
-              · simp
-              · next g => simp [g]
+  · next h => rw [h]; split <;> simp [belowZero_ne, aboveZero_ne]
+
+/-- Whether the first of two texts comes before the second, without regard to case. -/
+def before (a b : Array (BitVec 16)) : Bool :=
+  match order (upper a.toList) (upper b.toList) with
+  | some o => o == .lt
+  | none => isFirst (.of a) (.of b)
+
+/-- On which side of zero the number is, whichever way it was asked for. -/
+theorem signs (way : Way) (a b : Array (BitVec 16)) :
+    (compareIgnoringCase way a b).slt 0#32 = before a b ∧ (0#32).slt (compareIgnoringCase way a b) = (!before a b && !sameIgnoringCase a b) := by
+  have below (n : BitVec 32) : (0#32).slt (belowZero n) = false := by
+    have := belowZero_slt n; simp only [BitVec.slt, decide_eq_true_eq, decide_eq_false_iff_not] at *; omega
+  have above (n : BitVec 32) : (aboveZero n).slt 0#32 = false := by
+    have := aboveZero_slt n; simp only [BitVec.slt, decide_eq_true_eq, decide_eq_false_iff_not] at *; omega
+  have same : sameIgnoringCase a b = true ↔ order (upper a.toList) (upper b.toList) = some .eq := by rw [sameIgnoringCase_iff, order_eq]
+  have other (h : order (upper a.toList) (upper b.toList) ≠ some .eq) : sameIgnoringCase a b = false := by rw [← Bool.not_eq_true, same]; exact h
+  unfold compareIgnoringCase before
+  split
+  · next h => rw [h, same.mpr h]; exact ⟨rfl, rfl⟩
+  · next h => rw [h, other (by simp [h])]; exact ⟨belowZero_slt _, below _⟩
+  · next h => rw [h, other (by simp [h])]; exact ⟨above _, aboveZero_slt _⟩
+  · next h =>
+    rw [h, other (by simp [h])]
+    split
+    · next f => simp [f, belowZero_slt, below]
+    · next f => simp [f, aboveZero_slt, above]
+
+/-- All ways to ask agree on which text comes first. -/
+theorem same_sign (way other : Way) (a b : Array (BitVec 16)) :
+    (compareIgnoringCase way a b).slt 0#32 = (compareIgnoringCase other a b).slt 0#32 ∧ (0#32).slt (compareIgnoringCase way a b) = (0#32).slt (compareIgnoringCase other a b) := by
+  rw [(signs way a b).1, (signs way a b).2, (signs other a b).1, (signs other a b).2]; exact ⟨rfl, rfl⟩
 
 /-- Whether a character is a given one of ASCII, in either case. -/
 def isLetter (c k : BitVec 16) : Bool := c == k || (((0x41#16).ule (k &&& 0xffdf#16) && (k &&& 0xffdf#16).ule 0x5a#16) && c == k ^^^ 0x20#16)
@@ -733,9 +762,9 @@ theorem sameIgnoringCase_any' (a : Array (BitVec 16)) (ks : List (BitVec 16)) (a
 end Unicode
 
 /-- When two texts of the code differ, it is known on which side of zero the number is. -/
-theorem Unicode.compareIgnoringCase_slt (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .lt) : (Unicode.compareIgnoringCase a b).slt 0#32 = true := by
+theorem Unicode.compareIgnoringCase_slt (way : Way) (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .lt) : (Unicode.compareIgnoringCase way a b).slt 0#32 = true := by
   unfold Unicode.compareIgnoringCase; rw [h]; exact Unicode.belowZero_slt _
-theorem Unicode.compareIgnoringCase_sgt (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .gt) : (0#32).slt (Unicode.compareIgnoringCase a b) = true := by
+theorem Unicode.compareIgnoringCase_sgt (way : Way) (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .gt) : (0#32).slt (Unicode.compareIgnoringCase way a b) = true := by
   unfold Unicode.compareIgnoringCase; rw [h]; exact Unicode.aboveZero_slt _
 
 namespace Ordinal
@@ -802,18 +831,13 @@ theorem signed_sgt (o : Ordering) (n : BitVec 32) : (0#32).slt (signed o n) = (o
   · exact Unicode.aboveZero_slt n
 
 /-- The number is 0 for equal texts, and for no others. -/
-theorem compare_eq_zero (a b : Array (BitVec 16)) : compare a b = 0#32 ↔ a = b := by unfold compare; rw [signed_eq_zero, order_eq, Array.toList_inj]
-theorem compareSpans_eq_zero (a b : Array (BitVec 16)) : compareSpans a b = 0#32 ↔ a = b := by unfold compareSpans; rw [signed_eq_zero, order_eq, Array.toList_inj]
+theorem compare_eq_zero (way : Way) (a b : Array (BitVec 16)) : compare way a b = 0#32 ↔ a = b := by unfold compare; rw [signed_eq_zero, order_eq, Array.toList_inj]
 
 /-- On which side of zero it is says which text comes first. -/
-theorem compare_slt (a b : Array (BitVec 16)) : (compare a b).slt 0#32 = (order a.toList b.toList == .lt) := signed_slt _ _
-theorem compare_sgt (a b : Array (BitVec 16)) : (0#32).slt (compare a b) = (order a.toList b.toList == .gt) := signed_sgt _ _
-theorem compareSpans_slt (a b : Array (BitVec 16)) : (compareSpans a b).slt 0#32 = (order a.toList b.toList == .lt) := signed_slt _ _
-theorem compareSpans_sgt (a b : Array (BitVec 16)) : (0#32).slt (compareSpans a b) = (order a.toList b.toList == .gt) := signed_sgt _ _
-theorem compareNull_slt (text : Array (BitVec 16)) : (compareNull text).slt 0#32 = true := Unicode.belowZero_slt _
-theorem compareWithNull_slt (text : Array (BitVec 16)) : (0#32).slt (compareWithNull text) = true := Unicode.aboveZero_slt _
-
-theorem swapped (o : Ordering) : (o.swap == .gt) = (o == .lt) ∧ (o.swap == .lt) = (o == .gt) := by cases o <;> decide
+theorem compare_slt (way : Way) (a b : Array (BitVec 16)) : (compare way a b).slt 0#32 = (order a.toList b.toList == .lt) := signed_slt _ _
+theorem compare_sgt (way : Way) (a b : Array (BitVec 16)) : (0#32).slt (compare way a b) = (order a.toList b.toList == .gt) := signed_sgt _ _
+theorem compareNull_slt (way : Way) (text : Array (BitVec 16)) : (compareNull way text).slt 0#32 = true := Unicode.belowZero_slt _
+theorem compareWithNull_slt (way : Way) (text : Array (BitVec 16)) : (0#32).slt (compareWithNull way text) = true := Unicode.aboveZero_slt _
 
 /-- Two texts are equal when both are null, and when none is and they have the same characters. -/
 theorem same_texts (a b : Text) : decide (a = b) = (a.isNull && b.isNull || !a.isNull && !b.isNull && decide (a.units = b.units)) := by
@@ -821,22 +845,24 @@ theorem same_texts (a b : Text) : decide (a = b) = (a.isNull && b.isNull || !a.i
 theorem same_as_text (a : Text) (b : Array (BitVec 16)) : decide (a = .of b) = (!a.isNull && decide (a.units = b)) := by
   rw [Bool.eq_iff_iff, Bool.and_eq_true, decide_eq_true_iff, decide_eq_true_iff]; cases a <;> simp
 
-/-- Two texts beside each other, and the same the other way round. -/
-theorem sides (a b : Array (BitVec 16)) : decide (compare a b = 0#32) = decide (a = b) ∧ (0#32).slt (compare b a) = (compare a b).slt 0#32 ∧ (compare b a).slt 0#32 = (0#32).slt (compare a b) := by
-  refine ⟨by rw [decide_eq_decide]; exact compare_eq_zero a b, ?_, ?_⟩
-  · rw [compare_sgt, compare_slt, order_swap a.toList, (swapped _).1]
-  · rw [compare_sgt, compare_slt, order_swap a.toList, (swapped _).2]
-theorem sidesOfSpans (a b : Array (BitVec 16)) :
-    decide (compareSpans a b = 0#32) = decide (a = b) ∧ (0#32).slt (compareSpans b a) = (compareSpans a b).slt 0#32 ∧ (compareSpans b a).slt 0#32 = (0#32).slt (compareSpans a b) := by
-  refine ⟨by rw [decide_eq_decide]; exact compareSpans_eq_zero a b, ?_, ?_⟩
-  · rw [compareSpans_sgt, compareSpans_slt, order_swap a.toList, (swapped _).1]
-  · rw [compareSpans_sgt, compareSpans_slt, order_swap a.toList, (swapped _).2]
+/-- Whether the first of two texts comes before the second. -/
+def before (a b : Array (BitVec 16)) : Bool := order a.toList b.toList == .lt
+
+/-- What is known of the number for two texts, whichever way it was asked for: when it is 0, and on which side of zero it is otherwise. -/
+theorem sides (way : Way) (a b : Array (BitVec 16)) :
+    decide (compare way a b = 0#32) = decide (a = b) ∧ (compare way a b).slt 0#32 = before a b ∧ (0#32).slt (compare way a b) = before b a := by
+  refine ⟨by rw [decide_eq_decide]; exact compare_eq_zero way a b, compare_slt way a b, ?_⟩
+  rw [compare_sgt, before, order_swap a.toList]
+  cases order a.toList b.toList <;> rfl
+
+/-- All ways to ask agree on which text comes first. -/
+theorem same_sign (way other : Way) (a b : Array (BitVec 16)) :
+    (compare way a b).slt 0#32 = (compare other a b).slt 0#32 ∧ (0#32).slt (compare way a b) = (0#32).slt (compare other a b) := by
+  rw [compare_slt, compare_slt, compare_sgt, compare_sgt]; exact ⟨rfl, rfl⟩
 
 /-- For two texts of the code the order is calculated. -/
-theorem compare_less (a b : Array (BitVec 16)) (h : order a.toList b.toList = .lt) : (compare a b).slt 0#32 = true := by rw [compare_slt, h]; rfl
-theorem compare_more (a b : Array (BitVec 16)) (h : order a.toList b.toList = .gt) : (0#32).slt (compare a b) = true := by rw [compare_sgt, h]; rfl
-theorem compareSpans_less (a b : Array (BitVec 16)) (h : order a.toList b.toList = .lt) : (compareSpans a b).slt 0#32 = true := by rw [compareSpans_slt, h]; rfl
-theorem compareSpans_more (a b : Array (BitVec 16)) (h : order a.toList b.toList = .gt) : (0#32).slt (compareSpans a b) = true := by rw [compareSpans_sgt, h]; rfl
+theorem compare_less (way : Way) (a b : Array (BitVec 16)) (h : order a.toList b.toList = .lt) : (compare way a b).slt 0#32 = true := by rw [compare_slt, h]; rfl
+theorem compare_more (way : Way) (a b : Array (BitVec 16)) (h : order a.toList b.toList = .gt) : (0#32).slt (compare way a b) = true := by rw [compare_sgt, h]; rfl
 end Ordinal
 
 /-- Two texts beside each other: the question is the same both ways, and equal ones have one length. -/
@@ -844,7 +870,7 @@ theorem Unicode.sides (a b : Array (BitVec 16)) : Unicode.sameIgnoringCase a b =
   ⟨Unicode.sameIgnoringCase_comm a b, fun h => by rw [Unicode.size_eq_of_sameIgnoringCase h]⟩
 
 /-- `string.Compare` gives 0 for equal texts, and for no others. -/
-theorem Unicode.compared (a b : Array (BitVec 16)) : decide (Unicode.compareIgnoringCase a b = 0#32) = Unicode.sameIgnoringCase a b := by
+theorem Unicode.compared (way : Way) (a b : Array (BitVec 16)) : decide (Unicode.compareIgnoringCase way a b = 0#32) = Unicode.sameIgnoringCase a b := by
   rw [Bool.eq_iff_iff, decide_eq_true_eq, Unicode.compareIgnoringCase_eq_zero]
 
 /-- The next character, counted from the end. -/
@@ -861,7 +887,7 @@ partial def Unicode.pairsIn (pairs : IO.Ref (Array Expr)) (t : Expr) : MetaM Uni
     if e.isAppOfArity ``Decidable.decide 2 then
       pairsIn pairs (e.getArg! 0)
       return false
-    let asks := [(``sameIgnoringCase, 2), (``compareIgnoringCase, 2), (``compareNull, 1), (``compareWithNull, 1), (``Ordinal.compare, 2), (``Ordinal.compareSpans, 2), (``Ordinal.compareNull, 1), (``Ordinal.compareWithNull, 1)]
+    let asks := [(``sameIgnoringCase, 2), (``compareIgnoringCase, 3), (``compareNull, 2), (``compareWithNull, 2), (``Ordinal.compare, 3), (``Ordinal.compareNull, 2), (``Ordinal.compareWithNull, 2)]
     if asks.any (fun (name, given) => e.isAppOfArity name given) && !e.hasLooseBVars && !(← pairs.get).contains e then pairs.modify (·.push e)
     return true
 
@@ -872,26 +898,24 @@ elab "pairs_of_texts" : tactic => withMainContext do
   let pairs ← IO.mkRef (#[] : Array Expr)
   for t in (← (← getMainGoal).getType) :: (← (← getLCtx).getFVarIds.toList.mapM (·.getType)) do
     Unicode.pairsIn pairs (← instantiateMVars t)
-  let (nulls, texts) := (← pairs.get).partition (·.getAppNumArgs == 1)
-  let (found, orders) := texts.partition (·.isAppOf ``Unicode.sameIgnoringCase)
+  let (found, asked) := (← pairs.get).partition (·.isAppOf ``Unicode.sameIgnoringCase)
+  let (nulls, orders) := asked.partition (·.getAppNumArgs == 2)
   let written (e : Expr) : Bool := e.isAppOfArity ``List.toArray 2 && e.appArg!.listLit?.isSome
   let mut all := found
   let mut known := #[]
   let mut facts ← nulls.mapM fun e => do mkAppM (if e.isAppOf ``Unicode.compareNull then ``Unicode.compareNull_slt else if e.isAppOf ``Unicode.compareWithNull then ``Unicode.compareWithNull_slt
     else if e.isAppOf ``Ordinal.compareNull then ``Ordinal.compareNull_slt else ``Ordinal.compareWithNull_slt) e.getAppArgs
   for order in orders do
-    let given := order.getAppArgs
+    let given := order.getAppArgs.extract 1 3
     let rules ← if order.isAppOf ``Unicode.compareIgnoringCase then do
         let pair ← mkAppM ``Unicode.sameIgnoringCase given
         if !all.contains pair then all := all.push pair
-        facts := facts.push (← mkAppM ``Unicode.compared given)
+        facts := facts.push (← mkAppM ``Unicode.compared order.getAppArgs)
+        facts := facts.push (← mkAppM ``Unicode.signs order.getAppArgs)
         pure [``Unicode.compareIgnoringCase_slt, ``Unicode.compareIgnoringCase_sgt]
-      else if order.isAppOf ``Ordinal.compare then do
-        facts := facts.push (← mkAppM ``Ordinal.sides given)
-        pure [``Ordinal.compare_less, ``Ordinal.compare_more]
       else do
-        facts := facts.push (← mkAppM ``Ordinal.sidesOfSpans given)
-        pure [``Ordinal.compareSpans_less, ``Ordinal.compareSpans_more]
+        facts := facts.push (← mkAppM ``Ordinal.sides order.getAppArgs)
+        pure [``Ordinal.compare_less, ``Ordinal.compare_more]
     if !order.isAppOf ``Unicode.compareIgnoringCase then
       let text (e : Expr) : Option Expr := if e.isAppOfArity ``Text.units 1 then some e.appArg! else none
       match text given[0]!, text given[1]! with
@@ -901,7 +925,7 @@ elab "pairs_of_texts" : tactic => withMainContext do
       | none, none => pure ()
     if given.all written then
       for rule in rules do
-        let fact := mkAppN (mkConst rule) given
+        let fact := mkAppN (mkConst rule) order.getAppArgs
         let .forallE _ asked _ _ ← inferType fact | continue
         if (← withDefault (whnf (← mkDecide asked))).isConstOf ``Bool.true then facts := facts.push (mkApp fact (← mkDecideProof asked))
   for pair in all do
@@ -970,7 +994,7 @@ elab "characters" : tactic => giveNames fun e => match e.getAppFnArgs with
 open Lean Meta Elab Tactic in
 /-- The same for each question whether two texts are equal, where it is known which of them comes first. Fails when there is none. -/
 elab "equal_texts" : tactic => withMainContext do
-  let known ← (← getLCtx).foldlM (init := false) fun known h => return known || ((← instantiateMVars h.type).find? fun e => e.isConstOf ``Ordinal.compare || e.isConstOf ``Ordinal.compareSpans).isSome
+  let known ← (← getLCtx).foldlM (init := false) fun known h => return known || ((← instantiateMVars h.type).find? fun e => e.isConstOf ``Ordinal.compare).isSome
   unless known do throwError "no two texts in order"
   giveNames fun e => match e.getAppFnArgs with
     | (``Decidable.decide, #[asked, _]) => match asked.getAppFnArgs with

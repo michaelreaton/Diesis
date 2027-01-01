@@ -8,6 +8,15 @@ using System.Linq;
 
 namespace Diesis.Proving;
 
+/// <summary>The ways to ask .NET which of two texts comes first: <c>string.Compare</c>, <c>string.CompareOrdinal</c>, <c>Compare</c> of a <c>StringComparer</c>, and <c>CompareTo</c> of two spans.</summary>
+internal enum TextOrder
+{
+    Compare,
+    CompareOrdinal,
+    Comparer,
+    Spans,
+}
+
 /// <summary>
 /// A calculation with <c>double</c>, <c>float</c>, <c>decimal</c> or <c>BigInteger</c>, a count of bits, or a question about a character or the processor. Of those with <c>double</c> and <c>float</c>, and of <c>/</c> and <c>%</c> with <c>decimal</c>, the Lean library
 /// knows no more than that they are calculations, and of the processor, the kind of a character and the upper case of one outside of ASCII no more than that the answer is always the same. The others are written out there.
@@ -18,6 +27,12 @@ namespace Diesis.Proving;
 /// <param name="CanFail">Whether it may end with an exception.</param>
 internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Arguments, ModelType Result, bool CanFail)
 {
+    /// <summary>For the number that says which of two texts comes first, how the code asks for it. In Lean it is the first argument.</summary>
+    public TextOrder? Way { get; init; }
+
+    /// <summary>The function in Lean.</summary>
+    public LeanTerm Term => Way is { } way ? LeanTerm.Apply(LeanTerm.Const(Name), LeanTerm.Const($"Dotnet.Way.{char.ToLowerInvariant(way.ToString()[0])}{way.ToString()[1..]}")) : LeanTerm.Const(Name);
+
     public static readonly ImmutableArray<RealFunction> All =
     [
         .. Floating(ModelType.Double),
@@ -58,13 +73,12 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         new("Dotnet.Unicode.category", [ModelType.Bits32], ModelType.Bits32, false),
         new("Dotnet.Unicode.isWhiteSpace", [ModelType.Bits16], ModelType.Bool, false),
         new("Dotnet.Unicode.sameIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bool, false),
-        new("Dotnet.Unicode.compareIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Unicode.compareNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Unicode.compareWithNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Ordinal.compare", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Ordinal.compareNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Ordinal.compareWithNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
-        new("Dotnet.Ordinal.compareSpans", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        .. Orders("Dotnet.Unicode.compareIgnoringCase", 2, TextOrder.Compare, TextOrder.Comparer, TextOrder.Spans),
+        .. Orders("Dotnet.Unicode.compareNull", 1, TextOrder.Compare, TextOrder.Comparer),
+        .. Orders("Dotnet.Unicode.compareWithNull", 1, TextOrder.Compare, TextOrder.Comparer),
+        .. Orders("Dotnet.Ordinal.compare", 2, TextOrder.Compare, TextOrder.CompareOrdinal, TextOrder.Comparer, TextOrder.Spans),
+        .. Orders("Dotnet.Ordinal.compareNull", 1, TextOrder.Compare, TextOrder.CompareOrdinal, TextOrder.Comparer),
+        .. Orders("Dotnet.Ordinal.compareWithNull", 1, TextOrder.Compare, TextOrder.CompareOrdinal, TextOrder.Comparer),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -77,25 +91,29 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     /// <summary>Whether two arrays of characters are equal for <c>StringComparison.OrdinalIgnoreCase</c>.</summary>
     public static RealFunction SameIgnoringCase => ByName["Dotnet.Unicode.sameIgnoringCase"];
 
-    /// <summary>The number that <c>string.Compare</c> gives for them, and the numbers for null and a text and for a text and null.</summary>
-    public static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderIgnoringCase => OrderIn("Unicode", "compareIgnoringCase");
+    /// <summary>The number that says which of two texts comes first. .NET promises its sign only, so each way to ask has a number of its own.</summary>
+    /// <param name="way">How the code asks.</param>
+    /// <param name="ignoresCase">Whether <c>StringComparison.OrdinalIgnoreCase</c> is asked for, and not <c>Ordinal</c>.</param>
+    public static RealFunction Order(TextOrder way, bool ignoresCase) => OrderNamed(way, ignoresCase ? "Dotnet.Unicode.compareIgnoringCase" : "Dotnet.Ordinal.compare");
 
-    /// <summary>The same with <c>StringComparison.Ordinal</c>.</summary>
-    public static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderByNumber => OrderIn("Ordinal", "compare");
+    /// <summary>The number where one of the two is null.</summary>
+    /// <param name="way">How the code asks.</param>
+    /// <param name="ignoresCase">As with <see cref="Order"/>.</param>
+    /// <param name="isFirst">Whether the first one is null, and not the second.</param>
+    public static RealFunction OrderOfNull(TextOrder way, bool ignoresCase, bool isFirst) => OrderNamed(way, $"Dotnet.{(ignoresCase ? "Unicode" : "Ordinal")}.{(isFirst ? "compareNull" : "compareWithNull")}");
 
-    /// <summary>For two spans with <c>StringComparison.Ordinal</c> .NET gives other numbers than for two texts, though with the same sign.</summary>
-    public static RealFunction OrderOfSpans => ByName["Dotnet.Ordinal.compareSpans"];
+    /// <summary>Whether the function compares two texts.</summary>
+    public bool ComparesTexts => Way is not null || Name == "Dotnet.Unicode.sameIgnoringCase";
 
-    /// <summary>Whether the function compares two texts in one of these ways.</summary>
-    public bool ComparesTexts => Name.StartsWith("Dotnet.Ordinal.", StringComparison.Ordinal) || Name is "Dotnet.Unicode.sameIgnoringCase" or "Dotnet.Unicode.compareIgnoringCase" or "Dotnet.Unicode.compareNull" or "Dotnet.Unicode.compareWithNull";
+    private static RealFunction OrderNamed(TextOrder way, string name) => All.First(f => f.Way == way && f.Name == name);
 
-    private static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderIn(string space, string texts)
-        => (ByName[$"Dotnet.{space}.{texts}"], ByName[$"Dotnet.{space}.compareNull"], ByName[$"Dotnet.{space}.compareWithNull"]);
+    private static IEnumerable<RealFunction> Orders(string name, int texts, params TextOrder[] ways)
+        => ways.Select(way => new RealFunction(name, [.. Enumerable.Repeat(ModelType.ArrayOf(ModelType.Bits16), texts)], ModelType.Bits32, false) { Way = way });
 
     /// <summary>Whether the processor has the instructions of <c>Bmi2.X64</c>.</summary>
     public static RealFunction HasBmi2X64 => All[^1];
 
-    private static readonly Dictionary<string, RealFunction> ByName = All.ToDictionary(static f => f.Name);
+    private static readonly Dictionary<string, RealFunction> ByName = All.Where(static f => f.Way is null).ToDictionary(static f => f.Name);
 
     /// <param name="type">Which kind of number it is about.</param>
     /// <param name="name">Its name in Lean without that of the type.</param>
