@@ -187,6 +187,32 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
+    /// <summary>For each type that a type here names as its base class or interface, wherever it is defined, the types that do so.</summary>
+    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow => field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+
+    private IEnumerable<((CodeAssembly, TypeDefinitionHandle) Above, TypeDefinitionHandle Type)> FindDirectlyBelow()
+    {
+        foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
+        {
+            TypeDefinition definition = Metadata.GetTypeDefinition(type);
+            foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => Metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
+            {
+                if (above.IsNil) continue;
+                (CodeAssembly, TypeDefinitionHandle) found;
+                try
+                {
+                    found = Locate(ReplacedTest.GenericOf(this, above));
+                }
+                catch (NotModeledException)
+                {
+                    // The library is not there, and .NET loads no type without what is above it.
+                    continue;
+                }
+                yield return (found, type);
+            }
+        }
+    }
+
     /// <summary>The assemblies in the same folder that this one refers to. One that cannot be read as such is left out.</summary>
     public IEnumerable<CodeAssembly> ReferencesBeside()
     {

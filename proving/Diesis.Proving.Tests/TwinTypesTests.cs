@@ -863,24 +863,28 @@ public sealed class TwinTypesTests
 
     /// <summary>
     /// <c>Shop.Newest().ToString()</c> calls a method of .NET, which the type of the object has in a way of its own. Only the declaration of <c>Newest</c> says which type that is, or the one of a field, or of the test when it
-    /// gets the object.
+    /// gets the object. The object can also be of a class below. A package can make one itself, when its method takes nothing but a method of the test that wants one.
     /// </summary>
     [Theory]
     [InlineData("a method")]
     [InlineData("a method for every type")]
     [InlineData("a method of a generic type")]
     [InlineData("a field")]
+    [InlineData("a package")]
     [InlineData("the test")]
     public void An_old_test_uses_the_methods_of_an_object_that_it_gets(string from)
         => InAFolder(folder =>
         {
-            Type? price = null, box = null, shop = null;
+            Type? price = null, box = null, shop = null, package = null;
             Save(folder, "Project", module =>
             {
                 TypeBuilder type = module.DefineType("Price", TypeAttributes.Public);
                 WriteText(type);
                 type.DefineDefaultConstructor(MethodAttributes.Public);
                 price = type.CreateType();
+                type = module.DefineType("Dear", TypeAttributes.Public, price);
+                WriteText(type);
+                type.CreateType();
                 type = module.DefineType("Box`1", TypeAttributes.Public);
                 type.DefineGenericParameters("T");
                 WriteText(type);
@@ -895,9 +899,19 @@ public sealed class TwinTypesTests
                 type.DefineField("Last", price, FieldAttributes.Public | FieldAttributes.Static);
                 shop = type.CreateType();
             });
+            Save(folder, "Package", module =>
+            {
+                TypeBuilder type = module.DefineType("Package", OnlyShared);
+                MethodBuilder all = type.DefineMethod("ForAll", Shared);
+                all.SetParameters(typeof(Action<>).MakeGenericType(all.DefineGenericParameters("T")));
+                all.SetReturnType(typeof(void));
+                all.GetILGenerator().Emit(OpCodes.Ret);
+                package = type.CreateType();
+            });
             Save(folder, "Written", module =>
             {
-                MethodBuilder user = module.DefineType("User", OnlyShared).DefineMethod("Use", Shared, typeof(void), from == "the test" ? [price!] : []);
+                TypeBuilder written = module.DefineType("User", OnlyShared);
+                MethodBuilder user = written.DefineMethod("Use", Shared, typeof(void), from == "the test" ? [price!] : []);
                 ILGenerator code = user.GetILGenerator();
                 switch (from)
                 {
@@ -913,6 +927,17 @@ public sealed class TwinTypesTests
                     case "a field":
                         code.Emit(OpCodes.Ldsfld, shop!.GetField("Last")!);
                         break;
+                    case "a package":
+                        MethodBuilder shown = written.DefineMethod("Show", Shared, typeof(void), [price!]);
+                        // The code is only read. So nobody misses the delegate around the method.
+                        code.Emit(OpCodes.Ldftn, shown);
+                        code.Emit(OpCodes.Pop);
+                        code.Emit(OpCodes.Ldnull);
+                        code.Emit(OpCodes.Call, package!.GetMethod("ForAll")!.MakeGenericMethod(price!));
+                        code.Emit(OpCodes.Ret);
+                        code = shown.GetILGenerator();
+                        code.Emit(OpCodes.Ldarg_0);
+                        break;
                     default:
                         code.Emit(OpCodes.Ldarg_0);
                         break;
@@ -920,12 +945,13 @@ public sealed class TwinTypesTests
                 code.Emit(OpCodes.Callvirt, typeof(object).GetMethod("ToString")!);
                 code.Emit(OpCodes.Pop);
                 code.Emit(OpCodes.Ret);
-                ((TypeBuilder)user.DeclaringType!).CreateType();
+                written.CreateType();
             });
             using CodeLibrary library = Open(folder, "Written");
             CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
             CodeUse[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "User.Use")).Handle], [], static name => name == "Project", [])];
-            Assert.Single(uses, u => u.Text == (from.StartsWith("a method ", StringComparison.Ordinal) ? "Box<int>.ToString()" : "Price.ToString()"));
+            Assert.Equal(from.StartsWith("a method ", StringComparison.Ordinal) ? ["Box<int>.ToString()"] : ["Dear.ToString()", "Price.ToString()"],
+                uses.Select(static u => u.Text).Where(static t => t.EndsWith(".ToString()", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
 
             static void WriteText(TypeBuilder type)
             {
@@ -934,6 +960,69 @@ public sealed class TwinTypesTests
                 code.Emit(OpCodes.Ret);
             }
         });
+
+    /// <summary>
+    /// The code of a test names the class of each object that it makes itself. Of one that comes from elsewhere only the declared type is known, and what it has in place of a method can be that of every class below. So a
+    /// method without a body stays in the list, whatever other classes the test names, and a method with one brings those in its place along. Where the test names the class of every object, the method without a body goes.
+    /// </summary>
+    [Theory]
+    [InlineData("OfAMethod", Item, OneGift, NewGift, "Of(int)")]
+    [InlineData("OfAField", Item, OneGift, NewGift, "First")]
+    [InlineData("OfAFieldOfTheTest", Item, OneGift, NewGift)]
+    [InlineData("OfAFieldThatAnotherOneFills", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)")]
+    [InlineData("OfAListThatOthersFill", Item, OneGift, NewGift)]
+    [InlineData("OfAVariable", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)")]
+    [InlineData("OfAnArray", Item, OneGift, NewGift, "Fill(Diesis.Samples.Given.IItem[])")]
+    [InlineData("OfAList", Item, OneGift, NewGift, "Filled(int)")]
+    [InlineData("OfATask", Item, OneGift, NewGift, "Later(int)")]
+    [InlineData("OfADelegate", Item, OneGift, NewGift, "Each(int, System.Action<Diesis.Samples.Given.IItem>)")]
+    [InlineData("OfADelegateOfTheProject", Item, OneGift, NewGift, "Ask(int, Diesis.Samples.Given.Question)", "Question.new(object, nint)")]
+    [InlineData("OfAMethodThatTheProjectCalls", Item, OneGift, NewGift, "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
+    [InlineData("OfACast", Item, OneGift, NewGift, "Anything(int)")]
+    [InlineData("OfAQuestion", Item, OneGift, NewGift, "Anything(int)")]
+    [InlineData("OfAMethodOfNet", Item, OneGift, NewGift, "Anything(int)")]
+    [InlineData("OfCodeForEveryType", Item, OneGift, NewGift, "Same<!!0>(!!0)")]
+    [InlineData("OfAnotherTypeArgument", "IHolds<int>.get_Content()", "Packed(int)", "Letter<string>.new(string)", "Parcel<string>.get_Content()")]
+    [InlineData("BesideOneForEveryType", "IHolds<int>.get_Content()", "Packed(int)")]
+    [InlineData("ThroughAHelperForEveryType", "IHolds<!!0>.get_Content()", "IHolds<string>.get_Content()")]
+    [InlineData("TextOfOne", "Of(int)", "Price.ToString()")]
+    [InlineData("TextOfTheLast", "Owner.Last()", "Owner.new()", "Seller.Last()", "Seller.new()", "Price.ToString()")]
+    [InlineData("TextOfAnException", "Sell(int)", "SoldOutException.get_Message()")]
+    [InlineData("ThroughAnInterfaceOfTheTest", "Fee.Cost()", "Fee.new()")]
+    [InlineData("OfBoth", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
+    [InlineData("OfAFieldThatTheTestFills", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
+    [InlineData("OfAFieldThatOthersRead", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
+    [InlineData("OfAnotherTypeArgumentThatFits", "Words.Next()", "Words.new()")]
+    [InlineData("OfACallWithItsOwnObject", "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
+    public void An_old_test_uses_what_every_object_can_have_that_comes_from_elsewhere(string name, params string[] used)
+    {
+        foreach (bool optimized in new[] { true, false })
+        {
+            string tests = CompiledCodeSupport.OldTests(optimized);
+            using CodeLibrary library = CodeLibrary.Beside(tests);
+            CodeAssembly own = library.Open(tests);
+            MethodDefinitionHandle test = Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.UnknownObjects." + name)).Handle;
+            IEnumerable<string> uses = ReplacedTest.Read(own, [test], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text.Replace("the field ", "", StringComparison.Ordinal));
+            Assert.Equal(used.Select(static u => "Diesis.Samples.Given." + u).Order(StringComparer.Ordinal), uses.Order(StringComparer.Ordinal));
+        }
+    }
+
+    /// <summary>A method can lead from each type to one more. The list ends all the same, and where it does, nobody can tell the type any more.</summary>
+    [Fact]
+    public void What_an_old_test_uses_has_an_end()
+    {
+        string tests = CompiledCodeSupport.OldTests(true);
+        using CodeLibrary library = CodeLibrary.Beside(tests);
+        CodeAssembly own = library.Open(tests);
+        string[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.UnknownObjects.OfRows")).Handle], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text)];
+        const string Row = "Diesis.Samples.Given.Row";
+        Assert.Contains(Row + "<int>.Rows()", uses);
+        Assert.Contains($"{Row}<{Row}<int>>.Count()", uses);
+        Assert.Contains(Row + "`1.Count()", uses);
+        Assert.InRange(uses.Length, 3, 30);
+    }
+
+    private const string Item = "IItem.Cost()", OneGift = "Gift.Cost()", NewGift = "Gift.new()";
 
     /// <summary>The same for two type arguments that are written in one way: a theorem about the objects for one of them says nothing about those for the other one.</summary>
     [Fact]

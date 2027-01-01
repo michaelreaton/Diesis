@@ -29,6 +29,23 @@ internal sealed partial class CodeAssembly
     /// </summary>
     public ILookup<EntityHandle, MethodDefinitionHandle> WritersOfFields => field ??= FindWritersOfFields().Distinct().ToLookup(static w => w.Field, static w => w.Method);
 
+    /// <summary>For each field of this assembly, the methods here that name it, and whether they write to it or make a reference to it there.</summary>
+    public ILookup<FieldDefinitionHandle, (MethodDefinitionHandle Method, bool Writes)> UsesOfOwnFields => field ??= FindUsesOfOwnFields().Distinct().ToLookup(static u => u.Field, static u => (u.Method, u.Writes));
+
+    private IEnumerable<(FieldDefinitionHandle Field, MethodDefinitionHandle Method, bool Writes)> FindUsesOfOwnFields()
+    {
+        foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
+        {
+            int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
+            if (address == 0) continue;
+            foreach (CilInstruction instruction in CilCode.Read(BodyAt(address).GetILReader(), ""))
+            {
+                bool writes = instruction.Operation is ILOpCode.Ldflda or ILOpCode.Stfld or ILOpCode.Ldsflda or ILOpCode.Stsfld;
+                if ((writes || instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldsfld) && CodeTypes.OwnFieldOf(this, CilStack.TokenOf(instruction)) is { } field) yield return (field, handle, writes);
+            }
+        }
+    }
+
     /// <summary>For the structs of which it was asked so far: whether every method that .NET could call only reads the struct.</summary>
     public Dictionary<TypeDefinitionHandle, bool> StructsThatStay { get; } = [];
 

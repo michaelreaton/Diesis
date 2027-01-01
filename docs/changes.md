@@ -27,8 +27,10 @@ known. We and our reviewers found the others beside them, and no user has report
   reads such a field, by its name or through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name.
   The same happened when it calls such a method by way of an interface or of a class above, and for an object that it gets from a method: `Shop.Newest().ToString()` names only `object.ToString`. `CheckByRunning` did not name
   these properties either. Such a test has to stay now, or the claim names the type in `ApartTypes`. `CheckByRunning` still takes a theorem about `Box<int>` for one about every `Box<T>`: .NET does not say which one ran.
-  **A gap is left** ([271](https://github.com/michaelreaton/Diesis/issues/271)): when the code of the test does not say of which class an object is, for example because a method gives it back as an interface, `Check` can
-  still miss a method of that class. `CheckByRunning` finds it.
+- **An old test with an object whose class its code does not name** ([271](https://github.com/michaelreaton/Diesis/issues/271)). `Shop.Newest().Cost() + new Gift().Cost()` was called replaced by a theorem that says nothing about
+  `Price.Cost`: `Newest` gives back an interface, and the gift, the only class with a `Cost` that the test names, stood for the price. Now every object that the test does not make itself counts as one of every class of the project below its declared type. That
+  goes for what a method or a field gives, an `out` variable, what a list that others can fill has in it, the parameter of a lambda, an exception that is caught, and what a cast finds. Such a test stays, and the message names the method of
+  the interface. Write the class into the test, as in `((Price)Shop.Newest()).Cost()`, and the message names `Price.Cost` in its place.
 - **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
   proved to be the same. Models of both have no place in one file any more.
 - **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
