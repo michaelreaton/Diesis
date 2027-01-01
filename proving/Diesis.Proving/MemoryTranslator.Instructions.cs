@@ -732,7 +732,6 @@ internal sealed partial class MemoryTranslator
                 return;
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsRefused:
                 if (!_code.IsForOneClass(instruction)) throw _code.RefusalAt(instruction);
-                if (!_begin.HasFlag(Beginning.IsTold)) throw new NeedsBegin(Beginning.IsTold);
                 EndUnknown(instruction.Offset, _code.RefusalAt(instruction), 0, state, at!);
                 at = null;
                 return;
