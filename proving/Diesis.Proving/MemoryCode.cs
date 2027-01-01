@@ -60,6 +60,12 @@ internal sealed partial class MemoryCode
 
     public int Parameters { get; private set; }
 
+    /// <summary>Why a method that frees a handle has no model for itself.</summary>
+    public const string HandleOfAnother = "a handle that is freed where nobody knows whether it is one";
+
+    /// <summary>Whether such a method of .NET stands in the place of its call.</summary>
+    public bool FreesHandles { get; private init; }
+
     /// <summary>How many variables the method itself has. Behind them are those of the methods in the place of their calls.</summary>
     public int OwnVariables { get; private set; }
 
@@ -93,10 +99,11 @@ internal sealed partial class MemoryCode
 
     /// <param name="method">The method.</param>
     /// <param name="hasMeaning">Whether a call of a method has a meaning of its own in a model, so that its code is of no interest.</param>
+    /// <param name="freesHandles">Whether a method of .NET that frees a handle stands in the place of its call. Only who made the handle knows that it is one.</param>
     /// <exception cref="NotModeledException">The method has no code that could be followed.</exception>
-    public static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning)
+    public static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, bool freesHandles)
     {
-        var code = new MemoryCode(method, hasMeaning);
+        var code = new MemoryCode(method, hasMeaning) { FreesHandles = freesHandles };
         code._variables.AddRange(ParametersOf(method));
         code.Parameters = code._variables.Count;
         code.Add(method, 0, code.Parameters, null, [method]);
@@ -535,7 +542,7 @@ internal sealed partial class MemoryCode
         if (constrained is not null && !CodeTypes.IsStruct(constrained) && !called.IsStatic) throw new NotModeledException("a call on a type parameter that is a class", method.Display, instruction.Offset);
         if (isNew && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName == "System.String") (called, isNew, instruction) = (MakerOfText(called, origin), false, instruction with { Operation = ILOpCode.Call });
         // A delegate and an exception of .NET are made here.
-        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called))
+        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called) && !(FreesHandles && !isNew && IsSmall(called, around) && CodeModels.WhyNotInMemory(called) is { Construct: HandleOfAnother }))
         {
             WriteUnknown(called, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, isOfAnyClass: false, origin);
             return;

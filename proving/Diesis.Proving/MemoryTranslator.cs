@@ -185,6 +185,9 @@ internal sealed partial class MemoryTranslator
         public Beginning What => what;
     }
 
+    /// <summary>A method of .NET that frees a handle stands in the place of its call, and the handle was not made here. The method is followed again then, with the call.</summary>
+    private sealed class NeedsOwnHandle : Exception;
+
     /// <summary>What a method does with the memory that it gets, before its first instruction.</summary>
     [Flags]
     private enum Beginning
@@ -286,7 +289,11 @@ internal sealed partial class MemoryTranslator
     {
         try
         {
-            return Followed(method);
+            return Followed(method, freesHandles: method.Assembly.Library.IsOfProgram(method.Assembly));
+        }
+        catch (NeedsOwnHandle)
+        {
+            return Followed(method, freesHandles: false);
         }
         catch (Exception fault) when (fault is ArgumentException or InvalidOperationException or IndexOutOfRangeException or NullReferenceException or InvalidCastException or KeyNotFoundException)
         {
@@ -295,16 +302,16 @@ internal sealed partial class MemoryTranslator
         }
     }
 
-    private static MethodModel Followed(CilMethod method)
+    private static MethodModel Followed(CilMethod method, bool freesHandles)
     {
-        MemoryCode code = MemoryCode.Read(method, HasMeaning);
+        MemoryCode code = MemoryCode.Read(method, HasMeaning, freesHandles);
         CodeBlocks blocks = Read();
         if (blocks.JumpIntoLoop is not null)
         {
             var copiedFrom = new Dictionary<int, int>();
             // When there are too many ways into it, a model ends where they meet.
             if (new LoopEntries(code.Instructions, copiedFrom, Handlers).MakeSingle()) code.Copied(copiedFrom);
-            else code = MemoryCode.Read(method, HasMeaning);
+            else code = MemoryCode.Read(method, HasMeaning, freesHandles);
             var ended = new HashSet<int>();
             for (blocks = Read(); blocks.JumpIntoLoop is { } entry; blocks = Read())
             {

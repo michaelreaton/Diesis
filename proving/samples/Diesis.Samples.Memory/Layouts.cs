@@ -40,6 +40,16 @@ internal struct Named { public byte Mark; public string? Name; public long Numbe
 
 internal struct Outer { public Spread Inside; public byte Mark; public Key Key; }
 
+/// <summary>An enum in a generic type has the type parameters of that type, and is a number as any other.</summary>
+internal static class Lamp<T>
+{
+    internal enum State : short { Off, On = 5, Dim }
+
+    public static State Next(State now) => now switch { State.Off => State.On, State.On => State.Dim, _ => State.Off };
+}
+
+internal static class LampOfText { public static Lamp<string>.State Next(Lamp<string>.State now) => Lamp<string>.Next(now); }
+
 /// <summary>Where the fields of a struct stand, seen through the bytes of an array and through references of other types.</summary>
 internal static unsafe class Layouts
 {

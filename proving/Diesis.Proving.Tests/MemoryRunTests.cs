@@ -25,6 +25,7 @@ public class MemoryRunTests
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
         ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
+        ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
     };
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
@@ -34,7 +35,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 
@@ -102,38 +103,45 @@ public class MemoryRunTests
             Assert.InRange(check.Same, 20, 200);
         });
 
+    /// <summary>The model that knows no memory has such an enum as a number, too, and declares no type for it.</summary>
+    [Fact]
+    public void An_enum_in_a_generic_type_is_a_number()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            CilMethod next = Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.LampOfText.Next"));
+            var models = new CodeModels();
+            models.Add(next);
+            string text = models.Write();
+            Assert.Contains("BitVec 16", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("structure", text, StringComparison.Ordinal);
+        });
+
     /// <summary>The constructor of this one asks the runtime for its text, and does no more than that.</summary>
     [Fact]
     public void An_exception_with_a_text_of_the_runtime_has_a_model()
         => WithSamples("Diesis.Samples.Memory", true, static (library, _, _) =>
         {
             CilMethod full = Assert.Single(CodeModels.Find(library.Open(typeof(object).Assembly.Location), "System.ThrowHelper.ThrowOutOfMemoryException"));
-            Assert.Contains("System.OutOfMemoryException", new CodeModelsOfOne(full).Text, StringComparison.Ordinal);
+            Assert.Contains("System.OutOfMemoryException", TextOf(full), StringComparison.Ordinal);
         });
 
-    /// <summary>Where a virtual call meets a class whose method has no model, the model is silent, and its comment says about what.</summary>
+    /// <summary>Which method a virtual call runs is known for the classes that the code has. For any other class, and for what nobody knows, the model names the call and goes on behind it.</summary>
     [Fact]
-    public void A_model_says_what_it_is_silent_about()
+    public void A_virtual_call_goes_on_where_nobody_knows_the_class()
         => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
         {
-            CilMethod[] silent = [.. MethodsOf(assembly, "Diesis.Samples.Memory.Calls").Where(static m => CodeModels.WhyNotInMemory(m) is null && new CodeModelsOfOne(m).IsSilent)];
-            Assert.NotEmpty(silent);
-            foreach (CilMethod method in silent) Assert.Contains($"It says nothing where it comes to {CodeModels.InMemoryOf(method).SilentAbout.First()}", new CodeModelsOfOne(method).Text, StringComparison.Ordinal);
+            string rest = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Calls.Rest")));
+            Assert.Contains("isOf it \"Diesis.Samples.Memory.RealPause\"", rest, StringComparison.Ordinal);
+            Assert.Contains("\"void System.Threading.Thread.Sleep(int)\"", rest, StringComparison.Ordinal);
+            Assert.Contains("m.unknown (BitVec 32) \"virtual int Diesis.Samples.Memory.Pause.Take()\" it", rest, StringComparison.Ordinal);
+            Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
 
-    private sealed class CodeModelsOfOne
+    private static string TextOf(CilMethod method)
     {
-        public CodeModelsOfOne(CilMethod method)
-        {
-            var models = new CodeModels();
-            models.AddInMemory(method);
-            Text = models.Write();
-            IsSilent = CodeModels.InMemoryOf(method).SilentAbout.Count > 0;
-        }
-
-        public string Text { get; }
-
-        public bool IsSilent { get; }
+        var models = new CodeModels();
+        models.AddInMemory(method);
+        return models.Write();
     }
 
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)

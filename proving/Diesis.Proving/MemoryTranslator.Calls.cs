@@ -348,7 +348,7 @@ internal sealed partial class MemoryTranslator
             {
                 // Two objects are one or not, and what their bytes are says nothing about them.
                 "IsBitwiseEquatable" when !CodeTypes.IsStruct(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
-                "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
+                "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) || called.TypeArguments[0].Text == "System.Text.Rune" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
                 // A type that says itself when two values are equal is asked.
                 "IsBitwiseEquatable" when SaysWhatIsEqual(called.TypeArguments[0], called.Assembly) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
                 "EnumEquals" when called.TypeArguments.Count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
@@ -424,7 +424,7 @@ internal sealed partial class MemoryTranslator
             "System.Globalization.CultureData" when called.Name == "GetCultureData" => SaysNothing,
             "System.GC" => called.Name switch
             {
-                "GetMaxGeneration" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("the oldest generation of the collector", s), 32, signed: false)),
+                "GetMaxGeneration" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.oldestGeneration"))),
                 "GetMemoryInfo" when count == 2 => NumbersOfCollector,
                 "AllocateUninitializedArray" or "AllocateArray" when count == 2 => NewArrayOfCollector,
                 "GetAllocatedBytesForCurrentThread" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("how many bytes this thread has allocated", s)),

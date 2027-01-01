@@ -35,7 +35,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>What .NET does with a number that is no handle, or was freed before, is not said anywhere. So it has to be one that was made here.</summary>
     private static void FreeHandle(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        if (!state.Pins.ContainsKey(call.Given[0].Single)) throw t.Refuse("a handle that is freed where nobody knows whether it is one", call.Instruction);
+        if (!state.Pins.ContainsKey(call.Given[0].Single)) throw t._code.FreesHandles ? new NeedsOwnHandle() : t.Refuse(MemoryCode.HandleOfAnother, call.Instruction);
         state.Pins = state.Pins.Remove(call.Given[0].Single);
     }
 

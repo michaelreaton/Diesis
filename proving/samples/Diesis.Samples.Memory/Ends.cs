@@ -53,7 +53,7 @@ internal struct Strip : IShape { public int Length, Width; public int Area() { L
 
 internal class Pause { public virtual int Take() => 0; }
 
-/// <summary>Nobody knows how long this takes, so its method has no model, and neither has a call of it.</summary>
+/// <summary>Nobody knows how long this takes, and what other threads do meanwhile.</summary>
 internal sealed class RealPause : Pause { public override int Take() { System.Threading.Thread.Sleep(0); return 1; } }
 
 /// <summary>Calls of which the class of the object says where they go.</summary>

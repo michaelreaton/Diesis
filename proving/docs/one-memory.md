@@ -45,7 +45,7 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 - `.value r m'`: the call returns `r`.
 - `.throws e m'`: it throws the exception with the number `e`. What was written before the exception is in `m'`, and `catch` and `finally` see it.
 - `.lost`: the call reads or writes outside of an object, through a pointer or by `Unsafe`. .NET does not look there, and may read anything or end the program. **Every claim about a result is false of it.** Whoever proves one has to prove that no way
-  leads there, and that is memory safety. The model also ends so where a virtual call meets a class whose method has no model: it says nothing there and names the method in its comment.
+  leads there, and that is memory safety.
 
 ## What nobody knows
 

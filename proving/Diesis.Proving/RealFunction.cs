@@ -63,6 +63,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. OfVectors(),
         new("Dotnet.Processor.has", [ModelType.Text], ModelType.Bool, false),
         new("Dotnet.Processor.pageSize", [], ModelType.Bits32, false),
+        new("Dotnet.oldestGeneration", [], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
