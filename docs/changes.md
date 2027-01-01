@@ -2,6 +2,12 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 2.4.0
+
+- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET 10 and 11 can end the whole process when a copy of an assembly is unloaded
+  while other tests throw exceptions in copies of their own ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074)). Two of our own test runs on .NET 10 ended in the middle, and
+  this is the most likely cause. Now nothing is unloaded, so each call of `CheckByRunning` keeps the memory of one copy of your project's assemblies until the tests end.
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as

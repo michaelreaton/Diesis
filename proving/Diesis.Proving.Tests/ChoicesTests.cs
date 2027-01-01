@@ -28,7 +28,7 @@ public class ChoicesTests
         // What is written through one of them may be what the other one is.
         Assert.Equal(["ByReference", "OfObjects", "WritesInALoop", "WritesToAnArray"], withCondition.Order());
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(7);
         var wrong = new List<string>();
@@ -47,7 +47,6 @@ public class ChoicesTests
             }
             Assert.True(returned > 0, $"{model.Method.Display} never returns");
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(5))}");
     }
 
@@ -69,7 +68,7 @@ public class ChoicesTests
         string path = CompiledCodeSupport.Samples(optimized);
         var refused = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var conditions = new SortedSet<string>(StringComparer.Ordinal);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(11);
         var wrong = new List<string>();
@@ -99,7 +98,6 @@ public class ChoicesTests
             }
             Assert.True(returned > 0, $"{method.Display} never returns");
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(8))}");
         Assert.Equal(
             """

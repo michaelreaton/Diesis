@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -479,9 +478,8 @@ public class UnfinishedObjectTests
             string name = models.Add(Assert.Single(CodeModels.Find(library.Open(path), "Written.User.Use")));
             if (then is not null)
             {
-                var context = new AssemblyLoadContext("written", isCollectible: true);
+                var context = LoadedCopies.New("written");
                 then(models, models.Methods.Single(m => m.Name == name).Model, CompiledCodeSupport.LoadCopy(context, path).GetType("Written.User")!.GetMethod("Use")!);
-                context.Unload();
             }
             return null;
         }

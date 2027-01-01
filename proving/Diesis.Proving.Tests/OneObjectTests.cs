@@ -216,7 +216,7 @@ public sealed class OneObjectTests
     /// <summary>The samples, to be read and to be run.</summary>
     private sealed class Loaded : IDisposable
     {
-        private readonly System.Runtime.Loader.AssemblyLoadContext _context = new("one-object", isCollectible: true);
+        private readonly System.Runtime.Loader.AssemblyLoadContext _context = new("one-object");
         private readonly CodeLibrary _library;
         private readonly CodeAssembly _samples;
 
@@ -271,10 +271,6 @@ public sealed class OneObjectTests
             return (modeled, wrong);
         }
 
-        public void Dispose()
-        {
-            _library.Dispose();
-            _context.Unload();
-        }
+        public void Dispose() => _library.Dispose();
     }
 }

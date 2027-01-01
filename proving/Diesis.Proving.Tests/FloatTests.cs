@@ -6,7 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -60,7 +59,7 @@ public class FloatTests
     public void A_whole_number_is_rounded_once_or_twice_as_the_code_says(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new AssemblyLoadContext("floats", isCollectible: true);
+        var context = LoadedCopies.New("floats");
         Type loaded = context.LoadFromAssemblyPath(path).GetType("Diesis.Samples.Floats", throwOnError: true)!;
         const ulong Large = (1UL << 63) + (1UL << 39) + 1;
         const long Signed = (1L << 62) + (1L << 38) + 1;
@@ -69,7 +68,6 @@ public class FloatTests
         Assert.Equal((0xde800001u, 0xde800000u), (Bits("OfLong", -Signed), Bits("OfLongByDouble", -Signed)));
         Assert.Equal((0x4b800000u, 0x4b800001u), (Bits("OfUInt", (1u << 24) + 1), Bits("OfUInt", (1u << 24) + 2)));
         Assert.Equal(0x3f800001u, Bits("RoundedOnce", 1f, BitConverter.UInt32BitsToSingle(0x33800001)));
-        context.Unload();
 
         uint Bits(string name, params object[] given)
         {
@@ -129,7 +127,7 @@ public class FloatTests
             type.CreateType();
             assembly.Save(path);
 
-            var context = new AssemblyLoadContext("shapes", isCollectible: true);
+            var context = LoadedCopies.New("shapes");
             Assembly compiled = CompiledCodeSupport.LoadCopy(context, path);
             const ulong Large = (1UL << 63) + (1UL << 39) + 1;
             Assert.Equal(0x5f000001u, Agrees("Once", Large));
@@ -137,7 +135,6 @@ public class FloatTests
             Assert.Equal((0x5f000000u, 0x3dcccccdu), (Agrees("FromTwoSides", Large, 0.1, false), Agrees("FromTwoSides", Large, 0.1, true)));
             foreach (string shape in new[] { "FallsIn", "OfOneSize", "Compared", "GivenBack", "Kept", "Handed", "Chosen" })
                 Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "FloatShapes.Cases." + shape));
-            context.Unload();
 
             uint Agrees(string shape, params object[] given)
             {
