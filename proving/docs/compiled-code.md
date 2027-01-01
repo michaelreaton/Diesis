@@ -75,7 +75,7 @@ field beside it is handed on with `ref` and no code asks for `Delegate.Target`: 
 `ApartTypes`: `typeof(Func<int, int>)` or `typeof(MethodBase)`. Both ask for `field.GetValue(shop)`, because no method of the project runs there, and the run does not show which field it was.
 
 **What .NET or a package calls by itself is not named**: the `CompareTo` of your class while a list is sorted, its `Equals` in `list.Contains(price)` or in `Assert.Equal(price, other)`, its `ToString` in `$"{price}"`, its finalizer, and the properties that a serializer reads. `CheckByRunning` names these, too. Only when the method of .NET has the same name as
-yours, as in `Convert.ToString(price)`, `Check` notices it. It does not see either that a package writes to your private fields, when nothing in your code says so.
+yours, as in `Convert.ToString(price)`, `Check` notices it. When nobody knows the class of what .NET gets there, each `ToString` of the project counts. It does not see either that a package writes to your private fields, when nothing in your code says so.
 For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
 

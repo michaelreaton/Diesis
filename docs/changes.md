@@ -11,7 +11,7 @@ The newest come first. Lines about speed are explained in [performance](performa
   `ApartTypes`. What `[UnsafeAccessor]` and `new T()` call is followed, and a field that is read through reflection is named.
 - **More tests can leave, too.** An object that the test keeps in a private or `readonly` field, of its own or in a fixture, has a known class now when the code puts nothing else there. The same goes for what a helper of the test gives back, and for what the project gives back when its code shows which class
   that is. [The guide](../proving/docs/compiled-code.md) has a table of what is asked for when.
-  We asked for the list of each of the 8,787 old tests in nine public C# projects. 823 of them call something that no proof can be about, such as a method of an interface for an unknown object, a delegate that they get from elsewhere, or a method by reflection. With the rule of 2.3.0 it was 1,040,
+  We asked for the list of each of the 8,787 old tests in nine public C# projects. 828 of them call something that no proof can be about, such as a method of an interface for an unknown object, a delegate that they get from elsewhere, or a method by reflection. With the rule of 2.3.0 it was 1,040,
   although that one named neither delegates nor reflection.
 - **What `Check` still does not see** is what .NET or a package calls by itself: `CompareTo` while a list is sorted, `Equals` in `list.Contains(price)`, and the properties that a serializer reads. `CheckByRunning` names these.
 - **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded

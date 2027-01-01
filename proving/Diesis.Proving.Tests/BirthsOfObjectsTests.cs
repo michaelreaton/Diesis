@@ -539,6 +539,91 @@ public class BirthsOfObjectsTests
             Assert.Throws<NotModeledException>(() => UsesOf(folder, "Tests.Use", "Project"));
         });
 
+    /// <summary>.NET runs the method with the same name on what it is given. When nobody knows what that is, it can be each one of the project, and one line stands for more than twelve.</summary>
+    [Theory]
+    [InlineData("System.Object.Equals", "object, object", 2)]
+    [InlineData("System.Convert.ToString", "object", 2)]
+    [InlineData("System.Convert.ToString", "object", 13)]
+    public void What_NET_runs_with_the_same_name_on_an_unknown_object_can_be_any_of_the_project(string name, string parameters, int classes)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo called = Type.GetType(name[..name.LastIndexOf('.')])!.GetMethod(name.Split('.')[^1], [.. parameters.Split(", ").Select(static _ => typeof(object))])!, runs = typeof(object).GetMethod(called.Name, BindingFlags.Public | BindingFlags.Instance)!;
+            MethodInfo any = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                for (int i = 0; i < classes; i++)
+                {
+                    TypeBuilder word = module.DefineType($"Word{i}", TypeAttributes.Public);
+                    word.DefineDefaultConstructor(MethodAttributes.Public);
+                    Method(word, runs.Name, MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, runs.ReturnType, [.. runs.GetParameters().Select(static p => p.ParameterType)], (OpCodes.Ldnull, null));
+                    word.CreateType();
+                }
+                TypeBuilder type = module.DefineType("Words", OnlyShared);
+                FieldBuilder kept = type.DefineField("Kept", typeof(object), FieldAttributes.Public | FieldAttributes.Static);
+                Method(type, "Any", Shared, typeof(object), [], (OpCodes.Ldsfld, kept));
+                any = type.CreateType().GetMethod("Any")!;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, called.ReturnType, [], [(OpCodes.Call, any), .. called.GetParameters().Skip(1).Select(static _ => (OpCodes.Ldnull, (MemberInfo?)null)), (OpCodes.Call, called)]);
+                Method(type, "Hand", Shared, typeof(nint), [], (OpCodes.Ldftn, called));
+                Method(type, "Say", Shared, called.ReturnType, [], [.. called.GetParameters().Select(static _ => (OpCodes.Ldnull, (MemberInfo?)null)), (OpCodes.Call, called)]);
+                type.CreateType();
+            });
+            string[] all = classes > 12 ? [$"{name}({parameters}) for an object that the test does not make, and {classes} methods of the project can run there"]
+                : [.. Enumerable.Range(0, classes).Select(i => $"Word{i}.{runs.Name}({(runs.GetParameters().Length > 0 ? "object" : "")})")];
+            Assert.Equal([.. all, "Words.Any()"], UsesOf(folder, "Tests.Use", "Project"));
+            // A delegate gets its object from others.
+            Assert.Equal(all, UsesOf(folder, "Tests.Hand", "Project"));
+            // There is no method of null.
+            Assert.Empty(UsesOf(folder, "Tests.Say", "Project"));
+        });
+
+    /// <summary>
+    /// A comparer of .NET asks the first of its two objects, and no other comparer. The text of a number has nothing to do with a class of the project, and that of a <c>new object()</c> has not either. With a culture, <c>Convert</c> asks the
+    /// object for a text with a format, and gives null for the format.
+    /// </summary>
+    [Fact]
+    public void What_NET_runs_with_the_same_name_is_not_every_method_that_looks_like_it()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo any = null!;
+            ConstructorInfo made = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder word = module.DefineType("Word", TypeAttributes.Public, typeof(object), [typeof(IFormattable)]);
+                MethodAttributes open = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig;
+                word.DefineDefaultConstructor(MethodAttributes.Public);
+                Method(word, "Equals", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(bool), [typeof(object)], (OpCodes.Ldc_I4_0, null));
+                Method(word, "ToString", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(string), [], (OpCodes.Ldnull, null));
+                Method(word, "ToString", open, typeof(string), [typeof(string), typeof(IFormatProvider)], (OpCodes.Ldnull, null));
+                made = word.CreateType().GetConstructor([])!;
+                TypeBuilder rule = module.DefineType("Rule", TypeAttributes.Public, typeof(object), [typeof(IEqualityComparer)]);
+                Method(rule, "Equals", open, typeof(bool), [typeof(object), typeof(object)], (OpCodes.Ldc_I4_0, null));
+                Method(rule, "GetHashCode", open, typeof(int), [typeof(object)], (OpCodes.Ldc_I4_0, null));
+                rule.CreateType();
+                TypeBuilder type = module.DefineType("Words", OnlyShared);
+                FieldBuilder kept = type.DefineField("Kept", typeof(object), FieldAttributes.Public | FieldAttributes.Static);
+                Method(type, "Any", Shared, typeof(object), [], (OpCodes.Ldsfld, kept));
+                any = type.CreateType().GetMethod("Any")!;
+            });
+            Type comparer = typeof(EqualityComparer<object>);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Compare", Shared, typeof(bool), [], (OpCodes.Call, comparer.GetProperty("Default")!.GetMethod), (OpCodes.Call, any), (OpCodes.Ldnull, null), (OpCodes.Callvirt, comparer.GetMethod("Equals", [typeof(object), typeof(object)])));
+                Method(type, "Say", Shared, typeof(string), [], (OpCodes.Newobj, made), (OpCodes.Pop, null), (OpCodes.Ldc_I4_5, null), (OpCodes.Call, typeof(Convert).GetMethod("ToString", [typeof(int)])));
+                Method(type, "SayNothing", Shared, typeof(string), [], (OpCodes.Newobj, typeof(object).GetConstructor([])), (OpCodes.Call, typeof(Convert).GetMethod("ToString", [typeof(object)])));
+                Method(type, "SayInAWay", Shared, typeof(string), [], (OpCodes.Call, any), (OpCodes.Ldnull, null), (OpCodes.Call, typeof(Convert).GetMethod("ToString", [typeof(object), typeof(IFormatProvider)])));
+                type.CreateType();
+            });
+            Assert.Equal(["Word.Equals(object)", "Words.Any()"], UsesOf(folder, "Tests.Compare", "Project"));
+            Assert.Equal(["Word.new()"], UsesOf(folder, "Tests.Say", "Project"));
+            Assert.Empty(UsesOf(folder, "Tests.SayNothing", "Project"));
+            Assert.Contains("Word.ToString(string, System.IFormatProvider)", UsesOf(folder, "Tests.SayInAWay", "Project"));
+        });
+
     /// <summary>These run a method, an accessor or a constructor that they find by its name or by its type. Nobody reads off the code which one that is.</summary>
     [Fact]
     public void An_old_test_that_gets_to_a_method_by_reflection_can_run_any_method()

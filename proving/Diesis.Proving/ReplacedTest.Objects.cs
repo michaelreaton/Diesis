@@ -247,23 +247,35 @@ internal sealed partial class ReplacedTest
         }
         (string Name, int Parameters) named = (called.Name, called.Signature.ParameterTypes.Length);
         if (!Runs.MayRunByOthers(named.Name, named.Parameters)) return;
-        foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments).Concat(given is null ? called.Signature.ParameterTypes : [])) Give(type, false);
+        foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments)) Give(type, false);
+        if (given is null) foreach (CilType type in called.Signature.ParameterTypes) Give(type, false, true);
         // What runs on the object of the call itself is known. But it can be a pair of others.
         foreach (Birth one in given?.Take(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
             foreach (CilType argument in one.Type?.Arguments ?? []) Give(argument, false);
-        foreach (Birth one in given?.Skip(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
-            if (one.Kind != BirthKind.OfDotnet) Give(one.Type, one.Kind == BirthKind.Made);
+        for (int i = ofObject; i < given?.Count; i++)
+            foreach (Birth one in Runs.ObjectsIn(_own).WithoutFields(given[i]))
+                if (one.Kind != BirthKind.OfDotnet) Give(one.Type ?? called.Signature.ParameterTypes[i - ofObject], one.Kind == BirthKind.Made, true);
 
-        void Give(CilType? type, bool isExactly)
+        void Give(CilType? type, bool isExactly, bool isItself = false)
         {
             if (type is null || type.Is(PrimitiveTypeCode.Object) || (type.Kind == CilTypeKind.Other && type.Element is null))
             {
                 _givenAsObject.Add(named);
+                // Nobody knows anything of the object then, and each method of the project with the name can be its own. A method that hands a call on to one of its arguments has an argument less for that, or a null in its place as `Convert` does.
+                if (isItself) GiveAny([.. Runs.ByOthers(null, false, named.Name, named.Parameters).Where(m => called.IsStatic || m.Signature.ParameterTypes.Length < named.Parameters)]);
                 return;
             }
             foreach (CilType argument in type.Arguments) Give(argument, false);
             if (type is { Kind: not CilTypeKind.Generic, Element: { } element }) Give(element, false);
             else foreach (CilMethod method in Runs.ByOthers(type, isExactly, named.Name, named.Parameters)) Run(method, null, _own);
+        }
+
+        void GiveAny(IReadOnlyList<CilMethod> all)
+        {
+            int count = all.Count(m => m.Assembly != _own);
+            if (count > MostListed) Add(UseOf(called) with { Text = $"{called.Display} for an object that the test does not make, and {count} methods of the project can run there" });
+            foreach (CilMethod method in all)
+                if (count <= MostListed || method.Assembly == _own) Run(method, null, _own);
         }
     }
 
