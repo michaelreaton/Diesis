@@ -940,6 +940,22 @@ internal static class LeanNames
 
     public static string OfType(string name) => string.Join('.', [Models, .. name.Split('.').Where(static p => p.Length > 0).Select(Own)]);
 
+    /// <summary>The name of the model of a method that works in one memory with everything else.</summary>
+    /// <remarks>Such a model comes to the inside of .NET, where several assemblies have a type of their own with one name, as <c>System.Number</c>. So the assembly is a part of the name for all but the largest of them.</remarks>
+    public static string OfInMemory(CilMethod method)
+    {
+        CodeAssembly home = method.Assembly;
+        string inside = !home.IsPartOfDotnet || home.Name == "System.Private.CoreLib" || IsPublic(home, method.DeclaringType) ? "" : "_in_" + PlainText(home.Name);
+        string name = Of(method);
+        return (inside.Length == 0 ? name : name.EndsWith('»') ? name[..^1] + inside + "»" : name + inside) + InMemory;
+
+        static bool IsPublic(CodeAssembly assembly, System.Reflection.Metadata.TypeDefinitionHandle type)
+        {
+            System.Reflection.Metadata.TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
+            return definition.GetDeclaringType() is { IsNil: false } around ? IsPublic(assembly, around) : (definition.Attributes & System.Reflection.TypeAttributes.VisibilityMask) == System.Reflection.TypeAttributes.Public;
+        }
+    }
+
     /// <summary>The name of the model of a method.</summary>
     public static string Of(CilMethod method)
     {

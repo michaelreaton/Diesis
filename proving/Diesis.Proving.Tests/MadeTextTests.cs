@@ -30,7 +30,7 @@ public sealed class MadeTextTests : IDisposable
 
     private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
-    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Select(static m => m.Name)];
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Concat(Methods(typeof(KnownSamples))).Concat(Methods(typeof(TypeNameSamples))).Select(static m => m.Name)];
 
     public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
 
@@ -38,11 +38,8 @@ public sealed class MadeTextTests : IDisposable
     [Theory, MemberData(nameof(Made))]
     public void A_model_says_each_character_of_a_text_that_is_made(string name)
     {
-        CilMethod method = CompiledOf(MadeBy(name));
-        var models = new CodeModels();
-        models.AddInMemory(method);
-        string text = models.Write();
-        foreach (string gap in new[] { ".unknown ", "unknownText" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
+        string text = WithAll(MadeBy(name));
+        foreach (string gap in new[] { ".unknown ", "unknownText", "whether the compiler knows" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
         // The messages of its exceptions .NET has in a table for each language.
         Assert.Equal(Regex.Count(text, "tellName \"System\\.SR\\."), Regex.Count(text, "\\.giveText"));
     }
@@ -184,7 +181,97 @@ public sealed class MadeTextTests : IDisposable
         Assert.InRange(checkedOnes, 200, int.MaxValue);
     }
 
-    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Single(m => m.Name == name);
+    /// <summary>The texts of all types in the library of .NET, of arrays of them, and of generic ones with an argument.</summary>
+    [Fact]
+    public void A_model_has_the_texts_of_a_type_as_Dotnet_has_them()
+    {
+        CodeAssembly core = _library.Load("System.Private.CoreLib");
+        CilType number = core.Types.GetPrimitiveType(PrimitiveTypeCode.Int32);
+        var said = new Dictionary<string, int>();
+        foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions.Skip(1))
+        {
+            Type type = typeof(object).Module.ResolveType(MetadataTokens.GetToken(handle));
+            CilType named = core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)(type.IsValueType ? SignatureTypeKind.ValueType : SignatureTypeKind.Class));
+            Same(type, named);
+            if (!type.IsByRefLike && type != typeof(void)) Same(type.MakeArrayType(), core.Types.GetSZArrayType(named));
+            // An argument can be one that the type does not take.
+            if (type.IsGenericTypeDefinition && type.GetGenericArguments() is var all && Array.TrueForAll(all, static a => a.GetGenericParameterConstraints().Length == 0 && (a.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) == 0))
+                Same(type.MakeGenericType([.. all.Select(static _ => typeof(int))]), core.Types.GetGenericInstantiation(named, [.. all.Select(_ => number)]));
+        }
+        foreach (PrimitiveTypeCode code in Enum.GetValues<PrimitiveTypeCode>().Where(static c => c != PrimitiveTypeCode.TypedReference)) Same(typeof(object).Assembly.GetType("System." + code, throwOnError: true)!, core.Types.GetPrimitiveType(code));
+        foreach (string question in new[] { "Name", "ToString", "FullName", "Namespace" }) Assert.InRange(said.GetValueOrDefault(question), 4_000, int.MaxValue);
+
+        void Same(Type type, CilType named)
+        {
+            foreach ((string question, string? expected) in new[] { ("Name", type.Name), ("ToString", type.ToString()), ("FullName", type.FullName), ("Namespace", type.Namespace) })
+            {
+                if (!ReflectedNames.TryGet(named, question, out string? text)) continue;
+                Assert.True(expected == text, $"{question} of {type}: .NET says '{expected}', and the model '{text}'");
+                said[question] = said.GetValueOrDefault(question) + 1;
+            }
+        }
+    }
+
+    /// <summary>A message of .NET asks nobody of the program when what stands in it is of .NET.</summary>
+    [Theory]
+    [InlineData("WithANumber", false)]
+    [InlineData("WithNumbersThatHaveNoSign", false)]
+    [InlineData("WithAText", false)]
+    [InlineData("WithAnyObject", true)]
+    public void A_message_with_an_object_of_Dotnet_is_no_call_that_nobody_knows(string name, bool isCall)
+    {
+        MethodInfo method = typeof(MessageSamples).GetMethod(name)!;
+        // A run has no text of .NET to give to a call.
+        if (!isCall) Compare(method);
+        string text = WithAll(method);
+        Assert.Equal(isCall, text.Contains(" \"virtual string System.SR.Format(", StringComparison.Ordinal));
+        Assert.Equal(isCall ? 2 : 1, Regex.Count(text + "System.SR.Format(", @"System\.SR\.Format\("));
+    }
+
+    /// <summary>A number below zero is written as the culture of the thread has it. A builder is asked for its text, and the message has that in it.</summary>
+    [Fact]
+    public void A_message_with_a_number_and_a_builder_asks_the_culture_and_no_call_that_nobody_knows()
+    {
+        MethodInfo method = typeof(object).Assembly.GetType("System.Text.DecoderExceptionFallbackBuffer")!.GetMethod("Throw", BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic)!;
+        string text = WithAll(method);
+        Assert.Contains(".tellName \"System.SR.Format(string, object, object)\"", text, StringComparison.Ordinal);
+        Assert.Contains("(_plain : Dotnet.PlainCulture)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(".unknown ", text, StringComparison.Ordinal);
+        if (method.IsStatic) Compare(method);
+    }
+
+    /// <summary>A type writes its name. An object of another class that is derived from <c>Type</c> says itself how it is written.</summary>
+    [Fact]
+    public void A_message_with_a_type_asks_whether_it_is_one_of_Dotnet()
+    {
+        // .NET 10 has the first of them, and .NET 11 the second one.
+        MethodInfo method = typeof(object).Assembly.GetType("System.ThrowHelper")!.GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Single(static m => m.Name is "ThrowInvalidTypeWithPointersNotSupported" or "ThrowArgument_TypeContainsReferences");
+        string text = WithAll(method);
+        Assert.Contains(".isOf targetType \"System.RuntimeType\"", text, StringComparison.Ordinal);
+        Assert.Contains(" \"virtual string System.SR.Format(string, object)\"", text, StringComparison.Ordinal);
+        Assert.Contains(".tellName \"System.SR.Format(string, object)\"", text, StringComparison.Ordinal);
+        Compare(method);
+    }
+
+    private string WithAll(MethodInfo method)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(method));
+        return models.Write();
+    }
+
+    /// <summary>The text of an exception begins with that of its class. What comes after it, the message, is virtual.</summary>
+    [Fact]
+    public void The_text_of_an_exception_begins_with_the_name_of_its_class()
+    {
+        string text = WithAll(typeof(Exception).GetMethod("ToString", [])!);
+        foreach (string asked in new[] { "Dotnet.typeText v1 \"ToString\"", "m.keptTypeText v1 \"ToString\"" })
+        {
+            Assert.Contains(asked, text, StringComparison.Ordinal);
+        }
+    }
+
+    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Concat(Methods(typeof(KnownSamples))).Concat(Methods(typeof(TypeNameSamples))).Single(m => m.Name == name);
 
     private void Compare(MethodInfo method)
     {
@@ -262,6 +349,7 @@ public sealed class MadeTextTests : IDisposable
         if (type == typeof(DateTimeFormatInfo)) return kind == 0 ? null : RealCultures.All[random.Next(RealCultures.All.Count)].DateTimeFormat;
         if (type == typeof(CultureInfo)) return kind switch { 0 => null, < 3 => RealCultures.Asked(new HalfMadeTextSamples.AskedCulture()), _ => RealCultures.All[random.Next(RealCultures.All.Count)] };
         if (type == typeof(IFormatProvider)) return kind switch { 0 => null, < 3 => CultureInfo.InvariantCulture, < 5 => RealCultures.WithOtherSign, _ => NumberFormatInfo.CurrentInfo };
+        if (type == typeof(Type)) return kind switch { 0 => null, 1 => typeof(List<>), 2 => typeof(List<>).GetGenericArguments()[0], 3 => typeof(List<int>.Enumerator), 4 => typeof(Dictionary<,>).MakeGenericType(typeof(int), typeof(List<>).GetGenericArguments()[0]), 5 => typeof(int[,]), _ => typeof(MadeTextSamples.NamedNumber) };
         if (type == typeof(object)) return kind switch { 0 => null, 1 => text, 2 => (int)number, 3 => (double)number, 4 => new HalfMadeTextSamples.Twice { Count = 4 }, 5 => new MadeTextSamples.NamedNumber { Name = text }, 6 => new object(), _ => 'c' };
         throw new NotSupportedException($"a value of {type}");
     }
@@ -292,5 +380,5 @@ public sealed class MadeTextTests : IDisposable
     }
 
     private CilMethod CompiledOf(MethodInfo method)
-        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        => CilMethod.OfType(method.Module == typeof(object).Module ? _library.Load("System.Private.CoreLib") : _library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 }

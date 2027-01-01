@@ -270,6 +270,7 @@ internal sealed partial class MemoryTranslator
     {
         _ends = ends;
         _stops = stops;
+        _isAskedAbout = [.. code.Ordered.Values.SelectMany(static c => c.Operands.Append(c.Statement).Append(c.Call).Concat(c.Stored.Select(static s => s.Behind)))];
         _turns = turns;
         _begin = begin;
         _code = code;
@@ -460,6 +461,7 @@ internal sealed partial class MemoryTranslator
                 throw new NeedsEnd(target, problem);
             }
         }
+        AskOrderWhereNoWayCame();
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
@@ -1114,6 +1116,7 @@ internal sealed partial class MemoryTranslator
     private bool AskForObject(ModelValue number, MemoryState state, ref StepPlace? at)
     {
         if ((number.IsLiteral && number.Literal != 0) || IsNew(number)) return true;
+        if (_isAskedAbout.Count > 0 && at is not null) _askedForNull[at] = (number, state.Memory, state.Variables.Copy());
         if (!Fails(_values.Equal(number, Number(0)), "System.NullReferenceException", state, ref at)) return false;
         if (state.Classes.TryGetValue(number, out KnownClass? known) && known.OrNull) state.Classes = state.Classes.SetItem(number, known with { OrNull = false });
         return true;
@@ -1302,9 +1305,11 @@ internal sealed partial class MemoryTranslator
         }
     }
 
-    /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one.</summary>
+    /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one. Null is of every class.</summary>
     private static MemoryLayout? OneLayout(MemorySlot a, MemorySlot b)
-        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.SameAs(y.Type)) ? a.Layout : null;
+        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.SameAs(y.Type)) || IsNullOfCode(b) ? a.Layout : IsNullOfCode(a) ? b.Layout : null;
+
+    private static bool IsNullOfCode(MemorySlot value) => value is { Kind: StackKind.Object, Leaves: [{ IsLiteral: true } number] } && number.Literal == 0;
 
     /// <summary>Whether a block does nothing but return a value that it has.</summary>
     private bool IsPlainEnd(int block)
@@ -1435,8 +1440,30 @@ internal sealed partial class MemoryTranslator
             if (ways.Any(w => w.Kind != first.Kind || w.Leaves.Length != first.Leaves.Length)) throw new NotModeledException("a choice between values of different types", _method.Display);
             var leaves = new ModelValue?[first.Leaves.Length];
             for (int i = 0; i < leaves.Length; i++)
-                if (ways.All(w => w.Leaves[i] is not null)) leaves[i] = One([.. ways.Select(w => w.Leaves[i]!)], name);
+                if (ways.All(w => w.Leaves[i] is not null)) leaves[i] = One(AsCharacters([.. ways.Select(w => w.Leaves[i]!)]), name);
             return first with { Leaves = leaves, Safe = ways.All(w => w.Safe == first.Safe) ? first.Safe : null, Slot = ways.All(w => w.Slot == first.Slot) ? first.Slot : null, IsSlotGiven = ways.Any(static w => w.IsSlotGiven), IsInObject = ways.All(static w => w.IsInObject), Source = ValueSource.Own, Layout = ways.Aggregate(first, static (a, b) => a with { Layout = OneLayout(a, b) }).Layout };
+        }
+
+        // A text that is being made is characters in a variable. Before the first part, or when it comes from somewhere else, it is a text there.
+        ModelValue[] AsCharacters(ModelValue[] ways) => ways.Any(static w => w.Type == CharactersOfText) ? [.. ways.Select((w, i) => w.Type == CharactersOfText ? w : UnitsOf(w, states[i]))] : ways;
+
+        // Null is of every class.
+        KnownClass? OneClass(ModelValue[] ways)
+        {
+            KnownClass? one = null;
+            bool orNull = false;
+            for (int i = 0; i < ways.Length; i++)
+            {
+                if (ways[i] is { IsLiteral: true, Literal: var number } && number == 0)
+                {
+                    orNull = true;
+                    continue;
+                }
+                if (ClassOf(ways[i], states[i]) is not { } there || (one is not null && !there.Same(one with { OrNull = there.OrNull }))) return null;
+                one ??= there;
+                orNull |= there.OrNull;
+            }
+            return one is null ? null : one with { OrNull = orNull };
         }
 
         ModelValue One(ModelValue[] ways, string? name)
@@ -1452,22 +1479,8 @@ internal sealed partial class MemoryTranslator
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (ClassOfAll(ways) is { } known) classes = classes.SetItem(parameter, known);
+            if (OneClass(ways) is { } known) classes = classes.SetItem(parameter, known);
             return isBool ? _values.FromBool(parameter) : parameter;
-        }
-
-        // On some ways it can be null.
-        KnownClass? ClassOfAll(ModelValue[] ways)
-        {
-            KnownClass? all = null;
-            bool orNull = false;
-            for (int i = 0; i < ways.Length; i++)
-            {
-                if (ways[i].Type == ModelType.Bits64 && ways[i].IsLiteral && ways[i].Literal == 0) orNull = true;
-                else if (!states[i].Classes.TryGetValue(ways[i], out KnownClass? there) || (all is not null && !there.Same(all with { OrNull = there.OrNull }))) return null;
-                else all = there with { OrNull = there.OrNull || all?.OrNull == true };
-            }
-            return all is null ? null : all with { OrNull = orNull || all.OrNull };
         }
     }
 
@@ -1563,7 +1576,7 @@ internal sealed partial class MemoryTranslator
             if (IsNew(value)) _new.Add(variable);
             if (_fixed.Contains(value)) _fixed.Add(variable);
             if (_exceptions.Contains(value)) _exceptions.Add(variable);
-            if (state.Classes.TryGetValue(value, out KnownClass? known)) classes = classes.SetItem(variable, known);
+            if (ClassOf(value, state) is { } known) classes = classes.SetItem(variable, known);
             kept.Add(value, variable);
             return variable;
         }

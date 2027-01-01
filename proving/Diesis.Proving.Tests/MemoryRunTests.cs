@@ -27,7 +27,22 @@ public class MemoryRunTests
         // Inputs for a struct with pointers in it are not made.
         ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
         ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
+        // What a part does that writes itself, and what a provider of the program does, is a call that nobody knows.
+        ["Written.Room()"] = ByAFormat,
+        ["Written.RoomBehindALiteral()"] = ByAFormat,
+        ["Written.RoomBehindANumber(int)"] = ByAFormat,
+        ["Written.RoomBehindAText(string)"] = ByAFormat,
+        ["Written.IsSameRoom(int)"] = ByAFormat,
+        // .NET looks for the letters of the format at an address.
+        ["Written.InNoFormat(int)"] = "where an address leads",
+        ["Written.InAnyFormat(int, string)"] = "a part of a text in a format that the code does not say",
+        ["Written.NumberByAFormatter(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.TextByAFormatter(string)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
     };
+
+    private const string IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
@@ -36,7 +51,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 
@@ -59,7 +74,7 @@ public class MemoryRunTests
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
                     if (check.Difference is { } difference) wrong.Add($"{name}: {difference}");
-                    else if (check.Same == 0 ? reason is null || check.Why?.Contains(reason, StringComparison.Ordinal) != true : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                    else if (check.Same == 0 ? reason is null || !(check.Why ?? (check.Lost > 0 ? IsLost : "")).Contains(reason, StringComparison.Ordinal) : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
                 }
                 catch (Exception problem) when (problem is NotModeledException or NotSupportedException)
                 {
@@ -136,6 +151,33 @@ public class MemoryRunTests
             Assert.Contains("\"void System.Threading.Thread.Sleep(int)\"", rest, StringComparison.Ordinal);
             Assert.Contains("m.unknown (BitVec 32) \"virtual int Diesis.Samples.Memory.Pause.Take()\" it", rest, StringComparison.Ordinal);
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
+        });
+
+    /// <summary>System.Private.CoreLib and System.Runtime.Numerics both have a type System.Number, and some of its methods have the same names.</summary>
+    [Fact]
+    public void Two_types_of_dotnet_with_one_name_have_two_names_in_Lean()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            string digits = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Machine.Digits")));
+            string[] names = [.. digits.Split('\n').Where(static l => l.StartsWith("def Compiled.System.Number.", StringComparison.Ordinal)).Select(static l => l.Split(' ')[1])];
+            Assert.Contains(names, static n => n.EndsWith("_in_System_Runtime_Numerics.inMemory", StringComparison.Ordinal));
+            Assert.Contains(names, static n => !n.Contains("_in_", StringComparison.Ordinal));
+            Assert.Equal(names.Length, names.Distinct().Count());
+        });
+
+    /// <summary>What a method calculates with two numbers that only the system knows is compared in no byte on which the worlds agree by chance.</summary>
+    [Fact]
+    public void Two_worlds_have_all_numbers_and_addresses_in_opposite_orders()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, _, loaded) =>
+        {
+            RealMemory one = new(library, loaded, 1), other = new(library, loaded, 2);
+            for (ulong i = 0; i < 1000; i++) Assert.NotEqual(one.Answer("bytes", i) < one.Answer("bytes", i + 1), other.Answer("bytes", i) < other.Answer("bytes", i + 1));
+            // The same for addresses, of which the lowest byte differs, too.
+            for (ulong i = 1; i < 1000; i++)
+            {
+                Assert.NotEqual(one.AddressOf(i, 1) < one.AddressOf(i + 1, 1), other.AddressOf(i, 1) < other.AddressOf(i + 1, 1));
+                Assert.NotEqual((byte)one.AddressOf(i, 1), (byte)other.AddressOf(i, 1));
+            }
         });
 
     private static string TextOf(CilMethod method)

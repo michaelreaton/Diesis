@@ -107,6 +107,7 @@ internal sealed partial class MemoryCode
             if (_places.TryGetValue(from, out Place place)) _places.Add(copy, place);
             if (_given.TryGetValue(from, out CilType[]? given)) _given.Add(copy, given);
         }
+        CopyOrder(copiedFrom);
     }
 
     /// <param name="method">The method.</param>
@@ -426,6 +427,7 @@ internal sealed partial class MemoryCode
             }
             if (isWritten) continue;
             copy.At.Add(instruction.Offset, _next);
+            if (_made is not [.., var last] || last.Count != _variables.Count) _made.Add((_next, _variables.Count));
             if (CilStack.ArgumentOf(instruction) is { } argument) Write(instruction, Renamed(instruction.Operation), body.Arguments + argument);
             else if (CilStack.LocalOf(instruction) is { } local) Write(instruction, Renamed(instruction.Operation), body.Locals + local);
             else if (instruction.Operation == ILOpCode.Ret && end is not null)
@@ -440,6 +442,7 @@ internal sealed partial class MemoryCode
             }
             else if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
             {
+                if (instruction.Operation != ILOpCode.Newobj) NoteOrder(body, k, copy, constrained);
                 Call(method, instruction, constrained, constrained is null && k > 0 ? LoadedBy(body, k - 1) : null, body.Around);
                 constrained = null;
             }

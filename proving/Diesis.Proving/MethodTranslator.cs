@@ -57,7 +57,7 @@ internal sealed record MethodModel(
     public IReadOnlyCollection<string> StartedTypes { get; init; } = [];
 
     /// <summary>The name of the model in Lean.</summary>
-    public string Name => LeanNames.Of(Method) + (IsInMemory ? LeanNames.InMemory : "");
+    public string Name => IsInMemory ? LeanNames.OfInMemory(Method) : LeanNames.Of(Method);
 
     /// <summary>How many blocks of the method were followed, each as often as there are copies of it.</summary>
     public int Followed { get; init; }

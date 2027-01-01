@@ -154,6 +154,12 @@ internal interface IRunWorld
     /// <summary>What belongs to a type: the number of an object, or a number.</summary>
     ulong TypeGives(ulong type, string question);
 
+    /// <summary>What .NET says of a type as a text: a property of <c>Type</c>, or <c>ToString</c>. Null when it has none: a model asks for the text also there, and does not use it.</summary>
+    string? TypeText(ulong type, string question);
+
+    /// <summary>The object of this text that .NET gives now.</summary>
+    ulong KeptTypeText(ulong type, string question);
+
     /// <summary>The name of the method that a class has for a virtual one.</summary>
     string CodeFor(string type, string method);
 
@@ -511,9 +517,15 @@ internal sealed class RunMemory
             case "addUnits": return Add(new RunObject("char[]", (uint)Units(0).Length, [MemoryMarshal.AsBytes(Units(0).AsSpan()).ToArray()]));
             case "writeUnits" when Units(3).Length == 0: return this;
             case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
-            case "unknownText": throw new NotSupportedException("a text of .NET");
+            case "unknownText":
+            {
+                // Nobody compares what depends on it, so it has another length each time as well.
+                ulong any = _store.World.Answer("the characters of a text", Asked);
+                return ModelRunner.UnitsOf(new string('.', (int)(any % 50)) + any.ToString(CultureInfo.InvariantCulture));
+            }
             case "withText" when U(0) == 0: throw Outside("a text");
             case "withText": return this;
+            case "keptTypeText": return (UInt128)_store.World.KeptTypeText(U(0), (string)a[1]);
             case "keptName": return (UInt128)_store.World.KeptName((string)a[0], Units(1));
             case "enumText": return (UInt128)(Rows(1).FirstOrDefault(r => r.Value == U(4)).Name is { } kept ? _store.World.KeptName((string)a[0], kept) : (bool)a[3] && U(4) == 0 ? _store.World.Literal(CoreLibrary, "0")
                 : EnumNames.Of(Rows(1), (bool)a[3], U(4)) is null && U(5) < 300 ? _store.World.KeptNumber(U(5)) : Next);
