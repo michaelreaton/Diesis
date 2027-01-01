@@ -38,7 +38,7 @@ internal sealed class NatOps
     public NameId BoolFalse { get; init; } = NameId.None;
 }
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>Null until <c>Nat</c> itself has been admitted as the built-in.</summary>
     private NatOps? _nat;

@@ -515,7 +515,7 @@ public sealed class Fingerprinter
     /// The fingerprint of a statement: its universe parameters and its type, with every
     /// constant it names covered by that constant's declaration fingerprint.
     /// </summary>
-    public Fingerprint OfStatement(NameId[] levelParams, ExprId type)
+    internal Fingerprint OfStatement(NameId[] levelParams, ExprId type)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
         _local.Clear();
@@ -530,7 +530,7 @@ public sealed class Fingerprinter
     }
 
     /// <summary>Version 2 binds the target's universe parameters by position.</summary>
-    public Fingerprint OfPositionalStatement(NameId[] levelParams, ExprId type)
+    internal Fingerprint OfPositionalStatement(NameId[] levelParams, ExprId type)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
         var signature = new Fingerprinter(this, levelParams);

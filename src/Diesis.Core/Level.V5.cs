@@ -261,10 +261,10 @@ public sealed partial class LevelArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public LevelTraits Flags(LevelId l) => CheckedNodeRef(l).Flags;
+    internal LevelTraits Flags(LevelId l) => CheckedNodeRef(l).Flags;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool HasParam(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasParam) != 0;
+    internal bool HasParam(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasParam) != 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetParamName(LevelId l, out int nameValue)
@@ -342,9 +342,9 @@ public sealed partial class LevelArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool HasMVar(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasMVar) != 0;
+    internal bool HasMVar(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasMVar) != 0;
 
-    public int Count => _forkBase + _nodeCount;
+    internal int Count => _forkBase + _nodeCount;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LevelKind Kind(LevelId l) => CheckedNodeRef(l).Kind;
@@ -359,7 +359,7 @@ public sealed partial class LevelArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public LevelId ChildB(LevelId l)
+    internal LevelId ChildB(LevelId l)
     {
         ref readonly LNode n = ref CheckedNodeRef(l);
         if (n.Kind is not (LevelKind.Max or LevelKind.IMax))
@@ -368,7 +368,7 @@ public sealed partial class LevelArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public NameId ParamName(LevelId l)
+    internal NameId ParamName(LevelId l)
     {
         ref readonly LNode n = ref CheckedNodeRef(l);
         if (n.Kind != LevelKind.Param)
@@ -377,7 +377,7 @@ public sealed partial class LevelArena
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int MVarId(LevelId l)
+    internal int MVarId(LevelId l)
     {
         ref readonly LNode n = ref CheckedNodeRef(l);
         if (n.Kind != LevelKind.MVar)
@@ -404,9 +404,9 @@ public sealed partial class LevelArena
     internal bool IsAlwaysPositive(LevelId l) => CheckedNodeRef(l).Positive;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsAtomicNonZero(LevelId l) => CheckedNodeRef(l).Kind is LevelKind.Param or LevelKind.MVar;
+    internal bool IsAtomicNonZero(LevelId l) => CheckedNodeRef(l).Kind is LevelKind.Param or LevelKind.MVar;
 
-    public LevelId Succ(LevelId a)
+    internal LevelId Succ(LevelId a)
     {
         int[] known = _successorOwn;
         int v = a.Value;

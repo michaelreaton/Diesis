@@ -3,5 +3,9 @@
 
 using System.Runtime.CompilerServices;
 
+[assembly: InternalsVisibleTo("diesis")]
+[assembly: InternalsVisibleTo("Diesis.Bench")]
+[assembly: InternalsVisibleTo("Diesis.Kernel")]
 [assembly: InternalsVisibleTo("Diesis.Load")]
+[assembly: InternalsVisibleTo("Diesis.Ref")]
 [assembly: InternalsVisibleTo("Diesis.Tests")]

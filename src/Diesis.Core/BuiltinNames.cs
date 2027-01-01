@@ -21,7 +21,7 @@ namespace Diesis;
 /// is pinned down by the checks themselves wherever its behaviour matters.
 /// </para>
 /// </remarks>
-public sealed class BuiltinNames
+internal sealed class BuiltinNames
 {
     // ---- reserved: inductive types and their constructors ----------------
 

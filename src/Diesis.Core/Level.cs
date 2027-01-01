@@ -19,11 +19,16 @@ public enum LevelKind : byte
 }
 
 /// <summary>Index into a <see cref="LevelArena"/>.</summary>
-public readonly record struct LevelId(int Value);
+public readonly record struct LevelId
+{
+    internal LevelId(int value) => Value = value;
+
+    public int Value { get; }
+}
 
 /// <summary>Cached properties of a level, computed once at construction.</summary>
 [Flags]
-public enum LevelTraits : byte
+internal enum LevelTraits : byte
 {
     None = 0,
     HasParam = 1 << 0,
@@ -79,12 +84,12 @@ public sealed partial class LevelArena
 
     /// <summary>
     /// Charged once per step of normalisation, substitution and comparison, for the duration of
-    /// the outermost public call that was given one. The type checker passes its own, so that a
+    /// the outermost call that was given one. The type checker passes its own, so that a
     /// step ceiling a caller sets bounds level work as well.
     /// </summary>
     private Action? _step;
 
-    public static readonly LevelId Zero = new(0);
+    internal static readonly LevelId Zero = new(0);
 
     public LevelArena() : this(MaxLevelsPerSpace) { }
 
@@ -95,7 +100,7 @@ public sealed partial class LevelArena
     /// <remarks>
     /// The caller must not be adding levels to this arena while it is copied.
     /// </remarks>
-    public LevelArena Clone()
+    internal LevelArena Clone()
     {
         if (IsFork)
             throw new InvalidOperationException("A forked level arena is not copied.");
@@ -107,19 +112,19 @@ public sealed partial class LevelArena
     /// <see cref="Thaw"/>: its tables are then read by the forks of several threads and
     /// written by none. Looking up a level that exists still works.
     /// </summary>
-    public void Freeze() => _frozen = true;
+    internal void Freeze() => _frozen = true;
 
     /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
-    public void Thaw() => _frozen = false;
+    internal void Thaw() => _frozen = false;
 
     /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
-    public bool IsFrozen => _frozen;
+    internal bool IsFrozen => _frozen;
 
     /// <summary>
     /// An arena for one more checking thread (<see cref="ExprArena.Fork"/>): every level of
     /// this arena has the same id there, and the levels made in the fork are its own.
     /// </summary>
-    public LevelArena Fork()
+    internal LevelArena Fork()
     {
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen level arena can be forked.");
@@ -134,7 +139,7 @@ public sealed partial class LevelArena
     /// added between rounds duplicates a fork-local key. Preserves strict structural hash-consing
     /// uniqueness across parent and fork ids so <c>ValueStore</c> can survive across rounds.
     /// </summary>
-    public LevelArena ForkReusable(LevelArena? spent = null)
+    internal LevelArena ForkReusable(LevelArena? spent = null)
         => ForkReusableCore(spent, _maxLevels);
 
     internal LevelArena ForkReusable(LevelArena? spent, int maxForkLevels)
@@ -170,7 +175,7 @@ public sealed partial class LevelArena
     internal bool ReusedForkLevelsFrom(LevelArena spent) => ReferenceEquals(_reusedFrom, spent);
 
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
-    public bool IsFork => _base is not null;
+    internal bool IsFork => _base is not null;
 
     private void RequireWritable()
     {
@@ -180,12 +185,12 @@ public sealed partial class LevelArena
     }
 
 
-    public LevelId Param(NameId name) => Mk(LevelKind.Param, name.Value, 0);
+    internal LevelId Param(NameId name) => Mk(LevelKind.Param, name.Value, 0);
 
-    public LevelId MVar(int id) => Mk(LevelKind.MVar, id, 0);
+    internal LevelId MVar(int id) => Mk(LevelKind.MVar, id, 0);
 
     /// <summary>Builds <c>max a b</c> with only the cheap syntactic simplifications.</summary>
-    public LevelId Max(LevelId a, LevelId b)
+    internal LevelId Max(LevelId a, LevelId b)
     {
         Check(a);
         Check(b);
@@ -196,7 +201,7 @@ public sealed partial class LevelArena
     }
 
     /// <summary>Builds <c>imax a b</c>: zero when <paramref name="b"/> is zero, else <c>max a b</c>.</summary>
-    public LevelId IMax(LevelId a, LevelId b)
+    internal LevelId IMax(LevelId a, LevelId b)
     {
         // Check, whose call for any other level would have both outlive it, stands at the end.
         if ((uint)a.Value >= (uint)_lowCount || (uint)b.Value >= (uint)_lowCount) goto Other;
@@ -227,10 +232,10 @@ public sealed partial class LevelArena
     /// <c>max a b</c> exactly as a file writes it, <c>max u u</c> included. Lean keeps such a level
     /// as it is and compares the terms a file states with <c>==</c>, which tells it from <c>u</c>.
     /// </summary>
-    public LevelId MaxAsWritten(LevelId a, LevelId b) => Mk(LevelKind.Max, Check(a), Check(b));
+    internal LevelId MaxAsWritten(LevelId a, LevelId b) => Mk(LevelKind.Max, Check(a), Check(b));
 
     /// <summary><c>imax a b</c> exactly as a file writes it.</summary>
-    public LevelId IMaxAsWritten(LevelId a, LevelId b) => Mk(LevelKind.IMax, Check(a), Check(b));
+    internal LevelId IMaxAsWritten(LevelId a, LevelId b) => Mk(LevelKind.IMax, Check(a), Check(b));
 
     /// <summary>
     /// The maximum that replaces one whose parameters have been filled in: <c>mk_max</c> of Lean's
@@ -292,7 +297,7 @@ public sealed partial class LevelArena
     /// </summary>
     /// <param name="l">The level.</param>
     /// <param name="step">Charged once per step, when given.</param>
-    public LevelId Normalize(LevelId l, Action? step = null)
+    internal LevelId Normalize(LevelId l, Action? step = null)
     {
         if (_base is null)
         {
@@ -474,7 +479,7 @@ public sealed partial class LevelArena
     // ---- substitution ----------------------------------------------------
 
     /// <summary>Replaces every occurrence of <paramref name="target"/> with <paramref name="replacement"/>.</summary>
-    public LevelId Substitute(LevelId l, LevelId target, LevelId replacement)
+    internal LevelId Substitute(LevelId l, LevelId target, LevelId replacement)
         => SubstituteCore(l, target, replacement, 4);
 
     internal LevelId SubstituteWithStep(LevelId l, LevelId target, LevelId replacement, Action? step)
@@ -560,7 +565,7 @@ public sealed partial class LevelArena
     }
 
     /// <summary>Instantiates universe parameters by position, as for a polymorphic constant.</summary>
-    public LevelId InstantiateParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
+    internal LevelId InstantiateParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
     {
         if (ps.Length != args.Length)
             throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
@@ -727,7 +732,7 @@ public sealed partial class LevelArena
     /// declines the declaration, as everywhere else in the kernel. A caller that bounds its own
     /// steps passes <paramref name="step"/>, which is charged for every step of the comparison.
     /// </remarks>
-    public bool Leq(LevelId a, LevelId b, Action? step = null)
+    internal bool Leq(LevelId a, LevelId b, Action? step = null)
     {
         Action? outer = _step;
         _step = outer ?? step;
@@ -736,7 +741,7 @@ public sealed partial class LevelArena
     }
 
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
-    public bool Equiv(LevelId a, LevelId b, Action? step = null)
+    internal bool Equiv(LevelId a, LevelId b, Action? step = null)
     {
         if (a == b)
         {

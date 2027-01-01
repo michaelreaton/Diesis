@@ -51,6 +51,12 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 
+**The classes of the kernel are no longer public.** The package `Diesis.Kernel` brings `Diesis.Core.dll` and `Diesis.Load.dll` with it, which [are no interface](what-it-checks.md#known-gaps). A C# program that
+used their classes itself could make the kernel call a false statement a theorem: by adding a constant without a check, by taking back terms that a constant still named, with a number that is no term, or by
+declaring something in the middle of a check. That took such a program. A file cannot do it, and `diesis`, the GitHub action, `ProofChecker` and `ProofSession` never did. Now everything that checks, adds or
+withdraws a constant is `internal`. What is still public reads the terms of a file or makes terms, and a test lists all of it. The kernel also refuses such numbers itself now. Reflection and unsafe code get around
+this, as they do in any .NET library. If your program used these classes, `ProofChecker.Check` and `ProofSession.Check` do the same.
+
 **A question to a session can declare a structure.** `question.Structure("Point", ("x", nat), ("y", nat))` adds the type, `Point.mk`, `Point.x`, `Point.y` and the recursor
 ([guide](library.md#ask-many-questions-about-one-library)). All other inductive types still have to come from Lean.
 

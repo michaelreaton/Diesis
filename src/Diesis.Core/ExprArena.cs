@@ -30,11 +30,11 @@ public readonly struct LiteralValue
 {
     public LiteralKind Kind { get; }
 
-    public bool IsBig { get; }
+    internal bool IsBig { get; }
 
-    public ulong Small { get; }
+    internal ulong Small { get; }
 
-    public BigInteger Big { get; }
+    internal BigInteger Big { get; }
 
     public string? Str { get; }
 
@@ -52,9 +52,9 @@ public readonly struct LiteralValue
         Str = str;
     }
 
-    public static LiteralValue Nat(ulong v) => new(LiteralKind.Nat, false, v, default, null);
+    internal static LiteralValue Nat(ulong v) => new(LiteralKind.Nat, false, v, default, null);
 
-    public static LiteralValue Nat(BigInteger v)
+    internal static LiteralValue Nat(BigInteger v)
     {
         if (v.Sign < 0) throw new ArgumentOutOfRangeException(nameof(v), "Nat literals are non-negative.");
         return v <= ulong.MaxValue
@@ -62,7 +62,7 @@ public readonly struct LiteralValue
             : new LiteralValue(LiteralKind.Nat, true, 0, v, null);
     }
 
-    public static LiteralValue OfString(string s)
+    internal static LiteralValue OfString(string s)
     {
         ArgumentNullException.ThrowIfNull(s);
         return new LiteralValue(LiteralKind.Str, false, 0, default, s);
@@ -80,7 +80,7 @@ public readonly struct LiteralValue
 /// separately from the exact node, side-array, and intern-slot counts so it is never mistaken for
 /// a process working-set measurement.
 /// </remarks>
-public readonly record struct ArenaRetention(
+internal readonly record struct ArenaRetention(
     long NodeBlockBytes,
     long MaxFVarBlockBytes,
     long InternSlotBytes,
@@ -115,7 +115,7 @@ public readonly record struct ArenaRetention(
 /// rejected: running out of room says nothing about whether the declaration is valid. It is
 /// raised before anything is added, so the arena is left as it was.
 /// </remarks>
-public sealed class ArenaCapacityException(string message, long currentBytes, long limitBytes)
+internal sealed class ArenaCapacityException(string message, long currentBytes, long limitBytes)
     : BudgetExceededException(message)
 {
     /// <summary>The bytes of the structure that is full.</summary>
@@ -179,7 +179,7 @@ public sealed class ExprArena
     private uint[]?[] _maxFVarBlocks;
 
     /// <summary>In <see cref="SupportMask"/>: a variable after the 31st may occur loose.</summary>
-    public const uint SupportWideBit = 1u << 31;
+    internal const uint SupportWideBit = 1u << 31;
 
     // Blocks a rollback released, kept for the nodes made next (see RollbackTo), and how many
     // may be kept.
@@ -358,12 +358,15 @@ public sealed class ExprArena
         public override int GetHashCode() => Str is null ? HashCode.Combine(Small, Big) : TextHash;
     }
 
+    /// <summary>An arena without terms, for a caller that makes its own. No check can see them.</summary>
+    public ExprArena(LevelArena levels) : this(levels, blockShift: 16) { }
+
     /// <param name="expectedNodes">
     /// Sizes the intern table up front. Growing it rehashes every entry and allocates on the
     /// large object heap, so a caller that knows the scale — the export reader does, from the
     /// file size — should say so rather than pay for a dozen doublings.
     /// </param>
-    public ExprArena(
+    internal ExprArena(
         LevelArena levels,
         int blockShift = 16,
         int expectedNodes = 0,
@@ -477,7 +480,7 @@ public sealed class ExprArena
     /// Throws as <see cref="Mark"/> does when the main table has no room for the terms kept
     /// since the last mark; the arena is then not frozen.
     /// </remarks>
-    public void Freeze()
+    internal void Freeze()
     {
         if (_forkBase >= 0)
             throw new InvalidOperationException("A forked arena cannot be frozen and forked again.");
@@ -492,7 +495,7 @@ public sealed class ExprArena
     }
 
     /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
-    public void Thaw()
+    internal void Thaw()
     {
         if (_forkBase >= 0)
             throw new InvalidOperationException("A fork is frozen only when it is given up, and stays so.");
@@ -502,14 +505,14 @@ public sealed class ExprArena
         _levels.Thaw();
     }
 
-    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
-    public bool IsFrozen => _frozen;
-
     /// <summary>Whether this arena was made by <see cref="Fork"/> of these terms.</summary>
     internal bool IsForkOf(ExprArena terms) => ReferenceEquals(_forkOf, terms);
 
+    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
+    internal bool IsFrozen => _frozen;
+
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
-    public bool IsFork => _forkBase >= 0;
+    internal bool IsFork => _forkBase >= 0;
 
     /// <summary>
     /// An arena for one more checking thread: it holds every term of this arena under the same
@@ -544,7 +547,7 @@ public sealed class ExprArena
     /// of checks) does not allocate a block each time. Nothing else passes from one to the
     /// other: a block is written before it is read. The spent fork can make no term afterwards.
     /// </param>
-    public ExprArena Fork(LevelArena levels, ExprArena? spent = null)
+    internal ExprArena Fork(LevelArena levels, ExprArena? spent = null)
     {
         ArgumentNullException.ThrowIfNull(levels);
         if (!_frozen)
@@ -649,7 +652,7 @@ public sealed class ExprArena
     }
 
     /// <summary>Adds the work counters of a fork to this arena's, for a report of the whole run.</summary>
-    public void AddCounters(ExprArena fork)
+    internal void AddCounters(ExprArena fork)
     {
         ArgumentNullException.ThrowIfNull(fork);
         ProbeCalls += fork.ProbeCalls;
@@ -680,7 +683,7 @@ public sealed class ExprArena
     }
 
     /// <summary>How many terms there are.</summary>
-    public int Count => _count / TermNodes.Step;
+    internal int Count => _count / TermNodes.Step;
 
     /// <summary>The number that the next term gets: more than that of any term.</summary>
     internal int End => _count;
@@ -690,23 +693,23 @@ public sealed class ExprArena
 
     /// <summary>How many terms come before one in its arena. The value of an <see cref="ExprId"/> can have gaps, this has none.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int IndexOf(ExprId term) => (int)TermNodes.Before(term.Value);
+    internal static int IndexOf(ExprId term) => (int)TermNodes.Before(term.Value);
 
     /// <summary>The term that has so many before it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ExprId TermAt(int index) => TermNodes.Nth((uint)index);
+    internal static ExprId TermAt(int index) => TermNodes.Nth((uint)index);
 
     /// <summary>How many times a non-empty universe list was offered to the interner.</summary>
-    public long InternLevelListCalls { get; private set; }
+    internal long InternLevelListCalls { get; private set; }
 
     /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
-    public long BlocksAllocated { get; private set; }
+    internal long BlocksAllocated { get; private set; }
 
     /// <summary>How many released node/free-variable block pairs were served from the spare pair.</summary>
-    public long BlocksReused { get; private set; }
+    internal long BlocksReused { get; private set; }
 
     /// <summary>How many intern-table allocations or resizes have occurred.</summary>
-    public long InternResizes { get; private set; }
+    internal long InternResizes { get; private set; }
 
     /// <summary>
     /// Hash-cons table consultations, and the linear-probe steps they took.
@@ -716,10 +719,10 @@ public sealed class ExprArena
     /// through a chunked-array indirection at an effectively random address, so a table that has
     /// developed long clusters costs cache misses on the hottest path in the kernel.
     /// </remarks>
-    public long ProbeCalls { get; private set; }
+    internal long ProbeCalls { get; private set; }
 
     /// <inheritdoc cref="ProbeCalls"/>
-    public long ProbeSteps { get; private set; }
+    internal long ProbeSteps { get; private set; }
 
     // A memo for Lift and single-variable instantiation was built here and removed. It cut
     // Subst.Traverse calls by 72% at a 62% hit rate and changed CPU time by nothing at all —
@@ -731,7 +734,7 @@ public sealed class ExprArena
     public LevelArena Levels => _levels;
 
     /// <summary>Number of 24-byte node slots currently allocated across all blocks.</summary>
-    public long AllocatedNodes
+    internal long AllocatedNodes
     {
         get => (long)ActiveBlockCount() * _blockSize / TermNodes.Step;
     }
@@ -739,7 +742,7 @@ public sealed class ExprArena
     /// <summary>
     /// Reports the arena's retained backing arrays and stable dictionary estimates.
     /// </summary>
-    public ArenaRetention RetainedBytes
+    internal ArenaRetention RetainedBytes
     {
         get
         {
@@ -778,7 +781,7 @@ public sealed class ExprArena
     /// Direct access to a node, by reference. Returning by reference is not a stylistic
     /// choice: a 24-byte struct copy in the hottest loop in the program is a real cost.
     /// </summary>
-    public ref readonly Node this[ExprId id]
+    internal ref readonly Node this[ExprId id]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
@@ -816,22 +819,22 @@ public sealed class ExprArena
 
     public BinderInfo Binder(ExprId e) => this[e].Binder;
 
-    public ExprTraits Flags(ExprId e) => this[e].Flags & ExprTraits.PublicMask;
+    internal ExprTraits Flags(ExprId e) => this[e].Flags & ExprTraits.PublicMask;
 
     /// <summary>One past the largest loose de Bruijn index; 0 when the term is closed.</summary>
     public uint LooseBVars(ExprId e) => this[e].LooseBVars;
 
-    public bool IsClosed(ExprId e) => this[e].Loose == 0;
+    internal bool IsClosed(ExprId e) => this[e].Loose == 0;
 
-    public bool HasFVar(ExprId e) => (this[e].Flags & ExprTraits.HasFVar) != 0;
+    internal bool HasFVar(ExprId e) => (this[e].Flags & ExprTraits.HasFVar) != 0;
 
-    public bool HasMVar(ExprId e) => (this[e].Flags & ExprTraits.HasMVar) != 0;
+    internal bool HasMVar(ExprId e) => (this[e].Flags & ExprTraits.HasMVar) != 0;
 
     public uint BVarIndex(ExprId e) => Field(e, ExprKind.BVar).A;
 
-    public uint FVarId(ExprId e) => Field(e, ExprKind.FVar).A;
+    internal uint FVarId(ExprId e) => Field(e, ExprKind.FVar).A;
 
-    public uint MVarId(ExprId e) => Field(e, ExprKind.MVar).A;
+    internal uint MVarId(ExprId e) => Field(e, ExprKind.MVar).A;
 
     public LevelId SortLevel(ExprId e) => new((int)Field(e, ExprKind.Sort).A);
 
@@ -845,9 +848,9 @@ public sealed class ExprArena
     /// can key a cache. Substituting universes into a polymorphic definition depends only on the
     /// constant and this, so the result is reusable across every unfold of the same instance.
     /// </remarks>
-    public uint ConstLevelsId(ExprId e) => Field(e, ExprKind.Const).B;
+    internal uint ConstLevelsId(ExprId e) => Field(e, ExprKind.Const).B;
 
-    public ReadOnlySpan<LevelId> ConstLevels(ExprId e)
+    internal ReadOnlySpan<LevelId> ConstLevels(ExprId e)
     {
         return LevelList((int)Field(e, ExprKind.Const).B);
     }
@@ -893,7 +896,7 @@ public sealed class ExprArena
 
     public ExprId LetBody(ExprId e) => new(Field(e, ExprKind.LetE).C);
 
-    public NameId ProjStruct(ExprId e) => new((int)Field(e, ExprKind.Proj).A);
+    internal NameId ProjStruct(ExprId e) => new((int)Field(e, ExprKind.Proj).A);
 
     public uint ProjIndex(ExprId e) => Field(e, ExprKind.Proj).B;
 
@@ -978,7 +981,7 @@ public sealed class ExprArena
     }
 
     /// <exception cref="ArgumentOutOfRangeException">The number is <see cref="uint.MaxValue"/>.</exception>
-    public ExprId FVar(uint id)
+    internal ExprId FVar(uint id)
     {
         if (id == NoVariable) ThrowNoVariable(id);
         return Mk(ExprKind.FVar, BinderInfo.Default, id, 0, 0);
@@ -988,7 +991,7 @@ public sealed class ExprArena
     private static void ThrowNoVariable(uint index)
         => throw new ArgumentOutOfRangeException(nameof(index), index, "No variable can have so large a number.");
 
-    public ExprId MVar(uint id) => Mk(ExprKind.MVar, BinderInfo.Default, id, 0, 0);
+    internal ExprId MVar(uint id) => Mk(ExprKind.MVar, BinderInfo.Default, id, 0, 0);
 
     public ExprId Sort(LevelId level) => Mk(ExprKind.Sort, BinderInfo.Default, (uint)level.Value, 0, 0);
 
@@ -1017,11 +1020,11 @@ public sealed class ExprArena
     /// and no reduction or substitution rebuilds the term without it, because it is closed and has
     /// no universe parameter. Whoever copies terms into another arena has to copy the mark.
     /// </remarks>
-    public ExprId ByteArrayLit(ExprId type, ExprId value)
+    internal ExprId ByteArrayLit(ExprId type, ExprId value)
         => MkBinder(ExprKind.LetE, NameId.Anonymous, LiteralMark, type.Value, value.Value, BVar(0).Value);
 
     /// <summary>Whether a let is a byte array literal.</summary>
-    public bool IsByteArrayLit(ExprId e) => Field(e, ExprKind.LetE).Binder == LiteralMark;
+    internal bool IsByteArrayLit(ExprId e) => Field(e, ExprKind.LetE).Binder == LiteralMark;
 
     // A let has no annotation of its own, so any but the default can be the mark.
     private const BinderInfo LiteralMark = BinderInfo.Implicit;
@@ -1029,7 +1032,7 @@ public sealed class ExprArena
     public ExprId Proj(NameId structName, uint fieldIndex, ExprId value)
         => Mk(ExprKind.Proj, BinderInfo.Default, (uint)structName.Value, fieldIndex, value.Value);
 
-    public ExprId NatLit(ulong value) => LitFrom(LiteralValue.Nat(value));
+    internal ExprId NatLit(ulong value) => LitFrom(LiteralValue.Nat(value));
 
     public ExprId NatLit(BigInteger value) => LitFrom(LiteralValue.Nat(value));
 
@@ -1081,7 +1084,7 @@ public sealed class ExprArena
     private ExprId Mk(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
         => Mk(tag, binder, a, b, c, out _);
 
-    public bool IsBulkLoading => _bulkLoading;
+    internal bool IsBulkLoading => _bulkLoading;
 
     // For each name, one more than the id of the first loaded constant that has it, or zero.
     // Written wherever a constant is added during a bulk load, and by nothing else. A rollback
@@ -1271,7 +1274,7 @@ public sealed class ExprArena
     /// intern table, which avoids ~1 GiB of intern-table memory and tens of seconds of probing
     /// when loading an already-deduplicated export.
     /// </summary>
-    public void BeginBulkLoad()
+    internal void BeginBulkLoad()
     {
         RequireWritable();
         RequireOwnMainTable();
@@ -1332,7 +1335,7 @@ public sealed class ExprArena
     /// Leaves bulk load mode. Terms created afterwards are interned normally in the main or
     /// scratch table starting from this point.
     /// </summary>
-    public void EndBulkLoad()
+    internal void EndBulkLoad()
     {
         if (!_bulkLoading)
             throw new InvalidOperationException("Bulk load is not active.");
@@ -1445,7 +1448,7 @@ public sealed class ExprArena
     /// conservative past the 63rd: such a variable keeps it set until the term is closed, and the
     /// other bits may miss it once binders have brought it near. Closed terms always return 0.
     /// </summary>
-    public uint SupportMask(ExprId e)
+    internal uint SupportMask(ExprId e)
     {
         uint v = e.Value;
         if (v >= (uint)_count)
@@ -1455,7 +1458,7 @@ public sealed class ExprArena
 
     /// <summary>Whether <c>BVar(0)</c> may occur loose in <paramref name="e"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool UsesBVar0(ExprId e) => UsesBVar0(in this[e]);
+    internal bool UsesBVar0(ExprId e) => UsesBVar0(in this[e]);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool UsesBVar0(in Node node) => (node.Reads & (1 | Node.Far)) != 0;
@@ -1465,7 +1468,7 @@ public sealed class ExprArena
     /// <c>DeriveMaxFVar</c> (exports contain no FVars), and <c>Mk</c> tag dispatch.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ExprId AppendAppBulk(ExprId fnId, ExprId argId)
+    internal ExprId AppendAppBulk(ExprId fnId, ExprId argId)
     {
         uint a = fnId.Value;
         uint b = argId.Value;
@@ -1564,7 +1567,7 @@ public sealed class ExprArena
     internal ExprTraits BulkLevelFlags(LevelId level) => LevelTraitsOf(level);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ExprId AppendBinderBulk(ExprKind tag, BinderInfo binder, NameId name, ExprId domId, ExprId bodyId)
+    internal ExprId AppendBinderBulk(ExprKind tag, BinderInfo binder, NameId name, ExprId domId, ExprId bodyId)
     {
         // The node is written with the tag given and with flags worked out as a binder's. Any
         // other tag would make a term whose flags are not its own: a free variable, say, that
@@ -1697,7 +1700,7 @@ public sealed class ExprArena
         return id;
     }
 
-    public ExprId AppendConstBulk(NameId name, ReadOnlySpan<LevelId> levels)
+    internal ExprId AppendConstBulk(NameId name, ReadOnlySpan<LevelId> levels)
     {
         if (!_bulkLoading || _frozen)
             return Const(name, levels);
@@ -1756,7 +1759,7 @@ public sealed class ExprArena
     /// Returns false for compound nodes unless <paramref name="a"/> == <paramref name="b"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool SameLeaf(ExprId a, ExprId b)
+    internal bool SameLeaf(ExprId a, ExprId b)
     {
         if (a == b) return true;
         ref readonly Node na = ref this[a];
@@ -2389,13 +2392,13 @@ public sealed class ExprArena
     /// How many terms the hash-consing table holds, the ones made since an open mark not
     /// counted.
     /// </summary>
-    public int InternedTerms => _internCount;
+    internal int InternedTerms => _internCount;
 
     /// <summary>
     /// The number of terms at which the hash-consing table next grows, or
     /// <see cref="int.MaxValue"/> when it is as large as it can be.
     /// </summary>
-    public int InternGrowthPoint
+    internal int InternGrowthPoint
         => _internSlots.Length >= _maxInternSlots
             ? int.MaxValue
             : (int)(((long)_internSlots.Length * 7 + 9) / 10);
@@ -2420,7 +2423,7 @@ public sealed class ExprArena
     /// one too large costs slots that stay empty.
     /// </para>
     /// </remarks>
-    public void ExpectTerms(long terms)
+    internal void ExpectTerms(long terms)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(terms);
         RequireWritable();
@@ -2573,7 +2576,7 @@ public sealed class ExprArena
     /// every subtree outright.
     /// </para>
     /// </remarks>
-    public uint MaxFVarPlus1(ExprId e)
+    internal uint MaxFVarPlus1(ExprId e)
     {
         uint v = e.Value;
         if (v >= (uint)_count)
@@ -2782,14 +2785,14 @@ public sealed class ExprArena
     // ---- checkpoint and rollback -----------------------------------------
 
     /// <summary>A position in every append-only structure the arena owns.</summary>
-    public readonly record struct ArenaMark(int Nodes, int Literals, int LevelLists, int LevelPool);
+    internal readonly record struct ArenaMark(int Nodes, int Literals, int LevelLists, int LevelPool);
 
     /// <summary>Records the current position, for a later <see cref="RollbackTo"/>.</summary>
     /// <remarks>
     /// Opens the scratch table from here, first moving into the main table whatever an earlier
     /// mark left in it.
     /// </remarks>
-    public ArenaMark Mark()
+    internal ArenaMark Mark()
     {
         RequireWritable();
         if (_bulkLoading)
@@ -2830,7 +2833,7 @@ public sealed class ExprArena
     /// contents — appending nodes does not change it — because appending cannot invalidate an
     /// existing id. Only rollback can.
     /// </remarks>
-    public int Epoch => _rollbackMarks.Count;
+    internal int Epoch => _rollbackMarks.Count;
 
     /// <summary>
     /// Whether an id captured at <paramref name="epoch"/> still names the term it named then.
@@ -2849,16 +2852,16 @@ public sealed class ExprArena
     /// <summary>
     /// Whether a term was made since the open mark, and so goes when the arena rolls back to it.
     /// </summary>
-    public bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
+    internal bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
 
     /// <summary>Where the open mark is: the first id that is scratch. Negative when no mark is open.</summary>
-    public int ScratchStart => _scratchFrom;
+    internal int ScratchStart => _scratchFrom;
 
     /// <summary>
     /// The first id that some rollback since <paramref name="epoch"/> discarded. Every smaller
     /// id still names the term it named then, exactly as <see cref="IsLive"/> answers for it.
     /// </summary>
-    public int LiveBelow(int epoch)
+    internal int LiveBelow(int epoch)
     {
         if (epoch < 0 || epoch > _rollbackMarks.Count)
             throw new ArgumentOutOfRangeException(nameof(epoch), "Epoch is not one this arena issued.");
@@ -2870,7 +2873,7 @@ public sealed class ExprArena
         return limit;
     }
 
-    public bool IsLive(ExprId id, int epoch)
+    internal bool IsLive(ExprId id, int epoch)
     {
         if (id.Value >= (uint)_count) return false;
         if (epoch < 0 || epoch > _rollbackMarks.Count)
@@ -2904,7 +2907,7 @@ public sealed class ExprArena
     /// this method's callers, who have to remember, to the reference itself, which cannot forget.
     /// </para>
     /// </remarks>
-    public void RollbackTo(ArenaMark mark)
+    internal void RollbackTo(ArenaMark mark)
     {
         if ((uint)mark.Nodes > (uint)Count || mark.Literals > LiteralCount
             || mark.LevelLists > LevelListCount || mark.LevelPool > LevelPoolCount)
@@ -3354,14 +3357,14 @@ public sealed class ExprArena
         return idx;
     }
 
+    // A list that is found was asked when it was written, so this is the one place that asks.
     private void AppendLevelList(ReadOnlySpan<LevelId> levels)
     {
-        int start = _levelPoolUsed;
-    // A list that is found was asked when it was written, so this is the one place that asks.
-        int end = start + levels.Length;
-        if (end > _levelPool.Length) Array.Resize(ref _levelPool, Grown(_levelPool.Length, end));
         foreach (LevelId level in levels)
             if ((uint)level.Value >= (uint)_levels.Count) throw new ArgumentOutOfRangeException(nameof(levels), level.Value, "This is no level of the arena.");
+        int start = _levelPoolUsed;
+        int end = start + levels.Length;
+        if (end > _levelPool.Length) Array.Resize(ref _levelPool, Grown(_levelPool.Length, end));
         if (_levelListsUsed == _levelLists.Length)
             Array.Resize(ref _levelLists, Grown(_levelLists.Length, _levelListsUsed + 1));
         levels.CopyWords(_levelPool.AsSpan(start));

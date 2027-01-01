@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private readonly RecordsByName<ConstructorMeta> _ctorMeta;
     private readonly RecordsByName<RecursorMeta> _recMeta;

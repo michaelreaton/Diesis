@@ -6,7 +6,7 @@ using System.Collections.Generic;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private readonly record struct StructureInfo(NameId Constructor, bool SupportsEta);
 

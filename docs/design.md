@@ -2128,10 +2128,40 @@ empties its own tables, but another one may have kept a type of that constant, o
 So no admission can be opened when a second checker was made, and no second checker can be made while an
 admission is open (`WithdrawnTypesTests`). An inductive declaration opens one, so it needs an environment
 with one checker. Until December 2026 nothing kept two checkers apart (found by review); the driver was
-never affected. `Env.Add` is public and checks nothing of a constant's
-type or value: it refuses a name already declared, a constant already in an environment and an
-environment that is frozen. The driver makes a new environment for the one checker it makes,
+never affected. The driver makes a new environment for the one checker it makes,
 and the forks of a checker read an environment that is frozen.
+
+**From outside.** Everything that checks, adds, registers or withdraws a constant is internal, as a
+whole type and not member by member. Another program checks with `ProofChecker` and `ProofSession` of
+`Diesis.Kernel`, which take text. Public in `Diesis.Core` and `Diesis.Load` is what reads the terms of an
+export and what makes terms, for programs that compare them, and `PublicSurfaceTests` lists every member.
+An export is handed out only after its check (`AcceptedExport.File`), so nothing made there can meet a
+check. Until January 2027 these classes were public, and a program could get a false theorem from them in several
+ways (found by review). Reflection, unsafe code, `Unsafe`, `MemoryMarshal` and an
+assembly that takes a name from an `InternalsVisibleTo` still get in, and no library can stop them.
+
+So what the kernel asks of its caller, it asks of our own driver. Some of it the kernel checks
+(`NumberOfNothingTests`):
+
+- The type and the value of a declaration, the types of a family and of a quotient constant are terms of the
+  arena. A number in the middle of a term is none.
+- The universe arguments of a constant are levels of the arena. That is asked when a new list of them is stored.
+- A constant, a universe parameter and a built-in have a name, which is a number from 0.
+- The built-ins are reserved all at once or not at all, before any of them is declared.
+- All checkers of an environment share one arena, and a fork gets a fork of it: a constant holds the numbers of
+  its terms, and in another arena the same numbers are other terms.
+
+The rest the driver has to keep, and nothing notices if it does not:
+
+- It does not write into an array that it has handed over, such as the names of the universe parameters.
+- One thread at a time uses an arena, its levels and its environment. Forks read them while they are frozen.
+- It calls nothing of a checker in the middle of a check, as a resource budget could.
+- It takes terms back only as far as no constant names them (`RollbackTo`), and it admits without a check only what
+  an earlier run checked. What it registers is checked before the verdict.
+- Admissions are closed in the reverse order.
+
+`Env.Add` itself checks nothing of a constant's type or value. It refuses a name already declared, a constant
+already in an environment and an environment that is frozen.
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the

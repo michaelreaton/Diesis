@@ -14,7 +14,7 @@ namespace Diesis;
 /// A request to the checkers of several threads to stop: set once by whichever of them finds
 /// that the run cannot be accepted, and read by all of them every few steps.
 /// </summary>
-public sealed class CheckCancellation
+internal sealed class CheckCancellation
 {
     private int _requested;
     private readonly long _until = long.MaxValue;
@@ -94,7 +94,7 @@ internal sealed class CheckPostponedException() : Exception("The check was put o
 // declarations before it and nothing later. The converse holds for the same reason. A
 // parallel run therefore only ever concludes "accepted"; on anything else the caller checks
 // the file again single-threaded, whose verdict and report are the reference.
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private CheckCancellation? _cancellation;
 

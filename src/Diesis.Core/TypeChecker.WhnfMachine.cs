@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>
     /// A term paired with delayed bound-variable and universe-parameter substitutions.

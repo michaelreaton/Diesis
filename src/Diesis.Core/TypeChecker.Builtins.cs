@@ -28,7 +28,7 @@ namespace Diesis;
 /// Lean's own C++ kernel performs none of this; see <c>docs/kernel-spec.md</c>.
 /// </para>
 /// </remarks>
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>The built-ins, each trusted only once its declaration has passed its check.</summary>
     internal enum Builtin : byte

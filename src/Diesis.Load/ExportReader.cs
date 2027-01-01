@@ -21,7 +21,7 @@ using Diesis;
 
 namespace Diesis.Load;
 
-public sealed class ExportReaderOptions
+internal sealed class ExportReaderOptions
 {
     /// <summary>
     /// Maximum UTF-8 bytes in one record, excluding its newline. The default is the largest
@@ -158,7 +158,7 @@ public sealed class ExportReaderOptions
 /// the index property before the payload for some record kinds and after it for others.
 /// </para>
 /// </remarks>
-public sealed class ExportReader
+internal sealed class ExportReader
 {
     private readonly ExportReaderOptions _options;
     private readonly NameTable _names = new();

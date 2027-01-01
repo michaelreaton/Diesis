@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
-public enum ConstantKind : byte
+internal enum ConstantKind : byte
 {
     Axiom = 0,
     Definition = 1,
@@ -25,7 +25,7 @@ public enum ConstantKind : byte
 /// abbreviation is unfolded before a regular definition, a regular one before an opaque one,
 /// and of two regular ones the greater height first.
 /// </remarks>
-public enum ReducibilityKind : byte
+internal enum ReducibilityKind : byte
 {
     /// <summary>Unfolded last.</summary>
     Opaque = 0,
@@ -56,7 +56,7 @@ internal sealed class ProjectionCode(int arity, int source, NameId structure, ui
 }
 
 /// <summary>A constant admitted to the environment.</summary>
-public sealed class ConstantInfo
+internal sealed class ConstantInfo
 {
     public ConstantInfo(
         ConstantKind kind,
@@ -160,7 +160,7 @@ public sealed class ConstantInfo
 /// admission. It happens only while no other thread reads the environment, and only if one
 /// checker was made over it: with several of them the environment does nothing but grow.
 /// </remarks>
-public sealed class Env
+internal sealed class Env
 {
     // Dense NameId-indexed array for O(1) lookup with zero hashing; sparse overflow
     // dictionary handles negative or non-contiguous NameIds without padding huge gaps.

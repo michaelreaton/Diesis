@@ -14,7 +14,7 @@ namespace Diesis.Load;
 /// unused lines and accepted malformed input the other rejected. A test must be able to
 /// assert *which* check fired, because a coincidental rejection masks a missing one.
 /// </remarks>
-public enum ExportErrorCode
+internal enum ExportErrorCode
 {
     /// <summary>The line is not well-formed JSON, or not a JSON object.</summary>
     MalformedJson,
@@ -78,7 +78,7 @@ public enum ExportErrorCode
 }
 
 /// <summary>Raised when an export file fails validation.</summary>
-public sealed class ExportFormatException : Exception
+internal sealed class ExportFormatException : Exception
 {
     public ExportErrorCode Code { get; }
 
