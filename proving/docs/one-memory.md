@@ -54,6 +54,9 @@ it was copied to a place that lies partly over the first one, since .NET copies 
 another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the characters, and the model does not say that they are one text. For this it writes the question
 into the memory first, as in `(m.tellNumber n).giveText`.
 
+While such a text is made, nobody knows either how much room is left in its array. A part that writes itself, by `ISpanFormattable`, could see that, and so a call that reads or writes there is mostly `.lost`. Which provider is asked is known: with
+`string.Create(new Rates(), $"{n}")` the code of `Rates` runs, and that is a call [that nobody knows](unknown-calls.md). The culture of the thread is taken for one as .NET ships them. A class of one's own derived from `CultureInfo` is not looked at.
+
 ## Where a model stops
 
 Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, a type in an assembly that is not there. The model follows the method up to such an instruction, and says of the

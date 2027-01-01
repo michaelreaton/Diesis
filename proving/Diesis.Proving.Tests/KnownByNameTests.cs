@@ -131,6 +131,7 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         ["System.Environment"] = "what the system says, which a model leaves open: MemoryRunTests, Machine.IsPage",
         ["System.Func`2"] = "what a delegate is",
         ["System.GC"] = "only in a model with one memory: MemoryRunTests, Machine",
+        ["System.Globalization.NumberFormatInfo"] = "only that it runs no code of the program where a text is made: MemoryRunTests, Written.NumberByItsSigns",
         ["System.Guid"] = "only that its methods let nobody have its address: OwnArraysTests",
         ["System.MulticastDelegate"] = "what a delegate is",
         ["System.Numerics.Complex"] = "only that its methods change nothing. What they give is left open",

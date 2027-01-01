@@ -26,7 +26,20 @@ public class MemoryRunTests
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
         ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
         ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
+        // Where the array of a text stands that is not finished, and how much room is left in it, nobody knows. What a provider of the program does is a call of an unknown class.
+        ["Written.Room()"] = IsLost,
+        ["Written.RoomBehindALiteral()"] = IsLost,
+        ["Written.RoomBehindANumber(int)"] = IsLost,
+        ["Written.RoomBehindAText(string)"] = IsLost,
+        ["Written.IsSameRoom(int)"] = IsLost,
+        ["Written.InNoFormat(int)"] = IsLost,
+        ["Written.NumberByAFormatter(int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
+        ["Written.TextByAFormatter(string)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
+        ["Written.NumberByAProvider(int)"] = "Nobody knows what virtual bool System.ISpanFormattable.TryFormat(System.Span<char>, int&, System.ReadOnlySpan<char>, System.IFormatProvider) does.",
+        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
     };
+
+    private const string IsLost = "the model is lost";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
@@ -35,7 +48,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Written" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 
@@ -58,7 +71,7 @@ public class MemoryRunTests
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
                     if (check.Difference is { } difference) wrong.Add($"{name}: {difference}");
-                    else if (check.Same == 0 ? reason is null || check.Why?.Contains(reason, StringComparison.Ordinal) != true : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                    else if (check.Same == 0 ? reason is null || !(check.Why ?? (check.Lost > 0 ? IsLost : "")).Contains(reason, StringComparison.Ordinal) : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
                 }
                 catch (Exception problem) when (problem is NotModeledException or NotSupportedException)
                 {

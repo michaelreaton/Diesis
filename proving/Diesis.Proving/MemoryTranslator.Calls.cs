@@ -673,7 +673,7 @@ internal sealed partial class MemoryTranslator
     private static void TextOfBigInteger(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout layout = t.LayoutOf(MemoryCode.TypeOf(call.Method), call.Instruction);
-        if (call.Given.Length > 1 && !(call.Given[1].Single is { Operation: ModelOperation.Calculate, Arguments: [_, { Name: "X" or "x" or "D" or "R" or "G" }] } format && RealFunction.All[(int)format.Literal].Name == "Dotnet.literal"))
+        if (call.Given.Length > 1 && TextIn(call.Given[1].Single) is not ("X" or "x" or "D" or "R" or "G"))
         {
             t.CallAsItIs(call, state, ref at);
             return;
@@ -704,20 +704,6 @@ internal sealed partial class MemoryTranslator
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String), number));
     }
 
-    /// <summary>
-    /// What <c>$"..."</c> is compiled to. The text is made of numbers and texts, in the culture of the thread, and nobody says what it is.
-    /// </summary>
-    private static Meaning? MeaningOfHandler(CilMethod called, int count, CilType? first) => called.Name switch
-    {
-        ".ctor" when count == 2 => PartOfText,
-        "AppendLiteral" => PartOfText,
-        "AppendFormatted" when called.TypeArguments.Count == 0 && first!.Is(PrimitiveTypeCode.String) => PartOfText,
-        // To write an object can run a method of the program. To write a number does not.
-        "AppendFormatted" when called.TypeArguments is [var only] && (only.Is(PrimitiveTypeCode.String) || IsNumber(only)) => PartOfText,
-        "ToStringAndClear" or "ToString" when count == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushText(s),
-        _ => null,
-    };
-
     /// <summary>Whether a struct has <c>IEquatable</c> for itself, and is none of those of which .NET knows that their bytes decide.</summary>
     private static bool SaysWhatIsEqual(CilType type, CodeAssembly core)
         => type.Kind != CilTypeKind.Primitive && CodeTypes.IsStruct(type) && type.Text is not "System.Text.Rune" && MemoryCode.UsualComparersOf(type, core, isForOrder: false) is [{ Class.Element.Text: "System.Collections.Generic.GenericEqualityComparer`1" }];
@@ -729,9 +715,6 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>What <c>Type.IsPrimitive</c> says.</summary>
     private static bool IsPrimitive(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is (>= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.Double) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
-
-    /// <summary>What a text is made of. It is written into a buffer that the model does not have.</summary>
-    private static readonly Meaning PartOfText = static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.TellCall(s);
 
     private static readonly Meaning Nothing = static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { };
 
