@@ -274,6 +274,9 @@ public sealed class CheckerTests : IDisposable
     [InlineData("""{"meta":{}}""")]
     [InlineData("""{"in":1,"str":{"pre":0}}""")]
     [InlineData("""{"ie":0,"natVal":"-1"}""")]
+    [InlineData("""{"ie":0,"natVal":"5\u0000"}""")]
+    [InlineData("""{"ie":0,"natVal":" 5"}""")]
+    [InlineData("{\"ie\":0,\"sort\":0}\0")]
     [InlineData("no object")]
     public void RejectsALineThatIsNotInTheFormat(string line)
     {
@@ -678,7 +681,19 @@ public sealed class CheckerTests : IDisposable
             return checker;
         }
         Assert.Equal(lines.Count(line => line[0] == 'd'), Read().Declarations);
-        foreach (string damaged in new[] { "", " ", "n", "nabc", "n-1", "n 1 2", "n0x1", "t", "tx", "t-1", "t2 0 x", "t2 0 -1", "t2 0 999999999", "t2 0 9999999999", "p", "p 999999999", "p 1 2", "d", "d x", "d 999999999", "d 1 2", "x 1" }) Assert.Equal($"This is no line of a file with trees: {damaged}", Read(damaged).Reason);
+        foreach (string damaged in new[] { "n1\0", "t0\0", "t2 0\0 0", "t2 0 0\0", "p 5\0", "d 5\0", "d 5\0\0", "d 5 \0", "n1\t", "n٣", "", " ", "n", "nabc", "n-1", "n 1 2", "n0x1", "t", "tx", "t-1", "t2 0 x", "t2 0 -1", "t2 0 999999999", "t2 0 9999999999", "p", "p 999999999", "p 1 2", "d", "d x", "d 999999999", "d 1 2", "x 1" }) Assert.Equal($"This is no line of a file with trees: {damaged}", Read(damaged).Reason);
+    }
+
+    /// <summary>As with a file of lean4export.</summary>
+    [Theory]
+    [InlineData("", Verdict.Declined, "The file is empty.")]
+    [InlineData("n5\n", Verdict.Accepted, "The file has no declaration.")]
+    public void AFileWithTreesMayHaveNoDeclarationButNotBeEmpty(string text, Verdict expected, string reason)
+    {
+        string path = Path.Combine(_folder, "file.trees");
+        File.WriteAllText(path, text);
+        var checker = new Checker(AppContext.BaseDirectory);
+        Assert.Equal((expected, reason, 0), (checker.Check(path, holdsTrees: true), checker.Reason, checker.Declarations));
     }
 
     /// <summary>The rules would make a product before they look at its size.</summary>

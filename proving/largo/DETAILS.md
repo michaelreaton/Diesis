@@ -118,8 +118,9 @@ The checker says `accepted`, `rejected` or `declined`, like con-leche, and how m
   - the file has Lean's quotient types and also a declaration of its own with one of their names.
 - `declined` means that Largo can't tell. That is so for everything it doesn't support, and for a file that is too large for the machine.
 - What the header says is not used, not even the version of the format, and names of variables are not looked up. A line is judged by what it says.
-- A file with a header and no declarations is accepted, and the answer says that it has none.
-- A file of 0 bytes is declined, because it may have been cut off. con-leche accepts it.
+- A file with a header and no declarations is accepted, and the answer says that it has none. With `--trees`, the same goes for a file that has trees and no declaration.
+- A file of 0 bytes is declined, because it may have been cut off, with `--trees` as well. con-leche accepts an empty export.
+- With `--trees`, a line declines the file if it has anything but digits and blanks after its first letter, or if it names a line that doesn't come before it.
 - con-leche declines a file at the first declaration that says it is unsafe or partial. Largo reads on, and rejects the file if the rest is broken or if a safe declaration uses that one. Apart from the empty file and from the limits below, this is the only difference in the answers that we know of.
 - How many declarations a file has is known only if the whole file could be read. Otherwise the answer says 0.
 
