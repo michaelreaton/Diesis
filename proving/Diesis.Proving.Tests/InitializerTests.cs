@@ -298,7 +298,7 @@ public class InitializerTests
             File.WriteAllBytes(path, file);
             Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Use"));
             var context = new AssemblyLoadContext("damaged", isCollectible: true);
-            MethodInfo use = context.LoadFromAssemblyPath(path).GetType("User")!.GetMethod("Use")!;
+            MethodInfo use = CompiledCodeSupport.LoadCopy(context, path).GetType("User")!.GetMethod("Use")!;
             Assert.IsType<TypeInitializationException>(Assert.Throws<TargetInvocationException>(() => use.Invoke(null, null)).InnerException);
             context.Unload();
         });

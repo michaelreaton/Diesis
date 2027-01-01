@@ -505,7 +505,7 @@ public sealed class TwinTypesTests
             {
                 context.Unload();
             }
-        });
+        }, isLoadedFrom: true);
 
     private const string SignTheorem = "Claims.sign_is_one_of_three";
 
@@ -536,7 +536,7 @@ public sealed class TwinTypesTests
                 }
                 Assert.Equal(9, wrong.GetMethod("Sign", [typeof(int)])!.Invoke(null, [1]));
             }, isFromFile: true);
-        });
+        }, isLoadedFrom: true);
 
     // Integers.Sign(x) => 9 for some types of x, in an assembly that refers to some methods.
     private static MethodBuilder WriteSigns(ModuleBuilder module, Type[] types, IReadOnlyList<MethodInfo> uses)
@@ -590,7 +590,7 @@ public sealed class TwinTypesTests
                 if (isCovered) Assert.True(result.Status == ClaimStatus.Proved, result.Message);
                 else Assert.Equal([$"the field Diesis.Samples.Register.{name}"], CodeProofsTests.LeftOut(result));
             }, isFromFile: true);
-        });
+        }, isLoadedFrom: true);
 
     /// <summary>The theorem speaks about the fields of a struct, and the old test reads one of a struct with this name in another library.</summary>
     [Fact]
@@ -625,7 +625,7 @@ public sealed class TwinTypesTests
                 Assert.NotNull(plus);
                 Assert.Equal(["the field Diesis.Samples.Payment.Last"], CodeProofsTests.LeftOut(result));
             }, isFromFile: true);
-        });
+        }, isLoadedFrom: true);
 
     /// <summary>What the compiler writes calls a method that a person has written, and nobody can tell which one, since a library is missing. The old test needs it all the same.</summary>
     [Fact]
@@ -1096,7 +1096,7 @@ public sealed class TwinTypesTests
             {
                 context.Unload();
             }
-        });
+        }, isLoadedFrom: true);
 
     /// <summary>
     /// A model says of an exception only what its type is called. Two methods that throw types with one name would be the same in a file, and in .NET somebody who catches the one lets the other pass.
@@ -1269,16 +1269,20 @@ public sealed class TwinTypesTests
 
     internal static CodeLibrary Open(string folder, string name) => CodeLibrary.Beside(Path.Combine(folder, name + ".dll"));
 
-    internal static void InAFolder(Action<string> then)
+    /// <param name="then">What to do in a new folder, which is deleted afterwards.</param>
+    /// <param name="isLoadedFrom">Whether a library is loaded from a file there, since somebody asks it for its file. Windows keeps that one until the process has ended, and so the folder stays in the one for temporary files.</param>
+    internal static void InAFolder(Action<string> then, bool isLoadedFrom = false)
     {
         string folder = Directory.CreateTempSubdirectory("diesis-twins-").FullName;
         try
         {
             then(folder);
+            // Linux deletes a file that is loaded, and Windows does not. So this finds a test that would only fail there.
+            if (OperatingSystem.IsLinux() && !isLoadedFrom) Assert.DoesNotContain(folder, File.ReadAllText("/proc/self/maps"), StringComparison.Ordinal);
         }
         finally
         {
-            Directory.Delete(folder, recursive: true);
+            if (!(isLoadedFrom && OperatingSystem.IsWindows())) Directory.Delete(folder, recursive: true);
         }
     }
 

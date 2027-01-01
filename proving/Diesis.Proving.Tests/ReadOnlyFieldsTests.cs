@@ -409,7 +409,7 @@ public class ReadOnlyFieldsTests
             InDotnet(Path.Combine(folder, "Written.dll"), assembly =>
             {
                 object it = Activator.CreateInstance(assembly.GetType("Below")!, 5)!;
-                Assembly caller = isOther ? AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Other.dll")) : assembly;
+                Assembly caller = isOther ? CompiledCodeSupport.LoadCopy(AssemblyLoadContext.GetLoadContext(assembly)!, Path.Combine(folder, "Other.dll")) : assembly;
                 caller.GetType("User")?.GetMethod("Again")!.Invoke(null, [it]);
                 if (way.StartsWith("for another object", StringComparison.Ordinal))
                 {
@@ -749,7 +749,7 @@ public class ReadOnlyFieldsTests
             }
             InDotnet(path, assembly =>
             {
-                Type type = AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("Kept")!;
+                Type type = CompiledCodeSupport.LoadCopy(AssemblyLoadContext.GetLoadContext(assembly)!, Path.Combine(folder, "Written.dll")).GetType("Kept")!;
                 object it = Activator.CreateInstance(type)!;
                 assembly.GetType("User")!.GetMethod("Write")!.Invoke(null, [it]);
                 Assert.Equal(last, type.GetField("N", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)!.GetValue(it));
@@ -1055,7 +1055,7 @@ public class ReadOnlyFieldsTests
     private static void InDotnet(string path, Action<Assembly> then)
     {
         var context = new AssemblyLoadContext("fields", isCollectible: true);
-        then(context.LoadFromAssemblyPath(path));
+        then(CompiledCodeSupport.LoadCopy(context, path));
         context.Unload();
     }
 }
