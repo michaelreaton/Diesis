@@ -137,6 +137,33 @@ public class MemoryRunTests
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
 
+    /// <summary>System.Private.CoreLib and System.Runtime.Numerics both have a type System.Number, and some of its methods have the same names.</summary>
+    [Fact]
+    public void Two_types_of_dotnet_with_one_name_have_two_names_in_Lean()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            string digits = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Machine.Digits")));
+            string[] names = [.. digits.Split('\n').Where(static l => l.StartsWith("def Compiled.System.Number.", StringComparison.Ordinal)).Select(static l => l.Split(' ')[1])];
+            Assert.Contains(names, static n => n.EndsWith("_in_System_Runtime_Numerics.inMemory", StringComparison.Ordinal));
+            Assert.Contains(names, static n => !n.Contains("_in_", StringComparison.Ordinal));
+            Assert.Equal(names.Length, names.Distinct().Count());
+        });
+
+    /// <summary>What a method calculates with two numbers that only the system knows is compared in no byte on which the worlds agree by chance.</summary>
+    [Fact]
+    public void Two_worlds_have_all_numbers_and_addresses_in_opposite_orders()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, _, loaded) =>
+        {
+            RealMemory one = new(library, loaded, 1), other = new(library, loaded, 2);
+            for (ulong i = 0; i < 1000; i++) Assert.NotEqual(one.Answer("bytes", i) < one.Answer("bytes", i + 1), other.Answer("bytes", i) < other.Answer("bytes", i + 1));
+            // The same for addresses, of which the lowest byte differs, too.
+            for (ulong i = 1; i < 1000; i++)
+            {
+                Assert.NotEqual(one.AddressOf(i, 1) < one.AddressOf(i + 1, 1), other.AddressOf(i, 1) < other.AddressOf(i + 1, 1));
+                Assert.NotEqual((byte)one.AddressOf(i, 1), (byte)other.AddressOf(i, 1));
+            }
+        });
+
     private static string TextOf(CilMethod method)
     {
         var models = new CodeModels();

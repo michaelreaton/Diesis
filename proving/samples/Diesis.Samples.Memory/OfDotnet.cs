@@ -98,6 +98,7 @@ internal static class Machine
     public static bool IsPage(int n) => (n & (Environment.SystemPageSize - 1)) < Environment.SystemPageSize;
     public static int SizeOfOne() => Marshal.SizeOf<long>() + Marshal.SizeOf<byte>();
     public static int Dependent(Node key, Node with) { var both = new DependentHandle(key, with); try { int sum = ((Node?)both.Target)!.Number + ((Node?)both.Dependent)!.Number; GC.KeepAlive(key); return sum; } finally { both.Dispose(); } }
+    public static string Digits(BigInteger n) => n.ToString("D", System.Globalization.CultureInfo.InvariantCulture) + n.Sign.ToString("D", System.Globalization.CultureInfo.InvariantCulture);
     public static long Pinned(long[] all) { using var pin = new PinnedGCHandle<long[]>(all); return all.Length == 0 ? 0 : Marshal.ReadInt64(Marshal.UnsafeAddrOfPinnedArrayElement(all, 0)); }
     public static bool IsPinnedAt(long[] all) { using var pin = new PinnedGCHandle<long[]>(all); nint at = Marshal.UnsafeAddrOfPinnedArrayElement(all, 0); return at == Marshal.UnsafeAddrOfPinnedArrayElement(all, 1) - 8; }
     public static int Handled(Node it) { GCHandle handle = GCHandle.Alloc(it); try { return ((Node)handle.Target!).Number; } finally { handle.Free(); } }

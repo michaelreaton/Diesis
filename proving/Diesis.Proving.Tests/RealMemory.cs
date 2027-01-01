@@ -146,7 +146,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         HasGivenNumbers = true;
         if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
         // Methods calculate with what lies between two of them, so that has to be another number for each seed, too.
-        ulong any = Mixed(time, 1) >> 8;
+        // Two of them have all numbers in opposite orders. Otherwise each could have the first one above the second one by chance, and the highest byte of the difference would be one that all agree on.
+        ulong any = seed == 2 ? (ulong.MaxValue >> 8) - (Mix(Mix((time * 4) + 1) + 1) >> 8) : Mixed(time, 1) >> 8;
         answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
         _answers.Add((question, time), answer);
         return answer;
@@ -175,14 +176,14 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     /// <summary>
     /// The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Of other objects, and of the variables of a method, nobody knows it: in one run all of them are low, in another one
-    /// high and in the opposite order, so that whatever hangs on it is not the same in both.
+    /// high and in the opposite order, and their lowest bits are others, so that whatever hangs on it is not the same in both.
     /// </summary>
     public ulong AddressOf(ulong number, ulong cell)
     {
         if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes)
         {
             ulong somewhere = Mix(number * 31 + cell) >> 32 & ~63UL;
-            return seed switch { 1 => (1UL << 55) + somewhere, 2 => (1UL << 33) - somewhere, _ => Mixed(number * 31 + cell, 3) >> 9 & ~63UL };
+            return seed switch { 1 => (1UL << 55) + somewhere, 2 => (1UL << 33) - somewhere + 24, _ => Mixed(number * 31 + cell, 3) >> 9 & ~63UL };
         }
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
