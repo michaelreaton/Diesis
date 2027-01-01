@@ -225,6 +225,20 @@ internal static class AnyClassSamples
         public bool Has(T other) => EqualityComparer<T>.Default.Equals(_value, other);
     }
 
+    /// <summary>Each class has these for itself, and no one writes there a second time.</summary>
+    public static class Fixed<T>
+    {
+        public static readonly object Key = new();
+        public static readonly T[] Two = new T[2];
+        public static readonly Box<T?> Empty = new(default);
+        public static readonly Func<object?, bool> IsOne = static x => x is T;
+        public static readonly bool IsText = typeof(T) == typeof(string);
+        public static readonly string Name = typeof(T) == typeof(string) ? "a text" : "no text";
+        public static readonly IEqualityComparer<T> Comparer = EqualityComparer<T>.Default;
+
+        public static object KeyHere() => Key;
+    }
+
     /// <summary>Its static constructor does something that others see, so a model asks that it has ended.</summary>
     public static class Started<T>
     {
@@ -521,6 +535,9 @@ internal static class AnyClassSamples
     /// <summary>What it makes is known, and which of the two methods runs is not.</summary>
     public static bool IsMarkedInNewTwice<T>(T one) => ((IMarked<T>)new MarkedTwice<T>()).Is(one);
 
+    /// <summary>The new object is of one class, and only for that one it has the method.</summary>
+    public static int CompareWithVersion<T>(T other) => ((IComparable<T>)(object)new Version(1, 2)).CompareTo(other);
+
     public static T Apply<T>(Func<T, T> function, T one) => function(one);
 
     public static Func<T, T> SameAgain<T>() => static one => one;
@@ -605,6 +622,34 @@ internal static class AnyClassSamples
         yield return one;
         yield return one;
     }
+
+    // ---- static fields that are written once ----------------------------------------------
+
+    public static bool HaveOneKey<T, TOther>() => ReferenceEquals(Fixed<T>.Key, Fixed<TOther>.Key);
+
+    public static bool HasTheKeyOfText<T>() => ReferenceEquals(Fixed<T>.Key, Fixed<string>.Key);
+
+    public static bool HasTheKeyOfBoxes<T>() => ReferenceEquals(Fixed<T>.Key, Fixed<Box<T>>.KeyHere());
+
+    public static int LengthOfTwo<T>() => Fixed<T>.Two.Length;
+
+    public static bool IsTwoOfText<T>() => (object)Fixed<T>.Two is string[];
+
+    public static bool IsTwoOfItself<T>() => Fixed<T>.Two.GetType() == typeof(T[]) && (object)Fixed<T>.Two is T[] and not object[][];
+
+    public static bool IsEmptyOfText<T>() => (object)Fixed<T>.Empty is Box<string>;
+
+    public static bool AsksForOne<T>(object? x) => Fixed<T>.IsOne(x);
+
+    public static bool AsksForText<T>(object? x) => Fixed<string>.IsOne(x) == Fixed<T>.IsOne(x);
+
+    public static bool WasText<T>() => Fixed<T>.IsText;
+
+    public static string NameOnce<T>() => Fixed<T>.Name;
+
+    public static bool EqualOnce<T>(T one, T other) => Fixed<T>.Comparer.Equals(one, other);
+
+    public static bool AreTwoOfOne<T>(Box<T> one, Box<T> other) => Comparer<Box<T>>.Default.Compare(one, one) == 0 && !ReferenceEquals(one, other);
 
     // ---- a longer type each time ----------------------------------------------------------
 

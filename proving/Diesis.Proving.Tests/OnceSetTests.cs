@@ -57,6 +57,7 @@ internal static class OnceSetSamples
     private static readonly string[] s_names = ["a", "b"];
     private static readonly ISet<int> s_set = new HashSet<int> { 3, 4 };
     private static readonly Pair s_filled = new Triple { First = "x", Second = 8, Third = 9 };
+    private static readonly Pair s_changed = new();
     private static readonly object[] s_things = [new Loud(1), "x", new Triple { Second = 1 }];
 
     public static bool IsStillTheSame(Action f)
@@ -70,6 +71,23 @@ internal static class OnceSetSamples
     {
         f();
         return s_table.Length;
+    }
+
+    private static void AddToWhatChanges() => s_changed.Second++;
+
+    /// <summary>A delegate that the model does not know, because no code makes one of this method. Each run begins with the same numbers.</summary>
+    internal static object AddsToWhatChanges()
+    {
+        s_changed.Second = 5;
+        return typeof(OnceSetSamples).GetMethod(nameof(AddToWhatChanges), BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<Action>();
+    }
+
+    public static int BeforeAndAfter(Action f)
+    {
+        Pair one = s_changed;
+        int before = one.Second;
+        f();
+        return (3 * before) + one.Second;
     }
 
     public static bool StaysEmpty(Action f)
@@ -154,6 +172,18 @@ internal static class NotOnceSetSamples
         public static readonly object? Field = new();
 
         static Twice() => Field = s_isHuge ? Field : null;
+    }
+
+    public static class ByItsReferenceToo
+    {
+        public static readonly object? Field;
+
+        static ByItsReferenceToo()
+        {
+            ref object? place = ref Field;
+            Field = new();
+            place = s_isHuge ? place : null;
+        }
     }
 
     public static class ThroughAReference
@@ -241,6 +271,7 @@ public sealed class OnceSetTests : IDisposable
     [InlineData(typeof(NotOnceSetSamples.OnOneWay))]
     [InlineData(typeof(NotOnceSetSamples.BesideACatch))]
     [InlineData(typeof(NotOnceSetSamples.Twice))]
+    [InlineData(typeof(NotOnceSetSamples.ByItsReferenceToo))]
     [InlineData(typeof(NotOnceSetSamples.ByAMethod))]
     public void Of_a_field_that_can_be_empty_it_is_only_known_that_it_stays(Type type)
     {
@@ -298,6 +329,6 @@ public sealed class OnceSetTests : IDisposable
         [var one] when one == typeof(int) => new[] { -3, 0, 1, 2, 3, 100 }.Select(static n => (Func<object?>[])[() => n]),
         [var one] when one == typeof(OnceSetSamples.Pair) =>
             [[() => null], [() => new OnceSetSamples.Pair { First = "x", Second = 3 }], [() => new OnceSetSamples.Triple { First = new int[2], Second = 4, Third = 5 }]],
-        _ => [[() => (Action)(static () => { })], [() => (Action)(static () => throw new InvalidOperationException())]],
+        _ => [[static () => (Action)(static () => { })], [OnceSetSamples.AddsToWhatChanges], [static () => (Action)(static () => throw new InvalidOperationException())]],
     };
 }

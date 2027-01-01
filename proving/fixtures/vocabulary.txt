@@ -398,6 +398,7 @@ Dotnet.instDecidableEqText
 Dotnet.literal
 Dotnet.lookup
 Dotnet.loop
+Dotnet.onceSet
 Dotnet.recursion
 Dotnet.staticsOf
 Dotnet.together

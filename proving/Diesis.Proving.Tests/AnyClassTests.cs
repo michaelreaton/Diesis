@@ -169,6 +169,20 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         }
     }
 
+    /// <summary>The class of an object can be known although nobody knows <c>T</c>. Then the model says what its methods do.</summary>
+    [Theory]
+    [InlineData(nameof(AnyClassSamples.AreEqualBoxes))]
+    [InlineData(nameof(AnyClassSamples.IsTwoOfItself))]
+    [InlineData(nameof(AnyClassSamples.CompareWithVersion))]
+    [InlineData(nameof(AnyClassSamples.HasTheKeyOfBoxes))]
+    public void Of_an_object_whose_class_is_known_nothing_is_unknown(string name)
+    {
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(name)!);
+        var models = new CodeModels();
+        models.AddInMemory(AnyClass.Of(declared, [null]));
+        Assert.DoesNotContain(".unknown ", models.Write(), StringComparison.Ordinal);
+    }
+
     /// <summary>Two assemblies can each have a class with the same name.</summary>
     [Fact]
     public void Two_classes_that_are_written_alike_have_two_names_and_two_models()
