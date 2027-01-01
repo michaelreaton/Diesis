@@ -439,19 +439,17 @@ internal sealed partial class MemoryTranslator
 
     private readonly Dictionary<int, MemoryLayout> _variableLayouts = [];
 
-    private bool HasLayout(int variable) => WhyWithoutLayout(variable) is null;
-
-    /// <summary>Why nobody knows how a variable stands in memory. Null when it is known.</summary>
-    private NotModeledException? WhyWithoutLayout(int variable)
+    /// <summary>Whether it is known how a variable stands in memory.</summary>
+    private bool HasLayout(int variable)
     {
         try
         {
             LayoutOf(variable);
-            return null;
+            return true;
         }
-        catch (NotModeledException problem)
+        catch (NotModeledException)
         {
-            return problem;
+            return false;
         }
     }
 
