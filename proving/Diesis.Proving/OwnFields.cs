@@ -73,11 +73,11 @@ internal sealed class OwnFields(CodeAssembly assembly)
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         // Every variable with a struct has a copy of it, with the same arrays. With a layout of its own two fields can be one place.
         if (CodeTypes.IsStruct(assembly, type) || (definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout) yield break;
-        if ((definition.Attributes & Serializable) != 0 || TellsOthers(definition.GetCustomAttributes())) yield break;
+        if ((definition.Attributes & Serializable) != 0 || TellsOthers(assembly, definition.GetCustomAttributes())) yield break;
         foreach (FieldDefinitionHandle handle in definition.GetFields())
         {
             FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
-            if (TellsOthers(field.GetCustomAttributes())) continue;
+            if (TellsOthers(assembly, field.GetCustomAttributes())) continue;
             if ((field.Attributes & (FieldAttributes.FieldAccessMask | FieldAttributes.Static)) != FieldAttributes.Private) continue;
             CilType content = field.DecodeSignature(assembly.Types, CilContext.None);
             if (content.Kind == CilTypeKind.Array || (content is { Kind: CilTypeKind.Named, IsValueType: false } && content.Handle.Kind == HandleKind.TypeDefinition)) yield return handle;
@@ -88,11 +88,11 @@ internal sealed class OwnFields(CodeAssembly assembly)
     /// Whether an attribute tells other code about a field, or about all fields of a type. A serializer, for one, puts there what it likes, such as one array into two fields. The attributes of the compiler and those for the
     /// programmer's tools do not.
     /// </summary>
-    private bool TellsOthers(CustomAttributeHandleCollection attributes) => attributes.Any(a =>
+    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandleCollection attributes) => attributes.Any(a =>
         assembly.AttributeName(a) is var name && !name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) && !name.StartsWith("System.Diagnostics.", StringComparison.Ordinal) && !ForTools.Contains(name));
 
     /// <summary>What the compiler makes of <c>[Serializable]</c>. .NET has a name for it that is not to be used any more.</summary>
-    private const TypeAttributes Serializable = (TypeAttributes)0x2000;
+    public const TypeAttributes Serializable = (TypeAttributes)0x2000;
 
     private static readonly HashSet<string> ForTools =
     [

@@ -804,6 +804,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Structs that nobody has written, for type parameters that only a user of a library can fill.</summary>
     public StandIns StandIns => field ??= new StandIns(this);
 
+    /// <summary>Which classes the objects have that methods give and that stand in fields.</summary>
+    public ClassesGiven ClassesGiven { get; } = new();
+
     /// <summary>Opens an assembly at a path. Others that refer to it by name get this one.</summary>
     public CodeAssembly Open(string path)
     {

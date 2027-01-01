@@ -86,7 +86,8 @@ internal sealed partial class MemoryTranslator
             return;
         }
         if (ArgumentsOf([.. MemoryCode.ParametersOf(called).Select(static p => p.Type)], given, instruction, state, ref at) is not { } arguments) return;
-        AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+        ModelValue result = AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+        if (state.Stack is [.., { Kind: StackKind.Object, Leaves: [{ } number] }] && number == result) NoteClass(result, _method.Assembly.Library.ClassesGiven.GivenBy(called), given, state);
     }
 
     /// <summary>What a call is given, the memory first.</summary>

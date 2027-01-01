@@ -11,7 +11,8 @@ namespace Diesis.Proving;
 
 /// <remarks>
 /// A call of a virtual method or through an interface runs the method that the class of the object has. The code asks here for one class after the other whether the object is exactly of it, and calls the method of that class. The
-/// classes are those that the code of the caller knows: of its assembly, and of those that stand for type parameters, and some usual ones of .NET. For an object of any other class nobody knows what the call does.
+/// classes are those that the code of the caller knows: of its assembly, and of those that stand for type parameters, and some usual ones of .NET. For an object of any other class nobody knows what the call does. When the code says where
+/// the object comes from, there is no other class: then it is asked only for those that it can have.
 /// </remarks>
 internal sealed partial class MemoryCode
 {
@@ -40,7 +41,9 @@ internal sealed partial class MemoryCode
         // Of a type parameter that any class can stand for it is only known that the object has the method.
         CilType on = constrained is null or { Kind: CilTypeKind.AnyClass } ? loaded ?? TypeOf(called) : constrained;
         KnownClass[] classes = [.. ClassesFor(called, on, origin)];
-        bool isOnlyOne = MemoryTranslator.IsSealed(on) && classes.Length == 1;
+        bool isSealed = MemoryTranslator.IsSealed(on) && classes.Length == 1, isAll = isSealed;
+        if (!isSealed && constrained is null && AllClassesFor(called, origin) is { } all) (classes, isAll) = (all, true);
+        bool isOnlyOne = isAll && classes.Length == 1;
         int self = _variables.Count, first = self + 1, count = called.Signature.ParameterTypes.Length;
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(called.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
@@ -57,7 +60,7 @@ internal sealed partial class MemoryCode
         var ways = new List<int>();
         if (!isOnlyOne)
         {
-            foreach (KnownClass one in classes)
+            foreach (KnownClass one in isAll ? classes[..^1] : classes)
             {
                 Write(origin, ILOpCode.Ldloc, self);
                 _typesAt.Add(_next, one.Class);
@@ -65,10 +68,13 @@ internal sealed partial class MemoryCode
                 ways.Add(_code.Count);
                 Write(origin, ILOpCode.Brtrue, 0);
             }
-            Write(origin, ILOpCode.Ldloc, self);
-            for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
-            WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
-            ends.Add(_code.Count);
+            if (!isAll)
+            {
+                Write(origin, ILOpCode.Ldloc, self);
+                for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
+                WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
+            }
+            (isAll ? ways : ends).Add(_code.Count);
             Write(origin, ILOpCode.Br, 0);
         }
         for (int k = 0; k < classes.Length; k++)
@@ -88,7 +94,7 @@ internal sealed partial class MemoryCode
             {
                 int before = _code.Count;
                 PutIn(one.Runs, ILOpCode.Call, origin, around);
-                if (!isOnlyOne)
+                if (!isSealed)
                 {
                     foreach (CilInstruction instruction in _code.Skip(before))
                         if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj || instruction is { Operation: ILOpCode.Ckfinite, Operand: IsRefused }) _forOneClass.Add(instruction.Offset);
@@ -96,7 +102,7 @@ internal sealed partial class MemoryCode
             }
             else
             {
-                if (!isOnlyOne) _forOneClass.Add(_next);
+                if (!isSealed) _forOneClass.Add(_next);
                 _methodsAt.Add(_next, one.Runs);
                 Write(origin, ILOpCode.Call, 0);
             }
@@ -105,6 +111,20 @@ internal sealed partial class MemoryCode
         }
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         Write(origin, ILOpCode.Nop, 0);
+    }
+
+    /// <summary>All classes that the object of a call can have, when the code says where it comes from and a model can be had of what each of them runs.</summary>
+    private KnownClass[]? AllClassesFor(CilMethod called, CodeOrigin origin)
+    {
+        ClassesGiven.Answer answer = origin.Method.Assembly.Library.ClassesGiven.On(origin.Method, origin.Offset);
+        if (!answer.IsKnown || answer.Arguments.Length > 0 || answer.Classes.Length == 0) return null;
+        var all = new List<KnownClass>();
+        foreach (CilType one in answer.Classes)
+        {
+            if (AsSeenBy(called, one) is not { } method || RunBy(method, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return null;
+            all.Add(new KnownClass(one, runs));
+        }
+        return [.. all];
     }
 
     /// <summary>The classes that an object behind a type can have, as far as the code knows them, with the method of each.</summary>
@@ -142,7 +162,7 @@ internal sealed partial class MemoryCode
     }
 
     /// <summary>The method with the types that the class itself writes. A class with <c>IComparer&lt;string&gt;</c> can stand behind <c>IComparer&lt;T&gt;</c>, and then runs its method for that. One that has the interface in two ways is left out.</summary>
-    private static CilMethod? AsSeenBy(CilMethod called, CilType one)
+    public static CilMethod? AsSeenBy(CilMethod called, CilType one)
     {
         if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
         CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
@@ -165,7 +185,7 @@ internal sealed partial class MemoryCode
     }
 
     /// <summary>The method that an object of exactly this type runs. Null when that is not known.</summary>
-    private static CilMethod? RunBy(CilMethod called, CilType type)
+    public static CilMethod? RunBy(CilMethod called, CilType type)
     {
         CodeLibrary library = called.Assembly.Library;
         if (!library.RunBy.TryGetValue(called, out Dictionary<CilType, CilMethod?>? all)) library.RunBy.Add(called, all = new(CodeLibrary.ByHome));

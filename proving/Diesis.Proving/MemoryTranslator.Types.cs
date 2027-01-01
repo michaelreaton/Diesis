@@ -30,7 +30,29 @@ internal sealed partial class MemoryTranslator
     private readonly Dictionary<ModelValue, CilType> _classesOfValues = [];
 
     /// <summary>The class of an object, when it is known on this way.</summary>
-    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
+    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) && !known.OrNull ? known.Type : _classesOfValues.GetValueOrDefault(number);
+
+    /// <summary>Notes the class of what a method gives or a field has, when the code of both says that it can have no other one.</summary>
+    /// <param name="number">The object.</param>
+    /// <param name="answer">What the code says.</param>
+    /// <param name="given">What the method was given.</param>
+    /// <param name="state">What is known here.</param>
+    private void NoteClass(ModelValue number, ClassesGiven.Answer answer, MemorySlot[] given, MemoryState state)
+    {
+        if (!answer.IsKnown || number.IsLiteral || state.Classes.ContainsKey(number) || _classesOfValues.ContainsKey(number)) return;
+        KnownClass? found = answer.Classes switch { [] => null, [var only] => new KnownClass(only, OrNull: answer.OrNull), _ => null };
+        if (found is null && answer.Classes.Length > 0) return;
+        foreach (int argument in answer.Arguments)
+        {
+            if (argument >= given.Length || given[argument] is not { Kind: StackKind.Object, Single: var one }) return;
+            KnownClass? there = state.Classes.GetValueOrDefault(one) ?? (_classesOfValues.TryGetValue(one, out CilType? always) ? new KnownClass(always) : null);
+            if (there is null || (found is not null && !CodeLibrary.IsOne(found.Type, there.Type))) return;
+            found = new KnownClass(there.Type, null, answer.OrNull || there.OrNull || found?.OrNull == true);
+        }
+        if (found is null) return;
+        state.Classes = state.Classes.SetItem(number, found);
+        if (!found.OrNull) _new.Add(number);
+    }
 
     /// <summary>Whether an object is exactly of a class.</summary>
     private ModelValue IsExactly(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
@@ -72,7 +94,11 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         if (type.Is(PrimitiveTypeCode.Object)) return _values.True;
-        if (ExactOf(number, state) is { Kind: CilTypeKind.Named } exact && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(exact, type));
+        if (ExactOf(number, state) is { Kind: CilTypeKind.Named or CilTypeKind.Generic } exact && type.Kind is CilTypeKind.Named or CilTypeKind.Generic)
+        {
+            if (IsBelow(exact, type)) return _values.True;
+            if (!MayBeBelow(exact, type)) return _values.False;
+        }
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);

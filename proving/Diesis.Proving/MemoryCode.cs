@@ -141,6 +141,11 @@ internal sealed partial class MemoryCode
         return body;
     }
 
+    /// <summary>Whether a method has code, and .NET runs this and nothing else.</summary>
+    public static bool SaysWhatItDoes(CilMethod method)
+        => method.Address != 0 && (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) == 0 && !IsReplaced(method)
+            && !(method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, method.Assembly.BodyAt(method.Address)));
+
     /// <summary>Whether the runtime may put something else in the place of a method, of which its code says nothing.</summary>
     public static bool IsReplaced(CilMethod method) => (method.IsIntrinsic || IsOfReplacedType(method)) && !KnownIntrinsics.HasOwnCode(method);
 

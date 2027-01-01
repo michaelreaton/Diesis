@@ -139,9 +139,10 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
 /// <summary>What is known of an object because it was made here.</summary>
 /// <param name="Type">Its class.</param>
 /// <param name="Runs">For a delegate, the method that it calls.</param>
-internal sealed record KnownClass(CilType Type, CilMethod? Runs = null)
+/// <param name="OrNull">Whether there may be no object.</param>
+internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false)
 {
-    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs);
+    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull;
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>
@@ -1027,7 +1028,12 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Ends the way with a <c>NullReferenceException</c> when an object is null.</summary>
     private bool AskForObject(ModelValue number, MemoryState state, ref StepPlace? at)
-        => number.IsLiteral && number.Literal != 0 || IsNew(number) || Fails(_values.Equal(number, Number(0)), "System.NullReferenceException", state, ref at);
+    {
+        if ((number.IsLiteral && number.Literal != 0) || IsNew(number)) return true;
+        if (!Fails(_values.Equal(number, Number(0)), "System.NullReferenceException", state, ref at)) return false;
+        if (state.Classes.TryGetValue(number, out KnownClass? known) && known.OrNull) state.Classes = state.Classes.SetItem(number, known with { OrNull = false });
+        return true;
+    }
 
     /// <summary>The numbers of objects that are there for sure, most of them because they were made here. None is 0.</summary>
     private readonly HashSet<ModelValue> _new = [];
@@ -1335,8 +1341,22 @@ internal sealed partial class MemoryTranslator
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (states[0].Classes.TryGetValue(ways[0], out KnownClass? known) && !ways.Where((w, i) => !states[i].Classes.TryGetValue(w, out KnownClass? there) || !there.Same(known)).Any()) classes = classes.SetItem(parameter, known);
+            if (ClassOfAll(ways) is { } known) classes = classes.SetItem(parameter, known);
             return isBool ? _values.FromBool(parameter) : parameter;
+        }
+
+        // On some ways it can be null.
+        KnownClass? ClassOfAll(ModelValue[] ways)
+        {
+            KnownClass? all = null;
+            bool orNull = false;
+            for (int i = 0; i < ways.Length; i++)
+            {
+                if (ways[i].Type == ModelType.Bits64 && ways[i].IsLiteral && ways[i].Literal == 0) orNull = true;
+                else if (!states[i].Classes.TryGetValue(ways[i], out KnownClass? there) || (all is not null && !there.Same(all with { OrNull = there.OrNull }))) return null;
+                else all = there with { OrNull = there.OrNull || all?.OrNull == true };
+            }
+            return all is null ? null : all with { OrNull = orNull || all.OrNull };
         }
     }
 

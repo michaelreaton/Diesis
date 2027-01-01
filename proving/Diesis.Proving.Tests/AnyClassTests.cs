@@ -375,7 +375,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     private object?[]? InputFor(MethodBase compiled, RealCall call, int seed)
     {
         StandInCode.Start(seed);
-        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types] };
+        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types], Library = _library };
         object?[] given = [.. call.Given.Select(make.For)];
         if (compiled.IsStatic) return given;
         if (compiled.IsConstructor) given[0] = RuntimeHelpers.GetUninitializedObject(compiled.DeclaringType!);

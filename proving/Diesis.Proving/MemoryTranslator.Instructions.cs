@@ -535,6 +535,14 @@ internal sealed partial class MemoryTranslator
         Load(place, FieldLayout(instruction), instruction, state, ref at);
     }
 
+    /// <summary>Notes the class of the object that was read from a field just now.</summary>
+    private void NoteClassOfField(CilInstruction instruction, MemoryState state)
+    {
+        if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] }]) return;
+        (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
+        NoteClass(number, assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments), [], state);
+    }
+
     private static bool IsText(CodeAssembly assembly, TypeDefinitionHandle type) => assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.String";
 
     /// <summary>What a field has in it.</summary>
@@ -824,6 +832,7 @@ internal sealed partial class MemoryTranslator
 
             case ILOpCode.Ldfld:
                 LoadField(instruction, state, ref at);
+                if (at is not null) NoteClassOfField(instruction, state);
                 return;
             case ILOpCode.Ldflda:
                 if (PlaceOfField(Pop(state, instruction), instruction, state, ref at) is { } field) Push(state, field);
@@ -843,7 +852,9 @@ internal sealed partial class MemoryTranslator
                 {
                     if (!LoadOnce(owner, assembly, handle, place, instruction, state)) Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
-                    if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1], state);
+                    if (at is null) return;
+                    NoteChoice(owner, assembly, handle, state.Stack[^1], state);
+                    NoteClassOfField(instruction, state);
                 }
                 else Store(place, FieldLayout(instruction), Pop(state, instruction), instruction, state, ref at);
                 return;
