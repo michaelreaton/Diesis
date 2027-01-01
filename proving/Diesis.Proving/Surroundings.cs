@@ -12,7 +12,7 @@ namespace Diesis.Proving;
 /// A model cannot say what comes back. It is an input of the method, as its parameters are, and the model says what the method does for each answer. So every entry here has one line that says what is asked. A method of .NET with code that only
 /// has no model yet does not belong here.
 /// </remarks>
-internal static class Surroundings
+internal static partial class Surroundings
 {
     /// <summary>What a method does of which a model follows no code.</summary>
     public enum Effect
@@ -29,8 +29,8 @@ internal static class Surroundings
         /// <summary>The same, or null.</summary>
         TextOrNull,
 
-        /// <summary>It writes bytes to an address, as many as it is asked for.</summary>
-        Bytes,
+        /// <summary>It writes a text into the span that it is given last, and gives back the part with the text.</summary>
+        Characters,
 
         /// <summary>It never comes back.</summary>
         Ends,
@@ -44,7 +44,8 @@ internal static class Surroundings
 
     /// <param name="Effect">What the method does.</param>
     /// <param name="Asks">What it asks, or what it is for.</param>
-    public sealed record Entry(Effect Effect, string Asks);
+    /// <param name="Pointers">What it does at each address that it is given, one word for each in their order.</param>
+    public sealed record Entry(Effect Effect, string Asks, string Pointers = "");
 
     /// <summary>Functions of the runtime and of the library that .NET has for the system, by their names. An <c>extern</c> method without such a name has that of its type with it.</summary>
     private static readonly FrozenDictionary<string, Entry> s_functions = new Dictionary<string, Entry>
@@ -66,8 +67,8 @@ internal static class Surroundings
         ["System.Environment.get_ExitCode"] = new(Effect.Number, "the number with which the program will end"),
         ["System.Environment.set_ExitCode"] = new(Effect.Nothing, "the number with which the program will end"),
 
-        ["SystemNative_GetCryptographicallySecureRandomBytes"] = new(Effect.Bytes, Random),
-        ["SystemNative_GetNonCryptographicallySecureRandomBytes"] = new(Effect.Bytes, Random),
+        ["SystemNative_GetCryptographicallySecureRandomBytes"] = new(Effect.Number, Random, "into:1"),
+        ["SystemNative_GetNonCryptographicallySecureRandomBytes"] = new(Effect.Nothing, Random, "into:1"),
 
         // ---- the last error -------------------------------------------------------------------
         ["SystemNative_GetErrNo"] = new(Effect.Number, "the last error of the system"),
@@ -95,7 +96,7 @@ internal static class Surroundings
         ["ResetEvent"] = new(Effect.Number, "whether the system takes a signal back"),
         ["CloseHandle"] = new(Effect.Number, "whether the system takes a handle back"),
         ["ReleaseMutex"] = new(Effect.Number, "whether the system takes a lock back"),
-        ["SystemNative_LowLevelFutex_WakeByAddressSingle"] = new(Effect.Nothing, "another thread that waits goes on"),
+        ["SystemNative_LowLevelFutex_WakeByAddressSingle"] = new(Effect.Nothing, "another thread that waits goes on", "reads"),
 
         // ---- exceptions -----------------------------------------------------------------------
         ["System.Exception.PrepareForForeignExceptionRaise"] = new(Effect.Nothing, "which calls stand in the trace of the next exception"),
@@ -141,7 +142,7 @@ internal static class Surroundings
     private const string LockOfSystem = "a lock that only the code of the runtime has for a moment", Random = "random bytes", Events = "the runtime tells whoever listens what it does";
 
     /// <summary>The names of all these functions.</summary>
-    public static IEnumerable<string> Functions => s_functions.Keys;
+    public static IEnumerable<string> Functions => [.. s_functions.Keys, .. s_system.Keys];
 
     /// <summary>Methods of .NET with code of which a model says only what they ask, by type and name.</summary>
     private static readonly FrozenDictionary<string, Entry> s_methods = new Dictionary<string, Entry>
@@ -165,6 +166,14 @@ internal static class Surroundings
         ["System.Environment.GetEnvironmentVariables"] = new(Effect.Anything, "all variables in the surroundings of the program"),
         ["System.Environment.GetEnvironmentVariableCore"] = new(Effect.TextOrNull, Variable),
         ["System.Environment.GetEnvironmentVariableCore_NoArrayPool"] = new(Effect.TextOrNull, Variable),
+        // The system gives the address of a text that it has made.
+        ["Interop.Sys.GetProcessPath"] = new(Effect.TextOrNull, "file of the program that is known"),
+        ["Interop.Sys.GetUnixRelease"] = new(Effect.TextOrNull, "number of the system that is known"),
+        ["Interop.Sys.RealPath"] = new(Effect.TextOrNull, "file with this name"),
+        ["Interop.Sys.GetGroupName"] = new(Effect.TextOrNull, "group with this number"),
+        ["Interop.Sys.TryGetUserNameFromPasswd"] = new(Effect.Anything, OfUser),
+        ["System.IO.PersistedFiles.TryGetHomeDirectoryFromPasswd"] = new(Effect.Anything, OfUser),
+        ["Interop.Sys.DirectoryEntry.GetName"] = new(Effect.Characters, "the name of a file in a directory"),
         ["Interop.Kernel32.GetMessage"] = new(Effect.Text, WordsForError),
         ["Interop.Sys.StrError"] = new(Effect.Text, WordsForError),
         ["System.Exception.GetMessageFromNativeResources"] = new(Effect.Text, WordsForError),
@@ -193,7 +202,7 @@ internal static class Surroundings
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private const string Setting = "a setting that was made before the program began", NameOfZone = "the name of a time zone in the language of the user", Variable = "variable with a name in the surroundings of the program", WordsForError = "the words for an error", Calls = "the calls through which the program came here";
-    private const string Pool = "a thread of the pool runs it", Signal = "a signal of another thread", Listeners = "listeners to the events of the program";
+    private const string Pool = "a thread of the pool runs it", Signal = "a signal of another thread", Listeners = "listeners to the events of the program", OfUser = "what the system knows of a user";
 
     /// <summary>The names of all these methods.</summary>
     public static IEnumerable<string> Methods => s_methods.Keys;
@@ -215,11 +224,14 @@ internal static class Surroundings
     /// <summary>What a method asks when it calls code at an address. Null when that is not known.</summary>
     public static Entry? BehindAddressIn(CilMethod caller) => caller.Assembly.IsPartOfDotnet ? s_addresses.GetValueOrDefault($"{caller.TypeName}.{caller.Name}") : null;
 
+    /// <summary>What there is to say of a function without code by its name.</summary>
+    public static Entry? OfFunction(string name) => s_functions.GetValueOrDefault(name) ?? s_system.GetValueOrDefault(name);
+
     /// <summary>What there is to say of a method when it is one of these.</summary>
     public static Entry? Of(CilMethod called)
     {
         if (!called.Assembly.IsPartOfDotnet) return null;
         string name = $"{called.TypeName}.{called.Name}";
-        return MemoryCode.HasNoCode(called) ? s_functions.GetValueOrDefault(called.Foreign is { } foreign ? foreign.Function : name) : s_methods.GetValueOrDefault(name);
+        return MemoryCode.HasNoCode(called) ? OfFunction(called.Foreign is { } foreign ? foreign.Function : name) : s_methods.GetValueOrDefault(name);
     }
 }

@@ -176,6 +176,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>Which methods may run where the model says that nobody knows what they do.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Whether the models ask the system itself, and not for any answer that it could give.</summary>
+    public bool AsksSystem { get; init; }
+
     /// <summary>Is told the names of the calls of which the model does not know what they do, after a run in which they ran.</summary>
     public Action<IReadOnlyList<string>>? Asked { get; init; }
 
@@ -519,7 +522,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
     {
-        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun };
+        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun, AsksSystem = AsksSystem };
         object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.

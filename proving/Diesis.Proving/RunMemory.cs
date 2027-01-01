@@ -84,6 +84,11 @@ internal interface IRunWorld
     /// <summary>A number that only the system or the runtime knows.</summary>
     ulong Answer(string question, ulong time);
 
+    /// <summary>A part of what the next answer is about: the name of what is called, or something that it is given.</summary>
+    /// <param name="what">A name, a number or a memory.</param>
+    /// <param name="memory">The memory in which it is asked.</param>
+    void Told(object what, RunMemory memory) { }
+
     /// <summary>The number of the object that .NET has for a type.</summary>
     ulong TypeOf(string type);
 
@@ -142,6 +147,9 @@ internal sealed class RunMemory
         public IRunWorld World { get; } = world;
 
         public Dictionary<ulong, RunObject?> Objects { get; } = [];
+
+        /// <summary>The cells of which somebody has the address as a number.</summary>
+        public HashSet<(ulong Number, ulong Cell)> WithAddress { get; } = [];
 
         public RunObject? Find(ulong number)
         {
@@ -315,6 +323,21 @@ internal sealed class RunMemory
 
     private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && found.Place(cell) is var at && at < found.Cells.Length ? found.Cells[at] : null;
 
+    /// <summary>Where a number leads that was calculated from the address of a cell. Null for any other. The end of one cell can be the beginning of another.</summary>
+    private RunPlace? PlaceAt(ulong address)
+    {
+        RunPlace? end = null;
+        foreach ((ulong number, ulong cell) in _store.WithAddress)
+        {
+            if (number == 0 || CellAt(number, cell) is not byte[] all) continue;
+            ulong offset = address - _store.World.AddressOf(number, cell);
+            if (offset > (ulong)all.Length) continue;
+            if (offset < (ulong)all.Length) return new RunPlace(number, cell, offset);
+            end = new RunPlace(number, cell, offset);
+        }
+        return end;
+    }
+
     private Span<byte> BytesAt(ulong number, ulong cell, ulong offset, ulong size)
         => CellAt(number, cell) is byte[] all && offset <= (ulong)all.Length && size <= (ulong)all.Length - offset ? all.AsSpan((int)offset, (int)size)
             : throw new InvalidOperationException($"The model reads or writes {size} bytes at {number}:{cell}:{offset} ({Find(number)?.Type}), where they are not, and has not asked.");
@@ -397,11 +420,19 @@ internal sealed class RunMemory
                     byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
                     _ => c,
                 })]), asked: Asked + 1);
-            case "ask" or "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory": return With(null, asked: Asked + 1);
+            case "ask": return With(null, asked: Asked + 1);
+            case "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory":
+            {
+                RunMemory told = With(null, asked: Asked + 1);
+                _store.World.Told(a[0], told);
+                return told;
+            }
             case "askUnless": return (bool)a[0] ? this : With(null, asked: Asked + 1);
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
-            case "addressOf": return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
+            case "addressOf":
+                _store.WithAddress.Add((U(0), U(1)));
+                return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
             case "forgetCells":
             {
                 // Of cells that the object does not have, or that nobody knows, there is nothing to forget.
@@ -458,7 +489,7 @@ internal sealed class RunMemory
             }
             case "length": return (UInt128)(Find(U(0)) is { } measured ? measured.Type == UnknownText ? throw new NotSupportedException("the length of a text of .NET") : measured.Length : throw Outside("a length"));
             case "isOf": return Find(U(0)) is { } asked && TypeOf(asked) == (string)a[1];
-            case "placeAt": return U(0) == 0 ? Parts(default) : throw new NotSupportedException("where an address leads");
+            case "placeAt": return U(0) == 0 ? Parts(default) : Parts(PlaceAt(U(0)) ?? throw new NotSupportedException("where an address leads"));
             case "typeOf": return (UInt128)(Find(U(0)) is { } typed ? _store.World.TypeOf(TypeOf(typed)) : 0);
             case "isSameType": return Find(U(0)) is { } left && Find(U(1)) is { } right && TypeOf(left) == TypeOf(right);
             case "next": return (UInt128)Next;
