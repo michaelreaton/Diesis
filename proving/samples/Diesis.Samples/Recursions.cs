@@ -77,5 +77,7 @@ internal static class RefusedRecursions
     public static int AfterLoop(int n) { int x = n; while (x > 9) x /= 10; return n <= 0 ? x : x + AfterLoop(n - 1); }
     public static int InTry(int n) { try { return n <= 0 ? 10 / n : InTry(n - 1); } catch (DivideByZeroException) { return 0; } }
     public static int OfText(string text, int n) => n <= 0 ? 0 : OfText(text, n - 1);
+    public static int OfObject(object? value, int n) => n <= 0 ? (value is int number ? number : -1) : OfObject(value, n - 1);
+    public static int OfAnotherObject(object? value, int n) => n <= 0 ? (value is int number ? number : -1) : OfAnotherObject(n, n - 1);
     public static int CaughtAround(byte n, int by) { try { return Recursions.FailsInside(n, by); } catch (DivideByZeroException) { return -1; } }
 }

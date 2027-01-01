@@ -83,7 +83,7 @@ public class EnumHasFlagTests
             }
         }
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
-        Assert.Equal(34, methods);
+        Assert.Equal(48, methods);
         Assert.True(runs > 1500, $"only {runs} runs");
     }
 
