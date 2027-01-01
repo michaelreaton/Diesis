@@ -21,6 +21,9 @@ internal sealed partial class MemoryCode
     /// <summary>Of a method that more classes have, as <c>ToString</c>, a model would be a list of classes.</summary>
     private const int MostClasses = 40;
 
+    /// <summary>With more classes than this, a list that is not whole is left out. Nobody knows what runs for the others, however long it is, and each class in it brings all that its method calls.</summary>
+    private const int MostOfSome = 8;
+
     /// <summary>The question whether the object on the stack is exactly of the type that is noted for the instruction.</summary>
     public const long AskForClass = -9;
 
@@ -202,8 +205,8 @@ internal sealed partial class MemoryCode
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
             foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one) && assembly.Library.Origins.CanBeAt(origin.Method, origin.Offset, one)) Try(one);
         // And those of which the code shows that they come there, wherever they are declared.
-        ImmutableArray<CilType> shown = ShownAt(origin).Classes;
-        if (found.Count + shown.Length <= MostClasses) foreach (CilType one in shown) Try(one, isShown: true);
+        ClassesGiven.Answer shown = ShownAt(origin);
+        if (found.Count + shown.Classes.Length <= MostClasses && (shown.IsKnown || shown.Classes.Length <= MostOfSome)) foreach (CilType one in shown.Classes) Try(one, isShown: true);
         return [.. WithOneArray(found.Count > MostClasses ? found[..least] : found)];
 
         void Try(CilType one, bool isShown = false)

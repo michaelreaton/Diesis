@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 namespace Diesis.Samples.Calls;
 
 /// <summary>Methods with calls of which nobody knows what they do. The class that a method stands in says who decides it.</summary>
-internal static class WhoDecidesSamples
+internal static partial class WhoDecidesSamples
 {
     internal abstract class Animal
     {
@@ -318,7 +318,7 @@ internal static class WhoDecidesSamples
     }
 
     /// <summary>The object that decides came from outside.</summary>
-    internal static class ByCaller
+    internal static partial class ByCaller
     {
         /// <summary>An object behind the class above can be a figure.</summary>
         public static int OfClassAbove(Drawn one) => ByNobody.SidesOf(one);
@@ -439,7 +439,7 @@ internal static class WhoDecidesSamples
     }
 
     /// <summary>The code that is there decides, and a model could say what it does.</summary>
-    internal static class ByCode
+    internal static partial class ByCode
     {
         public static string OfWhatItMade(Album album) => album.First;
 
@@ -457,7 +457,7 @@ internal static class WhoDecidesSamples
     }
 
     /// <summary>No way leads to the call.</summary>
-    internal static class ByNobody
+    internal static partial class ByNobody
     {
         public static bool OfComparer(Reader reader) => reader.AreOne("a", "A");
 
