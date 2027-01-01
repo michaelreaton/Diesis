@@ -461,7 +461,11 @@ public class BirthsOfObjectsTests
         static bool IsField(Type type) => type.HasElementType ? IsField(type.GetElementType()!) : type.IsGenericType ? type.GetGenericArguments().Any(IsField) : type == typeof(FieldInfo) || type == typeof(MemberInfo) || type == typeof(RuntimeFieldHandle) || type == typeof(MemberFilter);
     }
 
-    private static readonly string[] Libraries = ["System.Private.CoreLib", "System.Linq.Expressions", "Microsoft.CSharp", "System.Runtime.InteropServices", "System.Reflection.TypeExtensions", "System.Runtime.Serialization.Formatters"];
+    private static readonly string[] Libraries =
+    [
+        "System.Private.CoreLib", "System.Linq.Expressions", "Microsoft.CSharp", "Microsoft.VisualBasic.Core", "System.ComponentModel.TypeConverter", "System.Diagnostics.Process", "System.Runtime.InteropServices", "System.Reflection.TypeExtensions",
+        "System.Runtime.Serialization.Formatters",
+    ];
 
     /// <summary>A method of .NET by its full name.</summary>
     private static MethodBase OfDotnet(string name)
@@ -469,7 +473,7 @@ public class BirthsOfObjectsTests
         string type = name[..name.LastIndexOf('.')].TrimEnd('.');
         Type found = Libraries.Select(a => Type.GetType($"{type}, {a}")).First(static t => t is not null)!;
         // The one with an overload that takes a text is the other way to name a field in an expression.
-        return found.GetMember(name[(type.Length + 1)..], BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance).Cast<MethodBase>().First(static m => m.GetParameters().All(static p => p.ParameterType != typeof(string)) || m.Name != "Field");
+        return found.GetMember(name[(type.Length + 1)..], BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance).Cast<MethodBase>().First(static m => !m.IsGenericMethod && (m.GetParameters().All(static p => p.ParameterType != typeof(string)) || m.Name != "Field"));
     }
 
     /// <summary>The field of an inline array is its first element, and the code writes to all elements without naming it. The layout is one that native code cannot have.</summary>
@@ -533,6 +537,42 @@ public class BirthsOfObjectsTests
                 }
             });
             Assert.Throws<NotModeledException>(() => UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>These run a method, an accessor or a constructor that they find by its name or by its type. Nobody reads off the code which one that is.</summary>
+    [Fact]
+    public void An_old_test_that_gets_to_a_method_by_reflection_can_run_any_method()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            SaveProject(folder);
+            string[] names =
+            [
+                "Microsoft.CSharp.RuntimeBinder.Binder.BinaryOperation", "Microsoft.CSharp.RuntimeBinder.Binder.Convert", "Microsoft.CSharp.RuntimeBinder.Binder.GetIndex", "Microsoft.CSharp.RuntimeBinder.Binder.GetMember",
+                "Microsoft.CSharp.RuntimeBinder.Binder.Invoke", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeConstructor", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeMember", "Microsoft.CSharp.RuntimeBinder.Binder.IsEvent",
+                "Microsoft.CSharp.RuntimeBinder.Binder.SetIndex", "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "Microsoft.CSharp.RuntimeBinder.Binder.UnaryOperation", "Microsoft.VisualBasic.CompilerServices.LateBinding.LateGet",
+                "Microsoft.VisualBasic.CompilerServices.NewLateBinding.LateCall", "Microsoft.VisualBasic.CompilerServices.NewLateBinding.LateGet", "Microsoft.VisualBasic.CompilerServices.NewLateBinding.LateIndexSet",
+                "Microsoft.VisualBasic.CompilerServices.NewLateBinding.LateSet", "Microsoft.VisualBasic.CompilerServices.Versioned.CallByName", "Microsoft.VisualBasic.Interaction.CallByName", "System.Activator.CreateInstance",
+                "System.Activator.CreateInstanceFrom", "System.AppDomain.CreateInstance", "System.AppDomain.CreateInstanceAndUnwrap", "System.AppDomain.CreateInstanceFrom", "System.AppDomain.CreateInstanceFromAndUnwrap",
+                "System.AppDomain.ExecuteAssembly", "System.AppDomain.ExecuteAssemblyByName", "System.ComponentModel.Design.Serialization.InstanceDescriptor.Invoke", "System.ComponentModel.EventDescriptor.AddEventHandler",
+                "System.ComponentModel.EventDescriptor.RemoveEventHandler", "System.ComponentModel.PropertyDescriptor.CanResetValue", "System.ComponentModel.PropertyDescriptor.GetValue", "System.ComponentModel.PropertyDescriptor.ResetValue",
+                "System.ComponentModel.PropertyDescriptor.SetValue", "System.ComponentModel.PropertyDescriptor.ShouldSerializeValue", "System.ComponentModel.TypeDescriptor.CreateInstance", "System.Delegate.DynamicInvoke",
+                "System.Diagnostics.Process.Start", "System.Reflection.Assembly.CreateInstance", "System.Reflection.ConstructorInfo.Invoke", "System.Reflection.ConstructorInvoker.Invoke", "System.Reflection.EventInfo.AddEventHandler",
+                "System.Reflection.EventInfo.RemoveEventHandler", "System.Reflection.IReflect.InvokeMember", "System.Reflection.MethodBase.Invoke", "System.Reflection.MethodInvoker.Invoke", "System.Reflection.PropertyInfo.GetValue",
+                "System.Reflection.PropertyInfo.SetValue", "System.Reflection.TypeDelegator.InvokeMember", "System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor",
+                "System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor", "System.Type.InvokeMember",
+            ];
+            Assert.All(names, name =>
+            {
+                var runs = (MethodInfo)OfDotnet(name);
+                SaveProgram(folder, "Written", module =>
+                {
+                    TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                    (OpCode, MemberInfo?)[] given = [.. Enumerable.Repeat((OpCodes.Ldnull, (MemberInfo?)null), runs.GetParameters().Length + (runs.IsStatic ? 0 : 1))];
+                    Method(type, "Use", Shared, runs.ReturnType, [], [.. given, (runs.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, runs)]);
+                    type.CreateType();
+                });
+                Assert.Contains(UsesOf(folder, "Tests.Use", "Project"), use => use.StartsWith(name + "(", StringComparison.Ordinal) && use.EndsWith("), which can run any method of the project", StringComparison.Ordinal));
+            });
         });
 
     /// <summary>Such a test can read each field of the project, and no method of it runs then.</summary>

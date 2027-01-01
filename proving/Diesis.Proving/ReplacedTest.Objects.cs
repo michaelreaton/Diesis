@@ -204,7 +204,11 @@ internal sealed partial class ReplacedTest
     private static bool CanReadAnything(CilMethod called) => IsOneOf(s_readAnything, called);
 
     private static bool IsOneOf(HashSet<string> names, CilMethod called)
-        => called.Assembly.IsPartOfDotnet && called.TypeArguments.Count == 0 && names.Contains($"{called.Assembly.NameOf(called.DeclaringType)}.{called.Name}");
+    {
+        if (!called.Assembly.IsPartOfDotnet || called.TypeArguments.Count > 0) return false;
+        string type = called.Assembly.NameOf(called.DeclaringType);
+        return names.Contains(type) || names.Contains($"{type}.{called.Name}");
+    }
 
     private static readonly HashSet<string> s_readAnything =
     [
@@ -213,13 +217,17 @@ internal sealed partial class ReplacedTest
 
     private static readonly HashSet<string> s_runAnything =
     [
-        "System.Activator.CreateInstance", "System.Activator.CreateInstanceFrom", "System.AppDomain.ExecuteAssembly", "System.AppDomain.ExecuteAssemblyByName", "System.Delegate.DynamicInvoke", "System.Diagnostics.Process.Start",
-        "System.Reflection.Assembly.CreateInstance", "System.Reflection.ConstructorInfo.Invoke", "System.Reflection.ConstructorInvoker.Invoke", "System.Reflection.MethodBase.Invoke", "System.Reflection.MethodInvoker.Invoke",
-        "System.Reflection.IReflect.InvokeMember", "System.Reflection.PropertyInfo.GetValue", "System.Reflection.PropertyInfo.SetValue", "System.Reflection.TypeDelegator.InvokeMember", "System.Type.InvokeMember",
-        // C# writes these for `dynamic`.
-        "Microsoft.CSharp.RuntimeBinder.Binder.BinaryOperation", "Microsoft.CSharp.RuntimeBinder.Binder.Convert", "Microsoft.CSharp.RuntimeBinder.Binder.GetIndex", "Microsoft.CSharp.RuntimeBinder.Binder.GetMember",
-        "Microsoft.CSharp.RuntimeBinder.Binder.Invoke", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeConstructor", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeMember", "Microsoft.CSharp.RuntimeBinder.Binder.IsEvent",
-        "Microsoft.CSharp.RuntimeBinder.Binder.SetIndex", "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "Microsoft.CSharp.RuntimeBinder.Binder.UnaryOperation",
+        // All methods of these classes: C# writes them for `dynamic`, and Visual Basic for an object without a type.
+        "Microsoft.CSharp.RuntimeBinder.Binder", "Microsoft.VisualBasic.CompilerServices.LateBinding", "Microsoft.VisualBasic.CompilerServices.NewLateBinding",
+        "Microsoft.VisualBasic.CompilerServices.Versioned.CallByName", "Microsoft.VisualBasic.Interaction.CallByName", "System.Activator.CreateInstance", "System.Activator.CreateInstanceFrom", "System.AppDomain.CreateInstance",
+        "System.AppDomain.CreateInstanceAndUnwrap", "System.AppDomain.CreateInstanceFrom", "System.AppDomain.CreateInstanceFromAndUnwrap", "System.AppDomain.ExecuteAssembly", "System.AppDomain.ExecuteAssemblyByName",
+        "System.ComponentModel.Design.Serialization.InstanceDescriptor.Invoke", "System.ComponentModel.EventDescriptor.AddEventHandler", "System.ComponentModel.EventDescriptor.RemoveEventHandler",
+        "System.ComponentModel.PropertyDescriptor.CanResetValue", "System.ComponentModel.PropertyDescriptor.GetValue", "System.ComponentModel.PropertyDescriptor.ResetValue", "System.ComponentModel.PropertyDescriptor.SetValue",
+        "System.ComponentModel.PropertyDescriptor.ShouldSerializeValue", "System.ComponentModel.TypeDescriptor.CreateInstance", "System.Delegate.DynamicInvoke", "System.Diagnostics.Process.Start",
+        "System.Reflection.Assembly.CreateInstance", "System.Reflection.ConstructorInfo.Invoke", "System.Reflection.ConstructorInvoker.Invoke", "System.Reflection.EventInfo.AddEventHandler",
+        "System.Reflection.EventInfo.RemoveEventHandler", "System.Reflection.IReflect.InvokeMember", "System.Reflection.MethodBase.Invoke", "System.Reflection.MethodInvoker.Invoke", "System.Reflection.PropertyInfo.GetValue",
+        "System.Reflection.PropertyInfo.SetValue", "System.Reflection.TypeDelegator.InvokeMember", "System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor",
+        "System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor", "System.Type.InvokeMember",
     ];
 
     /// <summary>
