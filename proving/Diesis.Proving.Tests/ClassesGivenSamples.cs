@@ -49,6 +49,12 @@ internal static class ClassesGivenSamples
         public override Link? Next() => null;
     }
 
+    /// <summary>There is no class below this one.</summary>
+    public sealed class Lone
+    {
+        public override string ToString() => "lone";
+    }
+
     // ---- what the code says ----------------------------------------------------------------
 
     private static IEnumerable<int> UpTo(int end)
@@ -239,10 +245,18 @@ internal static class ClassesGivenSamples
     private static bool Is<T>(object? one) => one is T;
 
     /// <summary>A variable of a class without others below it has an object of that class, or none.</summary>
-    public static int CountOfThree(int number)
+    public static int CountOfLone(int number)
     {
-        Three?[] all = [null, new Three(), null];
-        return Is<Three>(all[number % 3]) ? 1 : 0;
+        Lone?[] all = [null, new Lone(), null];
+        return Is<Lone>(all[number % 3]) ? 1 : 0;
+    }
+
+    /// <summary>The same where a text is made of it: of none it has no characters.</summary>
+    public static int LettersOfLone(int number)
+    {
+        Lone?[] all = [null, new Lone(), null];
+        object? one = all[number % 3];
+        return $"{one}!".Length;
     }
 
     /// <summary>.NET tells such types apart by what a method is given and gives, and by whether it is one of .NET.</summary>

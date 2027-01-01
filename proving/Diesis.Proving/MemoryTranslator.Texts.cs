@@ -90,10 +90,12 @@ internal sealed partial class MemoryTranslator
         else PushText(Of("madeText", state.Memory, units), units, Of("makeText", state.Memory, units), state);
     }
 
-    /// <summary>Characters of which nobody says what they are. They depend on all that the call is given.</summary>
-    private ModelValue SomeUnits(MemoryState state)
+    /// <summary>Characters of which nobody says what they are. They depend on the value, on its format and on who says how a number is written.</summary>
+    private ModelValue SomeUnits(IEnumerable<ModelValue> value, string? format, ModelValue provider, MemoryState state)
     {
-        TellCall(state);
+        foreach (ModelValue one in value) Tell(one, state);
+        Tell(provider, state);
+        Tell(_values.Text(ModelType.Text, format ?? ""), state);
         ModelValue units = _values.Units(Of("unknownText", state.Memory));
         state.Memory = Of("ask", state.Memory);
         return units;
@@ -221,6 +223,18 @@ internal sealed partial class MemoryTranslator
             'b' => ('B', Math.Max(least, 1)),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether .NET writes a number in a format without an exception and without any code of the program, though the model does not say which characters these are. It is so for the formats with one letter, which ask a culture for its signs.
+    /// </summary>
+    private static bool IsSurelyWritten(CilType type, string? format)
+    {
+        if (type.Kind != CilTypeKind.Primitive) return false;
+        bool isReal = type.Primitive is PrimitiveTypeCode.Single or PrimitiveTypeCode.Double;
+        if (!isReal && !IsWholeNumber(type)) return false;
+        if (string.IsNullOrEmpty(format)) return true;
+        return format.Length <= 3 && (isReal ? "CEFGNPRcefgnpr" : "CDEFGNPXcdefgnpx").Contains(format[0], StringComparison.Ordinal) && format.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
     /// <summary>Whether the characters for a value can be said without a call: a text, a character, a <c>bool</c>, a whole number or an enum.</summary>
@@ -521,8 +535,9 @@ internal sealed partial class MemoryTranslator
         }
         // The code of the compiler gives it a text that is there.
         if (call.Method.Name == "AppendLiteral" && !t.AskForObject(call.Given[1].Single, state, ref at)) return;
-        t._decidesItself = !isKnown;
-        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state) : !isKnown ? t.SomeUnits(state)
+        if (!isKnown) throw t.Refuse("a part of a text in a format that the code does not say", call.Instruction);
+        t._decidesItself = false;
+        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state)
             // Of a handler that the method was given nobody knows the provider. Most have none.
             : t.SourceOf(has.Provider, state) != FormatSource.Unknown || t.IsNull(has.Provider) == t._values.False ? t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, state, ref at)
             : t.Either(t.IsNull(has.Provider), state, ref at, (MemoryState s, ref StepPlace? there) => t.UnitsOfPart(call.Given[1], type, format, t.Number(0), call, s, ref there), (MemoryState s, ref StepPlace? there) => t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, s, ref there));
@@ -559,6 +574,8 @@ internal sealed partial class MemoryTranslator
             ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), state, call.Instruction);
             return _values.Select(_values.Equal(leaves[FieldOf(layout, "hasValue").First], _values.Literal(8, 0)), NoCharacters, UnitsFor(leaves[FieldOf(layout, "value").First], some, format, provider, state));
         }
+        if (isOfMachine && IsSurelyWritten(type, format))
+            return SomeUnits(Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), state, call.Instruction), format, provider, state);
         if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var inside] })
         {
             MemoryLayout layout = LayoutOf(type, call.Instruction);
@@ -585,6 +602,7 @@ internal sealed partial class MemoryTranslator
         if (IsWrittenHere(exact, format)) return UnitsFor(ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction))[0]!, exact, format, provider, state);
         if (DateKindOf(exact) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
             return UnitsOfDate(date, [.. ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction)).Select(static l => l!)], plan, provider, state, ref at);
+        if (IsSurelyWritten(exact, format)) return SomeUnits([number], format, provider, state);
         if (AskedForText(exact) is { } asked && _code.MethodFor(asked, exact) is { } runs)
         {
             _decidesItself |= IsBelow(exact, CoreType("System.ISpanFormattable")) && CilMethod.DefinitionOf(exact, _method.Assembly).Assembly.Name != RunMemory.CoreLibrary;

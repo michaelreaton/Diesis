@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
@@ -27,6 +28,11 @@ internal static class MemoryOrderSamples
         return sum;
     }
 
+    // Both fail for the same text, and .NET writes the second one out for a constant.
+    public static int EndsWithBesideStartsWith(string? s) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (s.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideStartsWithOfAnother(string? s, string? t) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (t!.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideAChange(string? s, int n) { int x = n; try { return Taken(Set(ref x), s!.Length > 3) + (s.EndsWith("ab", StringComparison.Ordinal) ? 1 : 0); } catch (NullReferenceException) { return x; } }
+
     public static int EqualsInTheMiddle(string? s, int[] a) => Taken(a[0], s!.Equals("ab")) + a[1];
     public static int EndsWithAfterArray(string? s, int[] a) => Taken(a[0], s!.EndsWith("ab", StringComparison.Ordinal));
     public static int StartsWithAfterArray(string? s, int[] a) => Taken(a[0], s!.StartsWith("ab", StringComparison.Ordinal));
@@ -35,6 +41,21 @@ internal static class MemoryOrderSamples
     public static int EqualsAfterAChoiceThatFails(bool isFirst, string? s, int n) => Taken(isFirst ? 5 / n : 7 % n, s!.Equals("ab"));
     public static int EqualsBehindAStatement(string? s, int[] a) { int first = a[0]; return Taken(first, s!.Equals("ab")); }
     public static int EqualsOfWhatTwoArraysHave(string?[] a, string?[] b, int n) => Taken(7 / n, string.Equals(a[0], b[0]));
+
+    // The compiler keeps a span over the row in a variable, and sets it behind the first operand. .NET does this before it counts.
+    public static int ZerosInARow(int n)
+    {
+        Row row = default;
+        row[1] = (ulong)(uint)n;
+        return unchecked((n * 64) + (64 - BitOperations.LeadingZeroCount(row[n & 3])));
+    }
+
+    public static int ZerosOfWhatIsStoredAndThenSet(int n) { int x; return unchecked((x = n) + Set(ref x) + BitOperations.LeadingZeroCount((uint)x)); }
+
+    private static int Set(ref int x) => x = 1;
+
+    [InlineArray(4)]
+    public struct Row { private ulong _first; }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Taken(int x, bool flag) => flag ? unchecked(x + 1) : x;
@@ -60,10 +81,12 @@ public sealed class MemoryOrderTests : IDisposable
         foreach (MethodInfo method in samples.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly).Where(static m => !m.IsGenericMethodDefinition))
         {
             MemoryCheck check;
+            bool keepsOperands;
             try
             {
                 CilMethod compiled = Compiled(method);
                 CodeModels.InMemoryWithCallees(compiled);
+                keepsOperands = CodeModels.WithConditionsOf(CodeModels.InMemoryOf(compiled)).KeepsOperands;
                 check = new MemoryRuns(_library, _loaded).Check(compiled, 60, new RealInputs(new Random(3), _loaded));
             }
             catch (NotModeledException)
@@ -71,7 +94,8 @@ public sealed class MemoryOrderTests : IDisposable
                 // The next test has those of them that matter.
                 continue;
             }
-            if (check.Difference is { } difference) wrong.Add($"{method.Name}: {difference}");
+            // The condition of such a model says that .NET leaves no operand out. Here it does so in some of them, and then the model says nothing.
+            if (check.Difference is { } difference && !keepsOperands) wrong.Add($"{method.Name}: {difference}");
             if (check.Same > 0) compared++;
         }
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
@@ -96,8 +120,11 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(RuntimeOrderSamples.MaxMagnitudeBeforeADivision), Larger)]
     [InlineData(nameof(RuntimeOrderSamples.MinOfFloatsAfterADivision), Larger)]
     [InlineData(nameof(RuntimeOrderSamples.MinOfVectorsAfterADivision), Larger)]
+    [InlineData(nameof(MemoryOrderSamples.ZerosOfWhatIsStoredAndThenSet), "LeadingZeroCount beside a variable that another operand may change")]
     [InlineData(nameof(MemoryOrderSamples.EqualsInALoopWithTwoBeginnings), Texts)]
     [InlineData(nameof(MemoryOrderSamples.EqualsInTheMiddle), Texts)]
+    [InlineData(nameof(MemoryOrderSamples.EndsWithBesideStartsWithOfAnother), "string.EndsWith with a constant text after an operand that has an effect")]
+    [InlineData(nameof(MemoryOrderSamples.EndsWithBesideAChange), "string.EndsWith with a constant text after an operand that has an effect")]
     [InlineData(nameof(MemoryOrderSamples.EndsWithAfterArray), "string.EndsWith with a constant text after an operand that has an effect")]
     [InlineData(nameof(MemoryOrderSamples.StartsWithAfterArray), "string.StartsWith with a constant text after an operand that has an effect")]
     public void A_model_ends_before_a_statement_that_dotnet_runs_in_another_order(string name, string construct)
@@ -117,12 +144,15 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(RuntimeOrderSamples.EqualsOfTwoNamesAfterArray))]
     [InlineData(nameof(RuntimeOrderSamples.LeastAfterADivision))]
     [InlineData(nameof(RuntimeOrderSamples.RootAfterADivision))]
+    [InlineData(nameof(MemoryOrderSamples.ZerosInARow))]
+    [InlineData(nameof(MemoryOrderSamples.EndsWithBesideStartsWith))]
     [InlineData(nameof(MemoryOrderSamples.EqualsBehindAStatement))]
     [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
     [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
     public void A_model_goes_on_where_nobody_can_see_the_order(string name)
     {
-        Assert.Empty(RestsOf(name));
+        string rests = string.Join(Environment.NewLine, RestsOf(name).Select(static c => c.Unknown));
+        Assert.True(rests.Length == 0, rests);
         Assert.False(CodeModels.InMemoryOf(Compiled(Named(name))).KeepsOperands);
     }
 

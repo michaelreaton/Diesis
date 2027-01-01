@@ -522,7 +522,12 @@ internal sealed class RunMemory
             case "addUnits": return Add(new RunObject("char[]", (uint)Units(0).Length, [MemoryMarshal.AsBytes(Units(0).AsSpan()).ToArray()]));
             case "writeUnits" when Units(3).Length == 0: return this;
             case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
-            case "unknownText": throw new NotSupportedException("a text of .NET");
+            case "unknownText":
+            {
+                // Nobody compares what depends on it, so it has another length each time as well.
+                ulong any = _store.World.Answer("the characters of a text", Asked);
+                return ModelRunner.UnitsOf(new string('.', (int)(any % 50)) + any.ToString(CultureInfo.InvariantCulture));
+            }
             case "withText" when U(0) == 0: throw Outside("a text");
             case "withText": return this;
             case "keptTypeText": return (UInt128)_store.World.KeptTypeText(U(0), (string)a[1]);
