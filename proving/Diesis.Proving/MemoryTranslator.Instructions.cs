@@ -715,6 +715,12 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
                 PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
                 return;
+            case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsOfThatClass:
+            {
+                ModelValue number = PopObject(state, instruction);
+                if (ExactOf(number, state) is null) IsOfClass(number, _code.TypeAt(instruction)!, state);
+                return;
+            }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForCode:
                 PushBool(state, IsCode(PopObject(state, instruction), _code.MethodAt(instruction)!, instruction, state));
                 return;

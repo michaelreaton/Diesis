@@ -71,7 +71,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     private static IEnumerable<RealFunction> OfMemory()
     {
         ModelType memory = ModelType.Memory, number = ModelType.Bits64, name = ModelType.Text;
-        ModelType place = ModelType.TupleOf([number, number, number]), units = ModelType.ArrayOf(ModelType.Bits16);
+        ModelType place = ModelType.TupleOf([number, number, number]), units = ModelType.ArrayOf(ModelType.Bits16), bytes = ModelType.ArrayOf(ModelType.Bits8);
         foreach (int width in new[] { 8, 16, 32, 64, 128 })
         {
             yield return Make($"read{width}", ModelType.Bits(width), number, number, number);
@@ -169,6 +169,10 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("unknownText", ModelType.Characters);
         yield return Make("writeUnits", memory, number, number, number, units);
         yield return Make("withText", memory, number, units);
+        yield return Make("bytesAt", bytes, number, number, number, ModelType.Bits32);
+        yield return Make("writeBytes", memory, number, number, number, bytes);
+        yield return Make("addBytes", memory, bytes);
+        yield return Make("addUnits", memory, units);
         yield return Make("keptName", number, name, units);
         yield return Make("enumText", number, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number);
         yield return Make("makeEnumText", memory, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number, units);
@@ -196,9 +200,22 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     /// <summary>What the library has for the characters of a text that is made of others and of numbers.</summary>
     private static IEnumerable<RealFunction> OfTexts()
     {
-        ModelType units = ModelType.ArrayOf(ModelType.Bits16);
+        ModelType units = ModelType.ArrayOf(ModelType.Bits16), bytes = ModelType.ArrayOf(ModelType.Bits8);
         yield return new("Dotnet.emptyText", [], ModelType.Bits64, false);
         yield return new("Dotnet.invariantNumbers", [], ModelType.Bits64, false);
+        yield return new("Dotnet.encoded", [ModelType.Bits32, units, units], bytes, false);
+        yield return new("Dotnet.hasNoCode", [ModelType.Bits32, units], ModelType.Bool, false);
+        yield return new("Dotnet.encodedInto", [ModelType.Bits32, ModelType.Bool, units, ModelType.Bits32, units], ModelType.TupleOf([ModelType.Bits32, bytes]), false);
+        yield return new("Dotnet.decoded", [ModelType.Bits32, units, bytes], units, false);
+        yield return new("Dotnet.isBroken", [ModelType.Bits32, bytes], ModelType.Bool, false);
+        yield return new("Dotnet.decodedInto", [ModelType.Bits32, ModelType.Bool, units, ModelType.Bits32, bytes], ModelType.TupleOf([ModelType.Bits32, units]), false);
+        yield return new("Dotnet.areTooMany", [bytes], ModelType.Bool, false);
+        yield return new("Dotnet.areTooManyUnits", [units], ModelType.Bool, false);
+        yield return new("Dotnet.hasZero", [units], ModelType.Bool, false);
+        yield return new("Dotnet.toBase64", [ModelType.Bool, ModelType.Bool, bytes], units, false);
+        yield return new("Dotnet.fromBase64", [ModelType.Bool, units], ModelType.TupleOf([ModelType.Bool, bytes]), false);
+        yield return new("Dotnet.toHex", [ModelType.Bool, bytes], units, false);
+        yield return new("Dotnet.fromHex", [units], ModelType.TupleOf([ModelType.Bool, bytes]), false);
         yield return new("Dotnet.enumUnits", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits64, units], units, false);
         yield return new("Dotnet.isAmong", [ModelType.ArrayOf(ModelType.Bits64), ModelType.Bits64], ModelType.Bool, false);
         yield return new("Dotnet.readEnum", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits32, ModelType.Bool, units], ModelType.TupleOf([ModelType.Bits32, ModelType.Bits64]), false);

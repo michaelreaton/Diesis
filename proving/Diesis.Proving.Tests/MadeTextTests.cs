@@ -30,7 +30,7 @@ public sealed class MadeTextTests : IDisposable
 
     private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
-    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Select(static m => m.Name)];
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Select(static m => m.Name)];
 
     public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
 
@@ -146,7 +146,7 @@ public sealed class MadeTextTests : IDisposable
         Assert.InRange(checkedOnes, 200, int.MaxValue);
     }
 
-    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Single(m => m.Name == name);
+    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Single(m => m.Name == name);
 
     private void Compare(MethodInfo method)
     {
@@ -204,6 +204,8 @@ public sealed class MadeTextTests : IDisposable
         if (type == typeof(char)) return (char)('a' + kind);
         if (type == typeof(string)) return text;
         if (type == typeof(char[])) return new char[random.Next(16)];
+        if (type == typeof(byte[])) return kind switch { 0 => null, < 4 => Encoding.UTF8.GetBytes(text + number), 4 => [], _ => [.. Enumerable.Range(0, random.Next(40)).Select(_ => (byte)random.Next(256))] };
+        if (type == typeof(Encoding)) return kind switch { 0 => null, 1 => Encoding.UTF8, 2 => new UTF8Encoding(false, true), 3 => Encoding.ASCII, 4 => Encoding.Latin1, 5 => Encoding.Unicode, 6 => WithOther("x\0y"), _ => WithOther("<>") };
         if (type == typeof(ReadOnlySpan<char>)) return new RealSpan((text ?? "abcdef").ToCharArray(), 0, (text ?? "abcdef").Length);
         if (type == typeof(StringBuilder)) return kind == 0 ? null : new StringBuilder(text, random.Next(1, 20));
         if (type == typeof(MadeTextSamples.ShownNumber)) return kind == 0 ? null : new MadeTextSamples.ShownNumber((int)number);
@@ -216,6 +218,13 @@ public sealed class MadeTextTests : IDisposable
         if (type == typeof(IFormatProvider)) return kind switch { 0 => null, < 3 => CultureInfo.InvariantCulture, < 5 => RealCultures.WithOtherSign, _ => NumberFormatInfo.CurrentInfo };
         if (type == typeof(object)) return kind switch { 0 => null, 1 => text, 2 => (int)number, 3 => (double)number, 4 => new HalfMadeTextSamples.Twice { Count = 4 }, 5 => new MadeTextSamples.NamedNumber { Name = text }, 6 => new object(), _ => 'c' };
         throw new NotSupportedException($"a value of {type}");
+    }
+
+    private static Encoding WithOther(string text)
+    {
+        var other = (Encoding)Encoding.UTF8.Clone();
+        (other.EncoderFallback, other.DecoderFallback) = (new EncoderReplacementFallback(text), new DecoderReplacementFallback(text));
+        return other;
     }
 
     private static readonly Action s_changes = static () => CultureInfo.CurrentCulture = RealCultures.WithOtherSign, s_stays = static () => { };

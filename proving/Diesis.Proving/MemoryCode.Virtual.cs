@@ -21,6 +21,9 @@ internal sealed partial class MemoryCode
     /// <summary>The question whether the object on the stack is exactly of the type that is noted for the instruction.</summary>
     public const long AskForClass = -9;
 
+    /// <summary>The object on the stack is exactly of the type that is noted for the instruction. It was asked before.</summary>
+    public const long IsOfThatClass = -18;
+
     /// <summary>The calls that run only for an object of one class. When such a method has no model, nobody knows what the call does for that class.</summary>
     private readonly HashSet<int> _forOneClass = [];
 
@@ -74,7 +77,16 @@ internal sealed partial class MemoryCode
         for (int k = 0; k < classes.Length; k++)
         {
             KnownClass one = classes[k];
-            if (!isOnlyOne) _code[ways[k]] = _code[ways[k]] with { Operand = _next };
+            if (!isOnlyOne)
+            {
+                _code[ways[k]] = _code[ways[k]] with { Operand = _next };
+                if (!CodeTypes.IsStruct(one.Class))
+                {
+                    Write(origin, ILOpCode.Ldloc, self);
+                    _typesAt.Add(_next, one.Class);
+                    Write(origin, ILOpCode.Ckfinite, IsOfThatClass);
+                }
+            }
             Write(origin, ILOpCode.Ldloc, self);
             if (CodeTypes.IsStruct(one.Class))
             {

@@ -471,6 +471,12 @@ internal sealed class RunMemory
             case "unitsOf": return U(0) == 0 ? [] : UnitsAt(Find(U(0)) ?? throw Outside("a text"));
             case "unitsAt" when U(3) == 0: return Array.Empty<object>();
             case "unitsAt": return UnitsIn(BytesAt(U(0), U(1), U(2), 2 * U(3)));
+            case "bytesAt" when U(3) == 0: return Array.Empty<object>();
+            case "bytesAt": return BytesAt(U(0), U(1), U(2), U(3)).ToArray().Select(static b => (object)(UInt128)b).ToArray();
+            case "writeBytes" when ((object[])a[3]).Length == 0: return this;
+            case "writeBytes": return With(new NewBytes(U(0), U(1), (int)U(2), BytesIn(3)));
+            case "addBytes": return Add(new RunObject("byte[]", (uint)BytesIn(0).Length, [BytesIn(0)]));
+            case "addUnits": return Add(new RunObject("char[]", (uint)Units(0).Length, [MemoryMarshal.AsBytes(Units(0).AsSpan()).ToArray()]));
             case "writeUnits" when Units(3).Length == 0: return this;
             case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
             case "unknownText": throw new NotSupportedException("a text of .NET");
@@ -553,6 +559,8 @@ internal sealed class RunMemory
         ulong U(int i) => (ulong)(UInt128)a[i];
         static object[] UnitsOfText(string text) => [.. text.Select(static c => (object)(UInt128)c)];
         (ulong Value, string Name)[] Rows(int i) => EnumNames.Rows(Units(i), a[i + 1]);
+
+        byte[] BytesIn(int i) => [.. ((object[])a[i]).Select(static b => (byte)(UInt128)b)];
 
         string Units(int i) => new([.. ((object[])a[i]).Select(static c => (char)(UInt128)c)]);
 

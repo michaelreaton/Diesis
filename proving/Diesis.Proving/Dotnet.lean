@@ -2515,4 +2515,212 @@ def readEnum (names : Array (BitVec 16)) (values : Array (BitVec 64)) (isAnyCase
       if status = 1#32 then named else (status, n)
     else named
 
+/-! Encodings: characters as bytes, and bytes as characters. Each one has the number that .NET gives it: 65001 is UTF-8, 20127 is ASCII, 28591 is Latin-1, 1200 is UTF-16, and 1201 is the same with the upper byte first. -/
+
+/-- The first half of a pair that is one character. -/
+def isUpperHalf (c : BitVec 16) : Bool := 0xd800#16 ≤ c && c ≤ 0xdbff#16
+
+def isLowerHalf (c : BitVec 16) : Bool := 0xdc00#16 ≤ c && c ≤ 0xdfff#16
+
+/-- The characters of a text by their numbers in Unicode. Half a pair without the other half is none. -/
+def lettersOf : List (BitVec 16) → List (Option (BitVec 32))
+  | [] => []
+  | [c] => [if isUpperHalf c || isLowerHalf c then none else some (c.setWidth 32)]
+  | c :: d :: rest =>
+    if isUpperHalf c then
+      if isLowerHalf d then some (0x10000#32 + ((c - 0xd800#16).setWidth 32 <<< 10) + (d - 0xdc00#16).setWidth 32) :: lettersOf rest else none :: lettersOf (d :: rest)
+    else (if isLowerHalf c then none else some (c.setWidth 32)) :: lettersOf (d :: rest)
+
+/-- A character as a text has it. Above 65535 it is a pair. -/
+def unitsOfLetter (c : BitVec 32) : List (BitVec 16) :=
+  if c < 0x10000#32 then [c.setWidth 16] else [0xd800#16 + ((c - 0x10000#32) >>> 10).setWidth 16, 0xdc00#16 + ((c - 0x10000#32) &&& 0x3ff#32).setWidth 16]
+
+/-- The bytes of a character in UTF-8. -/
+def bytesOfLetter (c : BitVec 32) : List (BitVec 8) :=
+  let tail := fun (place : Nat) => 0x80#8 ||| ((c >>> place).setWidth 8 &&& 0x3f#8)
+  if c < 0x80#32 then [c.setWidth 8]
+  else if c < 0x800#32 then [0xc0#8 ||| (c >>> 6).setWidth 8, tail 0]
+  else if c < 0x10000#32 then [0xe0#8 ||| (c >>> 12).setWidth 8, tail 6, tail 0]
+  else [0xf0#8 ||| (c >>> 18).setWidth 8, tail 12, tail 6, tail 0]
+
+/-- Whether a byte can be the second one of a character in UTF-8 that begins with the first one. -/
+def isSecondByte (a b : BitVec 8) : Bool :=
+  if a < 0xc2#8 || 0xf4#8 < a then false
+  else (if a = 0xe0#8 then 0xa0#8 else if a = 0xf0#8 then 0x90#8 else 0x80#8) ≤ b && b ≤ (if a = 0xed#8 then 0x9f#8 else if a = 0xf4#8 then 0x8f#8 else 0xbf#8)
+
+/-- The characters that bytes are in UTF-8. Where none begins, or one ends too early, there is none: for the first byte and those behind it that would have been right. -/
+def fromUtf8 : List (BitVec 8) → List (Option (BitVec 32))
+  | [] => []
+  | [a] => [if a < 0x80#8 then some (a.setWidth 32) else none]
+  | a :: b :: rest =>
+    if a < 0x80#8 then some (a.setWidth 32) :: fromUtf8 (b :: rest)
+    else if !isSecondByte a b then none :: fromUtf8 (b :: rest)
+    else if a < 0xe0#8 then some (bits a 0x1f#8 6 ||| bits b 0x3f#8 0) :: fromUtf8 rest
+    else match rest with
+      | [] => [none]
+      | c :: rest =>
+        if c &&& 0xc0#8 ≠ 0x80#8 then none :: fromUtf8 (c :: rest)
+        else if a < 0xf0#8 then some (bits a 0x0f#8 12 ||| bits b 0x3f#8 6 ||| bits c 0x3f#8 0) :: fromUtf8 rest
+        else match rest with
+          | [] => [none]
+          | d :: rest =>
+            if d &&& 0xc0#8 ≠ 0x80#8 then none :: fromUtf8 (d :: rest)
+            else some (bits a 0x07#8 18 ||| bits b 0x3f#8 12 ||| bits c 0x3f#8 6 ||| bits d 0x3f#8 0) :: fromUtf8 rest
+where
+  bits (b mask : BitVec 8) (place : Nat) : BitVec 32 := (b &&& mask).setWidth 32 <<< place
+
+/-- The bytes for a text, piece by piece. There is none for what the encoding does not have. -/
+def bytesByPiece (encoding : BitVec 32) (units : List (BitVec 16)) : List (Option (List (BitVec 8))) :=
+  if encoding = 65001#32 then (lettersOf units).map fun c => c.map bytesOfLetter
+  else if encoding = 1200#32 then (lettersOf units).map fun c => c.map fun c => (unitsOfLetter c).flatMap fun (u : BitVec 16) => [u.setWidth 8, (u >>> 8).setWidth 8]
+  else if encoding = 1201#32 then (lettersOf units).map fun c => c.map fun c => (unitsOfLetter c).flatMap fun (u : BitVec 16) => [(u >>> 8).setWidth 8, u.setWidth 8]
+  else units.map fun u => if u < (if encoding = 20127#32 then 0x80#16 else 0x100#16) then some [u.setWidth 8] else none
+
+/-- Two bytes after two as characters of 16 bits, and whether one byte is left. -/
+def unitsFromBytes (isLarge : Bool) : List (BitVec 8) → List (BitVec 16) × Bool
+  | a :: b :: rest => let (units, isLeft) := unitsFromBytes isLarge rest
+    ((if isLarge then a.setWidth 16 <<< 8 ||| b.setWidth 16 else b.setWidth 16 <<< 8 ||| a.setWidth 16) :: units, isLeft)
+  | [_] => ([], true)
+  | [] => ([], false)
+
+/-- The characters that bytes are, piece by piece. There is none where the bytes are wrong. -/
+def unitsByPiece (encoding : BitVec 32) (bytes : List (BitVec 8)) : List (Option (List (BitVec 16))) :=
+  if encoding = 65001#32 then (fromUtf8 bytes).map fun c => c.map unitsOfLetter
+  else if encoding = 1200#32 || encoding = 1201#32 then
+    let (units, isLeft) := unitsFromBytes (encoding = 1201#32) bytes
+    ((lettersOf units).map fun c => c.map unitsOfLetter) ++ if isLeft then [none] else []
+  else bytes.map fun b => if encoding = 20127#32 && 0x80#8 ≤ b then none else some [b.setWidth 16]
+
+/-- The bytes for a text. `other` stands for what the encoding does not have. -/
+def encoded (encoding : BitVec 32) (other units : Array (BitVec 16)) : Array (BitVec 8) :=
+  let instead := (bytesByPiece encoding other.toList).flatMap fun p => p.getD []
+  ((bytesByPiece encoding units.toList).flatMap fun p => p.getD instead).toArray
+
+/-- Whether a text has something that the encoding does not have. -/
+def hasNoCode (encoding : BitVec 32) (units : Array (BitVec 16)) : Bool := (bytesByPiece encoding units.toList).any fun p => p.isNone
+
+/-- The text that bytes are. `other` stands for bytes that are wrong. -/
+def decoded (encoding : BitVec 32) (other : Array (BitVec 16)) (bytes : Array (BitVec 8)) : Array (BitVec 16) :=
+  ((unitsByPiece encoding bytes.toList).flatMap fun p => p.getD other.toList).toArray
+
+/-- Whether some bytes are wrong. -/
+def isBroken (encoding : BitVec 32) (bytes : Array (BitVec 8)) : Bool := (unitsByPiece encoding bytes.toList).any fun p => p.isNone
+
+/-- Takes pieces as long as there is room for them: 0 with all, 1 with those that had room, 2 with those before the first one that is none. -/
+def piecesInto {α : Type} : Nat → List (Option (List α)) → List (List α) → BitVec 32 × Array α
+  | _, [], found => (0#32, found.reverse.flatten.toArray)
+  | _, none :: _, found => (2#32, found.reverse.flatten.toArray)
+  | room, some piece :: rest, found => if piece.length ≤ room then piecesInto (room - piece.length) rest (piece :: found) else (1#32, found.reverse.flatten.toArray)
+
+/-- Writes a text as bytes where there is room for so many, character by character. `isStrict` says that what the encoding does not have is an error. -/
+def encodedInto (encoding : BitVec 32) (isStrict : Bool) (other : Array (BitVec 16)) (room : BitVec 32) (units : Array (BitVec 16)) : BitVec 32 × Array (BitVec 8) :=
+  piecesInto room.toNat ((bytesByPiece encoding units.toList).flatMap fun p => if p.isNone && !isStrict then bytesByPiece encoding other.toList else [p]) []
+
+/-- Writes bytes as a text where there is room for so many characters. Latin-1 writes nothing when there is too little. -/
+def decodedInto (encoding : BitVec 32) (isStrict : Bool) (other : Array (BitVec 16)) (room : BitVec 32) (bytes : Array (BitVec 8)) : BitVec 32 × Array (BitVec 16) :=
+  if encoding = 28591#32 && room.toNat < bytes.size then (1#32, #[])
+  else
+    let instead := if encoding = 1200#32 || encoding = 1201#32 then other.toList.map fun u => some [u] else (lettersOf other.toList).map fun c => c.map unitsOfLetter
+    piecesInto room.toNat ((unitsByPiece encoding bytes.toList).flatMap fun p => if p.isNone && !isStrict then instead else [p]) []
+
+/-- Whether there are more bytes than an `int` can count. -/
+def areTooMany (bytes : Array (BitVec 8)) : Bool := bytes.size > 2147483647
+
+/-- The same for characters. -/
+def areTooManyUnits (units : Array (BitVec 16)) : Bool := units.size > 2147483647
+
+/-- So many bytes that stand at a place, as a span has them. -/
+def Memory.bytesAt (m : Memory) (object cell offset : BitVec 64) (length : BitVec 32) : Array (BitVec 8) :=
+  Array.ofFn (n := length.toNat) fun i => (m.cellAt object cell).read 8 (offset.toNat + i.val)
+
+/-- The memory after bytes were written to a place, one behind the other. -/
+def Memory.writeBytes (m : Memory) (object cell offset : BitVec 64) (bytes : Array (BitVec 8)) : Memory :=
+  m.set object cell (bytes.toList.zipIdx.foldl (fun c (b, i) => c.write b (offset.toNat + i)) (m.cellAt object cell))
+
+/-- The memory with a new array of bytes that has these. -/
+def Memory.addBytes (m : Memory) (bytes : Array (BitVec 8)) : Memory :=
+  m.add "byte[]" (BitVec.ofNat 32 bytes.size) fun c => if c = 0#64 then .bytes bytes.size (bytes.toList.foldr (fun b rest => b.toNat + 256 * rest) 0) else .nothing
+
+/-- The memory with a new array of characters that has these. -/
+def Memory.addUnits (m : Memory) (units : Array (BitVec 16)) : Memory :=
+  m.add "char[]" (BitVec.ofNat 32 units.size) fun c => if c = 0#64 then .bytes (2 * units.size) (units.toList.foldr (fun u rest => u.toNat + 65536 * rest) 0) else .nothing
+
+/-- The character for six bits in base64. `isForUrl` takes the two that an address can have. -/
+def base64Letter (isForUrl : Bool) (n : Nat) : BitVec 16 :=
+  BitVec.ofNat 16 (if n < 26 then 65 + n else if n < 52 then 71 + n else if n < 62 then n - 4 else if n = 62 then (if isForUrl then 45 else 43) else if isForUrl then 95 else 47)
+
+/-- Bytes in base64: four characters for three bytes. What the last ones do not fill is `=`, and nothing in an address. -/
+def base64Of (isForUrl : Bool) : List (BitVec 8) → List (BitVec 16)
+  | a :: b :: c :: rest =>
+    base64Letter isForUrl (a.toNat / 4) :: base64Letter isForUrl (a.toNat % 4 * 16 + b.toNat / 16) :: base64Letter isForUrl (b.toNat % 16 * 4 + c.toNat / 64) ::
+      base64Letter isForUrl (c.toNat % 64) :: base64Of isForUrl rest
+  | [a, b] => [base64Letter isForUrl (a.toNat / 4), base64Letter isForUrl (a.toNat % 4 * 16 + b.toNat / 16), base64Letter isForUrl (b.toNat % 16 * 4)] ++ if isForUrl then [] else [61#16]
+  | [a] => [base64Letter isForUrl (a.toNat / 4), base64Letter isForUrl (a.toNat % 4 * 16)] ++ if isForUrl then [] else [61#16, 61#16]
+  | [] => []
+
+/-- The same characters in lines of 76. `left` is how many the first line can still take. -/
+def inLines (left : Nat) : List (BitVec 16) → List (BitVec 16)
+  | [] => []
+  | u :: rest => if left = 0 then 13#16 :: 10#16 :: u :: inLines 75 rest else u :: inLines (left - 1) rest
+
+/-- What `Convert.ToBase64String` writes, and `Base64Url.EncodeToString` with `isForUrl`. -/
+def toBase64 (isForUrl hasLines : Bool) (bytes : Array (BitVec 8)) : Array (BitVec 16) :=
+  (if hasLines then inLines 76 (base64Of isForUrl bytes.toList) else base64Of isForUrl bytes.toList).toArray
+
+/-- The six bits that a character of base64 stands for. -/
+def base64Bits (u : BitVec 16) : Option Nat :=
+  let n := u.toNat
+  if 65 ≤ n ∧ n ≤ 90 then some (n - 65) else if 97 ≤ n ∧ n ≤ 122 then some (n - 71) else if 48 ≤ n ∧ n ≤ 57 then some (n + 4) else if n = 43 then some 62 else if n = 47 then some 63 else none
+
+/-- The bytes of a text in base64 without white space. Nothing when it is none. `isExact` says that the last character can have no bits that belong to no byte. -/
+def ofBase64 (isExact : Bool) : List (BitVec 16) → Option (List (BitVec 8))
+  | [] => some []
+  | [a, b, c, d] => do
+    let (x, y) := (← base64Bits a, ← base64Bits b)
+    if d = 61#16 then
+      if c = 61#16 then
+        if isExact && y % 16 != 0 then none
+        return [BitVec.ofNat 8 (x * 4 + y / 16)]
+      let z ← base64Bits c
+      if isExact && z % 4 != 0 then none
+      return [BitVec.ofNat 8 (x * 4 + y / 16), BitVec.ofNat 8 (y * 16 + z / 4)]
+    let (z, w) := (← base64Bits c, ← base64Bits d)
+    return [BitVec.ofNat 8 (x * 4 + y / 16), BitVec.ofNat 8 (y * 16 + z / 4), BitVec.ofNat 8 (z * 64 + w)]
+  | a :: b :: c :: d :: rest => do
+    let (x, y, z, w) := (← base64Bits a, ← base64Bits b, ← base64Bits c, ← base64Bits d)
+    return BitVec.ofNat 8 (x * 4 + y / 16) :: BitVec.ofNat 8 (y * 16 + z / 4) :: BitVec.ofNat 8 (z * 64 + w) :: (← ofBase64 isExact rest)
+  | _ => none
+
+/-- What `Convert.FromBase64String` reads: whether the text is base64, and its bytes. Blanks, tabs and ends of lines can stand anywhere. `isExact` is so since .NET 11. -/
+def fromBase64 (isExact : Bool) (units : Array (BitVec 16)) : Bool × Array (BitVec 8) :=
+  match ofBase64 isExact (units.toList.filter fun u => !(u = 32#16 || u = 9#16 || u = 10#16 || u = 13#16)) with
+  | some bytes => (true, bytes.toArray)
+  | none => (false, #[])
+
+/-- What `Convert.ToHexString` writes: two characters for each byte. -/
+def toHex (isLower : Bool) (bytes : Array (BitVec 8)) : Array (BitVec 16) :=
+  let digit (n : Nat) : BitVec 16 := BitVec.ofNat 16 (if n < 10 then 48 + n else if isLower then 87 + n else 55 + n)
+  (bytes.toList.flatMap fun b => [digit (b.toNat / 16), digit (b.toNat % 16)]).toArray
+
+/-- The number that a hexadecimal digit stands for. -/
+def hexBits (u : BitVec 16) : Option Nat :=
+  let n := u.toNat
+  if 48 ≤ n ∧ n ≤ 57 then some (n - 48) else if 65 ≤ n ∧ n ≤ 70 then some (n - 55) else if 97 ≤ n ∧ n ≤ 102 then some (n - 87) else none
+
+def ofHex : List (BitVec 16) → Option (List (BitVec 8))
+  | [] => some []
+  | a :: b :: rest => do
+    let (x, y) := (← hexBits a, ← hexBits b)
+    return BitVec.ofNat 8 (x * 16 + y) :: (← ofHex rest)
+  | _ => none
+
+/-- What `Convert.FromHexString` reads: whether the text has two hexadecimal digits for each byte and nothing else, and the bytes. -/
+def fromHex (units : Array (BitVec 16)) : Bool × Array (BitVec 8) :=
+  match ofHex units.toList with
+  | some bytes => (true, bytes.toArray)
+  | none => (false, #[])
+
+/-- Whether there is a zero among the characters. .NET ends a text that stands for a wrong character there, and then throws for the next wrong one. -/
+def hasZero (units : Array (BitVec 16)) : Bool := units.any fun u => u = 0#16
+
 end Dotnet

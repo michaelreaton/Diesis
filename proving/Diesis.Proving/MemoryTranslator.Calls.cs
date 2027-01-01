@@ -173,7 +173,8 @@ internal sealed partial class MemoryTranslator
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
         if (!(call.Method.Assembly.Name == "System.Private.CoreLib" && call.Method.TypeName == "System.Object")) CallMethod(call.Method, [number, .. call.Given], call.Instruction, state, ref at);
-        if (at is not null) Push(state, number);
+        if (at is null) return;
+        Push(state, number);
     }
 
     private MemorySlot OnObject(CilType type, ModelValue number) => new(StackKind.Object, [number]) { Layout = _layouts.Of(type) };
@@ -271,7 +272,7 @@ internal sealed partial class MemoryTranslator
     public static bool HasMeaning(CilMethod called) => MeaningOf(called) is not null || ThrownBy(called) is not null;
 
     /// <summary>Whether the meaning of a method that a class can replace is only for an object of exactly the class that the method stands in. A call asks for that class first.</summary>
-    public static bool IsForOneClass(CilMethod called) => called is { Assembly.Name: "System.Private.CoreLib", TypeName: ClassOfCultures };
+    public static bool IsForOneClass(CilMethod called) => called is { Assembly.Name: "System.Private.CoreLib", TypeName: ClassOfCultures } || IsOfEncoding(called);
 
     /// <summary>What a method of .NET does that has no code, or that the runtime replaces.</summary>
     private static Meaning? MeaningOf(CilMethod called)
@@ -389,7 +390,9 @@ internal sealed partial class MemoryTranslator
             },
             Interpolation => MeaningOfHandler(called, count),
             ClassOfEnums => MeaningOfEnum(called, count),
+            ClassOfEncodings or ClassOfUtf8 or ClassOfUtf8 + ".UTF8EncodingSealed" or "System.Text.ASCIIEncoding" or "System.Text.ASCIIEncoding.ASCIIEncodingSealed" or "System.Text.Latin1Encoding" or "System.Text.Latin1Encoding.Latin1EncodingSealed" or ClassOfUtf16 => MeaningOfEncoding(called),
             "System.Number" => MeaningOfNumbers(called, count),
+            "System.Convert" or "System.HexConverter" or "System.Buffers.Text.Base64" or "System.Buffers.Text.Base64Url" => MeaningOfBytesAsText(called, count),
             "System.MemoryExtensions" when called.Name == "AsSpan" && count == 1 && first!.Is(PrimitiveTypeCode.String) => SpanOfText,
             "System.Char" or ClassOfLetters => MeaningOfLetters(called, count),
             "System.Globalization.Ordinal" => MeaningOfOrdinal(called, count),

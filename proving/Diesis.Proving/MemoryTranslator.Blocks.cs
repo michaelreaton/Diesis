@@ -330,7 +330,8 @@ internal sealed partial class MemoryTranslator
     private void AddCopy(MemorySlot of, MemoryState state)
     {
         ModelValue copy = New(state);
-        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known);
+        // What the copy does for a character that it does not have can be changed, and not so for an encoding that a constructor has made.
+        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known with { IsStrict = null });
         else if ((ExactOf(of.Single, state) ?? (of.Layout?.Type is { } type && !CodeTypes.IsStruct(type) && IsSealed(type) ? type : null)) is { } exact) IsOfClass(copy, exact, state);
         state.Memory = Of("addCopy", state.Memory, of.Single);
         Push(state, of with { Leaves = [copy] });

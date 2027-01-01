@@ -140,9 +140,10 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
 /// <param name="Type">Its class.</param>
 /// <param name="Runs">For a delegate, the method that it calls.</param>
 /// <param name="OrNull">Whether there may be no object.</param>
-internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false)
+/// <param name="IsStrict">For an encoding, whether it throws for what it does not have.</param>
+internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false, ModelValue? IsStrict = null)
 {
-    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull;
+    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull && IsStrict == other.IsStrict;
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>

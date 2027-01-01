@@ -240,6 +240,10 @@ internal sealed class ModelRunner(CodeModels models)
 
     private static object[] UnitsOf(string text) => [.. text.Select(static c => (object)(UInt128)c)];
 
+    private static object[] OfBytes(byte[] bytes) => [.. bytes.Select(static b => (object)(UInt128)b)];
+
+    private static byte[] InBytes(object bytes) => [.. ((object[])bytes).Select(static b => (byte)(UInt128)b)];
+
     private static string TextOf(object units) => new([.. ((object[])units).Select(static c => (char)(UInt128)c)]);
 
     private static string InCase(bool isLarge, string text) => isLarge ? text.ToUpperInvariant() : text.ToLowerInvariant();
@@ -352,6 +356,19 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.signed" => (long)Low(a[1]) < 0 ? (object[])[.. (object[])a[0], .. UnitsOf((0 - Low(a[1])).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0'))]
             : UnitsOf(Low(a[1]).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0')),
         "Dotnet.enumUnits" => UnitsOf(EnumNames.Of(EnumNames.Rows(TextOf(a[0]), a[1]), (bool)a[2], Low(a[3])) ?? TextOf(a[4])),
+        "Dotnet.encoded" => OfBytes(Encodings.Encoded((uint)Low(a[0]), TextOf(a[1]), TextOf(a[2]))),
+        "Dotnet.hasNoCode" => Encodings.HasNoCode((uint)Low(a[0]), TextOf(a[1])),
+        "Dotnet.encodedInto" => Encodings.EncodedInto((uint)Low(a[0]), (bool)a[1], TextOf(a[2]), (uint)Low(a[3]), TextOf(a[4])) is var (done, bytes) ? new object[] { (UInt128)(uint)done, OfBytes(bytes) } : throw new InvalidOperationException(),
+        "Dotnet.decoded" => UnitsOf(Encodings.Decoded((uint)Low(a[0]), TextOf(a[1]), InBytes(a[2]))),
+        "Dotnet.isBroken" => Encodings.IsBroken((uint)Low(a[0]), InBytes(a[1])),
+        "Dotnet.decodedInto" => Encodings.DecodedInto((uint)Low(a[0]), (bool)a[1], TextOf(a[2]), (uint)Low(a[3]), InBytes(a[4])) is var (read, text) ? new object[] { (UInt128)(uint)read, UnitsOf(text) } : throw new InvalidOperationException(),
+        "Dotnet.hasZero" => TextOf(a[0]).Contains('\0', StringComparison.Ordinal),
+        "Dotnet.toBase64" => UnitsOf(Encodings.ToBase64((bool)a[0], (bool)a[1], InBytes(a[2]))),
+        "Dotnet.fromBase64" => Encodings.FromBase64((bool)a[0], TextOf(a[1])) is { } read64 ? new object[] { true, OfBytes(read64) } : new object[] { false, OfBytes([]) },
+        "Dotnet.toHex" => UnitsOf(Encodings.ToHex((bool)a[0], InBytes(a[1]))),
+        "Dotnet.fromHex" => Encodings.FromHex(TextOf(a[0])) is { } read16 ? new object[] { true, OfBytes(read16) } : new object[] { false, OfBytes([]) },
+        // No run has so many.
+        "Dotnet.areTooMany" or "Dotnet.areTooManyUnits" => false,
         "Dotnet.isAmong" => ((object[])a[0]).Any(v => Low(v) == Low(a[1])),
         "Dotnet.readEnum" => EnumNames.ReadEnum(EnumNames.Rows(TextOf(a[0]), a[1]), (bool)a[2], (int)Low(a[3]), (bool)a[4], TextOf(a[5])) is var (found, n) ? new object[] { (UInt128)(uint)found, (UInt128)n } : throw new InvalidOperationException(),
         "Dotnet.readWhole" => WholeNumbers.Read((bool)a[0], (int)Low(a[1]), (bool)a[2], (uint)Low(a[3]), new WholeNumbers.Signs((bool)a[4], (bool)a[5], TextOf(a[6]), TextOf(a[7])), TextOf(a[8])) is var (status, n, length)

@@ -228,6 +228,25 @@ public static class HalfMadeTextSamples
         return before + a.ToString() + $"{a}";
     }
 
+    public static byte[] InAnyEncoding(Encoding? a, string? b) => a!.GetBytes(b!);
+
+    public static string OfAnyEncoding(Encoding? a, byte[]? b) => a!.GetString(b!);
+
+    /// <summary>A copy can write something else for what it does not have, and a model does not take it for what it is a copy of.</summary>
+    public static byte[] InACopyWithAnotherText(string? a, string? b)
+    {
+        var copy = (Encoding)new UTF8Encoding(false).Clone();
+        copy.EncoderFallback = new EncoderReplacementFallback(b!);
+        return copy.GetBytes(a + "\uD800" + a + "\uDC00");
+    }
+
+    public static string OfACopyOfAscii(byte[]? a, string? b)
+    {
+        var copy = (Encoding)Encoding.ASCII.Clone();
+        copy.DecoderFallback = new DecoderReplacementFallback(b!);
+        return copy.GetString(a!);
+    }
+
     /// <summary>A class of the program can stand behind it, with letters of its own.</summary>
     public static string LettersOfAnyCulture(string? a, CultureInfo? b) => a!.ToUpper(b) + a.ToLower(b!);
 

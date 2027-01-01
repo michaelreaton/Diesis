@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection.Metadata;
 
 namespace Diesis.Proving;
@@ -60,6 +61,10 @@ internal sealed partial class MemoryTranslator
             if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || type.Text == "System.String") return;
             bool isOfMethod = once.Before is { Operation: ILOpCode.Ldftn } && CodeTypes.IsDelegate(made.Assembly, made.DeclaringType);
             IsOfClass(number, type, state, isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null);
+            // The last thing that the constructor of an encoding is given says whether it throws.
+            MemorySlot? last = once.Before is { } before ? NumberIn(before, null) : null;
+            if ((made.Signature.ParameterTypes.Length < 2 || last is { Kind: StackKind.Int32, Single.IsLiteral: true }) && StrictBy(made, [.. made.Signature.ParameterTypes.Select(_ => last ?? new MemorySlot(StackKind.Int32, [_values.Literal(32, 0)]))]) is { } isStrict)
+                state.Classes = state.Classes.SetItem(number, new KnownClass(type, IsStrict: isStrict));
         }
         catch (NotModeledException)
         {
