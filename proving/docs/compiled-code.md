@@ -186,9 +186,12 @@ It can make a claim of these:
 | a test with lambdas that return `bool` and use nothing from outside | The same of each of them |
 | a test that asks with `Assert`, also in a loop over numbers or about numbers that it draws from `Random` | Each question has the wanted answer, for every number between the limits of the loop or the draw |
 | a test that does steps on an object and asks after each of them | No step fails and no question gets the wrong answer, however many steps there are and whatever they draw |
-| two methods with the same parameters and result (`--claim same`) | They end in the same way: the same result, or the same exception |
+| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result, or the same exception |
 | two methods, of which one takes what the other returns (`--claim back`) | The second one makes of the result what the first one was given |
 | a method over an array or list (`--claim first-part`) | The first part of the input gives the first part of the output |
+
+The types are those of the C# code. An `int` and a `uint` are two, also where both have 32 bits in the model. Only these count as the same: an array, a list, a span, a `Memory` and an interface such as `IEnumerable` with the same elements,
+and two dictionaries with the same content. The sentence names the other type then. Each parameter is compared with the one at the same place, also one that a method does not use. A claim about a method that can be overridden is about that method alone, and says so.
 
 `--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. It is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
 test meant, only a person can say.
