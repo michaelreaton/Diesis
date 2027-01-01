@@ -16,8 +16,13 @@ The newest come first. Lines about speed are explained in [performance](performa
   one only when they were of one type, when both had nothing but numbers, or when one type was inside the other. The same went for a number in a struct with a text that the method cannot name: a private field
   of another struct, the mark of a `Nullable<T>` that says whether it has a value, or a field that the model leaves out. Now two such places can be one unless one of them has nothing but objects in it and the
   other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
-- **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
-  calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8 or 16 bits, `char` and small enums. These methods have a model now.
+- **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
+  like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
+- **A `bool` that is 2** ([285](https://github.com/michaelreaton/Diesis/issues/285)). In CIL a static constructor can write 2 into a `static readonly bool` or into an array of `bool`. .NET keeps the 2, and the model said
+  `true`, which is 1 as a number. Such a field is refused now. The C# compiler writes no such code.
+
+**An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
+calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
 
 **Methods that have a model now:**
 

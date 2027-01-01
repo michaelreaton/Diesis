@@ -298,5 +298,52 @@ public class InitializerTests
             Assert.IsType<TypeInitializationException>(Assert.Throws<TargetInvocationException>(() => use.Invoke(null, null)).InnerException);
         });
 
+    /// <summary>In CIL a static constructor can write 2 into a <c>bool</c>. .NET keeps the 2, so there is no model that says <c>true</c> of it.</summary>
+    [Theory]
+    [InlineData(1, "FlagIsOne")]
+    [InlineData(1, "ElementAsNumber")]
+    [InlineData(2, "FlagIsOne")]
+    [InlineData(2, "ElementAsNumber")]
+    [InlineData(256, "FlagIsOne")]
+    [InlineData(-1, "ElementAsNumber")]
+    public void A_bool_that_is_not_0_or_1_has_no_model(int number, string name)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("User", TypeAttributes.Public | TypeAttributes.Sealed);
+                const FieldAttributes Fixed = FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly;
+                FieldBuilder flag = type.DefineField("s_flag", typeof(bool), Fixed), flags = type.DefineField("s_flags", typeof(bool[]), Fixed);
+                ILGenerator code = type.DefineTypeInitializer().GetILGenerator();
+                code.Emit(OpCodes.Ldc_I4, number);
+                code.Emit(OpCodes.Stsfld, flag);
+                code.Emit(OpCodes.Ldc_I4_1);
+                code.Emit(OpCodes.Newarr, typeof(bool));
+                code.Emit(OpCodes.Dup);
+                code.Emit(OpCodes.Ldc_I4_0);
+                code.Emit(OpCodes.Ldc_I4, number);
+                code.Emit(OpCodes.Stelem_I1);
+                code.Emit(OpCodes.Stsfld, flags);
+                code.Emit(OpCodes.Ret);
+                code = type.DefineMethod("FlagIsOne", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []).GetILGenerator();
+                code.Emit(OpCodes.Ldsfld, flag);
+                code.Emit(OpCodes.Ldc_I4_1);
+                code.Emit(OpCodes.Ceq);
+                code.Emit(OpCodes.Ret);
+                code = type.DefineMethod("ElementAsNumber", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []).GetILGenerator();
+                code.Emit(OpCodes.Ldsfld, flags);
+                code.Emit(OpCodes.Ldc_I4_0);
+                code.Emit(OpCodes.Ldelem_U1);
+                code.Emit(OpCodes.Ret);
+                type.CreateType();
+            });
+            string path = Path.Combine(folder, "Written.dll");
+            byte kept = unchecked((byte)number);
+            Assembly loaded = CompiledCodeSupport.LoadCopy(LoadedCopies.New("bools"), path);
+            Assert.Equal(name == "FlagIsOne" ? kept == 1 ? 1 : 0 : kept, loaded.GetType("User")!.GetMethod(name)!.Invoke(null, null));
+            if (kept > 1) Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User." + name));
+            else Assert.NotNull(CompiledCodeTests.ModelsOf(path, "User." + name));
+        });
+
     private const int Mark = 0x1E5D0CC5;
 }
