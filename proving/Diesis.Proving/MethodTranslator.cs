@@ -2664,6 +2664,7 @@ internal sealed partial class MethodTranslator
     {
         CilMethod constructor = Resolve(instruction);
         if (!constructor.IsConstructor) throw Refuse("a new object without a constructor", instruction);
+        RequireAll(constructor.Signature.ParameterTypes.Length, state, instruction);
         if (CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType)) return NewDelegate(constructor, instruction, state, ref place);
         // The runtime calls it while this method goes on, or later, and it can write to anything that the object has.
         if (!CodeTypes.IsStruct(constructor.Assembly, constructor.DeclaringType) && constructor.Assembly.HasFinalizer(constructor.DeclaringType)) throw Refuse("an object with a finalizer", instruction);
@@ -2711,6 +2712,7 @@ internal sealed partial class MethodTranslator
         {
             throw Refuse(problem.Construct, instruction);
         }
+        RequireAll(callee.Signature.ParameterTypes.Length + (callee.IsStatic ? 0 : 1), state, instruction);
         bool isOfValue = constrained is not null;
         if (instruction.Operation == ILOpCode.Callvirt && !isOfValue && !callee.IsStatic && IsNullAt(callee.Signature.ParameterTypes.Length, state))
         {
@@ -2778,6 +2780,12 @@ internal sealed partial class MethodTranslator
             // Such a call was followed before it came here, unless only the method that runs says what it gives.
             return place is null ? false : throw Refuse("an exception from a method that says less", instruction);
         return Call(callee, false, instruction, state, ref place);
+    }
+
+    /// <summary>Damaged code may call a method without all that it takes. That is asked here, before anyone looks at what is on the stack.</summary>
+    private void RequireAll(int taken, CodeState state, CilInstruction instruction)
+    {
+        if (state.Stack.Count < taken) throw Refuse("an empty stack", instruction);
     }
 
     /// <param name="callee">The method that is called.</param>

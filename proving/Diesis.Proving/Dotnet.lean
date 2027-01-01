@@ -1562,15 +1562,27 @@ def order : List (BitVec 16) → List (BitVec 16) → Option Ordering
   | x :: a, y :: b => if x = y then order a b else if (0xd800#16).ule x && (0xd800#16).ule y then none else some (if x.ult y then .lt else .gt)
 
 /-- The number that `string.Compare` gives for two texts that are not equal. .NET promises only whether it is below zero or above. -/
-opaque orderNumber (a b : Array (BitVec 16)) : BitVec 32
+opaque orderNumber (a b : Text) : BitVec 32
+
+/-- This number where it is below zero, and another one that is where it is not. -/
+def belowZero (number : BitVec 32) : BitVec 32 := if number.slt 0#32 then number else 0xffffffff#32
+
+/-- The same for a number above zero. -/
+def aboveZero (number : BitVec 32) : BitVec 32 := if (0#32).slt number then number else 1#32
 
 /-- What `string.Compare` gives with `StringComparison.OrdinalIgnoreCase`: 0 for equal texts only, and otherwise a number of which no more than the sign is known. -/
 def compareIgnoringCase (a b : Array (BitVec 16)) : BitVec 32 :=
   match order (upper a.toList) (upper b.toList) with
   | some .eq => 0#32
-  | some .lt => if (orderNumber a b).slt 0#32 then orderNumber a b else 0xffffffff#32
-  | some .gt => if (0#32).slt (orderNumber a b) then orderNumber a b else 1#32
-  | none => if orderNumber a b = 0#32 then 1#32 else orderNumber a b
+  | some .lt => belowZero (orderNumber (.of a) (.of b))
+  | some .gt => aboveZero (orderNumber (.of a) (.of b))
+  | none => if orderNumber (.of a) (.of b) = 0#32 then 1#32 else orderNumber (.of a) (.of b)
+
+/-- What it gives for null and a text. Null comes before every text, and no more is known of this number either. -/
+def compareNull (text : Array (BitVec 16)) : BitVec 32 := belowZero (orderNumber .null (.of text))
+
+/-- The same for a text and null. -/
+def compareWithNull (text : Array (BitVec 16)) : BitVec 32 := aboveZero (orderNumber (.of text) .null)
 end Unicode
 
 end Dotnet

@@ -102,10 +102,12 @@ group() ( # NAME
             ;;
         anycase)
             # StringComparison.OrdinalIgnoreCase, with texts of the code and with any two.
-            for name in AFileInCapitalsIsAPdf APdfEndsInTheseFour ASchemeIsOneOfTwo YesHasThreeLetters EqualIsEqualInAnyCase EqualInAnyCaseBothWays EqualInAnyCaseHaveOneLength ComparedAsEqualIsEqualInAnyCase; do
+            for name in AFileInCapitalsIsAPdf APdfEndsInTheseFour ASchemeIsOneOfTwo YesHasThreeLetters EqualIsEqualInAnyCase EqualInAnyCaseBothWays EqualInAnyCaseHaveOneLength ComparedAsEqualIsEqualInAnyCase NullIsBeforeEveryText EveryTextIsAfterNull; do
                 try PROVED "ProposedInAnyCase.$name"
                 theorems+=("${name}_holds")
             done
+            # Of the number that Compare gives for null, .NET promises the sign only.
+            try OPEN ProposedInAnyCase.NullGivesMinusOne
             try PROVED ProposedInAnyCase.Rate ProposedInAnyCase.RateBySwitch --claim same
             theorems+=(Rate_same_as_RateBySwitch)
             ;;

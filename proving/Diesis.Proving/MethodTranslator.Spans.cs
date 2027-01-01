@@ -440,8 +440,9 @@ internal sealed partial class MethodTranslator
             && IsCharReadOnlySpan(types[0]) && IsCharReadOnlySpan(types[1]) && types[2].Text == "System.StringComparison"
             && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf" or "CompareTo")
         {
-            if (callee.Name == "CompareTo") RequireIgnoreCase(callee, state.Stack[^1], instruction);
-            bool ignoresCase = IgnoresCase(callee, Pop(state, instruction), instruction);
+            ModelValue comparison = Pop(state, instruction);
+            if (callee.Name == "CompareTo") RequireIgnoreCase(callee, comparison, instruction);
+            bool ignoresCase = IgnoresCase(callee, comparison, instruction);
             ModelValue second = SpanOf(Pop(state, instruction), state, instruction);
             ModelValue first = SpanOf(Pop(state, instruction), state, instruction);
             if (place is null) return false;

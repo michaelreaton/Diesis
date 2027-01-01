@@ -24,6 +24,10 @@ internal static class ProposedInAnyCase
     public static bool EqualInAnyCaseBothWays(string? a, string? b) => string.Equals(a, b, AnyCase) == string.Equals(b, a, AnyCase);
     public static bool EqualInAnyCaseHaveOneLength(string? a, string? b) => a is null || b is null || !a.Equals(b, AnyCase) || a.Length == b.Length;
     public static bool ComparedAsEqualIsEqualInAnyCase(string? a, string? b) => string.Compare(a, b, AnyCase) is 0 == string.Equals(a, b, AnyCase);
+    public static bool NullIsBeforeEveryText(string? name) => name is null || string.Compare(null, name, AnyCase) < 0;
+    public static bool EveryTextIsAfterNull(string? name) => name is null || StringComparer.OrdinalIgnoreCase.Compare(name, null) > 0;
+    /// <summary>It is so today, and .NET promises the sign only. So there is neither a proof nor an example against it.</summary>
+    public static bool NullGivesMinusOne(string? name) => name is null || string.Compare(null, name, AnyCase) == -1;
     public static bool YesHasThreeLetters(string? answer) => !string.Equals(answer, "yes", AnyCase) || answer!.Length == 3;
     public static int Rate(string? currency) => string.Equals(currency, "eur", AnyCase) ? 1 : StringComparer.OrdinalIgnoreCase.Equals("JPY", currency) ? 100 : 0;
     public static int RateBySwitch(string? currency) => currency switch { null => 0, _ when currency.Equals("JPY", AnyCase) => 100, _ when currency.Equals("EUR", AnyCase) => 1, _ => 0 };
@@ -196,6 +200,19 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.True(equal > 50_000 && found > 50_000);
     }
 
+    /// <summary>Of the number that .NET gives for null and a text it promises the sign only, as for two texts. So the model has no -1 and no 1.</summary>
+    [Theory]
+    [InlineData("InOrder")]
+    [InlineData("InOrderForTheComparer")]
+    public void The_number_for_null_is_not_in_the_model(string method)
+    {
+        string text = CompiledCodeTests.ModelsOf(CompiledCodeSupport.Samples(true), $"{Samples}.{method}").Write();
+        Assert.Contains("Dotnet.Unicode.compareNull ", text, StringComparison.Ordinal);
+        Assert.Contains("Dotnet.Unicode.compareWithNull ", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("4294967295#32", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(" 1#32", text, StringComparison.Ordinal);
+    }
+
     /// <summary>For ASCII the kernel calculates the definition.</summary>
     [Fact]
     public void The_kernel_calculates_what_dotnet_says_for_ascii()
@@ -222,6 +239,10 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             LeanTerm unknown = Asked("Dotnet.Unicode.sameIgnoringCase", "\u00e9", "\u00c9");
             foreach (bool answer in (bool[])[true, false])
                 if (checker.IsDefEq(terms.Of(unknown), terms.Of(Is(answer)))) wrong.Add($"a letter with an accent: {answer}");
+            // Nor the number for null, which .NET does not promise.
+            foreach ((string function, ulong today) in ((string, ulong)[])[("Dotnet.Unicode.compareNull", uint.MaxValue), ("Dotnet.Unicode.compareWithNull", 1)])
+                foreach (ulong number in (ulong[])[today, 0])
+                    if (checker.IsDefEq(terms.Of(LeanTerm.Apply(LeanTerm.Const(function), Units("a"))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, number))))) wrong.Add($"{function} is {number}");
         });
         Assert.Empty(wrong);
     }
@@ -246,6 +267,9 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     [InlineData(nameof(ProposedInAnyCase.EqualInAnyCaseBothWays))]
     [InlineData(nameof(ProposedInAnyCase.EqualInAnyCaseHaveOneLength))]
     [InlineData(nameof(ProposedInAnyCase.ComparedAsEqualIsEqualInAnyCase))]
+    [InlineData(nameof(ProposedInAnyCase.NullIsBeforeEveryText))]
+    [InlineData(nameof(ProposedInAnyCase.EveryTextIsAfterNull))]
+    [InlineData(nameof(ProposedInAnyCase.NullGivesMinusOne))]
     [InlineData(nameof(ProposedInAnyCase.YesHasThreeLetters))]
     public void There_is_no_example_against_what_is_true(string name)
     {

@@ -2,14 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Buffers.Binary;
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Tasks;
 using Diesis.Cli;
 using Xunit;
 
@@ -423,6 +429,85 @@ public sealed class HandWrittenCodeTests
             // The first four of the eight halves.
             Assert.Equal([0, 0x20001, 4, 3], given);
         });
+
+    /// <summary>The types with methods that the translator knows by their names.</summary>
+    private static readonly Type[] Known =
+    [
+        typeof(string), typeof(char), typeof(object), typeof(Array), typeof(Math), typeof(decimal), typeof(DateTime), typeof(TimeSpan), typeof(Enum), typeof(Type), typeof(Path), typeof(StringComparer), typeof(MemoryExtensions),
+        typeof(Enumerable), typeof(BitOperations), typeof(BigInteger), typeof(BinaryPrimitives), typeof(Ascii), typeof(RuntimeHelpers), typeof(ArgumentNullException), typeof(ArgumentOutOfRangeException), typeof(CultureInfo),
+        typeof(DefaultInterpolatedStringHandler), typeof(int), typeof(double), typeof(Int128), typeof(int?), typeof(Span<char>), typeof(ReadOnlySpan<char>), typeof(Memory<int>), typeof(List<string>), typeof(Dictionary<string, int>),
+        typeof(HashSet<string>), typeof(IEnumerable<int>), typeof(IEnumerator), typeof(IComparer<string>), typeof(Comparer<string>), typeof(EqualityComparer<string>), typeof(Func<string, int>),
+    ];
+
+    /// <summary>A call for which too little is on the stack is no code that .NET runs. Whoever reads a file has to say so for every method, before he looks at what it is given.</summary>
+    [Fact]
+    public void A_call_without_all_that_it_takes_is_refused()
+    {
+        const int Parts = 4;
+        var calls = new List<string>();
+        Check(module =>
+        {
+            TypeBuilder[] users = [.. Enumerable.Range(0, Parts).Select(i => module.DefineType($"User{i}", OnlyShared))];
+            // Of several that differ in the types of what they take only, one is enough.
+            foreach (MethodBase method in Known.SelectMany(static t => t.GetMethods().Cast<MethodBase>().Concat(t.GetConstructors())).DistinctBy(static m => (m.DeclaringType, m.Name, m.GetParameters().Length)).Select(Closed).OfType<MethodBase>())
+            {
+                Type owner = method.DeclaringType!;
+                Type[] takes = [.. method.IsStatic || method.IsConstructor ? [] : (Type[])[owner.IsValueType ? owner.MakeByRefType() : owner], .. method.GetParameters().Select(static p => p.ParameterType)];
+                object call = method is ConstructorInfo made ? (OpCodes.Newobj, made) : (method.IsVirtual && !owner.IsValueType ? OpCodes.Callvirt : OpCodes.Call, (MethodInfo)method);
+                bool gives = method is not MethodInfo { ReturnType: var type } || type != typeof(void);
+                // Nothing is there, or only the last value is missing.
+                foreach (int there in new[] { 0, takes.Length - 1 }.Where(n => n >= 0 && n < takes.Length).Distinct())
+                {
+                    Method(users[calls.Count % Parts], $"Call{calls.Count}", Shared, typeof(void), takes[..there], [.. Enumerable.Range(0, there).Select(static i => (object)(OpCodes.Ldarg, i)), call, .. gives ? [OpCodes.Pop] : (object[])[]]);
+                    calls.Add($"{owner}: {method} with {there}");
+                }
+            }
+            foreach (TypeBuilder user in users) user.CreateType();
+        }, (path, loaded) =>
+        {
+            var wrong = new ConcurrentBag<string>();
+            Parallel.For(0, Parts, part =>
+            {
+                using CodeLibrary library = CodeLibrary.Beside(path);
+                foreach (CilMethod method in CodeModels.Find(library.Open(path), $"User{part}"))
+                {
+                    string ends = "a model";
+                    try
+                    {
+                        _ = new CodeModels().Add(method);
+                    }
+                    catch (NotModeledException)
+                    {
+                        continue;
+                    }
+                    catch (Exception problem)
+                    {
+                        ends = problem.GetType().Name;
+                    }
+                    wrong.Add($"{calls[int.Parse(method.Name.AsSpan(4), CultureInfo.InvariantCulture)]}: {ends}");
+                }
+            });
+            Assert.True(calls.Count > 1000, $"only {calls.Count} calls");
+            Assert.True(wrong.IsEmpty, string.Join('\n', wrong.Order(StringComparer.Ordinal)));
+        });
+
+        static MethodBase? Closed(MethodBase method)
+        {
+            if (!method.IsGenericMethodDefinition) return method;
+            foreach (Type type in (Type[])[typeof(int), typeof(string), typeof(char)])
+            {
+                try
+                {
+                    return ((MethodInfo)method).MakeGenericMethod([.. method.GetGenericArguments().Select(_ => type)]);
+                }
+                catch (ArgumentException)
+                {
+                    // It asks for another type.
+                }
+            }
+            return null;
+        }
+    }
 
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {

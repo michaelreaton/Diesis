@@ -59,6 +59,8 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         new("Dotnet.Unicode.isWhiteSpace", [ModelType.Bits16], ModelType.Bool, false),
         new("Dotnet.Unicode.sameIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bool, false),
         new("Dotnet.Unicode.compareIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Unicode.compareNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Unicode.compareWithNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -73,6 +75,12 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
 
     /// <summary>The number that <c>string.Compare</c> gives for them.</summary>
     public static RealFunction CompareIgnoringCase => ByName["Dotnet.Unicode.compareIgnoringCase"];
+
+    /// <summary>The number that it gives for null and a text.</summary>
+    public static RealFunction CompareNull => ByName["Dotnet.Unicode.compareNull"];
+
+    /// <summary>The number that it gives for a text and null.</summary>
+    public static RealFunction CompareWithNull => ByName["Dotnet.Unicode.compareWithNull"];
 
     /// <summary>Whether the processor has the instructions of <c>Bmi2.X64</c>.</summary>
     public static RealFunction HasBmi2X64 => All[^1];

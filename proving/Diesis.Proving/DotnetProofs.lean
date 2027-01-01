@@ -606,22 +606,22 @@ theorem order_eq : ∀ a b : List (BitVec 16), order a b = some .eq ↔ a = b
     · next h => simp [h, order_eq a b]
     · next h => split <;> simp [h]; split <;> simp
 
+/-- Null comes before every text, and every text after null. -/
+theorem belowZero_slt (number : BitVec 32) : (belowZero number).slt 0#32 = true := by unfold belowZero; split <;> simp_all
+theorem aboveZero_slt (number : BitVec 32) : (0#32).slt (aboveZero number) = true := by unfold aboveZero; split <;> simp_all
+theorem compareNull_slt (text : Array (BitVec 16)) : (compareNull text).slt 0#32 = true := belowZero_slt _
+theorem compareWithNull_slt (text : Array (BitVec 16)) : (0#32).slt (compareWithNull text) = true := aboveZero_slt _
+theorem belowZero_ne (number : BitVec 32) : belowZero number ≠ 0#32 := by intro h; have := belowZero_slt number; rw [h] at this; exact absurd this (by decide)
+theorem aboveZero_ne (number : BitVec 32) : aboveZero number ≠ 0#32 := by intro h; have := aboveZero_slt number; rw [h] at this; exact absurd this (by decide)
+
 /-- `string.Compare` gives 0 for equal texts only. -/
 theorem compareIgnoringCase_eq_zero (a b : Array (BitVec 16)) : compareIgnoringCase a b = 0#32 ↔ sameIgnoringCase a b = true := by
   rw [sameIgnoringCase_iff, ← order_eq]
   unfold compareIgnoringCase
   split
   · next h => simp [h]
-  · next h => rw [h]; split
-              · next g => constructor
-                          · intro e; rw [e] at g; exact absurd g (by decide)
-                          · simp
-              · simp
-  · next h => rw [h]; split
-              · next g => constructor
-                          · intro e; rw [e] at g; exact absurd g (by decide)
-                          · simp
-              · simp
+  · next h => rw [h]; simp [belowZero_ne]
+  · next h => rw [h]; simp [aboveZero_ne]
   · next h => rw [h]; split
               · simp
               · next g => simp [g]
@@ -754,20 +754,22 @@ partial def Unicode.pairsIn (pairs : IO.Ref (Array Expr)) (t : Expr) : MetaM Uni
     if e.isAppOfArity ``Decidable.decide 2 then
       pairsIn pairs (e.getArg! 0)
       return false
-    if (e.isAppOfArity ``sameIgnoringCase 2 || e.isAppOfArity ``compareIgnoringCase 2) && !e.hasLooseBVars && !(← pairs.get).contains e then pairs.modify (·.push e)
+    if (e.isAppOfArity ``sameIgnoringCase 2 || e.isAppOfArity ``compareIgnoringCase 2 || e.isAppOfArity ``compareNull 1 || e.isAppOfArity ``compareWithNull 1) && !e.hasLooseBVars && !(← pairs.get).contains e then
+      pairs.modify (·.push e)
     return true
 
 open Lean Meta Elab Tactic in
 /-- For every two texts that the claim compares without regard to case: beside one that stands in the code, the comparison becomes questions about single characters. Otherwise it is said that the comparison is the same both
-ways, and that equal texts have one length. Of a number from `string.Compare` it is said when it is 0. -/
+ways, and that equal texts have one length. Of a number from `string.Compare` it is said when it is 0, and with null on which side of zero it is. -/
 elab "pairs_of_texts" : tactic => withMainContext do
   let pairs ← IO.mkRef (#[] : Array Expr)
   for t in (← (← getMainGoal).getType) :: (← (← getLCtx).getFVarIds.toList.mapM (·.getType)) do
     Unicode.pairsIn pairs (← instantiateMVars t)
-  let (orders, found) := (← pairs.get).partition (·.isAppOf ``Unicode.compareIgnoringCase)
+  let (nulls, texts) := (← pairs.get).partition (·.getAppNumArgs == 1)
+  let (orders, found) := texts.partition (·.isAppOf ``Unicode.compareIgnoringCase)
   let mut all := found
   let mut known := #[]
-  let mut facts := #[]
+  let mut facts ← nulls.mapM fun e => mkAppM (if e.isAppOf ``Unicode.compareNull then ``Unicode.compareNull_slt else ``Unicode.compareWithNull_slt) e.getAppArgs
   for order in orders do
     let pair ← mkAppM ``Unicode.sameIgnoringCase order.getAppArgs
     if !all.contains pair then all := all.push pair

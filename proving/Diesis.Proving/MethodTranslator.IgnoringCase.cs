@@ -65,12 +65,12 @@ internal sealed partial class MethodTranslator
         return true;
     }
 
-    /// <summary>Null comes before every text.</summary>
+    /// <summary>Null comes before every text. Of the number for it no more is known than its sign either.</summary>
     private ModelValue OrderIgnoringCase(ModelValue a, ModelValue b)
     {
-        ModelValue zero = _values.Literal(32, 0);
-        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), zero, _values.Literal(32, NotFound)),
-            _values.Select(_values.IsNull(b), _values.Literal(32, 1), _values.Calculate(RealFunction.CompareIgnoringCase, _values.Units(a), _values.Units(b))));
+        ModelValue first = _values.Units(a), second = _values.Units(b);
+        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), _values.Literal(32, 0), _values.Calculate(RealFunction.CompareNull, second)),
+            _values.Select(_values.IsNull(b), _values.Calculate(RealFunction.CompareWithNull, first), _values.Calculate(RealFunction.CompareIgnoringCase, first, second)));
     }
 
     /// <summary>

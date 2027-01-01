@@ -8,6 +8,8 @@ The newest come first. Lines about speed are explained in [performance](performa
   while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
   the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
   end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
+- **Damaged code gets a reason in place of an internal error.** A file in which a method is called with too few values ended in an internal error for some methods of .NET, such as
+  `string.Concat(string[])` and `BitOperations.LeadingZeroCount`. No compiler writes such a file. It never got a model, and now it is refused with its reason.
 
 **Methods that have a model now:**
 
@@ -21,9 +23,9 @@ The newest come first. Lines about speed are explained in [performance](performa
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 - Texts that are compared [without regard to case](../proving/docs/compiled-code.md#texts-without-regard-to-case): `Equals`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf` and `LastIndexOf` with
-  `StringComparison.OrdinalIgnoreCase`, for a `string` and for a span, `string.Compare`, and `StringComparer.OrdinalIgnoreCase` and `Ordinal` where they are asked directly
+  `StringComparison.OrdinalIgnoreCase`, for a `string` and for a span, `string.Compare` of two whole texts, `CompareTo` of two spans, and `StringComparer.OrdinalIgnoreCase` and `Ordinal` where they are asked directly
   ([264](https://github.com/michaelreaton/Diesis/issues/264)). For ASCII the model knows the answer, and `diesis --propose` proves that `"a.PDF"` is a PDF and what the last four characters of any PDF are. For other
-  characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only. `Replace`, and
+  characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only, also for null. `Replace`, and
   dictionaries and sets with such a comparer, stay refused. Of the 161,766 methods of 85 public libraries, 40,813 have a model now, 59 more than without this.
 - `string.Concat` of spans, and with it `Path.Combine` and `Path.Join` of two or three parts, on Linux, macOS and Windows, each with its own rules ([265](https://github.com/michaelreaton/Diesis/issues/265)). `diesis --propose` finds that
   `Path.Combine("/srv/shop", name)` is not always below `/srv/shop`. Nine more methods of the same libraries have a model with it.

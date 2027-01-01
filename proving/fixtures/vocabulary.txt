@@ -245,6 +245,8 @@ Dotnet.Text.of
 Dotnet.Text.units
 Dotnet.Unicode.category
 Dotnet.Unicode.compareIgnoringCase
+Dotnet.Unicode.compareNull
+Dotnet.Unicode.compareWithNull
 Dotnet.Unicode.isWhiteSpace
 Dotnet.Unicode.sameIgnoringCase
 Dotnet.UsualKeys

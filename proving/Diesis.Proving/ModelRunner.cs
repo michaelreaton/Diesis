@@ -301,6 +301,8 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.Unicode.isWhiteSpace" => char.IsWhiteSpace((char)Low(a[0])),
         "Dotnet.Unicode.sameIgnoringCase" => Characters(a[0]).Equals(Characters(a[1]), StringComparison.OrdinalIgnoreCase),
         "Dotnet.Unicode.compareIgnoringCase" => (UInt128)(uint)Characters(a[0]).CompareTo(Characters(a[1]), StringComparison.OrdinalIgnoreCase),
+        "Dotnet.Unicode.compareNull" => (UInt128)(uint)string.Compare(null, Characters(a[0]).ToString(), StringComparison.OrdinalIgnoreCase),
+        "Dotnet.Unicode.compareWithNull" => (UInt128)(uint)string.Compare(Characters(a[0]).ToString(), null, StringComparison.OrdinalIgnoreCase),
         "Dotnet.BitOperations.popCount32" => (UInt128)(uint)BitOperations.PopCount((uint)Low(a[0])),
         "Dotnet.BitOperations.popCount64" => (UInt128)(uint)BitOperations.PopCount(Low(a[0])),
         "Dotnet.BitOperations.leadingZeros32" => (UInt128)(uint)BitOperations.LeadingZeroCount((uint)Low(a[0])),
