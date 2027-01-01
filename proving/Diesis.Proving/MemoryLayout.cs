@@ -312,8 +312,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         bool isOfNet = assembly.Name == "System.Private.CoreLib";
         if (isOfNet && name == "System.Numerics.Vector`1")
         {
-            // Its two fields are only the smallest one. In memory it begins at a multiple of 8, however long it is.
-            if (type.Arguments[0].Kind != CilTypeKind.Primitive) throw new NotModeledException("a vector of something that is no number");
+            // Its two fields are only the smallest one. In memory it begins at a multiple of 8, however long it is. So has one of a type that is no number, and each calculation with that one throws.
             return new MemoryLayout { Type = type, Leaves = [.. Words(MemoryLayout.BytesOfVector)], Cells = [MemoryLayout.BytesOfVector], Multiple = 8, IsStruct = true, IsRaw = true, IsOfProcessor = true };
         }
         (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields = FieldsOf(assembly, definition, type.Arguments, isStatic: false);

@@ -51,6 +51,16 @@ public static class DelegatesAsValues
         public int Of(int x) => by * x;
     }
 
+    private sealed class Kept<T>(Func<T, int> of)
+    {
+        private readonly Func<T, int> _of = of;
+
+        public int Of(T one) => _of(one);
+    }
+
+    /// <summary>What stands in the field is a method for texts in one object, and one for pairs in the other.</summary>
+    public static int OfTwoKinds(string text, int a, int b) => new Kept<string>(static t => t.Length).Of(text) + new Kept<(int, int)>(static p => p.Item1 - p.Item2).Of((a, b));
+
     public static Func<int, int>? Joined(Func<int, int>? a, Func<int, int>? b) => a + b;
 
     public static Func<int, int>? Without(Func<int, int>? a, Func<int, int>? b) => a - b;

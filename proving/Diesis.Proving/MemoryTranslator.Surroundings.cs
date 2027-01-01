@@ -88,10 +88,11 @@ internal sealed partial class MemoryTranslator
     {
         var written = new List<(MemorySlot, ModelValue)>();
         string[] uses = entry.Pointers.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        int next = 0;
-        for (int i = 0; i < call.Given.Length; i++)
+        // `this` stands before the parameters, and it is an object.
+        int next = 0, own = call.Method.IsStatic ? 0 : 1;
+        for (int i = own; i < call.Given.Length; i++)
         {
-            CilType type = call.Method.Signature.ParameterTypes[i];
+            CilType type = call.Method.Signature.ParameterTypes[i - own];
             if (!IsAddress(type)) continue;
             if (call.Given[i].Variable is { } variable) throw new NeedsPlace(variable.Variable);
             string use = next < uses.Length ? uses[next++] : throw Refuse($"the method {call.Method.Display}", call.Instruction);
@@ -106,7 +107,7 @@ internal sealed partial class MemoryTranslator
             {
                 "one" => Number(1),
                 "two" => Number(2),
-                _ => _values.Resize(call.Given[int.Parse(use.AsSpan("into:".Length), CultureInfo.InvariantCulture)].Single, 64, signed: false),
+                _ => _values.Resize(call.Given[own + int.Parse(use.AsSpan("into:".Length), CultureInfo.InvariantCulture)].Single, 64, signed: false),
             };
             ModelValue bytes = Times(elements, SizeOf(type.Element!, call.Instruction));
             if (!Require(_values.Or(_values.Or(IsNullPlace(there), _values.Equal(bytes, Number(0))), HasElements(state, there, bytes, OneByte, call.Instruction)), ref at, Lost, state)) return null;

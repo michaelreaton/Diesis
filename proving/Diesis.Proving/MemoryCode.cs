@@ -159,6 +159,7 @@ internal sealed partial class MemoryCode
         if ((method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0 || method.Address == 0)
             throw new NotModeledException("a method without code of its own", method.Display);
         if (TakesLock(method) && !method.IsStatic && CodeTypes.IsStruct(method.Assembly, method.DeclaringType)) throw new NotModeledException("a method that takes a lock on a struct", method.Display);
+        if (IsMadeIntoTask(method)) throw new NotModeledException("a method that the runtime makes into a task", method.Display);
         if (IsReplaced(method)) throw new NotModeledException("a method that the runtime replaces", method.Display);
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         // Methods that the runtime replaces are often written as a call of themselves.
@@ -169,7 +170,10 @@ internal sealed partial class MemoryCode
     /// <summary>Whether a method has code, and .NET runs this and nothing else.</summary>
     public static bool SaysWhatItDoes(CilMethod method)
         => method.Address != 0 && (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) == 0 && !IsReplaced(method)
-            && !(method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, method.Assembly.BodyAt(method.Address)));
+            && !(method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, method.Assembly.BodyAt(method.Address))) && !IsMadeIntoTask(method);
+
+    /// <summary>Whether the runtime makes the task that the method gives back (<c>MethodImplAttributes.Async</c>, from .NET 11 on). The code gives back what the task has in the end, and a call comes back when the code waits for the first time.</summary>
+    private static bool IsMadeIntoTask(CilMethod method) => ((int)method.Implementation & 0x2000) != 0;
 
     /// <summary>Whether .NET takes the lock of the object, or of the type for a static method, before the first instruction, and leaves it at the end.</summary>
     public static bool TakesLock(CilMethod method) => (method.Implementation & MethodImplAttributes.Synchronized) != 0;

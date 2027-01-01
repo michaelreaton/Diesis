@@ -3,9 +3,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.Loader;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -41,6 +44,7 @@ public class MemoryRunTests
         ["Written.RoomBehindANumber(int)"] = ByAFormat,
         ["Written.RoomBehindAText(string)"] = ByAFormat,
         ["Written.IsSameRoom(int)"] = ByAFormat,
+        ["Written.InAnyFormat(int, string)"] = "a part of a text in a format that the code does not say",
         ["Written.NumberByAFormatter(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
         ["Written.TextByAFormatter(string)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
         ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
@@ -55,7 +59,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
+            foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
                 "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
@@ -77,7 +81,8 @@ public class MemoryRunTests
                 string? reason = s_notCompared.GetValueOrDefault(name) ?? (optimized ? s_notComparedOptimized.GetValueOrDefault(name) : null);
                 try
                 {
-                    CodeModels.InMemoryWithCallees(method);
+                    // What is compared is what stands in a file of Lean, too.
+                    new CodeModels().AddInMemory(method);
                     var make = new RealInputs(new Random(1), loaded);
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
@@ -94,6 +99,76 @@ public class MemoryRunTests
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         // Most inputs lead to something that can be compared.
         Assert.InRange(compared, 60, int.MaxValue);
+    }
+
+    /// <summary>With the methods that it calls in the place of their calls, this one has far more instructions than the translator takes. Then it has its own instructions, and the calls stay calls.</summary>
+    [Fact]
+    public void A_method_that_gets_too_long_with_what_it_calls_keeps_its_calls()
+    {
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var written = new PersistedAssemblyBuilder(new AssemblyName("TooLong"), typeof(object).Assembly);
+            TypeBuilder steps = written.DefineDynamicModule("TooLong").DefineType("Steps", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+            MethodBuilder one = Define("One", il => il.Emit(OpCodes.Ldc_I4_7)), three = Define("Three", il => Repeat(il, 3, one)), all = Define("All", il => Repeat(il, 1_500, three));
+            steps.CreateType();
+            string path = Path.Combine(folder, "TooLong.dll");
+            written.Save(path);
+            WithLibrary(path, (library, assembly, loaded) =>
+            {
+                CilMethod method = MethodsOf(assembly, "Steps").Single(m => m.Name == all.Name);
+                Assert.Equal(1_500, CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Count());
+                MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 5, new RealInputs(new Random(1), loaded));
+                Assert.Equal((5, null), (check.Same, check.Difference));
+            });
+
+            MethodBuilder Define(string name, Action<ILGenerator> write)
+            {
+                MethodBuilder method = steps.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(int)]);
+                ILGenerator il = method.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                write(il);
+                if (name == "One") il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ret);
+                return method;
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static void Repeat(ILGenerator il, int times, MethodBuilder called)
+        {
+            for (int i = 0; i < times; i++) il.Emit(OpCodes.Call, called);
+        }
+    }
+
+    /// <summary>The code gives back an object, and .NET gives the caller a task that has it. A model of the code alone would give the caller the object.</summary>
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(0x2000, "a method that the runtime makes into a task")]
+    public void A_method_that_the_runtime_makes_into_a_task_has_no_model_from_its_code(int implementation, string? reason)
+    {
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var written = new PersistedAssemblyBuilder(new AssemblyName("Waits"), typeof(object).Assembly);
+            TypeBuilder type = written.DefineDynamicModule("Waits").DefineType("Waits", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+            MethodBuilder method = type.DefineMethod("Gives", MethodAttributes.Public | MethodAttributes.Static, typeof(Task<object>), [typeof(Task<object>)]);
+            method.SetImplementationFlags((MethodImplAttributes)implementation);
+            method.GetILGenerator().Emit(OpCodes.Ldarg_0);
+            method.GetILGenerator().Emit(OpCodes.Ret);
+            type.CreateType();
+            string path = Path.Combine(folder, "Waits.dll");
+            written.Save(path);
+            using CodeLibrary library = CodeLibrary.Beside(path);
+            Assert.Equal(reason, CodeModels.WhyNotInMemory(MethodsOf(library.Open(path), "Waits").Single())?.Construct);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>The functions of the system run in the middle of the model and in its order. So it has to open, write and close what the method does, with the same bytes.</summary>
@@ -226,9 +301,11 @@ public class MemoryRunTests
             .SelectMany(m => m.IsOpen ? assembly.Uses.Generic[m.Handle] : [m])];
 
     private static void WithSamples(string name, bool optimized, Action<CodeLibrary, CodeAssembly, Assembly> run)
+        => WithLibrary(Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll"), run);
+
+    private static void WithLibrary(string path, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
-        string path = System.IO.Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll");
-        var context = new AssemblyLoadContext(name, isCollectible: true);
+        var context = new AssemblyLoadContext(Path.GetFileNameWithoutExtension(path), isCollectible: true);
         try
         {
             using CodeLibrary library = CodeLibrary.Beside(path);

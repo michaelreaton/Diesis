@@ -60,13 +60,10 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
     };
 
-    /// <summary>The same for what the model knows with a version of .NET before 11.</summary>
-    private static readonly Dictionary<string, string> s_unknownFrom11 = new() { [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large" };
-
     /// <summary>Models that are only about processors where a <c>Vector&lt;T&gt;</c> has 32 bytes.</summary>
     private static readonly string[] s_ofLongVectors = [nameof(OneMemorySamples.AddsLongVectors), nameof(OneMemorySamples.GivesPlaceOfLongVector)];
 
-    private static bool IsUnknown(string name) => s_unknown.ContainsKey(name) || (Environment.Version.Major >= 11 && s_unknownFrom11.ContainsKey(name)) || (System.Numerics.Vector<byte>.Count != 32 && s_ofLongVectors.Contains(name));
+    private static bool IsUnknown(string name) => s_unknown.ContainsKey(name) || (System.Numerics.Vector<byte>.Count != 32 && s_ofLongVectors.Contains(name));
 
     private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(OneMemorySamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));

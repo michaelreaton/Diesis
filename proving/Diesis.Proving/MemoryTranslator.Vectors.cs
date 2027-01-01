@@ -49,6 +49,7 @@ internal sealed partial class MemoryTranslator
     {
         string name = called.Name;
         if (name == "get_IsHardwareAccelerated") return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Has(c.Method.Assembly.NameOf(c.Method.DeclaringType).Split('.')[^1]));
+        if (KnownIntrinsics.IsOfNoNumber(called)) return null;
         if (MeaningOfOpen(called) is { } open) return open;
         CilType[] given = [.. called.Signature.ParameterTypes];
         CilType gives = called.Signature.ReturnType;

@@ -48,6 +48,13 @@ internal static class LongVectors
 
     public static int At(int n, int lane) => new Vector<int>(n)[lane];
 
+    private static Vector<T> Largest<T>(Vector<T> a, Vector<T> b) => Vector.MaxNative(a, b);
+
+    public static int LargestOfEach(int a, int b) => Vector.Sum(Largest(new Vector<int>(a), Vector.CreateSequence(b, 1)));
+
+    /// <summary>There is no vector of decimals, and every calculation with one throws.</summary>
+    public static bool HasNoDecimals() { try { return Largest<decimal>(default, default).Equals(default); } catch (NotSupportedException) { return true; } }
+
     public static bool TooShort(int[] all) { try { return new Vector<int>(all) == Vector<int>.Zero; } catch (IndexOutOfRangeException) { return false; } }
 
     public static int Compared(int a, int b)

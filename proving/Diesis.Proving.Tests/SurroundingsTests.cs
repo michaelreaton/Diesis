@@ -8,8 +8,11 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -68,6 +71,42 @@ public class SurroundingsTests
             }
         }
         Assert.InRange(count, 200, int.MaxValue);
+    }
+
+    /// <summary>A call of a method whose translation fails is an unknown call, and nobody would see the fault.</summary>
+    [Theory]
+    [InlineData(typeof(Timer), "Change")]
+    [InlineData(typeof(Task), "Delay")]
+    [InlineData(typeof(Thread), "Sleep")]
+    [InlineData(typeof(Monitor), "Wait")]
+    [InlineData(typeof(Environment), "GetEnvironmentVariable")]
+    [InlineData(typeof(DateTimeOffset), "get_UtcNow")]
+    [InlineData(typeof(Console), "WriteLine")]
+    [InlineData(typeof(File), "ReadAllText")]
+    [InlineData(typeof(Directory), "CreateDirectory")]
+    public void The_translator_has_no_fault_behind_a_method_that_asks_the_system(Type type, string name)
+    {
+        string framework = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        using CodeLibrary library = CodeLibrary.Beside(typeof(SurroundingsTests).Assembly.Location, framework);
+        CodeAssembly assembly = library.Open(type.Assembly.Location);
+        var seen = new HashSet<CilMethod>(type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(m => m.Name == name)
+            .Select(m => new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.MetadataToken))));
+        Assert.NotEmpty(seen);
+        var todo = new Queue<CilMethod>(seen);
+        var faults = new List<string>();
+        while (todo.TryDequeue(out CilMethod? next))
+        {
+            try
+            {
+                foreach (MemoryCallStep call in CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(next)))
+                    if (ProgramBorder.IsFollowed(next, call) && seen.Add(call.Method)) todo.Enqueue(call.Method);
+            }
+            catch (NotModeledException problem)
+            {
+                if (problem.Construct.StartsWith("a fault", StringComparison.Ordinal)) faults.Add(problem.Message);
+            }
+        }
+        Assert.Empty(faults);
     }
 
     /// <summary>The functions without code by the names that they have outside, or else by their own, and the methods with code.</summary>

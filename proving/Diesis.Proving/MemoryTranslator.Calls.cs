@@ -954,7 +954,7 @@ internal static class KnownIntrinsics
     {
         if (method.Assembly.Name != "System.Private.CoreLib") return false;
         string type = method.Assembly.NameOf(method.DeclaringType);
-        if (type.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal) || type is "System.Numerics.Vector" or "System.Numerics.Vector`1") return IsOfEachProcessor(method, type);
+        if (type.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal) || type is "System.Numerics.Vector" or "System.Numerics.Vector`1") return IsOfEachProcessor(method, type) || IsOfNoNumber(method);
         // Instructions of another processor. Whether this one has them is written in the code as `false`.
         if (type.StartsWith("System.Runtime.Intrinsics.", StringComparison.Ordinal) && method.Name == "get_IsSupported") return method.Address != 0 && method.Assembly.BodyAt(method.Address).GetILBytes() is [(byte)ILOpCode.Ldc_i4_0, (byte)ILOpCode.Ret];
         return type switch
@@ -992,6 +992,9 @@ internal static class KnownIntrinsics
     private static bool IsOfEachProcessor(CilMethod method, string type)
         => (!method.Name.EndsWith("Estimate", StringComparison.Ordinal) && !method.Name.EndsWith("Native", StringComparison.Ordinal) || method.Name == "ClampNative" || method.Name.Contains(".ISimdVector<", StringComparison.Ordinal))
             && !(type == "System.Numerics.Vector" && method.Name is "Sum" or "Dot" && !method.TypeArguments.All(IsWhole));
+
+    /// <summary>Whether a method is for vectors of something that is no number. No processor has an instruction for that, and the code of the method throws.</summary>
+    public static bool IsOfNoNumber(CilMethod method) => method.Context.OfType.Concat(method.TypeArguments).Any(static t => !IsWhole(t) && !t.Is(PrimitiveTypeCode.Single) && !t.Is(PrimitiveTypeCode.Double));
 
     private static bool IsWhole(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is (>= PrimitiveTypeCode.SByte and <= PrimitiveTypeCode.UInt64) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
 }
