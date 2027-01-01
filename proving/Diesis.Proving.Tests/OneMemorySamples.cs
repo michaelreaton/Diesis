@@ -952,3 +952,30 @@ internal static unsafe class OneMemorySamples
 
     public static uint AndNotOf(uint one, uint other) => Bmi1.IsSupported ? Bmi1.AndNot(one, other) : ~one & other;
 }
+
+/// <summary>Methods that have other parameters than the code that they call by its address.</summary>
+internal static unsafe class ByAddressSamples
+{
+    public struct Three
+    {
+        public object? First;
+        public object? Second;
+        public object? Last;
+    }
+
+    /// <summary>It is given the place of one number itself, and the code gets that of three objects.</summary>
+    public static bool GivesMore(ref int one, delegate*<ref Three, void> code)
+    {
+        Three all = default;
+        code(ref all);
+        return all.Last is null && one > 0;
+    }
+
+    /// <summary>It is given more than the code.</summary>
+    public static int GivesLess(Three all, ref int one, delegate*<ref int, void> code)
+    {
+        int count = all.First is null ? 0 : 1;
+        code(ref count);
+        return count + one;
+    }
+}
