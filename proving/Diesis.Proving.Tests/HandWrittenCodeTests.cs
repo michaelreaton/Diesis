@@ -197,6 +197,33 @@ public sealed class HandWrittenCodeTests
             }
         });
 
+    /// <summary>What a static constructor does before it writes a field without a model is followed, too. Damaged code takes more there than there is.</summary>
+    [Theory]
+    [InlineData("nothing", null)]
+    [InlineData("a value that is dropped", "a type with a static constructor")]
+    [InlineData("a value that is there twice", "a type with a static constructor")]
+    [InlineData("the length of an array", "a type with a static constructor")]
+    [InlineData("an array and what goes into it", "a type with a static constructor")]
+    [InlineData("what a method is given", "a type with a static constructor")]
+    public void A_static_constructor_that_takes_more_than_there_is_is_refused(string missing, string? construct)
+        => KeptDelegateTests.Check(construct, "42#32", module =>
+        {
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
+            FieldBuilder kept = user.DefineField("s_kept", typeof(object), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            FieldBuilder number = user.DefineField("s_number", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            Write(user.DefineTypeInitializer().GetILGenerator(), [.. missing switch
+            {
+                "a value that is dropped" => new object[] { OpCodes.Pop, OpCodes.Ldnull, OpCodes.Ldnull },
+                "a value that is there twice" => [OpCodes.Dup],
+                "the length of an array" => [(OpCodes.Newarr, typeof(string)), OpCodes.Dup],
+                "an array and what goes into it" => [OpCodes.Stelem_Ref, OpCodes.Ldnull, OpCodes.Ldnull, OpCodes.Ldnull, OpCodes.Ldnull],
+                "what a method is given" => [(OpCodes.Call, typeof(string).GetMethod("Concat", [typeof(string), typeof(string)])!), OpCodes.Ldnull, OpCodes.Ldnull],
+                _ => [(OpCodes.Newobj, typeof(object).GetConstructor([])!)],
+            }, (OpCodes.Stsfld, kept), (OpCodes.Ldc_I4, 42), (OpCodes.Stsfld, number), OpCodes.Ret]);
+            Write(KeptDelegateTests.Method(user, "Use", out _), [(OpCodes.Ldsfld, number), OpCodes.Ret]);
+            return [user];
+        }, runs: construct is null ? true : null);
+
     [Fact]
     public void A_type_before_an_instruction_that_takes_none_is_refused()
         => Check(static module =>
@@ -346,6 +373,25 @@ public sealed class HandWrittenCodeTests
             }
             if (!type.IsByRefLike) Assert.Equal(0, type.GetProperty("Length")!.GetValue(Run(loaded, "Left")));
             Assert.Equal("a variable that is read before it is written", Reason(path, "User.Left"));
+        });
+
+    /// <summary>No compiler writes <c>null</c> for a struct. .NET takes what lies there for one, and may end the whole program.</summary>
+    [Theory]
+    [InlineData(typeof(Memory<int>))]
+    [InlineData(typeof(ReadOnlySpan<int>))]
+    [InlineData(typeof(int[]))]
+    public void Null_is_given_back_only_where_the_type_has_it(Type type)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            ILGenerator code = user.DefineMethod("None", Shared, type, []).GetILGenerator();
+            code.Emit(OpCodes.Ldnull);
+            code.Emit(OpCodes.Ret);
+            user.CreateType();
+        }, (path, _) =>
+        {
+            if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
+            else Assert.Equal("a result that is null", Reason(path, "User.None"));
         });
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>

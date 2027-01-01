@@ -172,7 +172,8 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
         var random = new Random(1);
         // A model with the condition of two different places is silent about a call where they are one.
         bool mayShare = model.Apart.Count == 0;
-        var sharing = new SameObjects(random, f => HandleOf(f) is { } field ? CodeTypes.MayBeReferredTo(assembly, field) : f.IsPublic || !IsOfNet(f.Module.Assembly), f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
+        var sharing = new SameObjects(random, f => HomeOf(f) is { } home ? CompiledCodeSupport.MayBeWrittenByReference(home, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)) : !f.IsInitOnly && (f.IsPublic || !IsOfNet(f.Module.Assembly)),
+            f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
         {
             RunsAnyway = true,
             OnlyOfTheVeryType = model.ExactClasses.Count > 0,
@@ -232,6 +233,9 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
             }
         }
         return null;
+
+        // The file of another library that the model needed has been read, too.
+        CodeAssembly? HomeOf(FieldInfo field) => field.Module.Assembly == loaded ? assembly : assembly.Library.All.FirstOrDefault(a => a.ModuleId == field.Module.ModuleVersionId);
 
         FieldDefinitionHandle? HandleOf(FieldInfo field) => field.Module.Assembly == loaded ? (FieldDefinitionHandle)MetadataTokens.EntityHandle(field.MetadataToken) : null;
     }

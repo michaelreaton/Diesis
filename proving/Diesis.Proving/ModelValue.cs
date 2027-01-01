@@ -661,7 +661,7 @@ internal sealed partial class ModelValues
     /// <summary>A LINQ pipeline. As an address it is no value that a model could speak of.</summary>
     public ModelValue Pipeline(LinqPipeline pipeline)
     {
-        string key = string.Join(' ', pipeline.Steps.Select(static s => $"{s.Kind}{s.Function.Id}").Prepend(pipeline.Source.Id.ToString(CultureInfo.InvariantCulture)).Concat(pipeline.Types.Select(static t => t.Text)));
+        string key = string.Join(' ', pipeline.Steps.Select(static s => $"{s.Kind}{s.Function.Id}").Prepend(pipeline.Source.Id.ToString(CultureInfo.InvariantCulture)).Concat(pipeline.Types.Select(static t => t.Key)));
         if (!_pipelines.TryGetValue(key, out ModelValue? known))
             _pipelines.Add(key, known = new ModelValue(ModelOperation.Address, ModelType.Opaque, [], 0, null, NextId) { Pipeline = pipeline });
         return known;

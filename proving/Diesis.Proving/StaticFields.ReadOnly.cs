@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -12,7 +13,8 @@ namespace Diesis.Proving;
 
 /// <summary>
 /// A <c>readonly</c> field changes only while a constructor runs, or so C# says. But <c>in field</c> gives a reference to it, <c>new ReadOnlySpan&lt;int&gt;(in field)</c> a span over it, and
-/// <c>MemoryMarshal.GetReference</c> makes of the span a reference through which anybody can write. .NET also lets a struct in such a span compare itself where it stands.
+/// <c>MemoryMarshal.GetReference</c> makes of the span a reference through which anybody can write. .NET also lets a struct in such a span compare itself where it stands. And it lets other languages call a constructor
+/// for an object that is finished.
 /// </summary>
 internal sealed partial class StaticFields
 {
@@ -20,12 +22,39 @@ internal sealed partial class StaticFields
 
     /// <summary>
     /// Whether somebody may write a <c>readonly</c> field all the same, when its constructor has ended: a method writes it in another way than C# allows, or hands on a reference to it, as <c>in</c> does, to where it could be
-    /// written through. Every assembly of the program that can name the field is asked. The code of .NET is not: it writes to none of them.
+    /// written through. The assembly of the field is asked, and every one of the program that can name the field. The others of .NET are not: they write to no field of a program.
     /// </summary>
     /// <param name="home">The assembly with the field.</param>
     /// <param name="field">The field.</param>
     public bool MayBeWritten(CodeAssembly home, FieldDefinitionHandle field)
-        => (!home.IsPartOfDotnet && MayWrite(home, home, field)) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field)));
+        => MayWrite(home, home, field) || (!CodeTypes.IsHidden(home, field) && home.Library.Program.Any(from => from != home && MayWrite(from, home, field)))
+            || MayBeMadeAgain(home, field) || home.Library.ReachesField(home, field);
+
+    /// <summary>Whether a constructor that gives a field its value may run while others have the object, or for a static field once more. One such call in the program is enough: it can come here by way of a derived class.</summary>
+    private static bool MayBeMadeAgain(CodeAssembly home, FieldDefinitionHandle field)
+    {
+        bool isStatic = (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0;
+        return Makes(home) || home.Library.Program.Any(from => from != home && Makes(from));
+
+        bool Makes(CodeAssembly from) => isStatic ? from.MakesAgain.OfTypes : from.MakesAgain.OfObjects;
+    }
+
+    /// <summary>Whether a constructor of a class calls others only as compilers do: for its own object, before anybody else can have that, and one of them on each way.</summary>
+    /// <param name="from">The assembly with the constructor.</param>
+    /// <param name="code">Its code.</param>
+    /// <param name="regions">Where it handles exceptions.</param>
+    /// <param name="calls">Where it calls the others.</param>
+    public static bool BeginsItsObject(CodeAssembly from, List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
+    {
+        try
+        {
+            return new ArrayUses(from, null, isDeep: false).BeginsItsObject(code, regions, calls);
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Whether a field is <c>string.Empty</c>. The runtime writes it itself.</summary>
     public bool IsEmptyText(CodeAssembly home, FieldDefinitionHandle field)
@@ -67,17 +96,23 @@ internal sealed partial class StaticFields
             bool isOwn = from == home && method.DeclaringType == type;
             // A constructor and an `init` setter write to the fields of their object. A static field is none, though the same instructions can name it.
             bool writesOwn = isOwn && method.WritesReadOnlyFields && (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) == 0;
-            List<CilInstruction> code = CilCode.Read(from.BodyAt(method.Address).GetILReader(), "");
+            MethodBodyBlock body = from.BodyAt(method.Address);
+            List<CilInstruction> code = CilCode.Read(body.GetILReader(), "");
             return Enumerable.Range(0, code.Count).Any(i => code[i].Operation is ILOpCode.Ldflda or ILOpCode.Ldsflda or ILOpCode.Stfld or ILOpCode.Stsfld && CilStack.TokenOf(code[i]) == token && MayWriteAt(code, i));
 
             bool MayWriteAt(List<CilInstruction> code, int at) => code[at].Operation switch
             {
-                ILOpCode.Stfld => !writesOwn,
-                // A static constructor may write to its own fields in every way: nobody has a reference that it makes when it ends.
+                ILOpCode.Stfld => !(writesOwn && new ArrayUses(from, null, isDeep: false).IsWrittenToThis(code, body.ExceptionRegions, at)),
+                // A static constructor may write to its own fields in every way: nobody has a reference that it makes when it ends. Who reads a field before that is seen by the ConstructorRun.
                 ILOpCode.Stsfld => !(isOwn && IsOfThisType()),
+                // This is how `_field = default` is written for a struct. Nobody gets the reference.
+                ILOpCode.Ldflda when writesOwn && at + 1 < code.Count && code[at + 1].Operation == ILOpCode.Initobj && IsOfThis(code, body.ExceptionRegions, at) && !IsEnteredWithin(code, body.ExceptionRegions, at, at + 1) => false,
                 ILOpCode.Ldsflda => !(isOwn && IsOfThisType()) && !new ArrayUses(from, null, isDeep: false).IsOnlyRead(handle, code, at, 0, Lead.Place),
-                _ => !new ArrayUses(from, null, isDeep: false, mayWrite: writesOwn && IsOfThis(code, at)).IsOnlyRead(handle, code, at, 0, Lead.Place),
+                _ => !new ArrayUses(from, null, isDeep: false, mayWrite: writesOwn && IsOfThis(code, body.ExceptionRegions, at) && IsAlone()).IsOnlyRead(handle, code, at, 0, Lead.Place),
             };
+
+            // While nobody else has the object, nobody can see that a method changes the field that it is handed. An `init` setter works on an object that others may have.
+            bool IsAlone() => method.IsConstructor && new ArrayUses(from, null, isDeep: false).KeepsItsObject(method);
 
             // C# lets the static constructor of `Box<string>` write to the fields of `Box<int>`, which has its own one and may have ended it.
             bool IsOfThisType()
@@ -95,8 +130,24 @@ internal sealed partial class StaticFields
         }
     }
 
-    /// <summary>Whether the object whose field an instruction takes is the one that a constructor or an <c>init</c> setter works on, whatever way led to the instruction.</summary>
-    private static bool IsOfThis(List<CilInstruction> code, int at)
-        => at > 0 && code[at - 1].Operation is ILOpCode.Ldarg_0 && !code.Any(i => (i.IsBranch && i.Operand == code[at].Offset) || i.Targets.Contains(code[at].Offset)
-            || (i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0));
+    /// <summary>Whether the object whose field an instruction takes is the one that a constructor works on, whatever way led to the instruction.</summary>
+    private static bool IsOfThis(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int at)
+        => at > 0 && CilStack.ArgumentOf(code[at - 1]) == 0 && !CilStack.IsStore(code[at - 1].Operation) && !IsEnteredWithin(code, regions, at - 1, at) && HasOneThis(code);
+
+    /// <summary>Whether <c>this</c> stays what it was when the method began, and no other method gets it without a word: <c>jmp</c> hands on all arguments.</summary>
+    private static bool HasOneThis(List<CilInstruction> code) => !code.Any(static i => i.Operation == ILOpCode.Jmp || (i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0));
+
+    /// <summary>
+    /// Whether a way leads to one of the instructions after the first one up to the last one without coming through the first one. So it is when the last one stands before the first one. An exception leads to what handles it,
+    /// and no branch says so.
+    /// </summary>
+    private static bool IsEnteredWithin(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int first, int last)
+    {
+        if (last < first) return true;
+        (int from, int to) = (code[first].Offset, code[last].Offset);
+        if (regions.Any(r => (r.HandlerOffset > from && r.HandlerOffset <= to) || (r.Kind == ExceptionRegionKind.Filter && r.FilterOffset > from && r.FilterOffset <= to))) return true;
+        for (int i = 0; i < code.Count; i++)
+            if ((i < first || i > last) && ((code[i].IsBranch && code[i].Operand > from && code[i].Operand <= to) || code[i].Targets.Any(t => t > from && t <= to))) return true;
+        return false;
+    }
 }

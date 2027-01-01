@@ -294,6 +294,8 @@ internal sealed partial class MethodTranslator
             if (callee.Name == "op_Implicit" && types.Length == 1
                 && (types[0].Kind == CilTypeKind.Array || (isSpan ? CodeTypes.ElementOfSpan(types[0]) is not null : CodeTypes.ElementOfMemory(types[0]) is not null)))
             {
+                // Of null for an array .NET makes an empty one. A span is a struct, and only damaged code has null for it.
+                if (types[0].Kind != CilTypeKind.Array && state.Stack.Count > 0 && state.Stack[^1] == _null) throw Refuse("null in place of a span", instruction);
                 Push(state, NullOrSpanOf(Pop(state, instruction), returns, state, instruction));
                 return true;
             }

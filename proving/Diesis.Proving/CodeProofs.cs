@@ -174,6 +174,9 @@ public sealed class CodeProofs
         /// <summary>Each method that the statement speaks about, by the name of its model.</summary>
         public Dictionary<string, CodeUse> Modeled { get; } = [];
 
+        /// <summary>The structures whose fields the models speak about.</summary>
+        public ModelRecord[] Types { get; set; } = [];
+
         public IReadOnlyList<ProvedMethod> Methods { get; set; } = [];
 
         /// <summary>The methods that the claim names by a text.</summary>
@@ -224,15 +227,16 @@ public sealed class CodeProofs
         var models = new CodeModels();
         Assembly[] assemblies = AssembliesOf(claim);
         LoadedCode code = CodeIn((assemblies.Length > 0 ? AssemblyLoadContext.GetLoadContext(assemblies[0]) : null) ?? AssemblyLoadContext.Default);
-        foreach (string text in claim.AboutNames)
-        {
-            // A name that fits no method is a mistake in the test. The old test must not cover it up.
-            if (code.Named(text, assemblies, out string problem) is not { } method) return new ClaimResult(ClaimStatus.NotProved, problem);
-            found.Named.Add(method);
-        }
         string[] rounds;
         try
         {
+            foreach (string text in claim.AboutNames)
+            {
+                // A name that fits no method is a mistake in the test. The old test must not cover it up.
+                if (code.Named(text, assemblies, out string problem) is not { } method) return new ClaimResult(ClaimStatus.NotProved, problem);
+                found.Named.Add(method);
+            }
+            CodeAssembly[] places = [.. assemblies.Select(code.Read).Concat(found.Named.Select(static m => m.Assembly)).Distinct()];
             foreach (CilMethod method in claim.About.Select(m => code.MethodOf(m.Method)).Concat(found.Named))
             {
                 string name = models.AddWithCondition(method);
@@ -242,7 +246,7 @@ public sealed class CodeProofs
             foreach (Type type in claim.AboutTypes)
             {
                 string name = code.NameOf(type);
-                if (!statement.Models.Any(m => m == name || m.StartsWith(name + ".", StringComparison.Ordinal)))
+                if (!statement.Models.Any(m => IsOf(m, name)))
                     return new ClaimResult(ClaimStatus.NotProved, $"{claim.Theorem} says nothing about {name}.");
             }
             // The statement may speak about more methods than the test names. Their models have to be right too. Each brings those it calls, and may bring an assembly in which another is.
@@ -253,8 +257,16 @@ public sealed class CodeProofs
                 rounds = [.. others.Where(name => models.Methods.Any(m => LeanNames.IsPartOf(name, m.Name)))];
                 string[] open = [.. others.Except(rounds)];
                 if (open.Length == 0) break;
-                if (!open.Any(name => AddOther(name, models, code, assemblies)))
+                if (!open.Any(name => AddOther(name, models, code, places)))
                     return new ClaimResult(ClaimStatus.CodeChanged, $"{claim.Theorem} speaks about {open[0]}, and there is no such method or type.");
+            }
+            // The type can lack a method that another library has in a type with the same name.
+            foreach (Type type in claim.AboutTypes)
+            {
+                string name = code.NameOf(type);
+                CodeAssembly own = code.Read(type.Assembly);
+                if (statement.Models.FirstOrDefault(m => IsOf(m, name) && models.SourceOf(m) != own) is { } other)
+                    return new ClaimResult(ClaimStatus.CodeChanged, $"{claim.Theorem} speaks about {other}. That one is in {models.SourceOf(other)?.Name}, and the test names the type {LoadedCode.NameInCode(type)} of {own.Name}.");
             }
         }
         catch (NotModeledException problem)
@@ -278,12 +290,15 @@ public sealed class CodeProofs
             found.Modeled.Add(name, ReplacedTest.UseOf(model.Method));
             if (model.HasConditions) found.Modeled.TryAdd(name + LeanNames.When, ReplacedTest.UseOf(model.Method));
         }
+        found.Types = [.. models.Types];
         found.Stated = [.. models.Methods.Where(IsNamed).Select(static m => m.Model.Method)];
         found.Methods = [.. models.Methods.Select(m => new ProvedMethod(m.Model.Method.Assembly.ModuleId, MetadataTokens.GetToken(m.Model.Method.Handle), m.Model.Method.Display,
             IsNamed(m), m.Model.Method.Context.OfType.Count + m.Model.Method.TypeArguments.Count > 0))];
         return LeftOut(claim, statement, found, code) is { } left
             ? new ClaimResult(ClaimStatus.DoesNotReplace, left)
             : new ClaimResult(ClaimStatus.Proved, $"{claim.Theorem} is proved for the code that is loaded. {proof.CheckedBy}");
+
+        static bool IsOf(string model, string type) => model == type || model.StartsWith(type + ".", StringComparison.Ordinal);
 
         bool IsNamed((MethodModel Model, string Name) method) => statement.Named.Contains(method.Name) || (method.Model.HasConditions && statement.Named.Contains(method.Name + LeanNames.When));
     }
@@ -300,8 +315,7 @@ public sealed class CodeProofs
     /// <summary>
     /// Adds the model with a name, if there is a method or a type for it. A model that is right for some calls only may be among them, because the methods with these calls need it.
     /// </summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static bool AddOther(string name, CodeModels models, LoadedCode code, Assembly[] assemblies)
+    private static bool AddOther(string name, CodeModels models, LoadedCode code, CodeAssembly[] assemblies)
     {
         if (code.Find(name, assemblies) is { } method) models.AddWithCallees(method);
         // When it needs no condition any more, there is no such name, and the statement is about other code.
@@ -337,7 +351,7 @@ public sealed class CodeProofs
                 .SelectMany(m => code.UseOf(m.Method) is { } use ? [(use, m.IsCertain)] : Array.Empty<(CodeUse, bool)>())];
             IReadOnlyList<string> models;
             lock (_asking) models = _checked.Value.Proof!.Statement(claim.Theorem)!.Models;
-            return Left(claim, ran, models, found.Modeled, code) is { } left ? new ClaimResult(ClaimStatus.DoesNotReplace, left) : result;
+            return Left(claim, ran, models, found, code) is { } left ? new ClaimResult(ClaimStatus.DoesNotReplace, left) : result;
         }
         catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
         {
@@ -359,23 +373,26 @@ public sealed class CodeProofs
         {
             return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}";
         }
-        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found.Modeled, code);
+        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found, code);
         return $"{NoReplacement(claim)}As far as its code shows, the test calls no method of the project. A call through reflection, or of a delegate that the test is given, is not seen.";
     }
 
     /// <param name="claim">What the old test is said to be replaced by.</param>
     /// <param name="uses">What it uses, and whether that is certain. It is not when another test may have used it at the same time.</param>
     /// <param name="models">The models that the theorem speaks about.</param>
-    /// <param name="modeled">What each model was made of.</param>
+    /// <param name="found">What each model was made of.</param>
     /// <param name="code">The code of the project.</param>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Dictionary<string, CodeUse> modeled, LoadedCode code)
+    private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Found found, LoadedCode code)
     {
-        CodeUse[] proved = [.. models.Where(modeled.ContainsKey).Select(m => modeled[m])];
-        HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Text)];
+        CodeUse[] proved = [.. models.Where(found.Modeled.ContainsKey).Select(m => found.Modeled[m])];
+        ModelRecord[] structures = [.. found.Types.Where(t => models.Contains(t.Name))];
+        HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !(u.Use.Structure is { } fields && models.Contains(fields)) && !apart.Contains(u.Use.Text) && !owners.Contains(u.Use.Owner))
+        (CodeUse Use, bool IsCertain)[] all = [.. uses];
+        CodeUse[] said = [.. all.Select(static u => u.Use)];
+        (string Text, bool IsCertain)[] left = [.. all.Where(u => !proved.Any(u.Use.Is) && !structures.Any(u.Use.IsIn) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner) && !u.Use.IsSaidByOthers(said))
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));

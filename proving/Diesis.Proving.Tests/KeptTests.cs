@@ -33,7 +33,8 @@ public sealed class KeptTests(ITestOutputHelper output)
         var refused = new List<string>();
         int methods = 0, runs = 0;
         Type[] types = [.. loaded.GetTypes().Where(static t => t.Namespace == "Diesis.Samples.Ways" && (t.Name.StartsWith("Kept", StringComparison.Ordinal) || (t.Name.Contains("Bag", StringComparison.Ordinal) && !t.IsNested)))];
-        Parallel.ForEach(types, type =>
+        // Without a limit, .NET adds threads as long as the first ones are at work, and each of them holds a library of its own.
+        Parallel.ForEach(types, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) }, type =>
         {
             using CodeLibrary library = CodeLibrary.Beside(path);
             CodeAssembly samples = library.Open(path);
@@ -85,7 +86,7 @@ public sealed class KeptTests(ITestOutputHelper output)
         MethodModel model = models.Methods.Select(static m => m.Model).Single(m => m.Method.Display == method.Display);
         MethodBase compiled = CompiledCodeSupport.Loaded(loaded, method);
         var runner = new ModelRunner(models);
-        var sharing = new SameObjects(new Random(3), f => CodeTypes.MayBeReferredTo(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
+        var sharing = new SameObjects(new Random(3), f => CompiledCodeSupport.MayBeWrittenByReference(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)),
             f => samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)));
         string? wrong = null;
         int runs = 0;

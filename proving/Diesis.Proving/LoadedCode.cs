@@ -156,38 +156,56 @@ internal sealed class LoadedCode : IDisposable
         return uses;
     }
 
-    /// <summary>The same for a method that ran. Null when it follows from other code.</summary>
+    /// <summary>The same for a method that ran. Null when it follows from other code, and that is all.</summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public CodeUse? UseOf(MethodBase method)
     {
         var read = new CilMethod(Read(method.Module.Assembly), (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken));
-        return read.FollowsFromOtherCode ? null : ReplacedTest.UseOf(read) with { IsOpen = read.IsOpen };
+        // A lambda is a part of the method around it, and that ran, too.
+        CodeUse? use = !read.FollowsFromOtherCode ? ReplacedTest.UseOf(read) : read.StandsInAnother ? null : ReplacedTest.UseOfFields(read);
+        return use is null ? null : use with { IsOpen = read.IsOpen };
     }
 
-    /// <summary>The method that a model is named after, in one of some assemblies or in one that was read for them.</summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    public CilMethod? Find(string model, IEnumerable<Assembly> assemblies)
+    /// <summary>The method that a model is named after, in one of some assemblies or in one that they refer to.</summary>
+    public CilMethod? Find(string model, IEnumerable<CodeAssembly> assemblies)
+        => OneIn(assemblies, a => LeanNames.MethodsOf(a, model), model, "two methods with one name in Lean");
+
+    /// <summary>
+    /// What some assemblies have of a name, or else those that they refer to, and so on. It does not matter which ones were read before: those are there for other claims, and can have the same name for something else.
+    /// </summary>
+    private T? OneIn<T>(IEnumerable<CodeAssembly> assemblies, Func<CodeAssembly, IEnumerable<T>> find, string name, string problem) where T : class
     {
-        foreach (Assembly assembly in assemblies) Read(assembly);
-        foreach (CodeAssembly assembly in _library.All.ToArray())
+        var seen = new HashSet<CodeAssembly>();
+        for (CodeAssembly[] level = [.. assemblies.Where(seen.Add)]; level.Length > 0; level = [.. level.SelectMany(static a => a.References).Select(LoadIfThere).OfType<CodeAssembly>().Where(seen.Add)])
         {
-            CilMethod[] named = [.. LeanNames.MethodsOf(assembly, model)];
-            if (named.Length > 1) throw new NotModeledException("two methods with one name in Lean", model);
-            if (named.Length == 1) return named[0];
+            T[] found = [.. level.SelectMany(find)];
+            if (found.Length > 1) throw new NotModeledException(problem, name);
+            if (found.Length == 1) return found[0];
         }
         return null;
     }
 
-    /// <summary>The fields that a structure is named after, or null when there is no such type.</summary>
-    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    public ModelRecord? FindRecord(string structure, IEnumerable<Assembly> assemblies)
+    /// <summary>A program can run without a library that it refers to.</summary>
+    private CodeAssembly? LoadIfThere(string name)
     {
-        foreach (Assembly assembly in assemblies) Read(assembly);
-        return _library.All.ToArray().Select(a => LeanNames.RecordOf(a, structure)).FirstOrDefault(static r => r is not null);
+        try
+        {
+            return _library.Load(name);
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
     }
 
+    /// <summary>The fields that a structure is named after, or null when there is no such type.</summary>
+    public ModelRecord? FindRecord(string structure, IEnumerable<CodeAssembly> assemblies)
+        => OneIn(assemblies, a => LeanNames.RecordOf(a, structure) is { } record ? [record] : Array.Empty<ModelRecord>(), structure, "two types with one name in Lean");
+
+    /// <summary>The code of an assembly that is loaded.</summary>
+    /// <exception cref="CodeNotReadException">Its file is not there, or is another one now.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private CodeAssembly Read(Assembly assembly)
+    public CodeAssembly Read(Assembly assembly)
     {
         string name = assembly.GetName().Name ?? "";
         _context = AssemblyLoadContext.GetLoadContext(assembly);

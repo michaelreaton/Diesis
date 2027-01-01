@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -248,4 +249,59 @@ public class InitializerTests
             }
         }
     }
+
+    /// <summary>
+    /// The code of a static constructor is damaged: it makes an object with <c>List&lt;string&gt;.Add</c>, which is no constructor. In the second case a call of a constructor without a new object stands before it, and the two take
+    /// away from the stack what the other one leaves there.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_static_constructor_that_makes_an_object_with_a_plain_method_is_refused(bool isBalanced)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("User", TypeAttributes.Public | TypeAttributes.Sealed);
+                const FieldAttributes Fixed = FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly;
+                FieldBuilder kept = type.DefineField("s_kept", typeof(object), Fixed), number = type.DefineField("s_number", typeof(int), Fixed);
+                ILGenerator code = type.DefineTypeInitializer().GetILGenerator();
+                if (isBalanced)
+                {
+                    code.Emit(OpCodes.Ldnull);
+                    code.Emit(OpCodes.Newobj, typeof(List<string>).GetConstructor([])!);
+                }
+                code.Emit(OpCodes.Ldstr, "a");
+                if (isBalanced)
+                {
+                    code.Emit(OpCodes.Call, typeof(object).GetConstructor([])!);
+                    code.Emit(OpCodes.Pop);
+                }
+                // The writer of the file has no such instruction for a method. So it is put there afterwards, behind this mark.
+                code.Emit(OpCodes.Ldc_I4, Mark);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Call, typeof(List<string>).GetMethod("Add")!);
+                code.Emit(OpCodes.Stsfld, kept);
+                code.Emit(OpCodes.Ldc_I4, 42);
+                code.Emit(OpCodes.Stsfld, number);
+                code.Emit(OpCodes.Ret);
+                code = type.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []).GetILGenerator();
+                code.Emit(OpCodes.Ldsfld, number);
+                code.Emit(OpCodes.Ret);
+                type.CreateType();
+            });
+            string path = Path.Combine(folder, "Written.dll");
+            byte[] file = File.ReadAllBytes(path), mark = [0x20, .. BitConverter.GetBytes(Mark), 0x26, 0x28];
+            int at = file.AsSpan().IndexOf(mark);
+            Assert.True(at > 0 && file.AsSpan(at + 1).IndexOf(mark) < 0);
+            file[at + mark.Length - 1] = 0x73;
+            File.WriteAllBytes(path, file);
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Use"));
+            var context = new AssemblyLoadContext("damaged", isCollectible: true);
+            MethodInfo use = CompiledCodeSupport.LoadCopy(context, path).GetType("User")!.GetMethod("Use")!;
+            Assert.IsType<TypeInitializationException>(Assert.Throws<TargetInvocationException>(() => use.Invoke(null, null)).InnerException);
+            context.Unload();
+        });
+
+    private const int Mark = 0x1E5D0CC5;
 }

@@ -24,6 +24,9 @@ public class CodeProofsTests
 
     internal static readonly CodeProofs Proofs = CodeProofs.Open(ProofPath);
 
+    /// <summary>The same file, of which nothing was asked before.</summary>
+    internal static CodeProofs OpenAgain() => CodeProofs.Open(ProofPath);
+
     private static readonly Lazy<Assembly> Samples = new(static () => Assembly.LoadFrom(CompiledCodeSupport.Samples(true)));
 
     // These tests let old tests run, also where they run themselves on a build server.
@@ -36,7 +39,7 @@ public class CodeProofsTests
     internal static Delegate Method(MethodInfo method, object? self) => method.CreateDelegate(
         System.Linq.Expressions.Expression.GetDelegateType([.. method.GetParameters().Select(static p => p.ParameterType), method.ReturnType]), self);
 
-    private static (string States, string Print) Agreed(string theorem, Type about) => Asked(ProofPath, new CodeClaim { Theorem = theorem, States = "", Fingerprint = "", AboutTypes = [about] });
+    internal static (string States, string Print) Agreed(string theorem, Type about) => Asked(ProofPath, new CodeClaim { Theorem = theorem, States = "", Fingerprint = "", AboutTypes = [about] });
 
     private static CodeClaim Sign(string? states = null, string? fingerprint = null, Action<string>? otherwise = null, string theorem = "Claims.sign_is_one_of_three", string method = "Sign")
         => new()
@@ -432,6 +435,15 @@ public class CodeProofsTests
         Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], LeftOut(Proofs.Check(Claim(Old("SignAndMidpoint")))));
     }
 
+    /// <summary>The theorem speaks about a second method of the same class, which the claim does not name.</summary>
+    [Fact]
+    public void A_claim_that_names_methods_by_texts_alone_finds_the_others_beside_them()
+    {
+        (string states, string print) = Agreed("Claims.guarded_throws", "Guarded");
+        ClaimResult result = Proofs.Check(new CodeClaim { Theorem = "Claims.guarded_throws", States = states, Fingerprint = print, AboutNames = ["Diesis.Samples.Integers.Require, Diesis.Samples"] });
+        Assert.True(result.Status == ClaimStatus.Proved, result.Message);
+    }
+
     /// <summary>The class is internal in .NET, so no test can name it in C#. That the theorem is about another method shows that the right one was found.</summary>
     [Theory]
     [InlineData("System.Collections.HashHelpers.FastMod, System.Private.CoreLib")]
@@ -814,7 +826,7 @@ public class CodeProofsTests
 
     [Theory]
     [InlineData("SignAndMidpoint", "Diesis.Samples.Integers.Midpoint(int, int)")]
-    [InlineData("ThroughInterface", Shelf + ".Put(int)", Shelf + ".get_Free()", Shelf + ".new(int)")]
+    [InlineData("ThroughInterface", Shelf + ".Put(int)", Shelf + ".get_Free()", Shelf + ".new(int)", Shelf + ".set_Label(int)")]
     [InlineData("ThroughUnknownObject", "Diesis.Samples.IShelf.Put(int)")]
     [InlineData("ThroughBaseType", Shelf + ".ToString()", Shelf + ".new(int)")]
     [InlineData("Fields", "Diesis.Samples.Counter.new()", "the field Diesis.Samples.Counter.Count", "the field Diesis.Samples.Shelf.Largest")]
@@ -835,6 +847,9 @@ public class CodeProofsTests
     [InlineData("SignAndTwoRecordsOfAType", ForAType + ".ParityOf<string>.Equals(Diesis.Samples.ForATypeParameter.ParityOf<string>)", ForAType + ".ParityOf<string>.new(string, int)")]
     [InlineData("SignAndAWrittenProperty", ForAType + ".Middle.set_Last(int)")]
     [InlineData("SignAndTwoRecords", ForAType + ".Parity.Equals(Diesis.Samples.ForATypeParameter.Parity)", ForAType + ".Parity.new(int)")]
+    // It has written all of these. The theorem speaks about another type, and not about what became of the fields of this one.
+    [InlineData("SignAndAPropertyOfAnotherType", "Diesis.Samples.Cell.get_Row()")]
+    [InlineData("SignAndTwoValuesOfAnotherType", "Diesis.Samples.Cell.Equals(Diesis.Samples.Cell)")]
     public void A_method_that_the_old_test_calls_and_the_theorem_leaves_out_is_named(string oldTest, params string[] left)
         => Assert.Equal(left, LeftOut(Replace(oldTest)));
 

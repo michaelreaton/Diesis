@@ -36,9 +36,9 @@ internal static partial class CodeTypes
         if (ElementOfList(type) is { } listed) return MayHavePart(listed, arrays, open);
         if (PairOfDictionary(type) is var (key, value)) return MayHavePart(key, arrays, open) || MayHavePart(value, arrays, open);
         // What an interface gives is code of others.
-        if (model.Record is not { IsInterface: false } record || !open.Add(type.Text)) return true;
+        if (model.Record is not { IsInterface: false } record || !open.Add(type.Key)) return true;
         bool may = record.Fields.Any(f => f.Code is null || MayHavePart(f.Code, arrays, open));
-        open.Remove(type.Text);
+        open.Remove(type.Key);
         return may;
     }
 }

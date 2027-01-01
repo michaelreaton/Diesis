@@ -68,7 +68,7 @@ internal static class VirtualMethods
                 CilMethod body = own[from].Method;
                 slot.Method = body;
                 // Who takes the place of this method further down takes the other place as well.
-                if (home.HasAttribute(home.Metadata.GetMethodDefinition(body.Handle).GetCustomAttributes(), Preserves)) Join(own[from].Slot, slot);
+                if (home.HasAttributeOfDotnet(home.Metadata.GetMethodDefinition(body.Handle).GetCustomAttributes(), Preserves)) Join(own[from].Slot, slot);
             }
             above.InsertRange(0, own);
 
@@ -79,7 +79,7 @@ internal static class VirtualMethods
             }
         }
         Entry[] named = [.. above.Where(m => m.Method.Assembly == called.Assembly && m.Method.Handle == called.Handle
-            && CilContext.TextOf(m.Method.Context.OfType) == CilContext.TextOf(called.Context.OfType))];
+            && CilContext.AreSame(m.Method.Context.OfType, called.Context.OfType))];
         return named is [var one] ? new CilMethod(one.Slot.Method.Assembly, one.Slot.Method.Handle, one.Slot.Method.Context with { OfMethod = called.TypeArguments }) : null;
 
         Slot? SlotOf(CodeAssembly home, MethodDefinitionHandle method) => above.FirstOrDefault(m => m.Method.Assembly == home && m.Method.Handle == method).Slot;

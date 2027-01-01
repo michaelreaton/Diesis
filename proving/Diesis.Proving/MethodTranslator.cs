@@ -1755,8 +1755,8 @@ internal sealed partial class MethodTranslator
         }
         else if (result == _null && !IsString(type))
         {
-            // What an old test keeps and what a static field has are never asked whether they are null.
-            if (_open is not null || _method.Initializer is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
+            // What an old test keeps and what a static field has are never asked whether they are null. A span or a Memory is a struct, and only a damaged method gives null for one.
+            if (_open is not null || _method.Initializer is not null || CodeTypes.ElementShown(type) is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
             _givesNull = true;
             result = _values.None(ModelType.OptionalOf(given));
         }

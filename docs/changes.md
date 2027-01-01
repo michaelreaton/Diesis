@@ -4,6 +4,41 @@ The newest come first. Lines about speed are explained in [performance](performa
 
 ## Changes in 2.3.0
 
+**Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as
+known. We and our reviewers found the others beside them, and no user has reported one:
+
+- **Types that are written in one way and are not the same** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
+  `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. A type can have the name `@int`, and `A<int>.B` is not `A.B<int>`. Diesis
+  compared types by their text in many places: where a type stands for a type parameter, in casts and `is`, where it looks for the method that an interface or a `virtual`
+  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there, or one assembly refers to it in two
+  versions, nobody can tell two of its types apart, and a method for which that matters is refused.
+- **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)). With
+  `Fill(this, ref _count)` in a constructor or an `init` setter, the method that is called sees the field change. Its theorem now asks that both are different places, as for
+  other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again. The same goes for a constructor that keeps its object
+  somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not. And if
+  a program calls a constructor of a class for an object that is finished, or that somebody has already, no `readonly` field in the whole program counts as fixed. CIL can do that with a plain call, and C# only with
+  `[UnsafeAccessor]`. With that attribute a program can also get a `ref` to a field. No field with the name that it gives counts as fixed any more, or as one that only its own library can name. And where a library has the
+  attribute `IgnoresAccessChecksTo`, which .NET obeys although it has no such class itself, every field of the program counts as one that all its libraries can name.
+- **A `static readonly` field that a method reads too early.** While a static constructor runs, a method that it calls can find a field without its value. The model of the method had the last
+  value. Diesis refuses it now, if the field changed after it was read.
+- **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now what a theorem says about a type in `AboutTypes` has to be about that
+  type in its own library. Other methods in the statement are looked for in the libraries that the claim names, then in those that these refer to, and a claim is refused when two fit.
+- **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, nothing about `static` ones, and nothing about objects of another type or with other type arguments. An old test that
+  reads such a field, by its name or through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name.
+  The same happened when it calls such a method by way of an interface or of a class above, and for an object that it gets from a method: `Shop.Newest().ToString()` names only `object.ToString`. `CheckByRunning` did not name
+  these properties either. Such a test has to stay now, or the claim names the type in `ApartTypes`. `CheckByRunning` still takes a theorem about `Box<int>` for one about every `Box<T>`: .NET does not say which one ran.
+  **A gap is left** ([271](https://github.com/michaelreaton/Diesis/issues/271)): when the code of the test does not say of which class an object is, for example because a method gives it back as an interface, `Check` can
+  still miss a method of that class. `CheckByRunning` finds it.
+- **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
+  proved to be the same. Models of both have no place in one file any more.
+- **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
+- **A library that is signed with a key of .NET and is not from there.** The secret half of one of these keys is public, and NumSharp, for example, uses it. Diesis took such a library for a part of .NET and did not
+  look at what its code does to its own `readonly` fields. Now a library is a part of .NET only when it was also built from the same state of the sources as the core library.
+- **An attribute that .NET knows by its name.** The runtime finds `InlineArrayAttribute` and a few others by the name and the namespace beside it, also when the attribute stands in another type or is generic. Diesis
+  went by the whole name, and took such a struct for a plain one. For these attributes, and for `InternalsVisibleTo`, it compares as the runtime does now. No C# compiler writes such an attribute by itself.
+- **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
+  itself, which can fail.
+
 **Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
 for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
 ([details](lean-versions.md#lean-4331-to-4350)).

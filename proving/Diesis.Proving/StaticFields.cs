@@ -78,7 +78,7 @@ internal sealed partial class StaticFields
         TypeDefinitionHandle type = definition.GetDeclaringType();
         if (home.Metadata.GetTypeDefinition(type).GetGenericParameters().Count > 0) throw new NotModeledException("a static field of a generic type");
         // One of them begins with bytes of the file, and the other has a value of its own in every thread.
-        if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || home.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw new NotModeledException(Unknown);
+        if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || home.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw new NotModeledException(Unknown);
 
         // A part of the static constructor finds what the parts before it have written.
         bool isOwn = reader.Initializer is not null && reader.Assembly == home && reader.DeclaringType == type;
@@ -89,7 +89,8 @@ internal sealed partial class StaticFields
             if (known.Value.Type.Kind == ModelTypeKind.Array && !IsOnlyRead(home, field, known.Initializer?.Initializer is { IsWhole: true })) throw new NotModeledException("a static field for an array that other code can change");
             return known;
         }
-        throw new NotModeledException(!isOwn ? fields.NoRow ?? Unknown : fields.Problems.TryGetValue(field, out string? problem) ? problem : "a static field that is read before it is written");
+        string? problem = fields.Problems.GetValueOrDefault(field);
+        throw new NotModeledException(isOwn ? problem ?? "a static field that is read before it is written" : problem == ConstructorRun.ReadEarly ? problem : fields.NoRow ?? Unknown);
     }
 
     /// <summary>Makes sure that the static constructor of a type ends, and does nothing of which a model would have to speak.</summary>
@@ -578,7 +579,7 @@ internal sealed partial class StaticFields
     /// <param name="home">The assembly with the code.</param>
     /// <param name="element">The type of the elements, or null when it is not known.</param>
     /// <param name="isDeep">Whether the arrays in the array have to stay the same, too.</param>
-    /// <param name="mayWrite">Whether it may be written to, as a constructor may write to its fields. Then the question is whether anybody has what leads there when the method ends.</param>
+    /// <param name="mayWrite">Whether it may be written to, as a constructor may write to its fields while nobody else has the object. Then the question is whether anybody has what leads there when the method ends.</param>
     private sealed class ArrayUses(CodeAssembly home, CilType? element, bool isDeep, bool mayWrite = false)
     {
         private const string Span = "System.ReadOnlySpan";
@@ -654,6 +655,8 @@ internal sealed partial class StaticFields
         {
             // Whoever asks about it already has the answer in its hands.
             if (!Seen.Add((home, method, isArgument, number, lead))) return true;
+            // It hands on every argument without naming one.
+            if (isArgument && code.Any(static i => i.Operation == ILOpCode.Jmp)) return false;
             for (int i = 0; i < code.Count; i++)
             {
                 if ((isArgument ? CilStack.ArgumentOf(code[i]) : CilStack.LocalOf(code[i])) != number || CilStack.IsStore(code[i].Operation)) continue;
@@ -749,13 +752,14 @@ internal sealed partial class StaticFields
 
         /// <summary>
         /// Whether nobody has a reference any more that a method was given, when the method has ended. References live on the stack: the method can leave one only in what it gives back, and in a <c>ref struct</c> of
-        /// which it has the place.
+        /// which it has the place. The class <c>Unsafe</c> can also say how far one place is from another, and make a reference of that again.
         /// </summary>
         private static bool LeavesNothing(CilMethod called, bool isNew)
         {
             try
             {
                 CilType? result = isNew ? null : called.Signature.ReturnType;
+                if (called.TypeName == "System.Runtime.CompilerServices.Unsafe" || result is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr }) return false;
                 return (result is null || !MayLead(result)) && (called.IsStatic || !CodeTypes.IsRefStruct(called.Assembly, called.DeclaringType)) && called.Signature.ParameterTypes.All(static p => !p.IsPlace || !MayLead(p.Element!));
             }
             catch (NotModeledException)
@@ -773,6 +777,127 @@ internal sealed partial class StaticFields
                 (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
                 return CodeTypes.IsRefStruct(assembly, handle);
             }
+        }
+
+        /// <summary>
+        /// Whether a constructor hands the object that it makes to nobody: it only reads and writes the fields, and gives it to the constructor of the base class, which does the same. Then nobody else can have it before the
+        /// constructor ends, whatever it calls. Where the object goes in the other direction, into a static field, a delegate, another object or a call, somebody may have it from then on.
+        /// </summary>
+        public bool KeepsItsObject(CilMethod constructor)
+        {
+            if (constructor.Address == 0 || !Seen.Add((constructor.Assembly, constructor.Handle, true, 0, Lead.Place))) return false;
+            CodeAssembly from = constructor.Assembly;
+            List<CilInstruction> code = CilCode.Read(from.BodyAt(constructor.Address).GetILReader(), "");
+            return HasOneThis(code) && Enumerable.Range(0, code.Count).All(i => CilStack.ArgumentOf(code[i]) != 0 || StaysHere(i, 0));
+
+            bool StaysHere(int at, int above) => TakersOf(from, code, at, above) is { } takers && takers.All(t => code[t.Key].Operation switch
+            {
+                ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldobj or ILOpCode.Initobj or ILOpCode.Pop => true,
+                // Not when it is what is written.
+                ILOpCode.Stfld or ILOpCode.Stobj => t.Value == 1,
+                ILOpCode.Dup => StaysHere(t.Key, 0) && StaysHere(t.Key, 1),
+                ILOpCode.Call => IsGivenToKeeper(t.Key, t.Value),
+                _ => false,
+            });
+
+            bool IsGivenToKeeper(int at, int above)
+            {
+                try
+                {
+                    CilMethod called = CilMethod.Resolve(from, CilStack.TokenOf(code[at]), CilContext.None);
+                    return called.IsConstructor && above == called.Signature.ParameterTypes.Length && KeepsItsObject(called);
+                }
+                catch (NotModeledException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>Whether an instruction that writes a field writes one of <c>this</c>, whatever way led to it. C# lets a constructor write to no other object, and other languages do.</summary>
+        public bool IsWrittenToThis(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int at)
+        {
+            if (!HasOneThis(code)) return false;
+            for (int i = at - 1; i >= 0; i--)
+                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return takers.Count == 1 && !IsEnteredWithin(code, regions, i, at);
+            return false;
+        }
+
+        /// <summary>
+        /// Whether a constructor of a class calls others only as compilers do: one of them on each way, for its own object, before it has done anything with that but to write to its fields. Then nobody has the object yet when
+        /// the other constructor begins. No compiler writes such a call between <c>try</c> and the end of what handles the exceptions of that. What runs behind a <c>finally</c> or a filter is not worked out here.
+        /// </summary>
+        /// <param name="code">The code of the constructor.</param>
+        /// <param name="regions">Where it handles exceptions.</param>
+        /// <param name="calls">Where it calls the others. C# has one such place, and F# can have one for each way.</param>
+        public bool BeginsItsObject(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
+        {
+            // F# writes `callvirt`, which first asks whether the object is there.
+            if (!HasOneThis(code) || calls.Any(c => code[c].Operation is not (ILOpCode.Call or ILOpCode.Callvirt) || regions.Any(r => IsIn(r, code[c].Offset)))) return false;
+            if (ReachedUntil(code, regions, calls) is not { } before || ReachedAfter(code, regions, calls) is not { } after || calls.Any(after.Contains)) return false;
+            // A way without such a call gives back an object that is not finished.
+            if (before.Any(i => code[i].Operation == ILOpCode.Ret)) return false;
+            var given = new HashSet<int>();
+            for (int i = 0; i < code.Count; i++)
+            {
+                if (CilStack.ArgumentOf(code[i]) != 0 || (after.Contains(i) && !before.Contains(i))) continue;
+                if (TakersOf(code, i, 0) is not { } takers || !takers.All(t => calls.Contains(t.Key) ? t.Value == CilStack.Of(home, code[t.Key]).Takes - 1 : code[t.Key].Operation switch
+                {
+                    ILOpCode.Ldfld or ILOpCode.Ldflda => true,
+                    ILOpCode.Stfld => t.Value == 1,
+                    _ => false,
+                })) return false;
+                if (takers.Count == 1 && takers.Keys.Single() is var call && calls.Contains(call) && !IsEnteredWithin(code, regions, i, call)) given.Add(call);
+            }
+            return given.Count == calls.Length;
+
+            static bool IsIn(ExceptionRegion region, int offset)
+                => (offset >= region.TryOffset && offset < region.TryOffset + region.TryLength) || (offset >= region.HandlerOffset && offset < region.HandlerOffset + region.HandlerLength)
+                    || (region.Kind == ExceptionRegionKind.Filter && offset >= region.FilterOffset && offset < region.HandlerOffset);
+        }
+
+        /// <summary>What can run before one of some calls has ended, the handlers of an exception in between with it. Null for damaged code.</summary>
+        private static HashSet<int>? ReachedUntil(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls) => Reached(code, regions, [0], [], calls);
+
+        /// <summary>What can run after one of some calls has begun.</summary>
+        private static HashSet<int>? ReachedAfter(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls) => Reached(code, regions, [], calls, []);
+
+        /// <param name="code">The code.</param>
+        /// <param name="regions">Where it handles exceptions.</param>
+        /// <param name="open">What runs first.</param>
+        /// <param name="ended">What has run already. It counts only when it runs once more.</param>
+        /// <param name="last">Behind these only what handles their exceptions is looked at.</param>
+        private static HashSet<int>? Reached(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] open, int[] ended, int[] last)
+        {
+            var places = new Dictionary<int, int>();
+            for (int i = 0; i < code.Count; i++) places.Add(code[i].Offset, i);
+            var reached = new HashSet<int>();
+            var next = new Stack<int>(open);
+            foreach (int at in ended) GoOn(at);
+            while (next.TryPop(out int at))
+            {
+                // Only damaged code runs past its end, or jumps to where nothing begins.
+                if (at < 0 || at == code.Count) return null;
+                if (reached.Add(at)) GoOn(at);
+            }
+            return reached;
+
+            void GoOn(int at)
+            {
+                CilInstruction instruction = code[at];
+                foreach (ExceptionRegion region in regions)
+                {
+                    if (instruction.Offset < region.TryOffset || instruction.Offset >= region.TryOffset + region.TryLength) continue;
+                    GoTo(region.HandlerOffset);
+                    if (region.Kind == ExceptionRegionKind.Filter) GoTo(region.FilterOffset);
+                }
+                if (last.Contains(at)) return;
+                if (instruction.FallsThrough) next.Push(at + 1);
+                if (instruction.IsBranch) GoTo((int)instruction.Operand);
+                foreach (int target in instruction.Targets) GoTo(target);
+            }
+
+            void GoTo(int offset) => next.Push(places.GetValueOrDefault(offset, -1));
         }
 
         /// <summary>
@@ -815,7 +940,9 @@ internal sealed partial class StaticFields
 
         /// <summary>The instructions that can take what another one has put on the stack, and how many values lie above it then. Code that branches on the way can have one for each way.</summary>
         /// <returns>Null for code that no compiler writes: two ways to one place with a different number of values.</returns>
-        private Dictionary<int, int>? TakersOf(List<CilInstruction> code, int from, int above)
+        private Dictionary<int, int>? TakersOf(List<CilInstruction> code, int from, int above) => TakersOf(home, code, from, above);
+
+        private static Dictionary<int, int>? TakersOf(CodeAssembly home, List<CilInstruction> code, int from, int above)
         {
             var takers = new Dictionary<int, int>();
             var before = new Dictionary<int, int>();

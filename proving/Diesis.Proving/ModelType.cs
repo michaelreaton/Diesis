@@ -189,7 +189,10 @@ internal sealed class ModelRecord(string name, string about, IReadOnlyList<Model
     /// <summary>Whether it is a class.</summary>
     public bool IsObject { get; init; }
 
-    /// <summary>Whether it is a class of which no field can be written once an object is made. Two variables with the same object are then no different from two with equal ones.</summary>
+    /// <summary>
+    /// Whether it is a class of which no field can be written once an object is made. Two variables with the same object are then no different from two with equal ones. This is about
+    /// the fields that a model speaks of: a method that reads or writes one of <see cref="LeftOut"/> is refused.
+    /// </summary>
     public bool IsFixed { get; init; }
 
     /// <summary>Whether it is an interface. The fields are then what its properties give, which is right only for an object whose properties give the same each time.</summary>

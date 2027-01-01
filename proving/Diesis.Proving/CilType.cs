@@ -3,8 +3,10 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Reflection.Metadata;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -28,7 +30,7 @@ internal enum CilTypeKind
 
 /// <summary>A type as a signature names it.</summary>
 /// <param name="Kind">What it is.</param>
-/// <param name="Text">How it is written, for messages and for comparing signatures.</param>
+/// <param name="Text">How it is written, for messages. Two types can be written in one way: two libraries can each have an <c>enum Level</c>, and <c>A&lt;int&gt;.B</c> is not <c>A.B&lt;int&gt;</c>.</param>
 internal sealed record CilType(CilTypeKind Kind, string Text)
 {
     public PrimitiveTypeCode Primitive { get; init; }
@@ -57,6 +59,9 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>Whether it is a reference to a place where a value of the type <see cref="Element"/> is, as <c>ref</c>, <c>out</c> and <c>in</c> give.</summary>
     public bool IsPlace { get; init; }
 
+    /// <summary>For an array that is not of the kind <see cref="CilTypeKind.Array"/>, how many dimensions it has. One is another type than <c>T[]</c>: its numbers may begin anywhere, and C# has no word for it.</summary>
+    public int Dimensions { get; init; }
+
     public ImmutableArray<CilType> Arguments { get; init; } = [];
 
     /// <summary>The type that a signature marks this one with, as for <c>in</c>, and whether a caller has to know the mark.</summary>
@@ -64,7 +69,51 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
 
     public bool Is(PrimitiveTypeCode code) => Kind == CilTypeKind.Primitive && Primitive == code;
 
-    public bool SameAs(CilType other) => Text == other.Text;
+    /// <summary>Whether this is the same type, and not only one that is written in the same way.</summary>
+    /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
+    public bool SameAs(CilType other) => ReferenceEquals(this, other) || (Text == other.Text && Key == other.Key);
+
+    /// <summary>A text that stands for this type and for no other.</summary>
+    /// <exception cref="NotModeledException">It cannot be told, since the library of a type is not there.</exception>
+    public string Key
+    {
+        get
+        {
+            var text = new StringBuilder();
+            WriteKey(text);
+            return text.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Writes what this type is made of, each part in brackets and with what it is in front. So a number has its place, too: in <c>(int, @int)</c> and <c>(@int, int)</c> the same names stand in the same order, and one of
+    /// them is a type of the program.
+    /// </summary>
+    private void WriteKey(StringBuilder text)
+    {
+        (string kind, string own) = Kind switch
+        {
+            CilTypeKind.Primitive => ("number", Primitive.ToString()),
+            CilTypeKind.Named => Assembly is null ? ("name", Text) : ("type", Assembly.IdentityOf(Handle)),
+            CilTypeKind.Array => ("array", ""),
+            CilTypeKind.Generic => ("generic", ""),
+            // What it takes and gives is not in the text, so nobody can tell two of them apart.
+            _ when Text == CilTypeReader.FunctionPointer => throw new NotModeledException("a type that is told from others by a function pointer"),
+            _ when Dimensions > 0 => ("dimensions", Dimensions.ToString(CultureInfo.InvariantCulture)),
+            _ when IsPlace => ("place", ""),
+            _ => ("other", Text),
+        };
+        // A name can have every letter, also a bracket.
+        text.Append(CultureInfo.InvariantCulture, $"({kind} {own.Length}:{own}");
+        Element?.WriteKey(text);
+        foreach (CilType argument in Arguments) argument.WriteKey(text);
+        if (Modifier is { } mark)
+        {
+            text.Append(mark.IsRequired ? " has to know " : " may know ");
+            mark.Type.WriteKey(text);
+        }
+        text.Append(')');
+    }
 }
 
 /// <summary>What stands for the type parameters of a generic type and of a generic method in it.</summary>
@@ -73,7 +122,14 @@ internal sealed record CilContext(IReadOnlyList<CilType> OfType, IReadOnlyList<C
     /// <summary>For code outside of anything generic. The type parameters stay as they are.</summary>
     public static readonly CilContext None = new([], []);
 
+    /// <summary>How they are written, for messages.</summary>
     public static string TextOf(IReadOnlyList<CilType> types) => string.Join(", ", types.Select(static t => t.Text));
+
+    /// <summary>A text that stands for these types and for no others.</summary>
+    public static string KeyOf(IReadOnlyList<CilType> types) => string.Join(", ", types.Select(static t => t.Key));
+
+    /// <summary>Whether these are the same types.</summary>
+    public static bool AreSame(IReadOnlyList<CilType> a, IReadOnlyList<CilType> b) => ReferenceEquals(a, b) || (a.Count == b.Count && a.Zip(b).All(static p => p.First.SameAs(p.Second)));
 }
 
 /// <summary>Reads the types in signatures.</summary>
@@ -110,7 +166,11 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
         => Named(handle, assembly.NameOf(handle), rawTypeKind);
 
     private CilType Named(EntityHandle handle, string name, byte rawTypeKind)
-        => new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
+    {
+        // .NET takes both for one type. A signature has to use the short form, and every compiler does.
+        if (rawTypeKind != 0 && CodeTypes.HasShortForm(assembly, handle, name)) throw new NotModeledException($"a signature with {name} in place of its short form");
+        return new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
+    }
 
     /// <summary>
     /// A type that a signature names by the place of another signature in the file, as a mark with type arguments would do. C# has no word for such a mark, and a damaged file can have a circle of them.
@@ -118,7 +178,12 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     public CilType GetTypeFromSpecification(MetadataReader reader, CilContext genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
         => throw new NotModeledException("a type that names the place of another one in the file");
 
-    public CilType GetSZArrayType(CilType elementType) => new(CilTypeKind.Array, Short(elementType).Text + "[]") { Element = elementType };
+    public CilType GetSZArrayType(CilType elementType) => new(CilTypeKind.Array, Short(Unmarked(elementType)).Text + "[]") { Element = elementType };
+
+    /// <summary>
+    /// The type, when others can be made of it. .NET forgets the marks inside a type when it compares two objects, and not when it looks for a method. No C# has such a type.
+    /// </summary>
+    private static CilType Unmarked(CilType type) => type.Modifier is null ? type : throw new NotModeledException("a type with a marked one in it");
 
     /// <summary>No program needs a type with a longer name. The name has those of its arguments in it, so a few declarations can ask for one of more letters than there is room for.</summary>
     private const int MostLetters = 100_000;
@@ -129,7 +194,7 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     private static NotModeledException TooLong() => new("a type with a name of more than a hundred thousand letters");
 
     public CilType GetGenericInstantiation(CilType genericType, ImmutableArray<CilType> typeArguments)
-        => typeArguments.Sum(static t => (long)t.Text.Length) > MostLetters
+        => typeArguments.Sum(static t => (long)Unmarked(t).Text.Length) > MostLetters
             ? throw TooLong()
             : new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments))
             {
@@ -140,8 +205,14 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     /// <summary>.NET loads no array with more dimensions, or with none.</summary>
     private const int MostDimensions = 32;
 
-    public CilType GetArrayType(CilType elementType, ArrayShape shape)
-        => shape.Rank is < 1 or > MostDimensions ? throw new NotModeledException(shape.Rank < 1 ? "an array without dimensions" : "an array with more than 32 dimensions") : Other($"{elementType.Text}[{new string(',', shape.Rank - 1)}]", elementType);
+    public CilType GetArrayType(CilType elementType, ArrayShape shape) => shape.Rank switch
+    {
+        < 1 => throw new NotModeledException("an array without dimensions"),
+        > MostDimensions => throw new NotModeledException("an array with more than 32 dimensions"),
+        // Written as .NET does, since `int[]` is another type.
+        1 => Other(Unmarked(elementType).Text + "[*]", elementType) with { Dimensions = 1 },
+        var many => Other($"{Unmarked(elementType).Text}[{new string(',', many - 1)}]", elementType) with { Dimensions = many },
+    };
 
     public CilType GetByReferenceType(CilType elementType) => Other(elementType.Text + "&", elementType) with { IsPlace = true };
 
@@ -167,7 +238,7 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
         // The mark of `init`, which says who may call.
         if (unmodifiedType.Is(PrimitiveTypeCode.Void)) return unmodifiedType with { Text = modified.Text, Modifier = modified.Modifier };
         // The mark of `in`, which forbids to write there. That can only be less than what a model allows for.
-        return unmodifiedType.IsPlace && modifier.Text == "System.Runtime.InteropServices.InAttribute" ? modified with { Element = unmodifiedType.Element, IsPlace = true } : modified;
+        return unmodifiedType.IsPlace && modifier.Text == "System.Runtime.InteropServices.InAttribute" && assembly.IsOfCoreLib(modifier.Handle) ? modified with { Element = unmodifiedType.Element, IsPlace = true } : modified;
     }
 
     private static CilType Other(string text, CilType? element) => new(CilTypeKind.Other, text) { Element = element is null ? null : Short(element) };
