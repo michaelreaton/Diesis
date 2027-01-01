@@ -46,6 +46,87 @@ internal sealed partial class CodeAssembly
         }
     }
 
+    /// <summary>The own fields that the code here shows to others as objects. C# does so in an expression tree.</summary>
+    public HashSet<FieldDefinitionHandle> ShownFields => field ??= [.. FieldsNamedBy(static o => o == ILOpCode.Ldtoken).Keys];
+
+    /// <summary>All texts in the code here. Reflection finds a field by its name, and some ways do not look at capital letters.</summary>
+    public HashSet<string> Texts => field ??= AllTexts().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private IEnumerable<string> AllTexts()
+    {
+        for (UserStringHandle next = Metadata.GetNextHandle(MetadataTokens.UserStringHandle(0)); !next.IsNil; next = Metadata.GetNextHandle(next)) yield return Metadata.GetUserString(next);
+    }
+
+    /// <summary>Whether the code here writes to fields that reflection has found, or makes code that can do so. No instruction says which these are.</summary>
+    public bool SetsFoundFields => _setsFoundFields ??= NamesOneOf(SettersOfFields);
+
+    /// <summary>Whether the code here asks for fields whose names it does not say.</summary>
+    public bool FindsFields => _findsFields ??= NamesOneOf(FindersOfFields) || MethodsNamed("System.Linq.Expressions.Expression.Field").Any(f => f.DecodeMethodSignature(Types, CilContext.None).ParameterTypes.Any(static p => p.Is(PrimitiveTypeCode.String)));
+
+    /// <summary>Whether the code here puts a field into an expression tree, which can write to it. C# does so for a variable around a lambda, and then the code has the name of the field.</summary>
+    public bool PutsFieldsIntoExpressions => _putsFieldsIntoExpressions ??= NamesOneOf(FieldsInExpressions);
+
+    private bool? _setsFoundFields, _findsFields, _putsFieldsIntoExpressions;
+
+    private bool NamesOneOf(HashSet<string> names) => names.Any(n => MethodsNamed(n).Any());
+
+    private IEnumerable<MemberReference> MethodsNamed(string name) => (_methodsNamed ??= Metadata.MemberReferences.Select(Metadata.GetMemberReference).Where(static m => m.Parent.Kind == HandleKind.TypeReference)
+        .ToLookup(m => $"{NameOf(m.Parent)}.{Metadata.GetString(m.Name)}"))[name];
+
+    private ILookup<string, MemberReference>? _methodsNamed;
+
+    public static readonly HashSet<string> SettersOfFields =
+    [
+        "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "System.Linq.Expressions.Expression.Assign", "System.Linq.Expressions.Expression.MakeBinary", "System.Reflection.Emit.DynamicMethod..ctor", "System.Reflection.Emit.ILGenerator.Emit",
+        "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect", "System.Runtime.Serialization.FormatterServices.PopulateObjectMembers", "System.Type.InvokeMember",
+    ];
+
+    public static readonly HashSet<string> FindersOfFields =
+    [
+        "System.Linq.Expressions.Expression.PropertyOrField", "System.Reflection.Module.GetField", "System.Reflection.Module.GetFields", "System.Reflection.Module.ResolveField", "System.Reflection.Module.ResolveMember",
+        "System.Reflection.RuntimeReflectionExtensions.GetRuntimeField", "System.Reflection.RuntimeReflectionExtensions.GetRuntimeFields", "System.Reflection.TypeInfo.GetDeclaredField", "System.Reflection.TypeInfo.get_DeclaredFields",
+        "System.Reflection.TypeInfo.get_DeclaredMembers", "System.Type.FindMembers", "System.Type.GetDefaultMembers", "System.Type.GetField", "System.Type.GetFields", "System.Type.GetMember", "System.Type.GetMembers",
+    ];
+
+    public static readonly HashSet<string> FieldsInExpressions =
+    [
+        "System.Linq.Expressions.Expression.Bind", "System.Linq.Expressions.Expression.Field", "System.Linq.Expressions.Expression.MakeMemberAccess", "System.Linq.Expressions.Expression.PropertyOrField",
+    ];
+
+    /// <summary>
+    /// Whether the code here could write to a field of an object or a struct under the name of another one: with pointers, for which the compiler leaves a mark, or where it takes an object for one of another class. What the compiler writes for an array in
+    /// a struct does not.
+    /// </summary>
+    public bool IsUnsafe => _isUnsafe ??= HasAttribute(Metadata.GetModuleDefinition().GetCustomAttributes(), "System.Security.UnverifiableCodeAttribute") || HasUncheckedCast();
+
+    private bool? _isUnsafe;
+
+    private bool HasUncheckedCast()
+    {
+        HashSet<EntityHandle> casts = [.. Enumerable.Range(1, Metadata.GetTableRowCount(TableIndex.MethodSpec)).Select(MetadataTokens.MethodSpecificationHandle).Where(c => IsUncheckedCast(c, CilContext.None)).Select(static c => (EntityHandle)c)];
+        return casts.Count > 0 && Metadata.MethodDefinitions.Select(Metadata.GetMethodDefinition).Any(m => m.RelativeVirtualAddress != 0 && !IsForInlineArrays(m.GetDeclaringType())
+            && CilCode.Read(BodyAt(m.RelativeVirtualAddress).GetILReader(), "").Exists(i => i.Operation is ILOpCode.Call or ILOpCode.Ldftn && casts.Contains(CilStack.TokenOf(i))));
+    }
+
+    /// <summary>Whether a call says of an object that it is of a class, and nobody checks that. The same for structs with objects in them.</summary>
+    /// <param name="call">The name of the method, with its type arguments.</param>
+    /// <param name="context">What the type parameters stand for.</param>
+    public bool IsUncheckedCast(MethodSpecificationHandle call, CilContext context)
+    {
+        MethodSpecification generic = Metadata.GetMethodSpecification(call);
+        if (generic.Method.Kind != HandleKind.MemberReference) return false;
+        MemberReference method = Metadata.GetMemberReference((MemberReferenceHandle)generic.Method);
+        // These two do nothing to an object.
+        return method.Parent.Kind == HandleKind.TypeReference && NameOf(method.Parent) == "System.Runtime.CompilerServices.Unsafe" && Metadata.GetString(method.Name) is not ("SizeOf" or "SkipInit")
+            && generic.DecodeSignature(Types, context).Any(t => !Library.LoadedTypes.HoldsNoObject(t));
+    }
+
+    /// <summary>Whether the compiler has written a class for the arrays in structs. It knows what it does there.</summary>
+    public bool IsForInlineArrays(TypeDefinitionHandle type) => NameOf(type) == "<PrivateImplementationDetails>";
+
+    /// <summary>Whether this assembly names its own types as if they were those of another one. No compiler does so, and nobody looks for a field under such a name.</summary>
+    public bool NamesItself => References.Contains(Name) || Metadata.TypeReferences.Any(r => Metadata.GetTypeReference(r).ResolutionScope.Kind == HandleKind.ModuleDefinition);
+
     /// <summary>For the structs of which it was asked so far: whether every method that .NET could call only reads the struct.</summary>
     public Dictionary<TypeDefinitionHandle, bool> StructsThatStay { get; } = [];
 
@@ -162,10 +243,6 @@ internal sealed partial class CodeAssembly
 
     /// <summary>Whether <c>[UnsafeAccessor]</c> gives somebody here a reference to a field with a certain name, of whatever type.</summary>
     public bool ReachesField(string name) => Accessors.Any(a => a.Kind is null or UnsafeAccessorKind.Field or UnsafeAccessorKind.StaticField && (a.Name is null || a.Name == name));
-
-    /// <summary>The same for a method or a constructor.</summary>
-    public bool ReachesMethod(string name)
-        => Accessors.Any(a => name == ".ctor" ? a.Kind is null or UnsafeAccessorKind.Constructor || a.Name == name : a.Kind is null or UnsafeAccessorKind.Method or UnsafeAccessorKind.StaticMethod && (a.Name is null || a.Name == name));
 
     private List<(UnsafeAccessorKind?, string?)> FindAccessors() => [.. Metadata.MethodDefinitions.Select(AccessorOf).OfType<(UnsafeAccessorKind?, string?)>()];
 

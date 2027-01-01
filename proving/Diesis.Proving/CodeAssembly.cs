@@ -184,10 +184,6 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public string Name { get; }
 
-    /// <summary>The method with which the program begins. None for a library.</summary>
-    public MethodDefinitionHandle Main => _file.PEHeaders.CorHeader is { } header && (header.Flags & CorFlags.NativeEntryPoint) == 0
-        && MetadataTokens.EntityHandle(header.EntryPointTokenOrRelativeVirtualAddress) is { Kind: HandleKind.MethodDefinition } main ? (MethodDefinitionHandle)main : default;
-
     /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
@@ -308,9 +304,12 @@ internal sealed partial class CodeAssembly : IDisposable
         // The instructions for the fields of an object may name a static one, too. .NET does not look at the object then.
         if (instruction.Operation is not (ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldtoken or ILOpCode.Ldfld or ILOpCode.Ldflda)) return null;
         EntityHandle token = CilStack.TokenOf(instruction);
-        bool isField = token.Kind == HandleKind.FieldDefinition || (token.Kind == HandleKind.MemberReference && Metadata.GetMemberReference((MemberReferenceHandle)token).GetKind() == MemberReferenceKind.Field);
-        return isField && CodeTypes.OwnFieldOf(this, token) is { } field && (Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0 ? field : null;
+        return IsField(token) && CodeTypes.OwnFieldOf(this, token) is { } field && (Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0 ? field : null;
     }
+
+    /// <summary><c>ldtoken</c> can name a type or a method as well.</summary>
+    private bool IsField(EntityHandle token) =>
+        token.Kind == HandleKind.FieldDefinition || (token.Kind == HandleKind.MemberReference && Metadata.GetMemberReference((MemberReferenceHandle)token).GetKind() == MemberReferenceKind.Field);
 
     /// <summary>The own fields that instructions of some kind name, each with the number of these instructions.</summary>
     private Dictionary<FieldDefinitionHandle, int> FieldsNamedBy(Func<ILOpCode, bool> isAsked)
@@ -321,7 +320,7 @@ internal sealed partial class CodeAssembly : IDisposable
             int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
             if (address == 0) continue;
             foreach (CilInstruction instruction in CilCode.Read(BodyAt(address).GetILReader(), ""))
-                if (isAsked(instruction.Operation) && CilStack.TokenOf(instruction) is var token) tokens[token] = tokens.GetValueOrDefault(token) + 1;
+                if (isAsked(instruction.Operation) && CilStack.TokenOf(instruction) is var token && (instruction.Operation != ILOpCode.Ldtoken || IsField(token))) tokens[token] = tokens.GetValueOrDefault(token) + 1;
         }
         var found = new Dictionary<FieldDefinitionHandle, int>();
         foreach ((EntityHandle token, int count) in tokens)
@@ -799,9 +798,6 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         string name = home.Metadata.GetString(home.Metadata.GetFieldDefinition(field).Name);
         return home.ReachesField(name) || Program.Any(from => from.ReachesField(name));
     }
-
-    /// <summary>The same for a method with some name, or for the constructor of some type.</summary>
-    public bool ReachesMethod(string name) => Program.Any(from => from.ReachesMethod(name));
 
     /// <summary>Whether ways out of different loops meet in every method that is asked for from now on. Otherwise they do where the model would have many copies without that.</summary>
     public bool RoundsMeet { get; set; }

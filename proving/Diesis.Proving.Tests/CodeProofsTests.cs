@@ -850,8 +850,8 @@ public class CodeProofsTests
     // It has written all of these. The theorem speaks about another type, and not about what became of the fields of this one.
     [InlineData("SignAndAPropertyOfAnotherType", "Diesis.Samples.Cell.get_Row()")]
     [InlineData("SignAndTwoValuesOfAnotherType", "Diesis.Samples.Cell.Equals(Diesis.Samples.Cell)")]
-    // The test keeps an object of its own in a field. Another test has put one of the project there, and this one asks that first.
-    [InlineData("SignOfAKeptObject", "Diesis.Samples.Births.Price.Cost()")]
+    // The test keeps an object of its own in a field. Another test has put one of the project there, and this one asks that first. Nobody looks which one it was.
+    [InlineData("SignOfAKeptObject", "Diesis.Samples.Births.IItem.Cost()")]
     public void A_method_that_the_old_test_calls_and_the_theorem_leaves_out_is_named(string oldTest, params string[] left)
         => Assert.Equal(left, LeftOut(Replace(oldTest)));
 

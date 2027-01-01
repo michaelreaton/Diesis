@@ -55,8 +55,11 @@ or about an object of another type. So a test that subscribes to an event stays 
 one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the base class goes into `ApartTypes`.
 
 **The class of an object counts only where the code shows it.** A call by way of an interface or of a class above runs the method of the object. `IItem item = new Gift(); item.Cost()` runs `Gift.Cost`, and nothing else is asked for. `Check` follows the object from `new` through variables, also
-into a lambda or an iterator that uses the variable, through the arguments and the result of a helper, and through a field of the test, as long as nobody else can call the helper or write the field. What goes into a list, or reaches a lambda as its argument, is lost on the way. Of such an object,
-and of every other one, `Check` knows only the type that the code names:
+into a lambda or an iterator that uses the variable, through the arguments and the result of a helper, and through a field that is private or `readonly`. What goes into a list, or reaches a lambda as its argument, is lost on the way. Of such an object, and of every other one, `Check` knows only the
+type that the code names.
+
+A field has what the code puts there, in whatever test that is. Where a method writes its argument into the field, as the setter of a property does, or a constructor, or `With(item)` of a builder, nobody asks who calls it, and the object is unknown. It is unknown, too, when something else could write to the field: an
+attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection, or the test project allows `unsafe` code. The attributes of xUnit, NUnit and MSTest on a class with tests do no harm.
 
 | The test has | and a theorem is asked for about |
 |---|---|
@@ -70,7 +73,7 @@ and of every other one, `Check` knows only the type that the code names:
 `ApartTypes`: `typeof(Func<int, int>)` or `typeof(MethodBase)`. Both ask for `field.GetValue(shop)`, because no method of the project runs there, and the run does not show which field it was.
 
 **What .NET or a package calls by itself is not named**: the `CompareTo` of your class while a list is sorted, its `Equals` in `list.Contains(price)` or in `Assert.Equal(price, other)`, and the properties that a serializer reads. `CheckByRunning` names these, too. Only when the method of .NET has the same name as
-yours, as in `Convert.ToString(price)`, `Check` notices it.
+yours, as in `Convert.ToString(price)`, `Check` notices it. It does not see either that a package writes to your private fields, when nothing in your code says so.
 For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
 

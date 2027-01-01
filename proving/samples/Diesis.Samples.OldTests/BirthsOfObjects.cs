@@ -33,7 +33,7 @@ public static class BirthsOfObjects
 
     public static void BeforeOfASharedSetter() => Shared.Keep(new Births.Price());
 
-    /// <summary>The test itself keeps only a gift. But another one calls the same helper.</summary>
+    /// <summary>The test itself keeps only a gift. But another one can call the same helper with anything.</summary>
     public static int OfASharedSetter()
     {
         int cost = Shared.Item.Cost();
@@ -43,13 +43,25 @@ public static class BirthsOfObjects
 
     private static class SharedByAll
     {
-        public static Births.IItem Item = new Births.Gift();
+        private static Births.IItem s_item = new Births.Gift();
+
+        public static Births.IItem Item => s_item;
+
+        public static void PutAPrice() => s_item = new Births.Price();
     }
 
-    public static void BeforeOfAFieldSetElsewhere() => SharedByAll.Item = new Births.Price();
+    public static void BeforeOfAFieldSetElsewhere() => SharedByAll.PutAPrice();
 
-    /// <summary>Nobody outside of this class can write to the field. So the classes of all that is written to it are known.</summary>
+    /// <summary>The code of the class has all that is ever in its field.</summary>
     public static int OfAFieldSetElsewhere() => SharedByAll.Item.Cost();
+
+    private static class OpenToAll
+    {
+        public static Births.IItem Item = Births.Best();
+    }
+
+    /// <summary>No code here puts anything else there. But whoever gets an object can look through its public fields, and write to them.</summary>
+    public static int OfAPublicField() => OpenToAll.Item.Cost();
 
     private sealed class RareToo : Births.Many, Births.IRare;
 
@@ -142,18 +154,13 @@ public static class BirthsOfObjects
 
         public static Births.IReads<string> Reader => s_reader;
 
-        public static void Keep(Births.IReads<string> reader) => s_reader = reader;
+        public static void ReadEverything() => s_reader = new Births.ReadsAll();
     }
 
-    public static void BeforeOfAReaderOfEverything() => Readers.Keep(new Births.ReadsAll());
+    public static void BeforeOfAReaderOfEverything() => Readers.ReadEverything();
 
     /// <summary>A reader of everything is also one of words.</summary>
-    public static int OfAReaderOfEverything()
-    {
-        int length = Readers.Reader.Read("word");
-        Readers.Keep(new Births.ReadsWords());
-        return length;
-    }
+    public static int OfAReaderOfEverything() => Readers.Reader.Read("word");
 
     /// <summary>Each call is for another type than the one before.</summary>
     public static int OfRowsWithoutAnEnd() => Growing(new Births.Row<int>(), 3);
@@ -226,7 +233,7 @@ public static class BirthsOfObjects
         public Births.IItem Build() => _item;
     }
 
-    /// <summary>Nobody else can name the builder. So all calls of it are seen, and each gives it a gift.</summary>
+    /// <summary>The builder writes to its field what it is given. Nobody looks who calls it, and with what.</summary>
     public static int OfABuilder() => new Builder().With(new Births.Gift()).Build().Cost();
 
     public static int OfAnArrayOfItsOwn()
@@ -281,18 +288,13 @@ public static class BirthsOfObjects
 
         public static Func<int> Cost => s_cost;
 
-        public static void Keep(Func<int> cost) => s_cost = cost;
+        public static void AskForAPrice() => s_cost = static () => new Births.Price().Cost();
     }
 
-    public static void BeforeOfAKeptDelegate() => Actions.Keep(static () => new Births.Price().Cost());
+    public static void BeforeOfAKeptDelegate() => Actions.AskForAPrice();
 
     /// <summary>Another test can have put the lambda there. This one does not name what it runs.</summary>
-    public static int OfAKeptDelegate()
-    {
-        int cost = Actions.Cost();
-        Actions.Keep(Gift);
-        return cost;
-    }
+    public static int OfAKeptDelegate() => Actions.Cost();
 
     private static class OfUnknown
     {
@@ -325,7 +327,7 @@ public static class BirthsOfObjects
         return Call(item.Cost);
     }
 
-    /// <summary>The lambda has the parameter of the method around it.</summary>
+    /// <summary>The lambda has the parameter of the method around it, which others can call.</summary>
     public static int OfACapturedParameter() => CostOf(new Births.Gift()) + CostOf(new Births.Price());
 
     private static int CostOf(Births.IItem item) => Call(() => item.Cost());
@@ -349,94 +351,16 @@ public static class BirthsOfObjects
 
     public static object? ByReflection() => typeof(Births.Price).GetMethod("Cost")!.Invoke(new Births.Price(), null);
 
-    public static object? AFieldByReflection() => typeof(Births).GetField("Last")!.GetValue(null);
-
     public static object? ByADynamicCall()
     {
         dynamic price = new Births.Price();
         return price.Cost();
     }
 
-    // ---- methods that somebody calls whom the code does not show ---------------------------------------
-
-    private const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-
-    private static class FoundByName
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        private static void PutThere(Births.IItem item) => s_item = item;
-
-        public static void PutAGift() => PutThere(new Births.Gift());
-    }
-
-    public static void BeforeOfAMethodFoundByName() => typeof(FoundByName).GetMethod("PutThere", Hidden)!.Invoke(null, [new Births.Price()]);
-
-    public static int OfAMethodFoundByName()
-    {
-        int cost = FoundByName.Item.Cost();
-        FoundByName.PutAGift();
-        return cost;
-    }
-
-    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
-    private sealed class FillsAttribute(string method) : Attribute
-    {
-        public string Method => method;
-    }
-
-    [Fills(nameof(FillIt))]
-    private static class FoundByAnAttribute
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        private static void FillIt(Births.IItem item) => s_item = item;
-
-        public static void FillWithAGift() => FillIt(new Births.Gift());
-    }
-
-    public static void BeforeOfAMethodFoundByAnAttribute()
-        => typeof(FoundByAnAttribute).GetMethod(typeof(FoundByAnAttribute).GetCustomAttribute<FillsAttribute>()!.Method, Hidden)!.Invoke(null, [new Births.Price()]);
-
-    public static int OfAMethodFoundByAnAttribute()
-    {
-        int cost = FoundByAnAttribute.Item.Cost();
-        FoundByAnAttribute.FillWithAGift();
-        return cost;
-    }
-
-    private static class WithAnAttribute
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        [Fills("")]
-        public static void TakeIt(Births.IItem item) => s_item = item;
-    }
-
-    /// <summary>A test framework finds its tests in this way, and nobody names them.</summary>
-    public static void BeforeOfAMethodWithAnAttribute()
-        => typeof(WithAnAttribute).GetMethods().Single(static m => m.IsDefined(typeof(FillsAttribute))).Invoke(null, [new Births.Price()]);
-
-    public static int OfAMethodWithAnAttribute()
-    {
-        int cost = WithAnAttribute.Item.Cost();
-        WithAnAttribute.TakeIt(new Births.Gift());
-        return cost;
-    }
-
     /// <summary>The framework makes an object of a class with tests, and can hand it what it likes.</summary>
     internal abstract class Asks(Births.IItem item)
     {
         protected Births.IItem Item => item;
-
-        [Fills("")]
-        public int Ask() => item.Cost();
     }
 
     internal sealed class AsksOne(Births.IItem item) : Asks(item)
@@ -446,103 +370,13 @@ public static class BirthsOfObjects
 
     public static int AsksAGift() => new AsksOne(new Births.Gift()).AskTwice();
 
-    private interface ITakes
-    {
-        void Take(Births.IItem item);
-    }
-
-    private sealed class Takes : ITakes
-    {
-        private Births.IItem _item = new Births.Gift();
-
-        public static readonly Takes One = new();
-
-        public int Cost() => _item.Cost();
-
-        public void Take(Births.IItem item) => _item = item;
-    }
-
-    public static void BeforeOfAMethodOfAnInterface()
-    {
-        ITakes one = Takes.One;
-        one.Take(new Births.Price());
-    }
-
-    public static int OfAMethodOfAnInterface()
-    {
-        int cost = Takes.One.Cost();
-        Takes.One.Take(new Births.Gift());
-        return cost;
-    }
-
-    private sealed class Closed
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        private static void PushIt(Births.IItem item) => s_item = item;
-
-        public static void PushAGift() => PushIt(new Births.Gift());
-    }
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "PushIt")]
-    private static extern void Push(Closed? closed, Births.IItem item);
-
-    public static void BeforeOfAMethodThatAnAccessorReaches() => Push(null, new Births.Price());
-
-    public static int OfAMethodThatAnAccessorReaches()
-    {
-        int cost = Closed.Item.Cost();
-        Closed.PushAGift();
-        return cost;
-    }
-
-    private static class NamedByADelegate
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        public static void KeepIt(Births.IItem item) => s_item = item;
-    }
-
-    public static void BeforeOfAMethodNamedByADelegate()
-    {
-        Action<Births.IItem> keep = NamedByADelegate.KeepIt;
-        keep(new Births.Price());
-    }
-
-    public static int OfAMethodNamedByADelegate()
-    {
-        int cost = NamedByADelegate.Item.Cost();
-        NamedByADelegate.KeepIt(new Births.Gift());
-        return cost;
-    }
-
-    /// <summary>A container, or a serializer, makes the object and chooses what it gives to the constructor.</summary>
-    private sealed class Handed(Births.IItem item)
-    {
-        private static Handed s_last = new(new Births.Gift());
-
-        public static Handed Last => s_last;
-
-        public static void Keep(Handed handed) => s_last = handed;
-
-        public int Cost() => item.Cost();
-    }
-
-    public static void BeforeOfATypeHandedOut() => Handed.Keep((Handed)Activator.CreateInstance(typeof(Handed), new Births.Price())!);
-
-    public static int OfATypeHandedOut() => Handed.Last.Cost();
-
     private sealed class Filled
     {
         private Births.IItem? _item;
 
         private Births.IItem Item => _item ??= new Births.Price();
 
-        public void Put(Births.IItem item) => _item = item;
+        public void PutAGift() => _item = new Births.Gift();
 
         public int Cost() => _item!.Cost();
 
@@ -552,13 +386,13 @@ public static class BirthsOfObjects
     /// <summary>Whoever prints an object asks for all its properties.</summary>
     public static void BeforeOfAPropertyThatNobodyNames()
     {
-        foreach (PropertyInfo property in typeof(Filled).GetProperties(Hidden)) property.GetValue(Filled.One);
+        foreach (PropertyInfo property in typeof(Filled).GetProperties(BindingFlags.NonPublic | BindingFlags.Instance)) property.GetValue(Filled.One);
     }
 
     public static int OfAPropertyThatNobodyNames()
     {
         int cost = Filled.One.Cost();
-        Filled.One.Put(new Births.Gift());
+        Filled.One.PutAGift();
         return cost;
     }
 
@@ -572,41 +406,7 @@ public static class BirthsOfObjects
         return Mixed(1, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift);
     }
 
-    /// <summary>Two methods that call each other. Nobody asks with what.</summary>
-    private static class InACircle
-    {
-        private static Births.IItem s_item = new Births.Gift();
-
-        public static Births.IItem Item => s_item;
-
-        public static void Even(int count, Births.IItem item)
-        {
-            if (count == 0) s_item = item;
-            else Odd(count - 1, item);
-        }
-
-        private static void Odd(int count, Births.IItem item)
-        {
-            if (count > 0) Even(count - 1, item);
-        }
-    }
-
-    public static void BeforeOfACircle() => InACircle.Even(2, new Births.Price());
-
-    public static int OfACircle()
-    {
-        int cost = InACircle.Item.Cost();
-        InACircle.Even(0, new Births.Gift());
-        return cost;
-    }
-
     // ---- and where nobody can tell ------------------------------------------------------------------
-
-    public static int OfAnUncheckedCast()
-    {
-        object item = new Births.Sale();
-        return Unsafe.As<Births.Price>(item).Cost();
-    }
 
     [StructLayout(LayoutKind.Explicit)]
     private struct Both

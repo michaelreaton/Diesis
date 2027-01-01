@@ -30,8 +30,8 @@ internal sealed partial class ObjectsInCode
         /// <summary>The arrays that somebody else has as well, who can put anything there.</summary>
         private readonly HashSet<int> _givenAway = [];
 
-        /// <summary>Whether the compiler has written the method for an array in a struct. It knows what it does.</summary>
-        private readonly bool _isOfCompiler = method.Assembly.NameOf(method.DeclaringType) == "<PrivateImplementationDetails>";
+        /// <summary>Whether the compiler has written the method for an array in a struct.</summary>
+        private readonly bool _isOfCompiler = method.Assembly.IsForInlineArrays(method.DeclaringType);
 
         private CilType[] _ofVariables = [];
         private Births _result = [];
@@ -112,11 +112,12 @@ internal sealed partial class ObjectsInCode
                     state.Stack.Add(InABox(state.Pop(), TypeAt(CilStack.TokenOf(instruction))));
                     return;
                 case ILOpCode.Ldobj:
-                    state.Pop();
-                    state.Stack.Add(around.OfType(TypeAt(CilStack.TokenOf(instruction))).Elsewhere);
+                    CilType there = TypeAt(CilStack.TokenOf(instruction));
+                    if (!state.Pop().All(static p => p.Type is { IsPlace: true }) && !_assembly.Library.LoadedTypes.HoldsNoObject(there)) throw new NotModeledException("an object at the address in a pointer", Method.Display, instruction.Offset);
+                    state.Stack.Add(around.OfType(there).Elsewhere);
                     return;
                 case ILOpCode.Ldind_ref:
-                    state.Stack.Add([.. GiveAway(state.Pop()).Select(static p => Birth.Elsewhere(p.Type is { IsPlace: true } place ? place.Element : null))]);
+                    state.Stack.Add([.. GiveAway(state.Pop()).Select(p => Birth.Elsewhere(p.Type is { IsPlace: true } place ? place.Element : throw new NotModeledException("an object at the address in a pointer", Method.Display, instruction.Offset)))]);
                     return;
                 case ILOpCode.Unbox or ILOpCode.Refanyval:
                     GiveAway(state.Pop());
@@ -264,12 +265,8 @@ internal sealed partial class ObjectsInCode
                 _signatures.Add(token, known);
             }
             (CilType? owner, CilType gives, MethodSignature<CilType> called) = known;
-            if (owner?.Text == "System.Runtime.CompilerServices.Unsafe" && !_isOfCompiler && token.Kind == HandleKind.MethodSpecification
-                && _assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token).DecodeSignature(_assembly.Types, Method.Context).Any(static t => IsValue(t) != true))
-            {
-                // It says of an object that it is of a class, and nobody checks that.
+            if (token.Kind == HandleKind.MethodSpecification && !_isOfCompiler && _assembly.IsUncheckedCast((MethodSpecificationHandle)token, Method.Context))
                 throw new NotModeledException("a call of Unsafe with the type of an object", Method.Display, instruction.Offset);
-            }
             bool isNew = instruction.Operation == ILOpCode.Newobj, hasThis = called.Header.IsInstance;
             var given = new Births[called.ParameterTypes.Length + (hasThis ? 1 : 0)];
             for (int i = given.Length - 1; i >= (isNew ? 1 : 0); i--) given[i] = GiveAway(state.Pop());

@@ -9,9 +9,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   list, and no proof can meet it. A `virtual` method counts together with every method of the project that overrides it. That closes the ways in the list of 2.3.0, and others that nobody had named.
 - **A delegate that the old test does not make itself can run anything**, and so can a call through reflection or with `dynamic`. 2.3.0 said nothing about them. Now they are in the message, and the test stays. `CheckByRunning` sees what they run, and then the type of the delegate or of the method can go into
   `ApartTypes`. What `[UnsafeAccessor]` and `new T()` call is followed, and a field that is read through reflection is named.
-- **More tests can leave, too.** An object that the test keeps in a field of its own, in a fixture, a builder or a small class beside the test, has a known class now when nobody else can put one there. The same goes for what a helper of the test gives back, and for what the project gives back when its code shows
-  which class that is. [The guide](../proving/docs/compiled-code.md) has a table of what is asked for when.
-  @@NUMBERS@@
+- **More tests can leave, too.** An object that the test keeps in a private or `readonly` field, of its own or in a fixture, has a known class now when the code puts nothing else there. The same goes for what a helper of the test gives back, and for what the project gives back when its code shows which class
+  that is. [The guide](../proving/docs/compiled-code.md) has a table of what is asked for when.
+  We asked for the list of each of the 8,787 old tests in nine public C# projects. 803 of them call something that no proof can be about, such as a method of an interface for an unknown object, a delegate that they get from elsewhere, or a method by reflection. With the rule of 2.3.0 it was 1,040,
+  although that one named neither delegates nor reflection.
 - **What `Check` still does not see** is what .NET or a package calls by itself: `CompareTo` while a list is sorted, `Equals` in `list.Contains(price)`, and the properties that a serializer reads. `CheckByRunning` names these.
 - **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
   while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in

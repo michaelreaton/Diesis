@@ -23,6 +23,8 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
 
     private readonly Dictionary<CodeAssembly, ObjectsInCode> _objects = [];
 
+    public IReadOnlyList<CodeAssembly> Homes => homes;
+
     private bool IsHome(CodeAssembly assembly) => homes.Contains(assembly);
 
     /// <summary>What the methods of an assembly of the program do with objects.</summary>

@@ -112,12 +112,11 @@ internal sealed class MethodObjects(Dictionary<int, Births[]> calls, Births resu
 /// </summary>
 /// <remarks>
 /// An object goes its way through variables, through the calls of methods of the same assembly that no other one can stand for, and through the fields that only this assembly writes to. An array that only one method has
-/// keeps what the method puts there. What goes into anything else, such as a list, comes out of it as unknown.
+/// keeps what the method puts there. What goes into anything else, such as a list, comes out of it as unknown. So does what a method writes to a field that it gets as an argument, since another test can call it as well.
 /// </remarks>
 internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObjects program)
 {
     private readonly Dictionary<string, (MethodObjects? Objects, NotModeledException? Problem)> _read = [];
-    private readonly Dictionary<FieldDefinitionHandle, Births?> _kept = [];
     private readonly Dictionary<MethodDefinitionHandle, int> _circles = [];
 
     /// <summary>What the tokens of the assembly say where no type parameter stands for another type. Most of the code is such.</summary>
@@ -305,107 +304,6 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         {
             return null;
         }
-    }
-
-    // ---- fields -----------------------------------------------------------------------------------
-
-    private readonly Dictionary<EntityHandle, bool> _overlaps = [];
-
-    /// <summary>Whether two fields of a type can be in one place. Then an object of one class can be in a field for another, and no type says what it is.</summary>
-    private bool CanOverlap(EntityHandle field)
-    {
-        if (_overlaps.TryGetValue(field, out bool known)) return known;
-        try
-        {
-            (CodeAssembly home, FieldDefinitionHandle found) = CodeTypes.FieldOf(assembly, field);
-            known = (home.Metadata.GetTypeDefinition(home.Metadata.GetFieldDefinition(found).GetDeclaringType()).Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout;
-        }
-        catch (NotModeledException)
-        {
-            // Without its library there is no object with the field.
-        }
-        _overlaps.Add(field, known);
-        return known;
-    }
-
-    /// <summary>The same objects without a word about fields. An empty set is null, or something that the code does not say.</summary>
-    public Births WithoutFields(Births objects)
-    {
-        if (!objects.Any(static o => o.Kind == BirthKind.Kept)) return objects;
-        var all = ImmutableHashSet.CreateBuilder<Birth>();
-        var seen = new HashSet<Birth>();
-        var open = new Stack<Birth>(objects);
-        while (open.TryPop(out Birth next))
-        {
-            if (next.Kind != BirthKind.Kept)
-            {
-                all.Add(next);
-                continue;
-            }
-            if (!seen.Add(next)) continue;
-            if (KeptIn(next.Field) is not { } kept)
-            {
-                all.Add(Birth.Elsewhere(next.Type));
-                continue;
-            }
-            // In the code of a generic type its type parameters stand for themselves.
-            foreach (Birth one in kept) open.Push(IsToldAnywhere(one) ? one : Birth.Elsewhere(next.Type));
-        }
-        return all.ToImmutable();
-    }
-
-    /// <summary>
-    /// Whether what is said of an object also says something where other code has it. A type parameter stands for another type there. And another test can have made a delegate: without its method nobody knows what that runs.
-    /// </summary>
-    private static bool IsToldAnywhere(Birth one) => one.Kind == BirthKind.OfDotnet || one.Method is not null || (one.Type?.Text.Contains('!') == false && !(one.Kind == BirthKind.Made && IsDelegate(one.Type)));
-
-    /// <summary>What all code together puts into a field. Null when nobody can tell.</summary>
-    private Births? KeptIn(FieldDefinitionHandle field)
-    {
-        if (_kept.TryGetValue(field, out Births? known)) return known;
-        known = IsOnlyWrittenHere(field) ? FindKept(field) : null;
-        _kept.Add(field, known);
-        return known;
-    }
-
-    /// <summary>Whether all that is ever in a field is what an instruction of this assembly names it for. .NET and the libraries find a field by reflection when an attribute tells them to, and a serializer does not even ask.</summary>
-    private bool IsOnlyWrittenHere(FieldDefinitionHandle field)
-    {
-        FieldDefinition declared = assembly.Metadata.GetFieldDefinition(field);
-        TypeDefinition around = assembly.Metadata.GetTypeDefinition(declared.GetDeclaringType());
-        // A public field that is `readonly` gets what it has from the constructors here.
-        bool isOfHere = CodeTypes.IsHidden(assembly, field) || ((declared.Attributes & FieldAttributes.InitOnly) != 0 && !assembly.Library.IsNothingHidden && !assembly.Library.ReachesField(assembly, field));
-        return isOfHere && !assembly.ReferredFields.Contains(field) && !OwnFields.TellsOthers(assembly, declared.GetCustomAttributes()) && !OwnFields.TellsOthers(assembly, around.GetCustomAttributes(), ForTestFrameworks)
-            && (around.Attributes & OwnFields.Serializable) == 0 && (around.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.ExplicitLayout;
-    }
-
-    /// <summary>The attributes by which a test framework finds its tests and says when they run. It calls the constructor and the methods of the class, and leaves its private fields alone.</summary>
-    private static readonly HashSet<string> ForTestFrameworks =
-    [
-        "Xunit.CollectionAttribute", "Xunit.CollectionAttribute`1", "Xunit.TraitAttribute",
-        "NUnit.Framework.CategoryAttribute", "NUnit.Framework.NonParallelizableAttribute", "NUnit.Framework.ParallelizableAttribute", "NUnit.Framework.TestFixtureAttribute",
-        "Microsoft.VisualStudio.TestTools.UnitTesting.DoNotParallelizeAttribute", "Microsoft.VisualStudio.TestTools.UnitTesting.TestCategoryAttribute", "Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute",
-    ];
-
-    private Births? FindKept(FieldDefinitionHandle field)
-    {
-        Births all = [];
-        try
-        {
-            foreach ((MethodDefinitionHandle method, bool writes) in assembly.UsesOfOwnFields[field])
-            {
-                if (!writes || Callers.IsNeverCalled(method)) continue;
-                // Another test can have called it. Where not all calls are seen, that can have been with anything.
-                if (!In(new CilMethod(assembly, method), GivenByAll(method)).Kept.TryGetValue(field, out Births? kept)) return null;
-                all = all.Union(kept);
-            }
-        }
-        catch (NotModeledException)
-        {
-            return null;
-        }
-        // Where no code writes to it, .NET can have done so.
-        return all.IsEmpty ? null : all;
     }
 
     // ---- calls within the assembly ----------------------------------------------------------------

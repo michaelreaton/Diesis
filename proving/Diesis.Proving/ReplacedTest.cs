@@ -215,11 +215,7 @@ internal sealed partial class ReplacedTest
     private void ReachConstructors(TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, Births? objects)
     {
         foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition(type).GetMethods().Where(m => Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(m).Name, ".ctor")))
-        {
-            var constructor = new CilMethod(_own, method, ContextOf(arguments));
-            if (Runs.ObjectsIn(_own).GivenByAll(method) is { } given) Reach(constructor, [objects ?? given[0], .. given.Skip(1)]);
-            else ReachOn(objects, constructor);
-        }
+            ReachOn(objects, new CilMethod(_own, method, ContextOf(arguments)));
     }
 
     /// <summary>Notes a method that is called with anything. Null when nobody knows the object.</summary>
