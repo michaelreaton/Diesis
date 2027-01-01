@@ -29,7 +29,8 @@ internal sealed partial class RealMemory
     public RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written)
     {
         string name = call.Unknown!;
-        if (MayRun is null || name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows what {name} does.");
+        if (name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows {name}.");
+        if (MayRun is null) throw new NotSupportedException($"Nobody knows what {name} does.");
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
         MethodBase method = name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);

@@ -473,7 +473,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
-        why = ended.Ended ? "" : "the model does not end within the steps";
+        why = ended.Ended ? "" : ended.Why ?? "the model does not end within the steps";
         return ended.Ended ? new ModelRun(world, memory, (RunEnd)ended.Result!) { Reached = reached } : null;
     }
 
