@@ -89,6 +89,9 @@ internal sealed partial class MemoryCode
             if (_typesAt.TryGetValue(from, out CilType? type)) _typesAt.Add(copy, type);
             if (_methodsAt.TryGetValue(from, out CilMethod? method)) _methodsAt.Add(copy, method);
             if (_forOneClass.Contains(from)) _forOneClass.Add(copy);
+            if (_classes.TryGetValue(from, out CilType? of)) _classes.Add(copy, of);
+            if (_codes.TryGetValue(from, out CilMethod? code)) _codes.Add(copy, code);
+            if (_asked.TryGetValue(from, out AskedFor? asked)) _asked.Add(copy, asked);
             if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
             if (_ofDimensions.TryGetValue(from, out ArrayMethod? ofDimensions)) _ofDimensions.Add(copy, ofDimensions);
             if (_readOnly.Contains(from)) _readOnly.Add(copy);

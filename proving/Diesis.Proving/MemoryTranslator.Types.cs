@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -46,18 +47,27 @@ internal sealed partial class MemoryTranslator
     private void NoteClass(ModelValue number, ClassesGiven.Answer answer, MemorySlot[] given, MemoryState state)
     {
         if (!answer.IsKnown || number.IsLiteral || state.Classes.ContainsKey(number) || _classesOfValues.ContainsKey(number)) return;
-        KnownClass? found = answer.Classes switch { [] => null, [var only] => new KnownClass(only, OrNull: answer.OrNull), _ => null };
+        KnownClass? found = answer.Classes switch { [] => null, [var only] => new KnownClass(only, answer.Codes is [var code] ? code : null, answer.OrNull), _ => null };
         if (found is null && answer.Classes.Length > 0) return;
         foreach (int argument in answer.Arguments)
         {
             if (argument >= given.Length || given[argument] is not { Kind: StackKind.Object, Single: var one }) return;
             KnownClass? there = state.Classes.GetValueOrDefault(one) ?? (_classesOfValues.TryGetValue(one, out CilType? always) ? new KnownClass(always) : null);
             if (there is null || (found is not null && !CodeLibrary.IsOne(found.Type, there.Type))) return;
-            found = new KnownClass(there.Type, null, answer.OrNull || there.OrNull || found?.OrNull == true);
+            if (found is not null && !Equals(found.Runs, there.Runs)) there = there with { Runs = null };
+            found = new KnownClass(there.Type, there.Runs, answer.OrNull || there.OrNull || found?.OrNull == true);
         }
         if (found is null) return;
         state.Classes = state.Classes.SetItem(number, found);
         if (!found.OrNull) _new.Add(number);
+    }
+
+    /// <summary>Of a variable, an element or a result whose type has no classes below it the class is known, whatever the code does with the object after that.</summary>
+    private void NoteSealed(MemorySlot of, MemoryState state)
+    {
+        if (of is not { Kind: StackKind.Object, Leaves: [{ IsLiteral: false } number], Layout.Type: { } type } || state.Classes.ContainsKey(number) || _classesOfValues.ContainsKey(number)) return;
+        CilType? only = IsSealed(type) ? type : ClassesBelow.AllBehind(type) is [var one] && !CodeTypes.IsStruct(one) ? one : null;
+        if (only is not null) state.Classes = state.Classes.SetItem(number, new KnownClass(only, OrNull: true));
     }
 
     /// <summary>Whether an object is exactly of a class.</summary>
@@ -71,6 +81,7 @@ internal sealed partial class MemoryTranslator
     private void IsExactlyNow(ModelValue number, CilType type, MemoryState state)
     {
         IsOfClass(number, type, state);
+        _notes.Classes.TryAdd(number, [type]);
         _new.Add(number);
     }
 
@@ -92,6 +103,7 @@ internal sealed partial class MemoryTranslator
         else
         {
             _usualComparers.TryAdd(value.Single, (type, isForOrder));
+            _notes.Classes.TryAdd(value.Single, [.. MemoryCode.UsualComparersOf(type, assembly, isForOrder).Select(static c => c.Class)]);
             _new.Add(value.Single);
         }
     }

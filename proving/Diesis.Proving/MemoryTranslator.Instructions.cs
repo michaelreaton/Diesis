@@ -596,7 +596,11 @@ internal sealed partial class MemoryTranslator
     {
         if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] }]) return;
         (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
-        NoteClass(number, assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments), [], state);
+        _notes.Fields.TryAdd(number, (assembly, handle, owner));
+        ClassesGiven.Answer answer = assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments);
+        if (answer.IsKnown && _notes.Classes.TryAdd(number, answer.Classes) && answer.Codes.Length > 0) _notes.Codes.TryAdd(number, answer.Codes);
+        NoteClass(number, answer, [], state);
+        NoteSealed(state.Stack[^1], state);
     }
 
     private static bool IsText(CodeAssembly assembly, TypeDefinitionHandle type) => assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.String";
@@ -855,7 +859,9 @@ internal sealed partial class MemoryTranslator
                 return;
             case ILOpCode.Ldstr:
             {
-                PushObject(state, LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction));
+                ModelValue text = LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction);
+                _classesOfValues.TryAdd(text, _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String));
+                PushObject(state, text);
                 return;
             }
             case ILOpCode.Ldtoken:
@@ -983,7 +989,9 @@ internal sealed partial class MemoryTranslator
                 if (array.Kind != StackKind.Object) throw Refuse("a value that is no object where one has to be", instruction);
                 // The instruction names no class, but the variable with the array does.
                 if (operation == ILOpCode.Ldelem_ref && array.Layout?.Type is { Kind: CilTypeKind.Array, Element: { } of } && _layouts.Of(of) is { IsObject: true } known) element = known;
-                if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is { } place) Load(place, element, instruction, state, ref at);
+                if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
+                Load(place, element, instruction, state, ref at);
+                if (at is not null) NoteSealed(state.Stack[^1], state);
                 return;
             }
             case ILOpCode.Ldelema:

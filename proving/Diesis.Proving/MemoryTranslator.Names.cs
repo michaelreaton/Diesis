@@ -28,10 +28,16 @@ internal sealed partial class MemoryTranslator
     /// <summary>What a type is called in a memory.</summary>
     private ModelValue NameIn(CilType type, CilInstruction instruction)
     {
-        return Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction));
+        return Noted(type, Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction)));
     }
 
-    private ModelValue NameOf(CilType type) => Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw new NotModeledException("a type that nobody can tell from others", _method.Display));
+    private ModelValue NameOf(CilType type) => Noted(type, Name(_method.Assembly.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw new NotModeledException("a type that nobody can tell from others", _method.Display)));
+
+    private ModelValue Noted(CilType type, ModelValue name)
+    {
+        _notes.Types.TryAdd(name, type);
+        return name;
+    }
 
     /// <summary>The name of a type, with the names that the model is given in the place of its type parameters.</summary>
     private ModelValue Name(string name)
@@ -40,7 +46,9 @@ internal sealed partial class MemoryTranslator
     /// <summary>What a method is called in a delegate.</summary>
     private ModelValue NameIn(CilMethod method, CilInstruction instruction)
     {
-        return Name(_method.Assembly.Library.NameOf(method) ?? throw Refuse("a method that nobody can tell from others", instruction));
+        ModelValue name = Name(_method.Assembly.Library.NameOf(method) ?? throw Refuse("a method that nobody can tell from others", instruction));
+        _notes.Methods.TryAdd(name, method);
+        return name;
     }
 
     /// <summary>Whether two types are one. Of two that name no type parameter it is known. Else the model asks for the names.</summary>

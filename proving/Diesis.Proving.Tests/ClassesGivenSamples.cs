@@ -136,6 +136,136 @@ internal static class ClassesGivenSamples
     /// <summary>A number comes into an object of its own. An object stays the one that it is, whatever the type parameter says.</summary>
     public static int HashOfBoxed(int number) => Boxed(number).GetHashCode() + Boxed<object>(new Two()).GetHashCode();
 
+    private static Link Filled(int number)
+    {
+        Link? one = new One();
+        if (number > 0) Interlocked.Exchange(ref one, new Two());
+        return one;
+    }
+
+    /// <summary>The place of the variable goes to a method that writes there only what it is given.</summary>
+    public static int NumberOfFilled(int number) => Filled(number).Number;
+
+    private static object Kept(object one) => one is Two two ? two : new Three();
+
+    /// <summary>What comes through a cast is of the class that it asks for.</summary>
+    public static int NumberOfCast(int number) => ((Link)Kept(number > 0 ? new Two() : new One())).Number;
+
+    private static object Anything(int number) => number switch { 0 => new One(), 1 => new Two(), _ => "text" };
+
+    /// <summary>Behind the cast only the text is left out.</summary>
+    public static int NumberOfSome(int number) => Anything(number) is Link link ? link.Number : 5;
+
+    private static int KindOf(string? text) => (object?)text is string ? 1 : 2;
+
+    /// <summary>A variable of a type without classes below it has an object of this class, or none.</summary>
+    public static int KindOfText(int number) => KindOf(number > 1 ? "text" : null);
+
+    private static Func<int, int> Chosen(int number) => number > 1 ? static n => n + 1 : static n => n * 2;
+
+    /// <summary>It can call one method or another one.</summary>
+    public static int NumberByChosen(int number) => Chosen(number)(number + 5);
+
+    private static Func<int, int> GivenOrOwn(Func<int, int> given, int number) => number > 1 ? given : static n => n - 1;
+
+    /// <summary>It is the one that is handed over, or another one.</summary>
+    public static int NumberByGiven(int number) => GivenOrOwn(static n => n * 7, number)(number);
+
+    private static Link Handed(Link link) => link;
+
+    private static Func<Link, Link> Hands() => Handed;
+
+    /// <summary>What a delegate gives can be what it is given.</summary>
+    public static int NumberOfHanded(int number) => Hands()(number > 1 ? new Two() : new One()).Number;
+
+    /// <summary>A row of links that gets longer.</summary>
+    public sealed class Row
+    {
+        private Link[]? _links;
+
+        public int Longer(int number)
+        {
+            Array.Resize(ref _links, 1 + (number & 63));
+            _links[0] = new Two();
+            return ((System.Collections.ICollection)_links).Count;
+        }
+    }
+
+    public static int CountInRow(int number) => new Row().Longer(number);
+
+    /// <summary>What reads such an object from a file writes to its fields, and no code says so.</summary>
+    [Serializable]
+    public sealed class Filed
+    {
+        private readonly Link _link = new Two();
+
+        public int Number => _link.Number;
+    }
+
+    /// <summary>Asks the usual comparer, whichever that is for its type.</summary>
+    public sealed class Same<T>(IEqualityComparer<T>? given)
+    {
+        public IEqualityComparer<T> Usual { get; } = EqualityComparer<T>.Default;
+
+        public bool AreOne(T a, T b) => Usual.Equals(a!, b!);
+
+        public bool IsGiven => given is not null;
+    }
+
+    public static bool AreOneText(int number) => new Same<string>(null).AreOne("a", number > 0 ? "a" : "b");
+
+    /// <summary>The compiler keeps the delegate in a field of a class that it marks as one that can be written to a file. No file has a static field in it.</summary>
+    public static int SumOfDelegate(int number)
+    {
+        Func<int, int> next = static n => (n * 3) - 1;
+        return next(number) + next(1);
+    }
+
+    /// <summary>More than is put in the place of a call.</summary>
+    private static Func<int, int> Picked(Func<int, int> given, int number)
+    {
+        int own = 0;
+        for (int i = 0; i < number; i++) own ^= i;
+        return own > 2 ? static n => n - 50 : given;
+    }
+
+    /// <summary>What it gives is a delegate in any case, but it does not call the same method in any case.</summary>
+    public static int SumOfPicked(int number)
+    {
+        int more = number + 2;
+        return Picked(n => n * more, number)(number) + number;
+    }
+
+    private static bool Is<T>(object? one) => one is T;
+
+    /// <summary>A variable of a class without others below it has an object of that class, or none.</summary>
+    public static int CountOfThree(int number)
+    {
+        Three?[] all = [null, new Three(), null];
+        return Is<Three>(all[number % 3]) ? 1 : 0;
+    }
+
+    /// <summary>.NET tells such types apart by what a method is given and gives, and by whether it is one of .NET.</summary>
+    public static unsafe int KindOfPointers(int number)
+    {
+        object all = number switch
+        {
+            0 => new delegate*<int, int>[2],
+            1 => new delegate*<int, bool>[3],
+            2 => new delegate* unmanaged<int, int>[4],
+            3 => new delegate* unmanaged[Cdecl]<int, int>[5],
+            4 => new delegate*<long, int>[6],
+            _ => new delegate*<ref int, int>[7],
+        };
+        return all is delegate*<int, int>[] first ? first.Length : all is delegate*<int, bool>[] second ? 10 * second.Length : all is delegate* unmanaged<int, int>[] third ? 100 * third.Length : all is delegate*<in int, int>[] fourth ? 1000 * fourth.Length : 1;
+    }
+
+    public static unsafe int IsOfDotnet(int number)
+    {
+        object all = new delegate* unmanaged<int, int>[number];
+        return all is delegate*<int, int>[] ? 1 : all is delegate* unmanaged<int, int>[] ? 2 : 3;
+    }
+
     // ---- what it does not say --------------------------------------------------------------
 
     private static Link Last(int steps)
@@ -181,6 +311,22 @@ internal static class ClassesGivenSamples
     }
 
     public static int NumberOfChanged(int number) => Changed(number).Number;
+
+    private static Link Written(int number)
+    {
+        Link one = new One();
+        ref Link place = ref one;
+        if (number > 0) place = new Two();
+        return one;
+    }
+
+    /// <summary>It is written through a reference, and the code there does not name the variable.</summary>
+    public static int NumberOfWritten(int number) => Written(number).Number;
+
+    private static object Uncast(object one) => (Link)one;
+
+    /// <summary>A cast does not say more than the class that it names.</summary>
+    public static int NumberOfUncast(int number) => ((Link)Uncast(number > 0 ? new Two() : new One())).Number;
 
     private static Link Caught(int number)
     {
@@ -248,6 +394,8 @@ internal static class ClassesGivenSamples
         private Link _link = new One();
 
         public static void Put(Shelf<int> shelf) => shelf._link = new Two();
+
+        public static void PutForText(Shelf<string> shelf) => shelf._link = new Three();
 
         public int Number => _link.Number;
     }

@@ -60,6 +60,9 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData("Changed", "?")]
     [InlineData("Caught", "One, Three, Two")]
     [InlineData("MadeBy", "?")]
+    [InlineData("Filled", "One, Two")]
+    [InlineData("Written", "?")]
+    [InlineData("Uncast", "0")]
     public void A_method_gives_only_what_its_code_makes(string name, string classes)
     {
         MethodInfo method = typeof(ClassesGivenSamples).GetNestedTypes(Any).Prepend(typeof(ClassesGivenSamples)).SelectMany(static t => t.GetMethods(Any)).Single(m => NameOf(m) == name);
@@ -74,6 +77,8 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData(typeof(ClassesGivenSamples.Holder), "_any", "null, Two")]
     [InlineData(typeof(ClassesGivenSamples.Holder), "_later", "null, Two")]
     [InlineData(typeof(ClassesGivenSamples.Holder), "_once", "null, One")]
+    [InlineData(typeof(ClassesGivenSamples.Row), "_links", "null, Link[]")]
+    [InlineData(typeof(ClassesGivenSamples.Same<int>), "<Usual>k__BackingField", "null, System.Collections.Generic.GenericEqualityComparer<int>")]
     [InlineData(typeof(ClassesGivenSamples.Open), "_given", "?")]
     [InlineData(typeof(ClassesGivenSamples.Open), "_byPlace", "?")]
     [InlineData(typeof(ClassesGivenSamples.Open), "Seen", "?")]
@@ -82,6 +87,7 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData(typeof(ClassesGivenSamples.Shelf<int>), "_link", "null, One, Two")]
     [InlineData(typeof(ClassesGivenSamples.Shelf<long>), "_link", "null, One")]
     [InlineData(typeof(ClassesGivenSamples.OnePlace), "_first", "?")]
+    [InlineData(typeof(ClassesGivenSamples.Filed), "_link", "?")]
     [InlineData(typeof(ClassesGivenSamples.Pair), "_one", "?")]
     [InlineData(typeof(ClassesGivenSamples.Open), "Inside", "?")]
     [InlineData(typeof(Exception), "_stackTrace", "?")]
@@ -94,6 +100,15 @@ public sealed class ClassesGivenTests : IDisposable
         FieldInfo declared = (type.IsGenericType ? type.GetGenericTypeDefinition() : type).GetField(field, Any)!;
         CilType[] arguments = [.. type.GetGenericArguments().Select(a => assembly.Types.GetPrimitiveType(a == typeof(int) ? PrimitiveTypeCode.Int32 : PrimitiveTypeCode.Int64))];
         Assert.Equal(classes, Shown(all.In(assembly, (FieldDefinitionHandle)MetadataTokens.EntityHandle(declared.MetadataToken), arguments)));
+    }
+
+    /// <summary>A model for any class speaks of <c>Shelf&lt;string&gt;</c> too. So the field has what is written only there, and not what is written for a number.</summary>
+    [Fact]
+    public void For_any_class_a_field_has_what_is_written_for_one_class()
+    {
+        CodeAssembly assembly = _library.Open(typeof(ClassesGivenSamples).Assembly.Location);
+        FieldInfo declared = typeof(ClassesGivenSamples.Shelf<>).GetField("_link", Any)!;
+        Assert.Equal("null, One, Three", Shown(_library.ClassesGiven.In(assembly, (FieldDefinitionHandle)MetadataTokens.EntityHandle(declared.MetadataToken), [new CilType(CilTypeKind.AnyClass, AnyClass.Mark + "T")])));
     }
 
     private static string Shown(ClassesGiven.Answer answer)
@@ -120,6 +135,14 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData(nameof(ClassesGivenSamples.NumberOnShelf))]
     [InlineData(nameof(ClassesGivenSamples.NumberOfLast))]
     [InlineData(nameof(ClassesGivenSamples.NumberOfCaught))]
+    [InlineData(nameof(ClassesGivenSamples.NumberOfFilled))]
+    [InlineData(nameof(ClassesGivenSamples.AreOneText))]
+    [InlineData(nameof(ClassesGivenSamples.CountInRow))]
+    [InlineData(nameof(ClassesGivenSamples.SumOfDelegate))]
+    [InlineData(nameof(ClassesGivenSamples.NumberOfSome))]
+    [InlineData(nameof(ClassesGivenSamples.NumberByChosen))]
+    [InlineData(nameof(ClassesGivenSamples.NumberByGiven))]
+    [InlineData(nameof(ClassesGivenSamples.NumberOfHanded))]
     public void Nothing_is_unknown_of_an_object_whose_class_the_code_says(string name)
     {
         CilMethod method = Compiled(Methods().Single(m => m.Name == name));

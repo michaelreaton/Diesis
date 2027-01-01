@@ -150,20 +150,30 @@ internal sealed class RealInputs(Random random, Assembly loaded)
 
     private object? InField(FieldInfo field, int depth)
     {
-        if (ClassesIn(field) is not { } classes) return Value(field.FieldType, depth);
-        if (classes.Length == 0 || random.Next(8) == 0) return null;
-        Type one = classes[random.Next(classes.Length)];
+        if (WhatIsIn(field) is not { } known) return Value(field.FieldType, depth);
+        if (known.Classes.Length == 0 || random.Next(8) == 0) return null;
+        Type one = known.Classes[random.Next(known.Classes.Length)];
+        // There is no array of a class below in it, and no delegate of another method.
+        if (one.IsSZArray) return Elements(one.GetElementType()!, depth > 5 ? 0 : random.Next(6), depth, isExactly: true);
+        if (known.Codes.Length > 0 && one.IsAssignableTo(typeof(Delegate)))
+        {
+            MethodInfo runs = known.Codes[random.Next(known.Codes.Length)];
+            object? on = runs.IsStatic ? null : Object(runs.DeclaringType!, depth + 1);
+            return on is null && !runs.IsStatic ? null : runs.CreateDelegate(one, on);
+        }
         return one == typeof(object) ? new object() : one.IsValueType ? Value(one, depth) : Object(one, depth);
     }
 
-    private readonly Dictionary<FieldInfo, Type[]?> _classes = [];
+    private sealed record KnownContent(Type[] Classes, MethodInfo[] Codes);
+
+    private readonly Dictionary<FieldInfo, KnownContent?> _classes = [];
     private RealMemory? _world;
 
-    /// <summary>The classes of the objects that the code puts into a field. Null when it can be any.</summary>
-    private Type[]? ClassesIn(FieldInfo field)
+    /// <summary>The classes of the objects that the code puts into a field, and the methods of its delegates. Null when it can be any.</summary>
+    private KnownContent? WhatIsIn(FieldInfo field)
     {
         if (Library is null || field.FieldType.IsValueType) return null;
-        if (_classes.TryGetValue(field, out Type[]? known)) return known;
+        if (_classes.TryGetValue(field, out KnownContent? known)) return known;
         try
         {
             Type owner = field.DeclaringType!;
@@ -171,7 +181,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             FieldInfo declared = owner.IsGenericType ? owner.GetGenericTypeDefinition().GetField(field.Name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)! : field;
             CodeAssembly home = CilMethod.DefinitionOf(type, Library.Load("System.Private.CoreLib")).Assembly;
             ClassesGiven.Answer answer = Library.ClassesGiven.In(home, (FieldDefinitionHandle)MetadataTokens.EntityHandle(declared.MetadataToken), type.Arguments);
-            if (answer.IsKnown) known = [.. answer.Classes.Select(c => RealMemory.TypeNamed(loaded, Library.NameOf(c)!)).OfType<Type>()];
+            if (answer.IsKnown) known = new KnownContent([.. answer.Classes.Select(c => RealMemory.TypeNamed(loaded, Library.NameOf(c)!)).OfType<Type>()], [.. answer.Codes.Select(c => (MethodInfo)_world.MethodOf(c, []))]);
         }
         catch (NotSupportedException)
         {

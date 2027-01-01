@@ -7,6 +7,12 @@ using System.Reflection.Metadata;
 
 namespace Diesis.Proving;
 
+/// <summary>What the code asks for before it comes to a call of which nobody knows what it does.</summary>
+/// <param name="Type">What the object is, as far as the call says it.</param>
+/// <param name="Classes">The classes of which it is not.</param>
+/// <param name="Codes">For a delegate, the methods that it does not call.</param>
+internal sealed record AskedFor(CilType Type, IReadOnlyList<CilType> Classes, IReadOnlyList<CilMethod> Codes);
+
 /// <summary>Calls of which nobody knows what they do.</summary>
 /// <remarks>
 /// There are three kinds. The class of the object decides which method runs, and the program may meet classes that this code does not have. The method belongs to .NET and has no model with all that it calls. Or it has no code in a file: a
@@ -25,7 +31,7 @@ internal sealed partial class MemoryCode
     public CilType? DecidesUnknown(CilInstruction call) => _unknown[call.Offset].On;
 
     /// <summary>Whether nobody knows what a call of exactly this method does. How much of .NET is known, only a method of the program asks, at its border.</summary>
-    private bool IsUnknown(CilMethod called)
+    public bool IsUnknown(CilMethod called)
     {
         if (!called.IsOpen && !_hasMeaning(called) && GrowingTypes.Grows(Method, called)) return true;
         CodeLibrary library = Method.Assembly.Library;
@@ -57,7 +63,11 @@ internal sealed partial class MemoryCode
         (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
         // An interface can have the code itself, and which one counts is not asked here.
         CilMethod? runs = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? null : VirtualMethods.On(assembly, handle, type.Arguments, called);
-        if (runs is null) WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
+        if (runs is null)
+        {
+            _asked.Add(_next, new AskedFor(TypeOf(called), [], []));
+            WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
+        }
         else if (IsUnknown(runs)) WriteUnknown(runs, ILOpCode.Call, isOfAnyClass: false, origin);
         else
         {

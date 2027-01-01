@@ -31,7 +31,13 @@ internal sealed partial class MemoryTranslator
             if (given[i] is { Kind: StackKind.Native, Single: var address } && !(address.IsLiteral && address.Literal == 1) && called.Signature.ParameterTypes[i - self] is var wanted && (wanted.IsPlace || IsPointer(wanted))) given[i] = PointerTo(address, state);
         if (_code.NameOfUnknown(instruction) is { } unknown)
         {
-            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs) CallKnown(runs, given, instruction, state, ref at);
+            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs)
+            {
+                // A method of a struct works on what is in the box.
+                if (CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) given[0] = PlaceAt(on.Single, Number(0), Number(0), LayoutOf(exact, instruction)) with { IsInObject = true };
+                if (_code.IsUnknown(runs)) CallUnknown(ProgramBorder.NameOf(runs, isNew: false, isOfAnyClass: false), runs, given, instruction, state, ref at);
+                else CallKnown(runs, given, instruction, state, ref at);
+            }
             else CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
             return;
         }
@@ -87,7 +93,9 @@ internal sealed partial class MemoryTranslator
         }
         if (ArgumentsOf([.. MemoryCode.ParametersOf(called).Select(static p => p.Type)], given, instruction, state, ref at) is not { } arguments) return;
         ModelValue result = AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
-        if (state.Stack is [.., { Kind: StackKind.Object, Leaves: [{ } number] }] && number == result) NoteClass(result, _method.Assembly.Library.ClassesGiven.GivenBy(called), given, state);
+        if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] } top] || number != result) return;
+        NoteClass(result, _method.Assembly.Library.ClassesGiven.GivenBy(called), given, state);
+        NoteSealed(top, state);
     }
 
     /// <summary>What a call is given, the memory first.</summary>
@@ -135,7 +143,8 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli,
+            Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;

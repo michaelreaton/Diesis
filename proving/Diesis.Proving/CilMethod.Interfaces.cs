@@ -191,8 +191,9 @@ internal sealed partial class CilMethod
     private static bool ListsAVariant(Level level, CilMethod wanted)
     {
         MetadataReader metadata = wanted.Assembly.Metadata;
+        string arguments = CilContext.TextOf(wanted.Context.OfType);
         return metadata.GetTypeDefinition(wanted.DeclaringType).GetGenericParameters().Any(p => (metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)
-            && ListedFor(level, wanted).Any();
+            && ListedFor(level, wanted).Any(l => l.Arguments != arguments);
     }
 
     /// <summary>The types with which a class lists the interface of a method, itself or by another interface, and the same as the class writes them, with its own type parameters.</summary>

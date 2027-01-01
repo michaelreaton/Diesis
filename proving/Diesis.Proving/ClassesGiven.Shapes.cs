@@ -36,6 +36,15 @@ internal sealed partial class ClassesGiven
 
         /// <summary>No object, but the place of a field.</summary>
         PlaceOfField,
+
+        /// <summary>No object, but the place of a variable.</summary>
+        PlaceOfVariable,
+
+        /// <summary>No object, but the code of a method: <see cref="Shape.Codes"/>.</summary>
+        Code,
+
+        /// <summary>What stands in an array for a type parameter. Who chooses the type has put it there.</summary>
+        OfParameter,
     }
 
     private readonly record struct Origin(From Kind, int Number = 0);
@@ -50,7 +59,8 @@ internal sealed partial class ClassesGiven
     /// <param name="Calls">The calls.</param>
     /// <param name="Fields">The fields that it names.</param>
     /// <param name="Stores">What is written to which field.</param>
-    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, EntityHandle[] Fields, (EntityHandle Field, Origin[] Value)[] Stores);
+    /// <param name="Codes">The methods whose code is given to a delegate.</param>
+    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, EntityHandle[] Fields, (EntityHandle Field, Origin[] Value)[] Stores, EntityHandle[] Codes);
 
     private static readonly Origin[] s_anywhere = [new Origin(From.Anywhere)];
 
@@ -69,6 +79,7 @@ internal sealed partial class ClassesGiven
         var calls = new List<Site>();
         var fields = new List<EntityHandle>();
         var stores = new List<(EntityHandle, Origin[])>();
+        var codes = new List<EntityHandle>();
         // With which stack a jump comes to an instruction.
         var at = new Dictionary<int, Origin[][]>();
         foreach (ExceptionRegion region in body.ExceptionRegions)
@@ -98,7 +109,7 @@ internal sealed partial class ClassesGiven
             }
             isReached = now.FallsThrough;
         }
-        return new Shape([.. returned], [.. variables.Select(static v => v.ToArray())], [.. made], [.. calls], [.. fields], [.. stores]);
+        return new Shape([.. returned], [.. variables.Select(static v => v.ToArray())], [.. made], [.. calls], [.. fields], [.. stores], [.. codes]);
 
         void Step(CilInstruction now, int i)
         {
@@ -113,6 +124,15 @@ internal sealed partial class ClassesGiven
                 case ILOpCode.Ldstr:
                     Push([Make(now, default)]);
                     return;
+                case ILOpCode.Ldftn:
+                    codes.Add(CilStack.TokenOf(now));
+                    Push([new Origin(From.Code, codes.Count - 1)]);
+                    return;
+                case ILOpCode.Ldelem when IsParameter(CilStack.TokenOf(now)):
+                    Pop();
+                    PopObject();
+                    Push([new Origin(From.OfParameter)]);
+                    return;
                 case ILOpCode.Newarr:
                     Pop();
                     Push([Make(now, CilStack.TokenOf(now))]);
@@ -124,11 +144,17 @@ internal sealed partial class ClassesGiven
                     return;
                 }
                 case ILOpCode.Castclass or ILOpCode.Unbox_any:
-                    Push(PopObject());
+                {
+                    Origin[] of = PopObject();
+                    Push([Make(now, CilStack.TokenOf(now), of)]);
                     return;
+                }
                 case ILOpCode.Isinst:
-                    Push(Both(PopObject(), [new Origin(From.Null)]));
+                {
+                    Origin[] of = PopObject();
+                    Push([Make(now, CilStack.TokenOf(now), of), new Origin(From.Null)]);
                     return;
+                }
                 case ILOpCode.Ldfld:
                     PopPlace();
                     Push([Field(now, From.Field)]);
@@ -153,15 +179,15 @@ internal sealed partial class ClassesGiven
                     Push(s_anywhere);
                     return;
                 case ILOpCode.Initobj:
-                    foreach (Origin to in Pop()) if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], [new Origin(From.Null)]));
+                    foreach (Origin to in Pop()) Store(to, [new Origin(From.Null)]);
                     return;
                 case ILOpCode.Ldind_ref or ILOpCode.Ldobj:
-                    Push(Pop() is [{ Kind: From.PlaceOfField, Number: var of2 }] ? [new Origin(From.Field, of2)] : s_anywhere);
+                    Push(Pop() is [{ Kind: From.PlaceOfField or From.PlaceOfVariable } from] ? [At(from)] : s_anywhere);
                     return;
                 case ILOpCode.Stind_ref or ILOpCode.Stobj:
                 {
                     Origin[] value = PopObject();
-                    foreach (Origin to in Pop()) if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], value));
+                    foreach (Origin to in Pop()) Store(to, value);
                     return;
                 }
                 case ILOpCode.Ret:
@@ -189,9 +215,7 @@ internal sealed partial class ClassesGiven
             if (CilStack.IsStore(now.Operation)) variables[number].UnionWith(PopObject());
             else if (now.Operation is ILOpCode.Ldloca or ILOpCode.Ldloca_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s)
             {
-                // Whoever has its place can write anything there.
-                variables[number].Add(s_anywhere[0]);
-                Push(s_anywhere);
+                Push([new Origin(From.PlaceOfVariable, number)]);
             }
             else Push([new Origin(From.Variable, number)]);
         }
@@ -203,18 +227,26 @@ internal sealed partial class ClassesGiven
             var given = new Origin[takes][];
             for (int k = takes - 1; k >= 0; k--) given[k] = Pop();
             // Some methods do with the place of a field nothing but what an instruction does.
-            if (given.Length > 0 && given[0] is [{ Kind: From.PlaceOfField, Number: var of }] && WhatIsDoneTo(assembly, token) is { } done)
+            if (given.Length > 0 && given[0] is [{ Kind: From.PlaceOfField or From.PlaceOfVariable } of] && WhatIsDoneTo(assembly, token) is { } done)
             {
                 for (int k = 1; k < given.Length; k++) GiveAway(given[k]);
-                if (done != Access.Reads) stores.Add((fields[of], given[1]));
-                if (puts > 0) Push([new Origin(From.Field, of)]);
+                if (done != Access.Reads) Store(of, given[1]);
+                if (puts > 0) Push([At(of)]);
+                return;
+            }
+            if (given is [[{ Kind: From.PlaceOfField or From.PlaceOfVariable } resized], _] && IsResize(assembly, token))
+            {
+                Store(resized, [Make(now with { Operation = ILOpCode.Newarr }, token)]);
+                calls.Add(new Site(now.Offset, now.Operation, token, null, given));
                 return;
             }
             foreach (Origin[] one in given) GiveAway(one);
-            if (now.Operation == ILOpCode.Newobj) Push([Make(now, token)]);
+            if (now.Operation == ILOpCode.Newobj) Push([Make(now, token, given is [_, [{ Kind: From.Code }] code] ? code : null)]);
             else if (puts > 0) Push([new Origin(From.Result, calls.Count)]);
             calls.Add(new Site(now.Offset, now.Operation, token, CilStack.TypeBefore(code, i) is { } type ? CilStack.TokenOf(type) : null, given));
         }
+
+        bool IsParameter(EntityHandle type) => type.Kind == HandleKind.TypeSpecification && CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, type, CilContext.None)) is { Kind: CilTypeKind.Other, Element: null };
 
         Origin Make(CilInstruction now, EntityHandle type, Origin[]? from = null)
         {
@@ -243,7 +275,7 @@ internal sealed partial class ClassesGiven
         {
             Origin[] top = Pop();
             GiveAway(top);
-            return Array.Exists(top, static o => o.Kind == From.PlaceOfField) ? s_anywhere : top;
+            return Array.Exists(top, static o => o.Kind is From.PlaceOfField or From.PlaceOfVariable) ? s_anywhere : top;
         }
 
         // The place of a struct, of which one field is named. Each field of it is looked at by itself.
@@ -251,8 +283,16 @@ internal sealed partial class ClassesGiven
 
         void GiveAway(Origin[] one)
         {
-            foreach (Origin to in one) if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], s_anywhere));
+            foreach (Origin to in one) Store(to, s_anywhere);
         }
+
+        void Store(Origin to, Origin[] value)
+        {
+            if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], value));
+            else if (to.Kind == From.PlaceOfVariable) variables[to.Number].UnionWith(value);
+        }
+
+        static Origin At(Origin place) => new(place.Kind == From.PlaceOfField ? From.Field : From.Variable, place.Number);
     }
 
     private static Origin[] Both(Origin[] a, Origin[] b) => ReferenceEquals(a, b) ? a : [.. a.Union(b)];
@@ -263,6 +303,21 @@ internal sealed partial class ClassesGiven
 
     /// <summary>What a method of <c>Interlocked</c> or <c>Volatile</c> does to the place that it is given first. It writes only what it is given second.</summary>
     private static Access? WhatIsDoneTo(CodeAssembly assembly, EntityHandle token)
+    {
+        return NameInNet(assembly, token) switch
+        {
+            ("System.Threading.Volatile", "Read") => Access.Reads,
+            ("System.Threading.Volatile", "Write") => Access.Writes,
+            ("System.Threading.Interlocked", "Exchange" or "CompareExchange") => Access.ReadsAndWrites,
+            _ => null,
+        };
+    }
+
+    /// <summary>Whether a call is <c>Array.Resize</c>. It writes a new array of the same type to the place that it is given first, or leaves the one that is there.</summary>
+    private static bool IsResize(CodeAssembly assembly, EntityHandle token) => token.Kind == HandleKind.MethodSpecification && NameInNet(assembly, token) is ("System.Array", "Resize");
+
+    /// <summary>The type and the name of a method when it is one of the core library of .NET, and its type has no type arguments.</summary>
+    private static (string Type, string Name)? NameInNet(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.MethodSpecification) token = assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method;
         StringHandle name;
@@ -278,12 +333,6 @@ internal sealed partial class ClassesGiven
             (name, type) = (definition.Name, definition.GetDeclaringType());
         }
         if (type.Kind == HandleKind.TypeSpecification || !assembly.IsOfCoreLib(type)) return null;
-        return (assembly.NameOf(type), assembly.Metadata.GetString(name)) switch
-        {
-            ("System.Threading.Volatile", "Read") => Access.Reads,
-            ("System.Threading.Volatile", "Write") => Access.Writes,
-            ("System.Threading.Interlocked", "Exchange" or "CompareExchange") => Access.ReadsAndWrites,
-            _ => null,
-        };
+        return (assembly.NameOf(type), assembly.Metadata.GetString(name));
     }
 }

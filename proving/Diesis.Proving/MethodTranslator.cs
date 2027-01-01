@@ -30,6 +30,9 @@ internal sealed record MethodModel(
     /// <summary>Whether it is a model of the second kind, which is given all objects there are and says how they are at the end.</summary>
     public bool IsInMemory { get; init; }
 
+    /// <summary>For a model with one memory, what its values stand for.</summary>
+    public ModelNotes? Notes { get; init; }
+
     /// <summary>For a model with one memory, the arrays that it gives back to an <c>ArrayPool</c>.</summary>
     public IReadOnlyCollection<ModelValue> GivenBackToPool { get; init; } = [];
 

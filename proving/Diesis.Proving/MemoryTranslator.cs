@@ -428,6 +428,7 @@ internal sealed partial class MemoryTranslator
             {
                 if (_homes.ContainsKey(i)) Write(state, HomeOf(state, i), LayoutOf(i), given[i].Leaves, given[i].Source);
                 else state.Variables[i] = given[i];
+                NoteSealed(given[i], state);
                 continue;
             }
             // Of a local that nobody reads before it is written, the type does not matter.
@@ -462,7 +463,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), StartedTypes = _started };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), StartedTypes = _started, Notes = _notes };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
@@ -494,6 +495,8 @@ internal sealed partial class MemoryTranslator
         if (!_variableLayouts.TryGetValue(variable, out MemoryLayout? layout)) _variableLayouts.Add(variable, layout = _layouts.Of(_code.Variables[variable].Type));
         return layout;
     }
+
+    private readonly ModelNotes _notes = new();
 
     private ModelValue Of(string function, params ModelValue[] arguments) => _values.Calculate(RealFunction.OfMemory(function), arguments);
 
