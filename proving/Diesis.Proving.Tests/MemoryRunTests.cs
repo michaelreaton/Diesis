@@ -19,7 +19,7 @@ public class MemoryRunTests
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
         // .NET throws in the constructor when there is no list or an empty place in it.
-        ["Ends.OfMany(System.Exception[])"] = "new System.AggregateException, whose constructor does more than to keep what it gets",
+        ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
@@ -58,7 +58,7 @@ public class MemoryRunTests
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
                     if (check.Difference is { } difference) wrong.Add($"{name}: {difference}");
-                    else if (check.Same == 0 ? check.Why != reason || reason is null : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                    else if (check.Same == 0 ? reason is null || check.Why?.Contains(reason, StringComparison.Ordinal) != true : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
                 }
                 catch (Exception problem) when (problem is NotModeledException or NotSupportedException)
                 {

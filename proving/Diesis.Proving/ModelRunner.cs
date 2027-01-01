@@ -61,10 +61,10 @@ internal sealed class ModelRunner(CodeModels models)
         {
             return new ModelEnd(null, null, false);
         }
-        catch (NotSupportedException) when (World is not null)
+        catch (NotSupportedException problem) when (World is not null)
         {
             // An array that is too long, or a text of which nobody knows what it says.
-            return new ModelEnd(null, null, false);
+            return new ModelEnd(null, null, false) { Why = problem.Message };
         }
         finally
         {
@@ -724,4 +724,8 @@ internal sealed class ModelRunner(CodeModels models)
 /// <param name="Result">What it gave, if it gave something.</param>
 /// <param name="Exception">The full name of the exception's type, if it threw one.</param>
 /// <param name="Ended">Whether it ended within the steps that it had.</param>
-internal sealed record ModelEnd(object? Result, string? Exception, bool Ended);
+internal sealed record ModelEnd(object? Result, string? Exception, bool Ended)
+{
+    /// <summary>What a run cannot know, when it did not end because of that.</summary>
+    public string? Why { get; init; }
+}

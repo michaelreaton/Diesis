@@ -226,7 +226,7 @@ internal sealed partial class MemoryTranslator
                 "System.Object" => called.Name == ".ctor",
                 "System.Exception" when called.Name == "set_HResult" => true,
                 // It asks the runtime for the text.
-                "System.OutOfMemoryException" when called.Name == "GetDefaultMessage" => true,
+                "System.OutOfMemoryException" or "System.InsufficientMemoryException" when called.Name == "GetDefaultMessage" => true,
                 _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
             },
             _ => i.IsBranch && i.Operand > i.Offset,

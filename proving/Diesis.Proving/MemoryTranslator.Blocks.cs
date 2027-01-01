@@ -316,7 +316,7 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue copy = New(state);
         if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known);
-        else if (ExactOf(of.Single, state) is { } exact) IsOfClass(copy, exact, state);
+        else if ((ExactOf(of.Single, state) ?? (of.Layout?.Type is { } type && !CodeTypes.IsStruct(type) && IsSealed(type) ? type : null)) is { } exact) IsOfClass(copy, exact, state);
         state.Memory = Of("addCopy", state.Memory, of.Single);
         Push(state, of with { Leaves = [copy] });
     }

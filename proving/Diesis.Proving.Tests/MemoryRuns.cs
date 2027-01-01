@@ -473,7 +473,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
-        why = ended.Ended ? "" : "the model does not end within the steps";
+        why = ended.Ended ? "" : ended.Why ?? "the model does not end within the steps";
         return ended.Ended ? new ModelRun(world, memory, (RunEnd)ended.Result!) { Reached = reached } : null;
     }
 
@@ -485,7 +485,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         var of = (RealMemory)memory.World;
         // The number of an object, or that of the object in which a place is.
-        IEnumerable<ulong> seen = of.LookAt(memory, roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0), MostObjects);
+        IEnumerable<ulong> seen = RealMemory.LookAt(memory, roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0), MostObjects);
         // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
         foreach (ulong number in seen)
             if (of.TryFind(number, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);

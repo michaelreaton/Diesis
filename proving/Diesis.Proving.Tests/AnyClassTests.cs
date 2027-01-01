@@ -128,8 +128,9 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     {
         string[] chosen = ChoicesOf(name).Split("; ");
         Assert.Equal("System.DayOfWeek", chosen[0]);
-        // The others are those of this assembly.
-        Assert.All(chosen[1..], one => Assert.True(_loaded.GetType(one.Replace("Samples.", "Samples+", StringComparison.Ordinal))!.IsEnum));
+        // The others are those of this assembly. A model writes a point before the name of a type that stands in another one.
+        ILookup<string, Type> types = _loaded.GetTypes().ToLookup(static t => t.FullName!.Replace('+', '.'), StringComparer.Ordinal);
+        Assert.All(chosen[1..], one => Assert.True(types[one].Single().IsEnum));
     }
 
     private string ChoicesOf(string name)
