@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using Xunit;
 
@@ -102,6 +104,33 @@ public class KnownConstantTests
         // Only these two entries are read for January, so it does not matter which of the tables it is.
         Assert.Contains("def Compiled.System.DateTime.get_DaysToMonth365 : Dotnet.Outcome (Array (BitVec 32)) :=\n  .value #[0#32, 31#32, 59#32,", text, StringComparison.Ordinal);
         Assert.Contains("def Compiled.System.DateTime.get_DaysToMonth366 : Dotnet.Outcome (Array (BitVec 32)) :=\n  .value #[0#32, 31#32, 60#32,", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>Each method of .NET that asks: a model with one memory follows one way where both do the same, and leaves the question open in the others. When this fails, read the new method and see where it belongs.</summary>
+    [Fact]
+    public void Each_method_that_asks_was_looked_at()
+    {
+        using var library = CodeLibrary.Beside(typeof(object).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CodeAssembly core = library.Load(typeof(object).Assembly.GetName().Name!);
+        CilMethod[] asking = [.. core.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(core, t)).Where(static m => m.Address != 0 && Asks(m))];
+        string[] both = ["System.DateTime.DateToTicks", "System.SpanHelpers.IndexOfAnyValueType", "System.String.Contains", "System.String.EndsWith", "System.String.StartsWith"];
+        Assert.Equal(both, asking.Where(KnownConstants.AreTheSame).Select(Name).Order(StringComparer.Ordinal));
+        // A model of GetTypeCode does not go into it, and for the others nobody has shown that both ways do the same.
+        string[] open = ["System.Math.SinCos", "System.MathF.SinCos", "System.Numerics.Matrix3x2.get_Item", "System.Numerics.Matrix3x2.set_Item", "System.Numerics.Matrix4x4.Shuffle2", "System.Numerics.Matrix4x4.get_Item", "System.Numerics.Matrix4x4.set_Item", "System.Type.GetTypeCode"];
+        Assert.Empty(asking.Where(static m => !KnownConstants.AreTheSame(m)).Select(Name).Except(open));
+
+        static string Name(CilMethod method) => $"{method.TypeName}.{method.Name}";
+        static bool Asks(CilMethod method)
+        {
+            MetadataReader metadata = method.Assembly.Metadata;
+            return CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display).Any(i =>
+            {
+                if (i.Operation != ILOpCode.Call) return false;
+                EntityHandle to = MetadataTokens.EntityHandle((int)i.Operand);
+                if (to.Kind == HandleKind.MethodSpecification) to = metadata.GetMethodSpecification((MethodSpecificationHandle)to).Method;
+                return to.Kind == HandleKind.MethodDefinition && metadata.StringComparer.Equals(metadata.GetMethodDefinition((MethodDefinitionHandle)to).Name, "IsKnownConstant");
+            });
+        }
     }
 
     /// <summary>The question in any other method is refused, since nobody has looked at both ways.</summary>

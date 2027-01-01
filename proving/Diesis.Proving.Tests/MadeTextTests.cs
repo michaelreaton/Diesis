@@ -30,7 +30,7 @@ public sealed class MadeTextTests : IDisposable
 
     private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
-    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Select(static m => m.Name)];
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Concat(Methods(typeof(KnownSamples))).Select(static m => m.Name)];
 
     public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
 
@@ -42,7 +42,7 @@ public sealed class MadeTextTests : IDisposable
         var models = new CodeModels();
         models.AddInMemory(method);
         string text = models.Write();
-        foreach (string gap in new[] { ".unknown ", "unknownText" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
+        foreach (string gap in new[] { ".unknown ", "unknownText", "whether the compiler knows" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
         // The messages of its exceptions .NET has in a table for each language.
         Assert.Equal(Regex.Count(text, "tellName \"System\\.SR\\."), Regex.Count(text, "\\.giveText"));
     }
@@ -184,7 +184,7 @@ public sealed class MadeTextTests : IDisposable
         Assert.InRange(checkedOnes, 200, int.MaxValue);
     }
 
-    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Single(m => m.Name == name);
+    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Concat(Methods(typeof(KnownSamples))).Single(m => m.Name == name);
 
     private void Compare(MethodInfo method)
     {

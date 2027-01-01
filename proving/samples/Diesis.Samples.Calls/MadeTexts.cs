@@ -211,6 +211,25 @@ public static class MadeTextSamples
     }
 }
 
+/// <summary>Questions with a number that the compiler knows. .NET goes a shorter way for some of these. Each is compiled with optimization from the first call on, so that the compiler does know it.</summary>
+public static class KnownSamples
+{
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool BeginsWithALetter(string a) => a.StartsWith('a');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool EndsWithALetter(string a) => a.EndsWith('z');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool BeginsWithAZero(string a) => a.StartsWith('\0') || a.EndsWith('\0');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool HasALetter(string a) => Has(a, "X");
+
+    /// <summary>It stands in the place of its call, and then the compiler knows the second text.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static bool Has(string a, string part) => a.Contains(part);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static int IndexInBothCases(string a) => a.AsSpan().IndexOfAny('x', 'X');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static long InJanuary(int year, int day) => new DateTime(year % 3000, 1, day % 33).Ticks;
+}
+
 /// <summary>Texts of which a model does not say each character, because others decide about them.</summary>
 public static class HalfMadeTextSamples
 {

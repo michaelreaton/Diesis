@@ -437,8 +437,8 @@ internal sealed partial class MemoryTranslator
                 {
                     if (t.Compare(ILOpCode.Ceq, c.Given[0], c.Given[1], c.Instruction, s, ref at) is { } same) t.PushBool(s, same);
                 },
-                // Whether the compiler knows the value depends on where it puts the method. Both answers have to lead to the same result.
-                "IsKnownConstant" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Says("whether the compiler knows a value", s)),
+                // Whether the compiler knows the value depends on where it puts the method.
+                "IsKnownConstant" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, KnownConstants.AreTheSame(t._code.OriginOf(c.Instruction).Method) ? t._values.False : t.Says("whether the compiler knows a value", s)),
                 "CreateSpan" when called.TypeArguments.Count == 1 => SpanOfData,
                 "InitializeArray" when count == 2 => ArrayOfData,
                 "GetHashCode" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.identityHash"), c.Given[0].Single)),
