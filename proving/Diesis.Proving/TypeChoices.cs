@@ -160,7 +160,7 @@ internal static partial class TypeChoices
         if (!name.Contains('.', System.StringComparison.Ordinal))
             return core.Types.GetPrimitiveType(name switch { "bool" => PrimitiveTypeCode.Boolean, "byte" => PrimitiveTypeCode.Byte, "char" => PrimitiveTypeCode.Char, "int" => PrimitiveTypeCode.Int32, "long" => PrimitiveTypeCode.Int64, _ => PrimitiveTypeCode.Double });
         if (!core.TryFindType(name, out TypeDefinitionHandle handle)) throw new NotModeledException($"the type {name}");
-        CilType found = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType));
+        CilType found = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
         int count = core.Metadata.GetTypeDefinition(handle).GetGenericParameters().Count;
         return count == 0 ? found : core.Types.GetGenericInstantiation(found, [.. Enumerable.Repeat(core.Types.GetPrimitiveType(PrimitiveTypeCode.Int32), count)]);
     }

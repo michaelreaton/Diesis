@@ -1,0 +1,137 @@
+name: Publish our reports
+
+# Twice a day: the place of Diesis in the Lean Kernel Arena and its times there, and what became of the bugs that it found in other libraries.
+# scripts/update-reports.py and proving/scripts/bug-reports.py write them into the README and the other pages, and this commits what changed. Most
+# days nothing does. What needs a person goes into one issue, which closes itself when nothing is left.
+#
+# The commit goes to main without a pull request. So only the files that are named below can change, every link in them is made by our own scripts, and
+# scripts/check-reports.py has to find that all pages agree. What reads the answers of others has no right to write anything, and what writes reads
+# only what that has found. It starts no other workflow.
+
+on:
+  schedule:
+    - cron: '40 3,15 * * *' # the Arena publishes its results at about 01:00
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-reports
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Find out what changed
+    if: github.repository == 'michaelreaton/Diesis' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      arena: ${{ steps.arena.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # To see when somebody last said in the list of bugs that they had looked.
+          fetch-depth: 0
+
+      # When the Arena says something for which there are no words yet, the rest goes on, and the issue says so.
+      - name: The place and the times in the Lean Kernel Arena
+        id: arena
+        continue-on-error: true
+        run: python3 -B scripts/update-reports.py
+
+      - name: What became of the bugs in other libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/found"
+          python3 -B proving/scripts/bug-reports.py --write --needs "$RUNNER_TEMP/found/needs.md"
+          python3 -B scripts/check-reports.py
+          git diff --binary > "$RUNNER_TEMP/found/changes.patch"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: found
+          path: ${{ runner.temp }}/found
+          retention-days: 7
+
+  write:
+    name: Commit what changed
+    needs: look
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: found
+          path: ${{ runner.temp }}/found
+
+      - name: Commit the pages that are named here, and no others
+        env:
+          PAGES: README\.md|docs/arena\.md|docs/nuget\.md|docs/images/arena\.json|docs/images/mathlib-(dark|light)\.svg|proving/docs/bugs-found\.md
+        run: |
+          set -euo pipefail
+          if [[ ! -s "$RUNNER_TEMP/found/changes.patch" ]]; then echo "nothing changed"; exit 0; fi
+          git apply --index "$RUNNER_TEMP/found/changes.patch"
+          other="$(git status --porcelain | grep -vxE "M  ($PAGES)" || true)"
+          if [[ -n "$other" ]]; then echo "changed, and not ours to commit: $other"; exit 1; fi
+          python3 -B scripts/check-reports.py
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m 'Bring the reports about the Arena and the bugs up to date'
+          git push origin HEAD:main
+
+  # Only when main has what this run found out, or the issue would speak about a page that nobody sees.
+  ask:
+    name: Ask somebody to look at the rest
+    needs: [look, write]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: found
+          path: ${{ runner.temp }}/found
+
+      - name: Write, close or open the one issue about it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Reports that somebody has to look at
+          ARENA: ${{ needs.look.outputs.arena }}
+          HERE: ${{ github.server_url }}/${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/found"
+          if [[ "$ARENA" != success ]]; then
+            echo "- \`scripts/update-reports.py\` did not write the newest results of the Lean Kernel Arena: it could not get them, or they have something for which it has no words. [The log]($HERE/actions/runs/$RUN) says what." >> needs.md
+          fi
+          known="$(gh issue list --state all --author 'app/github-actions' --limit 100 --json number,title,state \
+            --jq 'map(select(.title == env.TITLE))[0] // empty | "\(.number) \(.state)"')"
+          read -r number state <<< "$known"
+          if [[ ! -s needs.md ]]; then
+            if [[ "${state:-}" == OPEN ]]; then gh issue close "$number" --comment 'Nothing is left to look at.'; fi
+            exit 0
+          fi
+          {
+            echo "This is what a script cannot decide about [the bugs that Diesis found]($HERE/blob/main/proving/docs/bugs-found.md) and our place in the Arena:"
+            echo
+            cat needs.md
+            echo
+            echo 'Change the state in the list if it has to change, and the sentence "Last looked at". What happened before that change counts as looked at, and when nothing is left this issue closes itself.'
+          } > body.md
+          if [[ -z "${number:-}" ]]; then
+            gh issue create --title "$TITLE" --body-file body.md
+            exit 0
+          fi
+          if [[ "$(gh issue view "$number" --json body --jq .body)" != "$(cat body.md)" ]]; then gh issue edit "$number" --body-file body.md; fi
+          if [[ "$state" == CLOSED ]]; then gh issue reopen "$number"; fi

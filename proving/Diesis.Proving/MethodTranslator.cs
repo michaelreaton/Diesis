@@ -54,6 +54,9 @@ internal sealed record MethodModel(
     /// <summary>Whether the method asks for the culture of the thread, or for what .NET keeps of a culture, as <see cref="ConditionKind.PlainCulture"/> says it.</summary>
     public bool AsksCulture { get; init; }
 
+    /// <summary>Whether the method asks an object of which it does not know the class for an interface, as <see cref="ConditionKind.InterfacesByClass"/> says it.</summary>
+    public bool AsksForInterfaces { get; init; }
+
     /// <summary>
     /// The types whose static constructor may fail, or do something that others see, as far as the code tells. .NET runs it at the first use of the type. A model with one memory begins where that has been, so this has to be said.
     /// </summary>
@@ -114,7 +117,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || AsksCulture || StartedTypes.Count > 0 || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || AsksCulture || AsksForInterfaces || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -147,6 +150,7 @@ internal sealed record MethodModel(
         if (KeepsOperands) yield return new ModelCondition(ConditionKind.OperandsKept);
         if (HasLongVectors) yield return new ModelCondition(ConditionKind.LongVectors);
         if (AsksCulture) yield return new ModelCondition(ConditionKind.PlainCulture);
+        if (AsksForInterfaces) yield return new ModelCondition(ConditionKind.InterfacesByClass);
         foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
@@ -198,11 +202,12 @@ internal enum ConditionKind
     OperandsKept,
     LongVectors,
     PlainCulture,
+    InterfacesByClass,
 }
 
 /// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, that nobody uses an array that was given back to a pool, or that no struct is copied partly over itself on a way that the model does not show.</summary>
 /// <param name="Kind">Which kind of condition this is.</param>
-/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/>, <see cref="ConditionKind.StructsApart"/> and <see cref="ConditionKind.PlainCulture"/>.</param>
+/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/>, <see cref="ConditionKind.StructsApart"/>, <see cref="ConditionKind.PlainCulture"/> and <see cref="ConditionKind.InterfacesByClass"/>.</param>
 /// <param name="Second">The other place. Only for <see cref="ConditionKind.DifferentPlaces"/>.</param>
 internal sealed record ModelCondition(ConditionKind Kind, string? First = null, string? Second = null)
 {
@@ -220,6 +225,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.OperandsKept => "kept",
         ConditionKind.LongVectors => "long",
         ConditionKind.PlainCulture => "plain",
+        ConditionKind.InterfacesByClass => "cast",
         _ => "fit",
     };
 
@@ -236,6 +242,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.OperandsKept => LeanSyntax.OperandsKept,
         ConditionKind.LongVectors => LeanSyntax.LongVectors,
         ConditionKind.PlainCulture => LeanSyntax.PlainCulture,
+        ConditionKind.InterfacesByClass => LeanSyntax.InterfacesByClass,
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -253,6 +260,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.OperandsKept => ".NET leaves out no operand of Math.Max or Math.Min that does something",
         ConditionKind.LongVectors => "a Vector<T> has 32 bytes, as on a processor with AVX2",
         ConditionKind.PlainCulture => "the culture of the thread is one of .NET and of no class derived from CultureInfo, and what .NET keeps of a culture was asked for before",
+        ConditionKind.InterfacesByClass => "the class of an object says which interfaces it has, so none is an IDynamicInterfaceCastable and none belongs to COM",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
     };
@@ -794,7 +802,7 @@ internal sealed partial class MethodTranslator
                 Element(type.Element!.Parts[1].Type, kept);
                 return;
             }
-            if (type.Element is { } element) Element(element, CodeTypes.ElementOfList(code) ?? CodeTypes.ElementOfSpan(code) ?? CodeTypes.ElementOfMemory(code) ?? code.Element!);
+            if (type.Element is { } element) Element(element, CodeTypes.ElementIn(code));
             for (int i = 0; i < type.Parts.Count; i++)
             {
                 ModelField field = type.Parts[i];
@@ -812,15 +820,25 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    /// <summary>Whether the types of two places let them be one, or one of them be in the other.</summary>
-    private static bool MayMeet(Reached a, Reached b)
+    /// <summary>
+    /// Whether two places can be one, or one of them be in the other. Behind <c>ref</c>, <c>in</c>, <c>out</c> and a span is something that is somewhere else, so two of these can be one unless there is a reason why not. An array or
+    /// an object is known by its type, and so is the array or the text behind a memory.
+    /// </summary>
+    private bool MayMeet(Reached a, Reached b)
     {
+        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
+        if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
         return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
 
-        // Behind ref, in and out is something that is somewhere else, and a span or memory is no array of its own either.
-        static bool MayLead(Reached from, Reached to)
-            => (from.IsWithin ? from.Type : CodeTypes.ElementShown(from.Code) is not null ? from.Type.Element : null) is { } shown
-                && (to.IsWithin ? CodeTypes.MayLeadTo(to.Type, shown) : CodeTypes.MayLeadInto(to.Type, shown));
+        static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
+
+        bool MayLead(Reached from, Reached to)
+        {
+            (ModelType Type, CilType Code) whole = (to.Type, to.Code);
+            bool isInArray = !from.IsWithin && CodeTypes.ElementOfMemory(from.Code) is not null;
+            return (from.IsWithin ? (from.Type, from.Code) : CodeTypes.ElementShown(from.Code) is { } element ? (from.Type.Element!, element) : ((ModelType, CilType)?)null) is { } shown
+                && (to.IsWithin ? CodeTypes.MayLeadTo(types, whole, shown, isInArray) : CodeTypes.MayLeadInto(types, whole, shown, isInArray));
+        }
     }
 
     /// <summary>
@@ -856,6 +874,7 @@ internal sealed partial class MethodTranslator
             : model.KeepsOperands ? "Math.Min or Math.Max with NaN and an operand that has an effect"
             : model.HasLongVectors ? "a vector that is as long as the processor has it"
             : model.AsksCulture ? "a culture, which can be of a class of the program"
+            : model.AsksForInterfaces ? MemoryTranslator.SaysItself
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
@@ -1198,7 +1217,7 @@ internal sealed partial class MethodTranslator
                 record = record.Element!;
                 continue;
             }
-            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementOfList(type) ?? CodeTypes.ElementOfSpan(type) ?? CodeTypes.ElementOfMemory(type) ?? type.Element!, record.Element!);
+            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementIn(type), record.Element!);
         }
         return type;
     }
@@ -1411,14 +1430,14 @@ internal sealed partial class MethodTranslator
             if (!isForRounds && type.IsOptional && ways.Select((w, i) => Known(_values.IsNone(w), places[i])).All(answer => answer == _values.False)) return _values.Some(MeetIn([.. ways.Select(_values.Content)], name));
             RequireNullsWithFields(ways);
             if (type.HasParts) return OneOf(type, [.. type.Parts.Select((p, i) => MeetIn([.. ways.Select(w => _values.Part(w, i))], p.Name))], ways);
-            // On the stack a bool is a number. As a parameter it is a bool again.
+            // On the stack a bool is a number, and a variable or field of 8 or 16 bits can be made of one. As a parameter it is a bool again.
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = type != ModelType.Bool && !bools.Contains(null);
             ModelValue parameter = VariableFor(isBool ? ModelType.Bool : type, name, ways);
             join.Parameters.Add(parameter);
             _standsFor.Add(parameter, [.. ways]);
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
-            return isBool ? _values.FromBool(parameter) : parameter;
+            return isBool ? _values.Resize(_values.FromBool(parameter), type.Width, signed: false) : parameter;
         }
     }
 
@@ -1841,8 +1860,8 @@ internal sealed partial class MethodTranslator
         }
         else if (result == _null && !IsString(type))
         {
-            // What an old test keeps and what a static field has are never asked whether they are null.
-            if (_open is not null || _method.Initializer is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
+            // What an old test keeps and what a static field has are never asked whether they are null. A span or a Memory is a struct, and only a damaged method gives null for one.
+            if (_open is not null || _method.Initializer is not null || CodeTypes.ElementShown(type) is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
             _givesNull = true;
             result = _values.None(ModelType.OptionalOf(given));
         }
@@ -2570,7 +2589,11 @@ internal sealed partial class MethodTranslator
         {
             Variable(number, state.Locals);
             if (state.LocalHasEffect[number]) state.Effects++;
-            Push(state, Widen(state.Locals[number] ?? throw Refuse("a variable that is read before it is written", instruction), _localTypes[number], instruction));
+            ModelValue? there = state.Locals[number];
+            // .NET makes every variable empty before the method begins. For an array that is null, and a span or a Memory has no elements then. In C# nobody reads one before it is written, and
+            // for other languages there is no model.
+            if (there is null || (there == _null && CodeTypes.ElementShown(_localTypes[number]) is not null)) throw Refuse("a variable that is read before it is written", instruction);
+            Push(state, Widen(there, _localTypes[number], instruction));
             return true;
         }
 
@@ -2584,7 +2607,7 @@ internal sealed partial class MethodTranslator
             // What is put together for a text is nowhere read as a value.
             if (value == _opaque && _localTypes[number].Text == Interpolation) return true;
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
-            bool isQuery = value.Pipeline is not null && CodeTypes.ElementOfList(_localTypes[number]) is not null;
+            bool isQuery = value.Pipeline is not null && ElementOfQuery(_localTypes[number]) is not null;
             bool isException = (value.Type.Kind == ModelTypeKind.Exception && _localTypes[number].IsReference)
                 || (value == _null && IsExceptionType(_localTypes[number]));
             state.Locals[number] = isQuery || isException || IsNewOfAnotherClass(value, _localTypes[number], state) ? value : Narrow(state, value, _localTypes[number], instruction);
@@ -2621,13 +2644,14 @@ internal sealed partial class MethodTranslator
     private ModelValue? BitwiseOfBools(ILOpCode operation, ModelValue a, ModelValue b)
     {
         if (operation is ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul || (a.IsLiteral && b.IsLiteral)) return null;
-        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second) return null;
-        return _values.FromBool(operation switch
+        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second || a.Type != b.Type) return null;
+        // A `long` can be 1 or 0 because of a condition, too, and it stays as wide as it is.
+        return _values.Resize(_values.FromBool(operation switch
         {
             ILOpCode.And => _values.And(first, second),
             ILOpCode.Or => _values.Or(first, second),
             _ => _values.Not(_values.Equal(first, second)),
-        });
+        }), a.Type.Width, signed: false);
     }
 
     // ---- arithmetic that can fail ---------------------------------------------------------

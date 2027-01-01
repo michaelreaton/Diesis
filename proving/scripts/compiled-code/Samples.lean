@@ -641,6 +641,14 @@ structure Compiled.Diesis.Samples.Prices where
   _all : Array (BitVec 32 × BitVec 32)
   _own : Array (BitVec 32 × BitVec 32)
 
+/-- Variables that a lambda or a local function shares with `Diesis.Samples.Lookups.OrderedWhileItIsAsked` -/
+structure Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_variables where
+  prices : Array (BitVec 32 × BitVec 32)
+
+/-- Variables that a lambda or a local function shares with `Diesis.Samples.Lookups.AnyThatIsAsked` -/
+structure Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_variables where
+  prices : Array (BitVec 32 × BitVec 32)
+
 /-- `int Diesis.Samples.Integers.Clamp(int x, int lo, int hi)` -/
 def Compiled.Diesis.Samples.Integers.Clamp (x lo hi : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   if hi.slt lo then .throws .argument
@@ -11877,6 +11885,51 @@ def Compiled.Diesis.Samples.SearchedArrays.Turned (values : Array (BitVec 32)) :
     if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
     else .value (Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat).reverse
 
+/-- `void Diesis.Samples.SearchedArrays.Sorts(int[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.Sorts (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value (Dotnet.sortBy BitVec.sle values values)
+
+/-- `uint[] Diesis.Samples.SearchedArrays.SortsWithoutASign(uint[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsWithoutASign (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32) × Array (BitVec 32)) :=
+  let v1 : Array (BitVec 32) := Dotnet.sortBy BitVec.ule values values
+  .value (v1, v1)
+
+/-- `System.Collections.Generic.List<short> Diesis.Samples.SearchedArrays.SortsAList(System.Collections.Generic.List<short> values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsAList (values : Array (BitVec 16)) : Dotnet.Outcome (Array (BitVec 16) × Array (BitVec 16)) :=
+  let v1 : Array (BitVec 16) := (Dotnet.sortBy BitVec.sle values values).push 1#16
+  .value (v1, v1)
+
+/-- `int Diesis.Samples.SearchedArrays.MiddleOf(int[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.MiddleOf (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+  if v1 = 0#32 then .value 0#32
+  else if v1.slt 0#32 then .throws .overflow
+  else
+    let v2 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
+    if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
+    else
+      let v3 : Array (BitVec 32) := Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat
+      let v4 : Array (BitVec 32) := Dotnet.sortBy BitVec.sle v3 v3
+      let v5 : BitVec 32 := (BitVec.ofNat 32 v4.size).sdiv 2#32
+      if v5.toNat < v4.size then .value (v4.getD v5.toNat 0#32)
+      else .throws .indexOutOfRange
+
+/-- `void Diesis.Samples.SearchedArrays.SortsLetters(char[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsLetters (values : Array (BitVec 16)) : Dotnet.Outcome (Array (BitVec 16)) :=
+  .value (Dotnet.sortBy BitVec.ule values values)
+
+/-- `void Diesis.Samples.SearchedArrays.SortsAnswers(bool[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsAnswers (values : Array Bool) : Dotnet.Outcome (Array Bool) :=
+  .value (Dotnet.sortBy Dotnet.boolLe values values)
+
+/-- `void Diesis.Samples.SearchedArrays.SortsWide(System.Int128[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsWide (values : Array (BitVec 128)) : Dotnet.Outcome (Array (BitVec 128)) :=
+  .value (Dotnet.sortBy BitVec.sle values values)
+
+/-- `void Diesis.Samples.SearchedArrays.SortsWideWithoutASign(System.UInt128[] values)` -/
+def Compiled.Diesis.Samples.SearchedArrays.SortsWideWithoutASign (values : Array (BitVec 128)) : Dotnet.Outcome (Array (BitVec 128)) :=
+  .value (Dotnet.sortBy BitVec.ule values values)
+
 /-- `void Diesis.Samples.SearchedArrays.ClearsAPart(int[] values, int start, int count)` -/
 def Compiled.Diesis.Samples.SearchedArrays.ClearsAPart (values : Array (BitVec 32)) (start count : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
   if start.slt 0#32 || (count.slt 0#32 || (BitVec.ofNat 32 values.size).ult (start + count)) then .throws .indexOutOfRange
@@ -12925,6 +12978,18 @@ def Compiled.Diesis.Samples.SortedNumbers.Median (values : Array Dotnet.Double) 
 /-- `void Diesis.Samples.SortedNumbers.InPlace(double[] values)` -/
 def Compiled.Diesis.Samples.SortedNumbers.InPlace (values : Array Dotnet.Double) : Dotnet.Outcome (Array Dotnet.Double) :=
   .value (Dotnet.Double.sort values)
+
+/-- `void Diesis.Samples.SortedNumbers.InASpan(double[] values)` -/
+def Compiled.Diesis.Samples.SortedNumbers.InASpan (values : Array Dotnet.Double) : Dotnet.Outcome (Array Dotnet.Double) :=
+  .value (Dotnet.Double.sort values)
+
+/-- `float Diesis.Samples.SortedNumbers.SmallestOfASpan(float[] values)` -/
+def Compiled.Diesis.Samples.SortedNumbers.SmallestOfASpan (values : Array Dotnet.Single) : Dotnet.Outcome (Dotnet.Single × Array Dotnet.Single) :=
+  if BitVec.ofNat 32 values.size = 0#32 then .value (Dotnet.Single.mk 0#32 /- 0 -/, values)
+  else
+    let v1 : Array Dotnet.Single := Dotnet.Single.sort values
+    if (0#32).toNat < v1.size then .value (v1.getD (0#32).toNat (Dotnet.Single.mk 0#32 /- 0 -/), v1)
+    else .throws .indexOutOfRange
 
 /-- `double Diesis.Samples.SortedNumbers.SmallestOf(System.Collections.Generic.List<double> values, double other)` -/
 def Compiled.Diesis.Samples.SortedNumbers.SmallestOf (values : Array Dotnet.Double) (other : Dotnet.Double) : Dotnet.Outcome (Dotnet.Double × Array Dotnet.Double) :=
@@ -17484,6 +17549,58 @@ def Compiled.Diesis.Samples.Lookups.ByAProperty (prices : Compiled.Diesis.Sample
 /-- `int Diesis.Samples.Lookups.ByAProperty(Diesis.Samples.Prices prices)` for calls in which every dictionary that is written to or asked for a key was made without a comparer of its own -/
 def Compiled.Diesis.Samples.Lookups.ByAProperty.when (prices : Compiled.Diesis.Samples.Prices) (_keys : Dotnet.UsualKeys) : Dotnet.Outcome (BitVec 32) :=
   Compiled.Diesis.Samples.Lookups.ByAProperty prices
+
+/-- Lambda 1 in `Diesis.Samples.Lookups.OrderedWhileItIsAsked` -/
+def Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_lambda1 (_self : Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_variables) (a : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  .value a
+
+/-- One round of loop 1 in `int[] Linq.Pipeline.Select_ToArray(System.Collections.Generic.IReadOnlyList<int> source, System.Func<int, int> step1)` where step1 is lambda 1 in `Diesis.Samples.Lookups.OrderedWhileItIsAsked` -/
+def Compiled.Linq.Pipeline.Select_ToArray_of_int_int_with_Diesis_Samples_Lookups_OrderedWhileItIsAsked_lambda1.loop1 (source : Array (BitVec 32)) (prices : Array (BitVec 32 × BitVec 32)) (x1 : BitVec 32) (x2 : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) (Array (BitVec 32))) :=
+  if x1.slt (BitVec.ofNat 32 source.size) then
+    if x1.toNat < source.size then
+      (Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_lambda1 { prices := prices } (source.getD x1.toNat 0#32)).bind fun (r1 : BitVec 32) =>
+        if x1.toNat < x2.size then .value (.next (x1 + 1#32, x2.setIfInBounds x1.toNat r1))
+        else .throws .indexOutOfRange
+    else .throws .argumentOutOfRange
+  else .value (.done x2)
+
+/-- `int[] Linq.Pipeline.Select_ToArray(System.Collections.Generic.IReadOnlyList<int> source, System.Func<int, int> step1)` where step1 is lambda 1 in `Diesis.Samples.Lookups.OrderedWhileItIsAsked` -/
+def Compiled.Linq.Pipeline.Select_ToArray_of_int_int_with_Diesis_Samples_Lookups_OrderedWhileItIsAsked_lambda1 (source : Array (BitVec 32)) (step1 : Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_variables) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 source.size
+  if v1.slt 0#32 then .throws .overflow
+  else
+    Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 32)) =>
+       Compiled.Linq.Pipeline.Select_ToArray_of_int_int_with_Diesis_Samples_Lookups_OrderedWhileItIsAsked_lambda1.loop1 source step1.prices s.1 s.2) (0#32, Array.replicate v1.toNat 0#32)
+
+/-- `int[] Diesis.Samples.Lookups.OrderedWhileItIsAsked(System.Collections.Generic.Dictionary<int, int> prices, int[] articles)` -/
+def Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked (prices : Array (BitVec 32 × BitVec 32)) (articles : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  (Compiled.Linq.Pipeline.Select_ToArray_of_int_int_with_Diesis_Samples_Lookups_OrderedWhileItIsAsked_lambda1 articles { prices := prices }).bind fun (r1 : Array (BitVec 32)) =>
+    .value (Dotnet.sortBy BitVec.sle r1 articles)
+
+/-- `int[] Diesis.Samples.Lookups.OrderedWhileItIsAsked(System.Collections.Generic.Dictionary<int, int> prices, int[] articles)` for calls in which every dictionary that is written to or asked for a key was made without a comparer of its own -/
+def Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked.when (prices : Array (BitVec 32 × BitVec 32)) (articles : Array (BitVec 32)) (_keys : Dotnet.UsualKeys) : Dotnet.Outcome (Array (BitVec 32)) :=
+  Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked prices articles
+
+/-- Lambda 1 in `Diesis.Samples.Lookups.AnyThatIsAsked` -/
+def Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_lambda1 (self : Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_variables) (a : BitVec 32) : Dotnet.Outcome Bool :=
+  .value (!(Dotnet.lookup self.prices a).isNone)
+
+/-- `bool Linq.Pipeline.Select_Any_OfEach(System.Collections.Generic.IReadOnlyList<int> source, System.Func<int, bool> step1)` where step1 is lambda 1 in `Diesis.Samples.Lookups.AnyThatIsAsked` -/
+def Compiled.Linq.Pipeline.Select_Any_OfEach_of_int_bool_with_Diesis_Samples_Lookups_AnyThatIsAsked_lambda1 (source : Array (BitVec 32)) (step1 : Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_variables) : Dotnet.Outcome Bool :=
+  if (0#32).slt (BitVec.ofNat 32 source.size) then
+    if (0#32).toNat < source.size then
+      (Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_lambda1 step1 (source.getD (0#32).toNat 0#32)).bind fun (_ : Bool) =>
+        .value true
+    else .throws .argumentOutOfRange
+  else .value false
+
+/-- `bool Diesis.Samples.Lookups.AnyThatIsAsked(System.Collections.Generic.Dictionary<int, int> prices, int[] articles)` -/
+def Compiled.Diesis.Samples.Lookups.AnyThatIsAsked (prices : Array (BitVec 32 × BitVec 32)) (articles : Array (BitVec 32)) : Dotnet.Outcome Bool :=
+  Compiled.Linq.Pipeline.Select_Any_OfEach_of_int_bool_with_Diesis_Samples_Lookups_AnyThatIsAsked_lambda1 articles { prices := prices }
+
+/-- `bool Diesis.Samples.Lookups.AnyThatIsAsked(System.Collections.Generic.Dictionary<int, int> prices, int[] articles)` for calls in which every dictionary that is written to or asked for a key was made without a comparer of its own -/
+def Compiled.Diesis.Samples.Lookups.AnyThatIsAsked.when (prices : Array (BitVec 32 × BitVec 32)) (articles : Array (BitVec 32)) (_keys : Dotnet.UsualKeys) : Dotnet.Outcome Bool :=
+  Compiled.Diesis.Samples.Lookups.AnyThatIsAsked prices articles
 
 /-- `int Diesis.Samples.Lookups.OfAnException(System.Collections.Generic.Dictionary<int, int> prices, int article)` -/
 def Compiled.Diesis.Samples.Lookups.OfAnException (prices : Array (BitVec 32 × BitVec 32)) (article : BitVec 32) : Dotnet.Outcome (BitVec 32) :=

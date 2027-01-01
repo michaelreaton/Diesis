@@ -23,16 +23,20 @@ internal ref struct LineReader(ReadOnlySpan<byte> line)
     /// <summary>A number with at most nine digits, and with no zero before others.</summary>
     public bool Number(out int number)
     {
+        // A file of a large library has hundreds of millions of digits, and both of these are faster than what they stand for.
+        ReadOnlySpan<byte> rest = _rest;
+        int read = 0;
         number = 0;
         int length = 0;
-        while (length < _rest.Length && (uint)(_rest[length] - '0') <= 9)
+        while (length < rest.Length && (uint)(rest[length] - '0') <= 9)
         {
             if (length == 9) return false;
-            number = 10 * number + (_rest[length] - '0');
+            read = 10 * read + (rest[length] - '0');
             length++;
         }
-        if (length == 0 || (length > 1 && _rest[0] == '0')) return false;
-        _rest = _rest[length..];
+        if (length == 0 || (length > 1 && rest[0] == '0')) return false;
+        number = read;
+        _rest = rest[length..];
         return true;
     }
 

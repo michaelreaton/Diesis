@@ -9,6 +9,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -232,6 +233,17 @@ internal static class CompiledCodeSupport
         return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(t => TypeOf(assembly, t))]) : found;
     }
 
+    /// <summary>
+    /// Whether a method can change a field with a reference while it also has the object. A <c>readonly</c> field changes like that only in calls that a constructor makes.
+    /// </summary>
+    /// <remarks>
+    /// For a <c>readonly</c> field the translator itself is asked, since no other call than these can do it. So the comparison with .NET finds a wrong model of such a call, and not a field that the translator
+    /// takes for one that stays. For that there are the tests of <see cref="ReadOnlyFieldsTests"/>, which run the constructors.
+    /// </remarks>
+    internal static bool MayBeWrittenByReference(CodeAssembly assembly, FieldDefinitionHandle field)
+        => CodeTypes.MayBeReferredTo(assembly, field)
+            && ((assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.InitOnly) == 0 || assembly.Library.StaticFields.MayBeWritten(assembly, field));
+
     /// <summary>A type that a method is used for, or for which it tests a parameter.</summary>
     internal static Type TypeOf(Assembly assembly, CilType type) => type.Kind switch
     {
@@ -260,7 +272,7 @@ internal static class CompiledCodeSupport
         // A field of a base class in another assembly can have the number of one here.
         => KnownFields.GetValue(type, static _ => []).GetOrAdd((MetadataTokens.GetToken(field.Handle), field.Home?.Name), static (asked, of) => FieldsOf(of).Single(f => f.MetadataToken == asked.Token && (asked.Home is null || f.Module.Assembly.GetName().Name == asked.Home)), type);
 
-    /// <summary>The fields that were asked for already. A type of an assembly that is unloaded takes its own with it.</summary>
+    /// <summary>The fields that were asked for already.</summary>
     private static readonly ConditionalWeakTable<Type, System.Collections.Concurrent.ConcurrentDictionary<(int Token, string? Home), FieldInfo>> KnownFields = [];
 
     /// <summary>The method of an interface that gives a property, for the interface itself or for a class behind it.</summary>

@@ -49,7 +49,7 @@ internal sealed class ClassesBelow
         {
             TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
             if ((definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
-            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, 0));
             int count = definition.GetGenericParameters().Count;
             if (count == 0) _plain.Add(declared);
             else _generic.Add(assembly.Types.GetGenericInstantiation(declared, [.. Enumerable.Range(0, count).Select(i => assembly.Types.GetGenericTypeParameter(CilContext.None, i))]));
@@ -137,7 +137,7 @@ internal sealed class ClassesBelow
                 bool isInterface = (definition.Attributes & TypeAttributes.Interface) != 0;
                 if ((definition.Attributes & TypeAttributes.Sealed) != 0 || (!isInterface && definition.BaseType.IsNil)) continue;
                 int count = definition.GetGenericParameters().Count;
-                CilType type = CodeTypes.AsInSignature(_assembly.Types.GetTypeFromDefinition(_assembly.Metadata, handle, (byte)SignatureTypeKind.Class));
+                CilType type = CodeTypes.AsInSignature(_assembly.Types.GetTypeFromDefinition(_assembly.Metadata, handle, 0));
                 if (count > 0) type = _assembly.Types.GetGenericInstantiation(type, [.. Enumerable.Range(0, count).Select(i => _assembly.Types.GetGenericTypeParameter(CilContext.None, i))]);
                 bool isTakenOn = isInterface && ((definition.Attributes & TypeAttributes.Import) != 0 || _assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.InteropServices.DynamicInterfaceCastableImplementationAttribute"));
                 if (!isTakenOn && !CodeTypes.IsForOthers(type, isNetOne: false)) continue;

@@ -51,6 +51,8 @@ internal static class ChangedCommand
         w.WriteString("schema", ChangedReport.Schema);
         w.WriteString("verdict", Gate.VerdictText(exit));
         w.WriteNumber("exitCode", exit);
+        w.WriteString("reason", exit == CheckExport.ExitAccepted && report is not null
+            ? Gate.ReasonToAccept(report.Declarations) : Gate.VerdictText(exit));
         w.WriteString("kernel", KernelIdentity.Value);
         w.WriteString("export", options.Path);
         w.WriteString("record", options.Record);

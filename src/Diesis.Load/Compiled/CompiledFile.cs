@@ -46,7 +46,7 @@ internal sealed class CompiledFile : IDisposable
 
     public long Length { get; }
 
-    /// <summary>The number of the file format. Lean 4.35 and 4.36 write 2, Lean 4.37 writes 4 and Lean 4.38 writes 5.</summary>
+    /// <summary>The number of the file format. Lean 4.33 to 4.36 write 2, Lean 4.37 writes 4 and Lean 4.38 writes 5.</summary>
     public int Format { get; private set; }
 
     /// <summary>The version of the Lean that wrote the file, for example <c>4.37.1</c>.</summary>
@@ -118,7 +118,7 @@ internal sealed class CompiledFile : IDisposable
         if (!header.AsSpan(0, 5).SequenceEqual("olean"u8)) throw Damaged("it does not begin as a compiled module of Lean does");
         Format = header[5];
         if (Format is not (2 or 4 or 5))
-            throw Damaged($"it has the file format {Format}; this reader knows 2 (Lean 4.35 and 4.36), 4 (Lean 4.37) and 5 (Lean 4.38)");
+            throw Damaged($"it has the file format {Format}; this reader knows 2 (Lean 4.33 to 4.36), 4 (Lean 4.37) and 5 (Lean 4.38)");
         // The flag says that big numbers are stored as the GMP library keeps them, which Lean did until 4.37.
         if (header[6] != (Format == 5 ? 0 : 1)) throw Damaged($"its flags are {header[6]}, which no release of Lean writes in the format {Format}");
         LeanVersion = Text(header.AsSpan(VersionAt, VersionBytes), "Lean version");

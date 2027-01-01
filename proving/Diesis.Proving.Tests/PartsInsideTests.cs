@@ -26,7 +26,7 @@ public sealed class PartsInsideTests
     public void What_is_written_to_an_array_is_seen_in_a_part_of_it_wherever_that_is(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("parts", isCollectible: true);
+        var context = LoadedCopies.New("parts");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -65,7 +65,6 @@ public sealed class PartsInsideTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong.DistinctBy(static w => w[..w.IndexOf(" on (", StringComparison.Ordinal)]).Take(60))}");
         Assert.True(asked["Changing"] > 200 && asked["Reading"] > 200 && asked["Copied"] > 150, string.Join(", ", asked));
         Assert.True(refusedAsParts > 50, $"only {refusedAsParts} are refused for this reason");

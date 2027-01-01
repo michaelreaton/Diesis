@@ -88,13 +88,13 @@ public sealed class LibraryCheckTests
         string path = Path.GetTempFileName();
         try
         {
-            using (var report = new Report(path, "a"))
+            using (var report = new Report(path, "a", ["1 First()", "2 Second()", "3 Third()"]))
             {
                 report.Begin("1 First()");
                 report.End("1 First()", Outcome.Same, 5, 0, "");
                 report.Begin("2 Second()");
             }
-            using (var again = new Report(path, "a"))
+            using (var again = new Report(path, "a", ["1 First()", "2 Second()", "3 Third()"]))
             {
                 Assert.True(again.IsDone("1 First()"));
                 Assert.True(again.IsDone("2 Second()"));
@@ -120,7 +120,7 @@ public sealed class LibraryCheckTests
             File.Copy(made, library);
             File.WriteAllText(beside, "1");
             string subject = LibraryCheck.Subject(library, 200);
-            File.WriteAllText(report, $"about\t{subject}\nSame\t1 First()\t5\t0\t\n");
+            File.WriteAllText(report, $"about\t{subject}\t1\nbegin\t1 First()\nSame\t1 First()\t5\t0\t\n");
             Assert.Equal(subject, LibraryCheck.Subject(library, 200));
             Assert.NotEqual(subject, LibraryCheck.Subject(library, 100));
             File.WriteAllText(beside, "2");
@@ -129,13 +129,15 @@ public sealed class LibraryCheckTests
             File.Copy(debug, library, overwrite: true);
             Assert.NotEqual(subject, LibraryCheck.Subject(library, 200));
 
-            using (var same = new Report(report, subject)) Assert.True(same.IsDone("1 First()"));
+            using (var same = new Report(report, subject, ["1 First()"])) Assert.True(same.IsDone("1 First()"));
             string[] lines = File.ReadAllLines(report);
-            Assert.Equal(2, lines.Length);
+            Assert.Equal(3, lines.Length);
+            // It has as many methods as the other build, so that only the build itself is another one.
+            File.WriteAllLines(report, [$"about\t{subject}\t{LibraryCountTests.Compared(made, 1)}", .. lines.Skip(1)]);
             Assert.Contains("is about another build", Assert.Throws<InvalidDataException>(() => new LibraryCheck(made, report, 200).Run(0, 1)).Message, StringComparison.Ordinal);
             // One from before there was a first line about it.
             File.WriteAllLines(report, lines.Skip(1));
-            Assert.Throws<InvalidDataException>(() => new Report(report, subject));
+            Assert.Throws<InvalidDataException>(() => new Report(report, subject, ["1 First()"]));
         }
         finally
         {

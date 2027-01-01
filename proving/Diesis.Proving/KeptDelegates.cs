@@ -24,6 +24,7 @@ internal static partial class KeptDelegates
     /// <summary>Those of an assembly.</summary>
     public static HashSet<FieldDefinitionHandle> In(CodeAssembly assembly)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         var made = new Dictionary<FieldDefinitionHandle, Made>();
         var others = new HashSet<FieldDefinitionHandle>();
         foreach (MethodDefinitionHandle handle in assembly.Metadata.MethodDefinitions)
@@ -102,7 +103,7 @@ internal static partial class KeptDelegates
             if (method.IsOpen || constructor.IsOpen) return false;
             // The object of a lambda is that of its own class, with the same type arguments.
             if (!made.On.IsNil && (CodeTypes.FieldOf(assembly, made.On) is var (owner, field) && (owner, owner.Metadata.GetFieldDefinition(field).GetDeclaringType()) != (method.Assembly, method.DeclaringType)
-                || !CodeTypes.ArgumentsAround(assembly, made.On).Select(static t => t.Text).SequenceEqual(method.Context.OfType.Select(static t => t.Text)))) return false;
+                || !CilContext.AreSame(CodeTypes.ArgumentsAround(assembly, made.On), method.Context.OfType))) return false;
             HashSet<string> decided = [.. CodeTypes.ArgumentsAround(assembly, made.Field).Where(static t => t.Kind == CilTypeKind.Other).Select(static t => t.Text)];
             return method.Context.OfType.Concat(method.TypeArguments).Concat(constructor.Context.OfType).All(t => TypeParameter().Matches(t.Text).All(p => decided.Contains(p.Value)));
         }
@@ -117,16 +118,5 @@ internal static partial class KeptDelegates
     private static partial Regex TypeParameter();
 
     private static FieldDefinitionHandle? OwnField(CodeAssembly assembly, EntityHandle token)
-    {
-        try
-        {
-            (CodeAssembly owner, FieldDefinitionHandle field) = CodeTypes.FieldOf(assembly, token);
-            return owner == assembly && assembly.IsMadeByCompiler(owner.Metadata.GetFieldDefinition(field).GetDeclaringType()) ? field : null;
-        }
-        catch (NotModeledException)
-        {
-            // It belongs to another assembly, which is not there.
-            return null;
-        }
-    }
+        => CodeTypes.OwnFieldOf(assembly, token) is { } field && assembly.IsMadeByCompiler(assembly.Metadata.GetFieldDefinition(field).GetDeclaringType()) ? field : null;
 }

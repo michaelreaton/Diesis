@@ -749,7 +749,10 @@ internal sealed partial class MemoryTranslator
         if (type is not null && !CanBeOfDerived(type) || value.IsLiteral && value.Literal == 0) return true;
         ModelValue takes = Of("canHold", WithoutWrites(state.Memory), array, value);
         // What the compiler lets the code write fits into an array that is exactly what the variable says.
-        return Fails(_values.Not(type is null ? takes : _values.Or(IsExactly(state, array, type, instruction), takes)), "System.ArrayTypeMismatchException", state, ref at);
+        ModelValue fits = type is null ? takes : _values.Or(IsExactly(state, array, type, instruction), takes);
+        // .NET asks an object again that says itself which interfaces it has. Behind `object[]` there can be an array of an interface, too.
+        AskWhoSaysInterfaces(ExactOf(value, state), type?.Element is not { } element || CanBeInterface(element) || (fits != _values.True && element.Is(PrimitiveTypeCode.Object)), instruction);
+        return Fails(_values.Not(fits), "System.ArrayTypeMismatchException", state, ref at);
     }
 
     /// <summary>Whether no other class can be derived from a type, so that an array of it is exactly that.</summary>

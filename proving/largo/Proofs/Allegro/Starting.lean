@@ -72,13 +72,14 @@ theorem new_joined : Compiled.Diesis.Rules.Rules.new.ifReturns (Joined Env.empty
   have facts : ∀ t : W, (if t.toNat < (1#32).toNat then (Array.replicate (65536#32).toNat noFact).getD t.toNat noFact else noFact) = noFact := fun t => by rw [getD_replicate]; split <;> rfl
   have start : ∀ nm (m : M), m._nodes = Array.replicate (65536#32).toNat nothing → m._nodeCount = 1#32 → m._facts = Array.replicate (65536#32).toNat noFact → m._factCount = 1#32 → m._numbers = Array.replicate (16#32).toNat (BigInteger.of 0) → m._numberCount = 0#32 →
       m._constants = Array.replicate (256#32).toNat noConstant → m._session = 0#32 → m._rows = Array.replicate (1024#32).toNat ⟨0#32, 0#32, 0#32⟩ → m._rowCount = 1#32 → m._numberType = 0#32 → m._zeroName = 0#32 → m._successorName = 0#32 → m._true = 0#32 → m._false = 0#32 → m._textType = 0#32 →
+      m._levelFacts = Array.replicate (1024#32).toNat noFact → m._levelFactCount = 0#32 →
       Good nm (declares Env.empty nm) Env.empty m := by
-    intro nm m e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16
+    intro nm m e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16 e17 e18
     have n : ∀ t, node m t = nothing := fun t => by rw [node_if, e1, e2]; exact nodes t
     have f : ∀ t, Allegro.fact m t = noFact := fun t => by rw [fact_if, e3, e4]; exact facts t
     have c : ∀ t, Allegro.constant m t = noConstant := fun t => by simp only [Allegro.constant, e7, getD_replicate]; split <;> rfl
     refine ⟨by rw [e2]; decide, by rw [e1, e2]; simp, by rw [e1]; simp, by rw [n]; rfl, fun t k => ?_, fun t k => ?_, by rw [e6]; simp, by rw [e5]; simp, by rw [e4]; decide, by rw [e3, e4]; simp, by rw [e3]; simp, fun t k => ?_, by rw [f]; rfl,
-      by rw [e10]; decide, by rw [e9, e10]; simp, by rw [e9]; simp, ?_, .none (by rw [e8]; decide) (by rw [e8]; decide), ⟨by rw [e7]; simp, fun x k => ?_, fun x k => ?_, fun x k => ?_, fun x k => ?_⟩, ⟨fun k => absurd e11 k, fun k => absurd e12 k, fun k => absurd e13 k, fun k => absurd e14 k, fun k => absurd e15 k, fun x k => ?_, fun k => absurd e16 k⟩⟩
+      by rw [e10]; decide, by rw [e9, e10]; simp, by rw [e9]; simp, ?_, .none (by rw [e8]; decide) (by rw [e8]; decide), ⟨by rw [e7]; simp, fun x k => ?_, fun x k => ?_, fun x k => ?_, fun x k => ?_⟩, ⟨fun k => absurd e11 k, fun k => absurd e12 k, fun k => absurd e13 k, fun k => absurd e14 k, fun k => absurd e15 k, fun x k => ?_, fun k => absurd e16 k⟩, by rw [e18]; exact Nat.zero_le _, by rw [e17]; simp, fun i l => by rw [e18] at l; exact absurd l (Nat.not_lt_zero i)⟩
     · rw [n] at k; exact absurd rfl k
     · rw [n] at k; exact absurd k (by decide)
     · rw [f] at k; exact absurd rfl k
@@ -92,7 +93,7 @@ theorem new_joined : Compiled.Diesis.Rules.Rules.new.ifReturns (Joined Env.empty
   have none7 : ∀ c : W, ((if c.ult (BitVec.ofNat 32 (Array.replicate (256#32).toNat noConstant).size) then (Array.replicate (256#32).toNat noConstant).getD c.toNat noConstant else noConstant) : Constant).Kind = 0#32 := fun c => by rw [getD_replicate]; split <;> rfl
   have pairs : ∀ p : W, (if p.toNat < (1#32).toNat then (Array.replicate (4096#32).toNat noPair).getD p.toNat noPair else noPair) = noPair := fun t => by rw [getD_replicate]; split <;> rfl
   refine ⟨good, env, ⟨[], [], .nil, fun q => absurd pins q, fun _ => rfl⟩, by simp, by simp, by simp, fun k z l => (none k z l).elim, by simp, by simp, by simp, by simp, by simp, fun p l => ?_, .inl (show (4294967295#32).slt 0#32 = true by decide),
-    fun nm _ => start nm _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, fun nm _ => start nm _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, fun nm _ p z => ?_, fun nm _ c k => absurd (none7 c) k⟩
+    fun nm _ => start nm _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, fun nm _ => start nm _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl, fun nm _ p z => ?_, fun nm _ c k => absurd (none7 c) k⟩
   · show ((Array.replicate (4096#32).toNat noPair).getD p.toNat noPair).Term.toNat < _
     rw [getD_replicate]; exact (show (0#32).toNat < (1#32).toNat by decide)
   · exact absurd (by rw [pair_if]; exact congrArg Pair.Term (pairs p)) z

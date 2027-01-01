@@ -73,7 +73,7 @@ public sealed class OwnArraysTests(ITestOutputHelper output)
     public void An_address_that_gets_out_gives_the_array_away(bool optimized)
     {
         string path = Path.Combine(Path.GetDirectoryName(CompiledCodeSupport.Samples(optimized))!, "Diesis.Samples.Ways.dll");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("addresses", isCollectible: true);
+        var context = LoadedCopies.New("addresses");
         Type[] types = [.. context.LoadFromAssemblyPath(path).GetTypes().Where(static t => t.Namespace == "Diesis.Samples.Ways.Addresses" && t.GetMethod("Seen") is not null)];
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -92,7 +92,6 @@ public sealed class OwnArraysTests(ITestOutputHelper output)
             bool hasCondition = models.Methods.Select(static m => m.Model).Single(m => m.Method.Display == method.Display).HasConditions;
             if (hasCondition != isSeen) wrong.Add($"the model of {type.Name}.Write {(isSeen ? "asks for nothing" : "asks for different places")}");
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
         Assert.True(seen >= 16 && seen < types.Length, $"{seen} of {types.Length}");
     }
@@ -342,7 +341,7 @@ public sealed class OwnArraysTests(ITestOutputHelper output)
     private void ForEach(bool optimized, string kind, int atLeast, Func<CodeModels, CilMethod, MethodInfo, object[], string?> problemOf)
     {
         string path = Path.Combine(Path.GetDirectoryName(CompiledCodeSupport.Samples(optimized))!, "Diesis.Samples.Ways.dll");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("own", isCollectible: true);
+        var context = LoadedCopies.New("own");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -364,7 +363,6 @@ public sealed class OwnArraysTests(ITestOutputHelper output)
             output.WriteLine($"{type.Name}: {problem ?? "as it should be"}");
             if (problem is not null) wrong.Add($"{type.Name}: {problem}");
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
         Assert.True(count >= atLeast, $"{count} classes");
     }

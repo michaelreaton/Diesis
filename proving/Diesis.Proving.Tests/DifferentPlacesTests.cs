@@ -200,7 +200,7 @@ public class DifferentPlacesTests
         (CodeModels models, CodeLibrary library) = ModelsOf(path, "Diesis.Samples.TwoPlaces Diesis.Samples.PutBack Diesis.Samples.TakenOut Diesis.Samples.HandedBackOfTwo " + OthersWithTwoPlaces);
         using CodeLibrary _ = library;
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(4);
         int runs = 0;
@@ -218,7 +218,6 @@ public class DifferentPlacesTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > 3000, $"only {runs} runs");
     }

@@ -17,6 +17,7 @@
     <None Include="..\fixtures\gate\*.ndjson" Link="fixtures\gate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\fixtures\compare\*.gz" Link="fixtures\compare\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\fixtures\edges\*.gz;..\fixtures\edges\*.txt" Link="fixtures\edges\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\fixtures\native\*.gz" Link="fixtures\native\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\fixtures\second\*.br" Link="fixtures\second\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\fixtures\why\*.gz" Link="fixtures\why\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- A small Lake project as each Lean version compiled it; see fixtures/project/README.md. -->

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -58,43 +59,44 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
     public bool Run(int part, int parts)
     {
         TimeSpan begun = Environment.CpuUsage.TotalTime;
-        using var found = new Report(report, Subject(path, inputs));
         using var library = new CodeLibrary(name => Find(Path.GetDirectoryName(path)!, name));
         CodeAssembly assembly = library.Open(path);
         // The core library is there already, and there is only one.
         Assembly loaded = assembly.Name == typeof(object).Assembly.GetName().Name ? typeof(object).Assembly : new Libraries(Path.GetDirectoryName(path)!).LoadFromAssemblyPath(path);
-        int number = 0;
-        foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
+        Dictionary<string, CilMethod> methods = Report.Named(assembly.Metadata.TypeDefinitions.Where((_, i) => i % parts == part)
+            .SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.FollowsFromOtherCode));
+        using var found = new Report(report, Subject(path, inputs, null, part, parts), methods.Keys);
+        foreach ((string name, CilMethod method) in methods)
         {
-            if (number++ % parts != part) continue;
-            foreach (CilMethod method in CilMethod.OfType(assembly, type).Where(static m => m.Address != 0 && !m.FollowsFromOtherCode))
-            {
-                string name = $"{MetadataTokens.GetToken(method.Handle):x} {method.Display}";
-                if (found.IsDone(name) || (only is not null && !name.Contains(only, StringComparison.Ordinal))) continue;
-                found.Begin(name);
-                (Outcome outcome, int runs, int shared, string about) = Check(assembly, loaded, method);
-                found.End(name, outcome, runs, shared, about);
-                if (Environment.CpuUsage.TotalTime - begun > MostWork) return false;
-            }
+            if (found.IsDone(name) || (only is not null && !name.Contains(only, StringComparison.Ordinal))) continue;
+            found.Begin(name);
+            (Outcome outcome, int runs, int shared, string about) = Check(assembly, loaded, method);
+            found.End(name, outcome, runs, shared, about);
+            if (Environment.CpuUsage.TotalTime - begun > MostWork) return false;
         }
         return true;
     }
 
-    /// <summary>A hash of what the answers depend on: the assembly and the libraries beside it, this program, its .NET, and how many inputs there are.</summary>
-    internal static string Subject(string path, int inputs)
+    /// <summary>What the answers depend on, behind the word of the program that gives them, <c>check</c> or <c>count</c>: a hash of the assembly and the libraries beside it, of this program, its .NET, and how many inputs there are. And which part of the types it is, because the answers of two parts in one report would be counted twice.</summary>
+    /// <param name="path">The assembly.</param>
+    /// <param name="inputs">How many inputs each method gets.</param>
+    /// <param name="framework">The folder with the libraries of .NET, when they are not those of the .NET that runs this. Only a count has one.</param>
+    /// <param name="part">Which part of the types.</param>
+    /// <param name="parts">Of how many.</param>
+    internal static string Subject(string path, int inputs, string? framework = null, int part = 0, int parts = 1)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (Type of in (Type[])[typeof(LibraryCheck), typeof(CompiledCodeSupport), typeof(object)]) hash.AppendData(of.Module.ModuleVersionId.ToByteArray());
         foreach (Guid build in SecondOpinions.Builds().Values) hash.AppendData(build.ToByteArray());
         hash.AppendData(BitConverter.GetBytes(inputs));
-        IEnumerable<string> beside = Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Where(static f => Path.GetExtension(f) is ".dll" or ".so" or ".dylib");
-        foreach (string file in beside.Order(StringComparer.Ordinal).Prepend(path))
+        static IEnumerable<string> In(string folder) => Directory.EnumerateFiles(folder).Where(static f => Path.GetExtension(f) is ".dll" or ".so" or ".dylib").Order(StringComparer.Ordinal);
+        foreach (string file in In(Path.GetDirectoryName(path)!).Prepend(path).Concat(framework is null ? [] : In(framework)))
         {
             hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFileName(file))));
             using FileStream open = File.OpenRead(file);
             hash.AppendData(SHA256.HashData(open));
         }
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+        return string.Create(CultureInfo.InvariantCulture, $"{(framework is null ? "check" : "count")}\t{Convert.ToHexStringLower(hash.GetHashAndReset())} {part} {parts}");
     }
 
     private (Outcome Outcome, int Runs, int Shared, string About) Check(CodeAssembly assembly, Assembly loaded, CilMethod method)
@@ -172,7 +174,8 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
         var random = new Random(1);
         // A model with the condition of two different places is silent about a call where they are one.
         bool mayShare = model.Apart.Count == 0;
-        var sharing = new SameObjects(random, f => HandleOf(f) is { } field ? CodeTypes.MayBeReferredTo(assembly, field) : f.IsPublic || !IsOfNet(f.Module.Assembly), f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
+        var sharing = new SameObjects(random, f => HomeOf(f) is { } home ? CompiledCodeSupport.MayBeWrittenByReference(home, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken)) : !f.IsInitOnly && (f.IsPublic || !IsOfNet(f.Module.Assembly)),
+            f => HandleOf(f) is { } field && assembly.OwnFields.IsOwn(field))
         {
             RunsAnyway = true,
             OnlyOfTheVeryType = model.ExactClasses.Count > 0,
@@ -232,6 +235,9 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
             }
         }
         return null;
+
+        // The file of another library that the model needed has been read, too.
+        CodeAssembly? HomeOf(FieldInfo field) => field.Module.Assembly == loaded ? assembly : assembly.Library.All.FirstOrDefault(a => a.ModuleId == field.Module.ModuleVersionId);
 
         FieldDefinitionHandle? HandleOf(FieldInfo field) => field.Module.Assembly == loaded ? (FieldDefinitionHandle)MetadataTokens.EntityHandle(field.MetadataToken) : null;
     }

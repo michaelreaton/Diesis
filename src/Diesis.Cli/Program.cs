@@ -131,7 +131,8 @@ public static class Program
             return exit;
         }
 
-        if (args.Length > 2 && args[0] == "--show")
+        // No option goes with it. What looks like one is not taken for a name that the file does not have.
+        if (args.Length > 2 && args[0] == "--show" && !Array.Exists(args[2..], static name => name.StartsWith("--", StringComparison.Ordinal)))
             return RunGuarded(args[1], () => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget)
                 ? ShowConstant.Run(args[1], args[2..], budget)
                 : ResourceGuard.ResourceLimitExitCode);

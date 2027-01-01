@@ -10,6 +10,7 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -43,9 +44,10 @@ public sealed class StructSizeTests
         foreach ((CilType ours, Type real) in Structs(library))
         {
             if (LayoutOf(library, ours) is not { IsBytes: true, Times: null } layout) continue;
+            Dictionary<int, FieldInfo> fields = real.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).ToDictionary(static f => f.MetadataToken);
             foreach (((_, FieldDefinitionHandle handle), MemoryField field) in layout.Fields)
             {
-                int place = PlaceOf(real, FieldInfo.GetFieldFromHandle(real.Module.ResolveField(MetadataTokens.GetToken(handle))!.FieldHandle, real.TypeHandle));
+                int place = PlaceOf(real, fields[MetadataTokens.GetToken(handle)]);
                 if (place == field.Offset) same++;
                 else wrong.Add($"{field.Name} of {ours.Text}: {field.Offset}, and not {place}");
                 if (real.IsAutoLayout && layout.Fields.Count > 1) chosenByNet++;
@@ -80,22 +82,26 @@ public sealed class StructSizeTests
         [
             (core.Types.GetPrimitiveType(PrimitiveTypeCode.Int32), typeof(int)), (core.Types.GetPrimitiveType(PrimitiveTypeCode.Byte), typeof(byte)), (core.Types.GetPrimitiveType(PrimitiveTypeCode.Int16), typeof(short)),
             (core.Types.GetPrimitiveType(PrimitiveTypeCode.String), typeof(string)), (StructOf("System.DateTime"), typeof(DateTime)), (StructOf("System.Guid"), typeof(Guid)), (StructOf("System.Int128"), typeof(Int128)),
+            // Each of these stands at a multiple of its own length.
+            (VectorOf(64), typeof(Vector64<byte>)), (VectorOf(128), typeof(Vector128<byte>)), (VectorOf(256), typeof(Vector256<byte>)), (VectorOf(512), typeof(Vector512<byte>)),
         ];
         var random = new Random(3);
         foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions)
         {
             if (!CodeTypes.IsStruct(core, handle)) continue;
-            CilType declared = core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType);
+            CilType declared = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
             Type type = real.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
             int count = type.GetGenericArguments().Length;
-            for (int i = 0; i < (count == 0 ? 1 : 12); i++)
+            for (int i = 0; i < (count == 0 ? 1 : 40); i++)
             {
                 (CilType Ours, Type Real)[] chosen = [.. Enumerable.Range(0, count).Select(_ => some[random.Next(some.Length)])];
                 if (Closed(type, [.. chosen.Select(static c => c.Real)]) is { } closed) yield return (count == 0 ? declared : core.Types.GetGenericInstantiation(declared, [.. chosen.Select(static c => c.Ours)]), closed);
             }
         }
 
-        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType) : throw new InvalidOperationException(name);
+        CilType VectorOf(int bits) => core.Types.GetGenericInstantiation(StructOf($"System.Runtime.Intrinsics.Vector{bits}`1"), [core.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)]);
+
+        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0)) : throw new InvalidOperationException(name);
     }
 
     /// <summary>How many bytes a field stands behind the beginning of its struct.</summary>

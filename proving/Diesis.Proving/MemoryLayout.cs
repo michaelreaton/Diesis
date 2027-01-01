@@ -307,8 +307,8 @@ internal sealed class MemoryLayouts(CodeLibrary library)
 
     // ---- structs --------------------------------------------------------------------------
 
-    /// <summary>What .NET takes when a struct does not say how closely its fields may stand.</summary>
-    private const int UsualPacking = 32;
+    /// <summary>What .NET takes when a struct does not say how closely its fields may stand. Nothing wants more: a <c>Vector512&lt;T&gt;</c> stands at a multiple of its 64 bytes.</summary>
+    private const int UsualPacking = 64;
 
     private MemoryLayout OfStruct(CilType type, CodeAssembly assembly, TypeDefinitionHandle handle)
     {
@@ -361,10 +361,8 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         if (inNet is { } chosen) (_, size, multiple) = chosen;
         if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
-        int natural = Math.Max(Up(size, multiple), 1);
-        bool isLonger = own.Size > natural;
-        // .NET rounds up what it works out itself, and takes a size that the code gives as it is, unless a field ends behind it.
-        size = own.Size > 0 ? Math.Max(own.Size, size) : natural;
+        bool isLonger = own.Size > Math.Max(Up(size, multiple), 1);
+        size = (int)StructSizes.WithSize(size, multiple, own.Size);
         // Fields over each other, and room without a field as in a buffer, are taken as what they are: bytes.
         (int From, int To)[] order = [.. covered.Order()];
         bool isRaw = isLonger || order.Zip(order.Skip(1)).Any(static p => p.First.To > p.Second.From);
@@ -415,7 +413,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             multiple = Math.Max(multiple, needs);
             size = ((size + needs - 1) / needs * needs) + bytes;
         }
-        size = Math.Max((size + multiple - 1) / multiple * multiple, Math.Max(own.Size, 1));
+        size = StructSizes.WithSize(size, multiple, own.Size);
         return size <= int.MaxValue ? ((int)size, multiple) : null;
     }
 

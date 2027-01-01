@@ -19,15 +19,15 @@ public sealed partial class Search
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int Equal(int left, int right)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         if (left == right) return 0;
-        int answer = _equalities.Find(left, right);
+        int answer = _equalities.Find(left, right, out _);
         if (answer != 0) return answer;
-        answer = _equalities.Find(right, left);
+        answer = _equalities.Find(right, left, out _);
         if (answer != 0) return TurnRound(answer);
+        GoDeeper();
         answer = Compare(left, right);
         _equalities.Set(left, right, answer);
-        return answer;
+        return GoBack(answer);
     }
 
     private int TurnRound(int answer) => answer == None ? None : _steps.TurnRound(answer);

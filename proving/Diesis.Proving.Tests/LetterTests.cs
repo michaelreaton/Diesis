@@ -58,7 +58,7 @@ public class LetterTests
     {
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, "Diesis.Samples.Letters");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("letters", isCollectible: true);
+        var context = LoadedCopies.New("letters");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var runner = new ModelRunner(models);
         int asked = 0;
@@ -73,7 +73,6 @@ public class LetterTests
                 Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"{model.Method.Name}({c:x4}): the model gives {ends}, .NET {exception ?? result?.ToString()}");
             }
         }
-        context.Unload();
         Assert.Equal(14, asked);
     }
 

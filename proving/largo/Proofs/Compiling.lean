@@ -14,9 +14,9 @@ namespace Machine.Compiling
 
 /-! ### Which functions are remembered -/
 
-/-- The functions whose answers are remembered. They were chosen by counting, on `Init.Prelude`, which functions are asked often for the same values. Another choice changes only the time. -/
+/-- The functions whose answers are remembered. They were chosen by counting, on `Init.Prelude` and on a part of Mathlib, which functions are asked often for the same values. Another choice changes only the time. -/
 def remembered : List Name := [
-  `Machine.dec_ConLeche_Expr, `Machine.dec_ConLeche_Name, `Machine.dec_ConLeche_Level, `ConLeche.declStoresString, `ConLeche.natOpNames, `ConLeche.byteOpNames, `ConLeche.reduceOpNames, `ConLeche.reservedBasisNames,
+  `Machine.decList, `Machine.dec_ConLeche_Expr, `Machine.dec_ConLeche_Name, `Machine.dec_ConLeche_Level, `ConLeche.declStoresString, `ConLeche.natOpNames, `ConLeche.byteOpNames, `ConLeche.reduceOpNames, `ConLeche.reservedBasisNames,
   `ConLeche.iffIntroName, `ConLeche.iffRecName, `ConLeche.nonemptyIntroName, `ConLeche.nonemptyRecName, `ConLeche.natAddName, `ConLeche.natSubName, `ConLeche.natMulName, `ConLeche.natPowName, `ConLeche.natBeqName,
   `ConLeche.natBleName, `ConLeche.natDivModNames, `ConLeche.boolTrueName, `ConLeche.boolFalseName, `ConLeche.byteArraySizeName, `ConLeche.byteArrayGetAsNatName, `ConLeche.uint8OfNatName, `ConLeche.inferTypeCore,
   `Machine.smaller, `ConLeche.Expr.hasFvar, `ConLeche.Expr.allLevelParamsDefined, `ConLeche.Expr.constsResolve, `ConLeche.strLitStored, `ConLeche.isDefEqCore, `Machine.distinct, `ConLeche.BlockShape.allCtors,

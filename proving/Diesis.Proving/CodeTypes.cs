@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -148,9 +149,19 @@ internal static partial class CodeTypes
         return ModelType.Of(RecordOf(method.Assembly, method.DeclaringType, method.Context.OfType));
     }
 
+    /// <summary>The types that a signature writes in a single byte, by their names.</summary>
+    private static readonly FrozenDictionary<string, PrimitiveTypeCode> ShortForms = Enum.GetValues<PrimitiveTypeCode>().ToFrozenDictionary(static c => $"System.{c}");
+
     private static PrimitiveTypeCode? PrimitiveOf(CodeAssembly assembly, string type)
-        => assembly.Name == "System.Private.CoreLib" && type.StartsWith("System.", StringComparison.Ordinal)
-            && Enum.TryParse(type["System.".Length..], out PrimitiveTypeCode code) && code.ToString() == type["System.".Length..] ? code : null;
+        => assembly.Name == "System.Private.CoreLib" && ShortForms.TryGetValue(type, out PrimitiveTypeCode code) ? code : null;
+
+    /// <summary>Whether a signature writes a type of .NET in a single byte, as <c>int</c> for <c>System.Int32</c>.</summary>
+    /// <param name="from">The assembly with the signature.</param>
+    /// <param name="type">What it names there.</param>
+    /// <param name="name">The name of that.</param>
+    /// <exception cref="NotModeledException">Its library is missing.</exception>
+    public static bool HasShortForm(CodeAssembly from, EntityHandle type, string name)
+        => ShortForms.ContainsKey(name) && PrimitiveOf(from.Resolve(type).Assembly, name) is not null;
 
     /// <summary>The type that an instruction names, as a signature would have it. An instruction does not say whether it is a struct, and <c>int</c> is <c>System.Int32</c> there.</summary>
     public static CilType AsInSignature(CilType type)
@@ -194,7 +205,7 @@ internal static partial class CodeTypes
 
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
     public static bool IsRefStruct(CodeAssembly assembly, TypeDefinitionHandle type)
-        => assembly.HasAttribute(assembly.Metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
+        => assembly.HasAttributeOfDotnet(assembly.Metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
 
     /// <summary>Whether a class is derived from <c>object</c> and nothing else.</summary>
     public static bool IsPlainClass(CodeAssembly assembly, TypeDefinitionHandle type) => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.Object";
@@ -222,7 +233,8 @@ internal static partial class CodeTypes
     /// <param name="arguments">What stands for its type parameters.</param>
     public static ModelRecord RecordOf(CodeAssembly assembly, TypeDefinitionHandle handle, IReadOnlyList<CilType> arguments)
     {
-        (TypeDefinitionHandle, string) key = (handle, CilContext.TextOf(arguments));
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
+        (TypeDefinitionHandle, string) key = (handle, CilContext.KeyOf(arguments));
         if (assembly.Records.TryGetValue(key, out ModelRecord? known)) return known;
         MetadataReader metadata = assembly.Metadata;
         TypeDefinition type = metadata.GetTypeDefinition(handle);
@@ -238,12 +250,13 @@ internal static partial class CodeTypes
         // Fields that lie over each other change together.
         bool hasOffsets = (type.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout;
         if ((hasOffsets ? !FieldPlaces.AreApart(assembly, handle) : type.GetFields().Count > 0 && type.GetLayout() is { IsDefault: false, Size: > 0 })
-            || assembly.HasAttribute(type.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute"))
+            || assembly.HasAttributeOfDotnet(type.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute"))
             throw new NotModeledException("a type with a layout of its own");
 
         bool isFixed = !isStruct;
         var fields = new List<ModelField>();
         var leftOut = new List<string>();
+        var fieldsLeftOut = new List<(FieldDefinitionHandle, CilType?)>();
         var names = new HashSet<string>();
         ModelRecord? below = null;
         if (!isStruct && BaseOf(assembly, type) is not ("System.Object" or ""))
@@ -268,9 +281,10 @@ internal static partial class CodeTypes
             isFixed &= isReadOnly;
             hasWritable |= !isReadOnly;
             string name = NameOf(metadata.GetString(definition.Name));
+            CilType? declared = null;
             try
             {
-                CilType declared = definition.DecodeSignature(assembly.Types, context);
+                declared = definition.DecodeSignature(assembly.Types, context);
                 if (ElementOfSpan(declared) is not null) throw new NotModeledException("a span in a field");
                 if (HasInterface(declared)) throw new NotModeledException("an interface");
                 if (Reaches(declared, assembly, handle, ofInterface: false)) throw new NotModeledException("an object that can lead back here");
@@ -290,6 +304,7 @@ internal static partial class CodeTypes
             catch (NotModeledException problem)
             {
                 leftOut.Add($"{name} ({problem.Construct})");
+                if (isStruct) fieldsLeftOut.Add((field, declared));
             }
         }
         string code = assembly.NameOf(handle);
@@ -306,6 +321,7 @@ internal static partial class CodeTypes
             Definition = (assembly, handle),
             Base = below,
             HasWritableFields = hasWritable,
+            FieldsLeftOut = fieldsLeftOut,
             IsObject = !isStruct,
             // Without a field there would be nothing by which one object differs from another, or from none.
             IsFixed = isFixed && fields.Count > 0 && !fields.Any(static f => f.Type.IsReference || f.Type.HasReferences),
@@ -409,39 +425,50 @@ internal static partial class CodeTypes
     public static (CodeAssembly Assembly, FieldDefinitionHandle Field) FieldOf(CodeAssembly from, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (from, (FieldDefinitionHandle)token);
-        (CodeAssembly assembly, TypeDefinitionHandle type) = OwnerOfField(from, token);
+        (CodeAssembly assembly, TypeDefinitionHandle type) = from.Resolve(OwnerOfField(from, token).Handle);
         return (assembly, FieldNamed(from, token, assembly, type));
     }
 
-    /// <summary>The field of an assembly that a token of the same assembly names. Null when it is one of another assembly, which does not have to be there.</summary>
+    /// <summary>The field of an assembly that a token of the same assembly names, or could name. Null when it is one of another assembly, which does not have to be there.</summary>
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (FieldDefinitionHandle)token;
-        (CodeAssembly Assembly, TypeDefinitionHandle Type) owner;
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
+        CilType owner = OwnerOfField(assembly, token);
+        CodeAssembly home;
+        TypeDefinitionHandle type;
         try
         {
-            owner = OwnerOfField(assembly, token);
+            (home, type) = assembly.Resolve(owner.Handle);
         }
         catch (NotModeledException)
         {
-            return null;
+            // The missing library may say that the type stands here. Whoever asks wants to hear of a field too many and not of one too few.
+            return assembly.OwnTypeLike(owner.Handle) is { } own && FieldsNamed(assembly, token, assembly, own).Length > 0 ? FieldNamed(assembly, token, assembly, own) : null;
         }
-        return owner.Assembly == assembly ? FieldNamed(assembly, token, assembly, owner.Type) : null;
+        return home == assembly ? FieldNamed(assembly, token, assembly, type) : null;
     }
 
-    private static (CodeAssembly Assembly, TypeDefinitionHandle Type) OwnerOfField(CodeAssembly from, EntityHandle token)
+    private static CilType OwnerOfField(CodeAssembly from, EntityHandle token)
     {
         if (token.Kind != HandleKind.MemberReference) throw new NotModeledException("a damaged token");
         CilType owner = CilMethod.TypeAt(from, from.Metadata.GetMemberReference((MemberReferenceHandle)token).Parent, CilContext.None);
         if (owner.Kind == CilTypeKind.Generic) owner = owner.Element!;
-        if (owner.Kind != CilTypeKind.Named) throw new NotModeledException("a damaged token");
-        return owner.Assembly!.Resolve(owner.Handle);
+        return owner.Kind == CilTypeKind.Named ? owner : throw new NotModeledException("a damaged token");
+    }
+
+    private static string FieldNameAt(CodeAssembly from, EntityHandle token) => from.Metadata.GetString(from.Metadata.GetMemberReference((MemberReferenceHandle)token).Name);
+
+    private static FieldDefinitionHandle[] FieldsNamed(CodeAssembly from, EntityHandle token, CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        string name = FieldNameAt(from, token);
+        return [.. assembly.Metadata.GetTypeDefinition(type).GetFields().Where(f => assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(f).Name, name))];
     }
 
     private static FieldDefinitionHandle FieldNamed(CodeAssembly from, EntityHandle token, CodeAssembly assembly, TypeDefinitionHandle type)
     {
-        string name = from.Metadata.GetString(from.Metadata.GetMemberReference((MemberReferenceHandle)token).Name);
-        FieldDefinitionHandle[] fields = [.. assembly.Metadata.GetTypeDefinition(type).GetFields().Where(f => assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(f).Name, name))];
+        string name = FieldNameAt(from, token);
+        FieldDefinitionHandle[] fields = FieldsNamed(from, token, assembly, type);
         return fields.Length switch
         {
             1 => fields[0],
@@ -470,46 +497,48 @@ internal static partial class CodeTypes
         return !IsHidden(assembly, field) || assembly.ReferredFields.Contains(field);
     }
 
-    /// <summary>Whether only the code of its own assembly can name a field.</summary>
+    /// <summary>Whether only the code of its own assembly can name a field. An attribute can give a method, or a whole library, what is private elsewhere.</summary>
     public static bool IsHidden(CodeAssembly assembly, FieldDefinitionHandle field)
     {
+        if (assembly.Library.IsNothingHidden || assembly.Library.ReachesField(assembly, field)) return false;
         FieldAttributes access = assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.FieldAccessMask;
         return access == FieldAttributes.Private || (access is FieldAttributes.Assembly or FieldAttributes.FamANDAssem && !HasFriends(assembly))
             || (assembly.Metadata.GetTypeDefinition(assembly.Metadata.GetFieldDefinition(field).GetDeclaringType()).Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPrivate;
     }
 
     /// <summary>
-    /// Whether what <c>ref</c>, <c>in</c> or <c>out</c> refers to can be one variable, field or element for both. It does not matter what stands there: a number, a text and an object that never changes are
-    /// values in a model, but the place where they stand is given another one. That a place can also have null is a mark of C#, and no other place.
-    /// </summary>
-    public static bool MayBeOnePlace(ModelType a, ModelType b) => WithoutNull(a) == WithoutNull(b);
-
-    /// <summary>
     /// Whether <c>ref</c>, <c>in</c>, <c>out</c>, a span or a memory can lead into an array, an object or a struct: to a field, an element, or a field of an element. What is in another array or object that is kept there is asked for
     /// that one. .NET also gives references to the elements of a list and to the values of a dictionary, and <c>new Span&lt;int&gt;(ref stock.Count)</c> is a span over a field.
     /// </summary>
-    /// <param name="whole">What is there.</param>
+    /// <param name="types">What is known of the types of the program.</param>
+    /// <param name="whole">What is there, and its type in the code. An array or an object has just the elements and fields of its type, unlike a place of which only a reference is known.</param>
     /// <param name="shown">The type of what the reference refers to, or of an element of the span.</param>
-    public static bool MayLeadInto(ModelType whole, ModelType shown)
+    /// <param name="isInArray">Whether what is shown is known to be in an array, as it is with a memory. Then it is in no field that the model leaves out.</param>
+    public static bool MayLeadInto(LoadedTypes types, (ModelType Type, CilType Code) whole, (ModelType Type, CilType Code) shown, bool isInArray = false)
     {
-        whole = WithoutNull(whole);
-        if (whole.Element is { } element) return MayLeadTo(element, shown);
+        ModelType there = WithoutNull(whole.Type);
         // A key and a value of a dictionary. There is no reference to a key.
-        if (whole.Kind == ModelTypeKind.Tuple) return MayLeadTo(whole.Parts[^1].Type, shown);
+        if (PairOfDictionary(whole.Code) is var (_, kept)) return MayLeadTo(types, (there.Element!.Parts[^1].Type, kept), shown, isInArray);
+        // And an array of a class can be one of a class that is derived from it.
+        if (there.Element is { } element) return MayLeadTo(types, (element, ElementIn(whole.Code)), shown, isInArray) || MayBeOne(WithoutNull(element), WithoutNull(shown.Type));
         // What a property of an interface gives has no place.
-        return whole.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(f.Type, shown));
+        return there.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(types, (f.Type, f.Code!), shown, isInArray))
+            || (!isInArray && there.Record is { Definition: var (home, _) } record && record.FieldsLeftOut.Any(f => MayBeReferredTo(home, f.Handle) && (f.Code is null || types.MayLieIn(f.Code, shown.Code))));
     }
 
     /// <summary>
-    /// The same for a variable, a field or an element: whether it leads to all of it or into it. <c>MemoryMarshal.AsBytes</c> and <c>MemoryMarshal.Cast</c> show the bytes of numbers as other numbers, so for what has no
-    /// reference in it, the types say nothing.
+    /// The same for a field or an element: whether it leads to all of it or into it. It does not matter what stands there: a number, a text and an object that never changes are values in a model, but the place where they stand is
+    /// given another one. That a place can also have null is a mark of C#, and no other place. <c>MemoryMarshal.AsBytes</c> and <c>MemoryMarshal.Cast</c> show the bytes of numbers as other numbers, so for what has no object in it
+    /// the types say nothing.
     /// </summary>
-    public static bool MayLeadTo(ModelType place, ModelType shown)
-        => MayBeOnePlace(place, shown) || (IsPlain(place) && IsPlain(shown)) || (WithoutNull(place) is { CanBeNull: false } inside && MayLeadInto(inside, shown));
+    public static bool MayLeadTo(LoadedTypes types, (ModelType Type, CilType Code) place, (ModelType Type, CilType Code) shown, bool isInArray = false)
+    {
+        ModelType there = WithoutNull(place.Type);
+        return there == WithoutNull(shown.Type) || (types.MayBeNumbers(place.Code) && types.MayBeNumbers(shown.Code)) || (!there.CanBeNull && MayLeadInto(types, place, shown, isInArray));
+    }
 
-    /// <summary>Whether a type is a number, or a struct of nothing else.</summary>
-    private static bool IsPlain(ModelType type)
-        => type.Kind is ModelTypeKind.Bits or ModelTypeKind.Bool or ModelTypeKind.Real || (type is { HasParts: true, CanBeNull: false } && type.Parts.All(static p => IsPlain(p.Type)));
+    /// <summary>The type of the elements of an array, a list, a span or a memory.</summary>
+    public static CilType ElementIn(CilType type) => ElementOfList(type) ?? ElementShown(type) ?? type.Element!;
 
     /// <summary>What a span or a memory shows. Null for all other types.</summary>
     public static CilType? ElementShown(CilType type) => ElementOfSpan(type) ?? ElementOfMemory(type);
@@ -613,5 +642,5 @@ internal static partial class CodeTypes
     public static bool IsOfCallers(CilType type) => IsForOthers(type) && type is not { Kind: CilTypeKind.Named, Text: "System.Delegate" or "System.MulticastDelegate" or "System.Array" };
 
     public static bool HasFriends(CodeAssembly assembly)
-        => assembly.HasAttribute(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");
+        => assembly.HasAttributeOfDotnet(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");
 }

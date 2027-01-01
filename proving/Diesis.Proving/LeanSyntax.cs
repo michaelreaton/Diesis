@@ -618,6 +618,22 @@ internal static class LeanSyntax
                     (Before(of, a[0]), LeanTightness.Name), (a[1], LeanTightness.Atom));
             case ModelOperation.Reverse:
                 return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Array.reverse", 0), TypeOf(of.Element!), a[0]), "{0}.reverse", LeanTightness.Name, (Before(of, a[0]), LeanTightness.Name));
+            case ModelOperation.Sort:
+            {
+                ModelType key = of.Element!;
+                LeanTerm order = (KeyOrder)(int)(value.Literal >> 1) switch
+                {
+                    KeyOrder.Signed => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("BitVec.sle"), Nat(key.Width)), "BitVec.sle", LeanTightness.Name),
+                    KeyOrder.Unsigned => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("BitVec.ule"), Nat(key.Width)), "BitVec.ule", LeanTightness.Name),
+                    KeyOrder.Bool => LeanTerm.Const("Dotnet.boolLe"),
+                    KeyOrder.Double => LeanTerm.Const("Dotnet.Double.sortsBefore"),
+                    KeyOrder.Single => LeanTerm.Const("Dotnet.Single.sortsBefore"),
+                    _ => LeanTerm.Const("Dotnet.Decimal.le"),
+                };
+                if ((value.Literal & 1) != 0) order = LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.down"), TypeOf(key), order), "Dotnet.down {0}", LeanTightness.Application, (order, LeanTightness.Atom));
+                return LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.sortBy"), TypeOf(key), TypeOf(value.Type.Element!), order, a[0], a[1]), "Dotnet.sortBy {0} {1} {2}", LeanTightness.Application,
+                    (order, LeanTightness.Atom), (Before(of, a[0]), LeanTightness.Atom), (Before(value.Type, a[1]), LeanTightness.Atom));
+            }
             case ModelOperation.Copy:
             {
                 LeanTerm start = Number(a[1]), place = Number(a[3]), count = Number(a[4]);
@@ -747,6 +763,9 @@ internal static class LeanSyntax
     /// <summary>That the culture of the thread is one of .NET, and that what .NET keeps of it is there.</summary>
     public static LeanTerm PlainCulture { get; } = LeanTerm.Const("Dotnet.PlainCulture");
 
+    /// <summary>That the class of an object says which interfaces it has.</summary>
+    public static LeanTerm InterfacesByClass { get; } = LeanTerm.Const("Dotnet.InterfacesByClass");
+
     /// <summary>That the static constructor of a type has ended.</summary>
     public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
 
@@ -763,7 +782,7 @@ internal static class LeanSyntax
             // Of these, a variable and an address are no words, and the others are among the words below.
             if (operation is ModelOperation.Variable or ModelOperation.Select or ModelOperation.Part or ModelOperation.Whole or ModelOperation.Address or ModelOperation.Function) continue;
             if (operation is ModelOperation.Element or ModelOperation.SetElement or ModelOperation.Length or ModelOperation.InRange or ModelOperation.NewArray
-                or ModelOperation.EmptyArray or ModelOperation.Push or ModelOperation.Fill or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Copy or ModelOperation.Text or ModelOperation.IsNull or ModelOperation.Units or ModelOperation.TextOf or ModelOperation.None or ModelOperation.Some or ModelOperation.IsNone or ModelOperation.Content or ModelOperation.Lookup or ModelOperation.Real or ModelOperation.Calculate or ModelOperation.Elements or ModelOperation.Constant
+                or ModelOperation.EmptyArray or ModelOperation.Push or ModelOperation.Fill or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Sort or ModelOperation.Copy or ModelOperation.Text or ModelOperation.IsNull or ModelOperation.Units or ModelOperation.TextOf or ModelOperation.None or ModelOperation.Some or ModelOperation.IsNone or ModelOperation.Content or ModelOperation.Lookup or ModelOperation.Real or ModelOperation.Calculate or ModelOperation.Elements or ModelOperation.Constant
                 or ModelOperation.CellNumber or ModelOperation.Cells or ModelOperation.Names or ModelOperation.JoinedText or ModelOperation.EndValue or ModelOperation.EndThrows or ModelOperation.EndLost) continue;
             bool ofBools = operation is ModelOperation.BoolNot or ModelOperation.BoolAnd or ModelOperation.BoolOr;
             ModelType type = ofBools ? ModelType.Bool : ModelType.Bits32;
@@ -806,7 +825,13 @@ internal static class LeanSyntax
             ModelValue pairs = values.Variable(ModelType.ArrayOf(ModelType.TupleOf([key, ModelType.Bits32])), null);
             yield return Of(values.Lookup(pairs, values.Variable(key, null)), [zero, zero]);
         }
+        foreach (KeyOrder order in Enum.GetValues<KeyOrder>())
+        {
+            ModelType key = order switch { KeyOrder.Bool => ModelType.Bool, KeyOrder.Double => ModelType.Double, KeyOrder.Single => ModelType.Single, KeyOrder.Decimal => ModelType.Decimal, _ => ModelType.Bits32 };
+            yield return Of(values.Sort(order, true, values.Variable(ModelType.ArrayOf(key), null), array), [zero, zero]);
+        }
         // What is known of it.
+        yield return LeanTerm.Const("Dotnet.sortBy_perm");
         yield return LeanTerm.Const("Dotnet.Double.sort_perm");
         yield return LeanTerm.Const("Dotnet.Single.sort_perm");
         yield return DifferentPlaces("", "");
@@ -818,6 +843,7 @@ internal static class LeanSyntax
         yield return OperandsKept;
         yield return LongVectors;
         yield return PlainCulture;
+        yield return InterfacesByClass;
         yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");

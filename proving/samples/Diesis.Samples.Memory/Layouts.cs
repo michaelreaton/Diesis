@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Diesis.Samples.Memory;
 
@@ -37,6 +38,17 @@ internal unsafe struct Buffered { public int Count; public fixed byte Bytes[12];
 
 /// <summary>With a reference in it .NET chooses the order of the fields, so a model does not say where they stand.</summary>
 internal struct Named { public byte Mark; public string? Name; public long Number; }
+
+/// <summary>The vector stands at a multiple of 64 bytes, with a pointer behind it or without.</summary>
+internal struct WithVector { public byte Mark; public Vector512<int> Numbers; }
+
+internal unsafe struct WithVectorAndPointer { public byte Mark; public Vector512<int> Numbers; public int* Place; }
+
+/// <summary>.NET takes the size that the code gives as it is, so long as nothing ends behind it. Two bytes stand behind the pointer, and the whole is 10 bytes long.</summary>
+[StructLayout(LayoutKind.Sequential, Size = 1)]
+internal unsafe struct ShorterWithPointer { public int* Place; public short Mark; }
+
+internal unsafe struct AroundShorter { public ShorterWithPointer Shorter; public byte Mark; }
 
 internal struct Outer { public Spread Inside; public byte Mark; public Key Key; }
 
@@ -87,7 +99,8 @@ internal static unsafe class Layouts
     public static int Sizes(int which) => which switch
     {
         0 => sizeof(Spread), 1 => sizeof(Packed), 2 => sizeof(HalfPacked), 3 => sizeof(Key), 4 => sizeof(Longer), 5 => sizeof(Shorter),
-        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), 14 => sizeof(Alone), 15 => sizeof(AroundAlone), 16 => sizeof(Free), 17 => sizeof((byte, int, short)), _ => sizeof(bool),
+        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), 14 => sizeof(Alone), 15 => sizeof(AroundAlone), 16 => sizeof(Free), 17 => sizeof((byte, int, short)), 18 => sizeof(WithVector), 19 => sizeof(WithVectorAndPointer),
+        20 => sizeof(ShorterWithPointer), 21 => sizeof(AroundShorter), _ => sizeof(bool),
     };
 
     /// <summary>A value on the stack may have anything between its fields, and this writes all of it.</summary>
@@ -135,6 +148,17 @@ internal static unsafe class Layouts
     public static byte ByteOf(Free[] all, int at) => MemoryMarshal.AsBytes<Free>(all)[at];
     public static byte ByteOf(AroundAlone[] all, int at) => MemoryMarshal.AsBytes<AroundAlone>(all)[at];
     public static byte ByteOf((byte, int, short)[] all, int at) => MemoryMarshal.AsBytes<(byte, int, short)>(all)[at];
+    public static byte ByteOf(WithVector[] all, int at) => MemoryMarshal.AsBytes<WithVector>(all)[at];
+    public static WithVector Marked(byte mark, Vector512<int> numbers) => new() { Mark = mark, Numbers = numbers };
+    public static int LastOf(int first, int last) { int* two = stackalloc int[2] { first, last }; var it = new WithVectorAndPointer { Mark = 1, Numbers = Vector512.Create(first), Place = two + 1 }; return it.Mark + it.Numbers[3] + *it.Place; }
+    public static int EndOf(short mark, byte behind)
+    {
+        AroundShorter it = default;
+        (it.Shorter.Mark, it.Mark) = (mark, behind);
+        return it.Shorter.Mark + (it.Mark << 16);
+    }
+
+    public static int PlaceOfVector(ref WithVector it) => (int)Unsafe.ByteOffset(ref it.Mark, ref Unsafe.As<Vector512<int>, byte>(ref it.Numbers));
     public static long BothOf((int, int) pair) => Unsafe.As<(int, int), long>(ref pair);
     public static (int, int) PairIn(ref long both) => Unsafe.As<long, (int, int)>(ref both);
     public static int Fill(Buffers it, byte[] all) { it.Bytes = all; it.Count = all.Length; it.High++; return it.Count; }

@@ -49,13 +49,50 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 
 ## What nobody knows
 
-Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after
+Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, which digits .NET writes for a `double`, what a struct has after
 it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved about the answer but that it is one, so a claim has to hold for each. Each question is
-another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the characters, and the model does not say that they are one text. For this it writes the question
-into the memory first, as in `(m.tellNumber n).giveText`.
+another one: two calls may get two answers. An answer also depends on what was asked: for two numbers `x` and `y` of the type `double`, `$"{x}"` and `$"{y}"` are two texts of which nobody knows the characters, and the model does not say that they are
+one text. For this it writes the question into the memory first.
 
 An exception that the method throws itself has in it what its constructor keeps, as soon as the method can look at it. Of one that comes out of a call, or from .NET itself, only the class is known, and that there is no other exception in it. Its text and
 its number are such answers.
+
+## Texts
+
+.NET writes the characters of a new text into a buffer and makes the text of that at the end. A model leaves out the buffer and says which characters the text has:
+
+```csharp
+static string Both(int a) => string.Create(CultureInfo.InvariantCulture, $"{a}-{a:x}");
+```
+
+```lean
+let v1 : Array (BitVec 16) := (Dotnet.Text.of #[45#16] /- "-" -/).units
+.value (.value m.next (m.addText (Dotnet.Text.of (((Dotnet.signed v1 (a.signExtend 64) 1#32).append v1).append (Dotnet.hexadecimal (a.setWidth 64) false 1#32)))))
+```
+
+`Dotnet.signed`, `Dotnet.hexadecimal` and the others are ordinary definitions, so one can calculate with them and prove something about them. They are there for:
+
+- texts that are put together: `a + b`, `$"..."`, also with a width, a handler of your own or a room on the stack, `string.Format` with a format that stands in the code, `FormattableString`, and what a `StringBuilder` gets of these;
+- whole numbers, `bool` and `char`, with the formats `D`, `G`, `X` and `B`, and the other way round `int.Parse` and `int.TryParse`;
+- an enum with its names, and a name that is read;
+- a date, a time of day and a length of time in a format that stands in the code;
+- the name of a type;
+- small and large letters, the search for a text in another one, and the order of two texts;
+- the bytes of a text in UTF-8, UTF-16, ASCII and Latin-1, in base64 and in hexadecimal, and the text that bytes are.
+
+Whether .NET makes a new text or gives one that is there is a part of it: `a + null` is `a` itself, and `7.ToString()` gives the same object twice.
+
+A hole with an object runs the `ToString()` of its class, when that is known, and is a call that nobody knows otherwise.
+
+**The culture.** How a negative number begins, what separates the parts of a date, and how letters and the order of texts go in a culture is not in the code. The model reads the sign of a number from the object that .NET has for the culture of the thread,
+and asks an opaque function for what the library of the system says. `CultureInfo.InvariantCulture` is known where no such library is asked. A model that asks the culture of the thread has the condition `Dotnet.PlainCulture`.
+
+**A text that is not finished.** `string.Create` gives the code a span over the characters of a text that nobody has yet. It is no `string` in the model until .NET gives it back, and every call that nobody knows can change it, as
+[the page on such calls](unknown-calls.md#what-such-a-call-can-change-and-what-it-cannot) says.
+
+**An array that nobody else has.** In `string.Format("{0}-{1}", new object[] { a, Name(b) })` a call stands between the two elements. The model knows what is in the array behind it, since the method has given it to nobody.
+
+**Messages.** The text of a message of .NET itself is an answer that nobody knows. .NET writes some of them with an object of the program in it, and asks that object for its text. The model has that call, too.
 
 ## Where a model stops
 
@@ -115,6 +152,9 @@ Of what happens beside the call, by conditions that a theorem has to name:
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it.
 - `Dotnet.OperandsKept`: .NET leaves out no operand of `Math.Max` or `Math.Min` that does something.
+- `Dotnet.PlainCulture`: the culture of the thread is one of .NET and not of a class that somebody has derived from `CultureInfo`, and what .NET keeps of a culture was asked for before.
+- `Dotnet.InterfacesByClass`: the class of an object says which interfaces it has. An object with `IDynamicInterfaceCastable` can say it itself.
+- `Dotnet.LongVectors`: a `Vector<T>` has 32 bytes.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
 

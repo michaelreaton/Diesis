@@ -17,7 +17,7 @@ namespace Diesis.Largo.Tests;
 public class ProgramTests
 {
     /// <summary>A place in the function that compares two terms. With the number before this one it compares the first one with itself, and then everything is equal to everything.</summary>
-    internal const int ComparisonWithItself = 34254;
+    internal const int ComparisonWithItself = 35226;
 
     private static readonly string[] s_tables = ["Code", "Starts", "Counts", "Remembered", "Constants"];
 
@@ -36,9 +36,9 @@ public class ProgramTests
     public void TheNumbersAreTheOnesThatLeanHasSeen()
     {
         int[] numbers = [.. s_tables.SelectMany(Machines.Numbers)];
-        Assert.Equal(160_067, numbers.Length);
+        Assert.Equal(160_367, numbers.Length);
         // After a wanted change: bash proving/largo/check.sh remake, and then the new fingerprint.
-        Assert.Equal("f26ac1555ce168ec22b0b63fd4804ab0eb1b87350e0620c294f5a92ec86e34ff", Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes<int>(numbers))));
+        Assert.Equal("f7def283d1a11f6788ce0da160308574e4f1ae9fc9e9a1fc02f532e50420a5dc", Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes<int>(numbers))));
     }
 
     [Fact]

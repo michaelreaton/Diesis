@@ -10,7 +10,7 @@ You need .NET 10 or 11. Both builds are in each package, and each release runs a
 
 | Lean | Package |
 |---|---|
-| 4.35.0, 4.36.0 | `Diesis.Kernel` |
+| 4.33.1, 4.34.0, 4.34.1, 4.35.0, 4.36.0 | `Diesis.Kernel` |
 | 4.37.0 | `Diesis.Kernel.Lean.4.37.0` |
 | 4.37.1 | `Diesis.Kernel.Lean.4.37.1` |
 | 4.38.0-rc1 | `Diesis.Kernel.Lean.4.38.0-rc1` |
@@ -120,9 +120,9 @@ foreach (string attempt in Directory.EnumerateFiles("attempts", "*.ndjson"))
 
 | Result | Meaning |
 |---|---|
-| `Accepted` | Every declaration was checked. |
+| `Accepted` | Every declaration was checked. If the file has none, `Reason` says so: "The file has no declaration, so nothing was checked." |
 | `Rejected` | A declaration is not valid, or the file is not a well-formed export. |
-| `Declined` | No verdict: the file is for another Lean version, the two kernels of Diesis contradict each other, or the check ran out of stack or memory. Treat it as not verified. |
+| `Declined` | No verdict: the file is for another Lean version, or for an older one whose kernel [may run compiled code](lean-versions.md#lean-4331-to-4350) for it, the two kernels of Diesis contradict each other, or the check ran out of stack or memory. Treat it as not verified. |
 
 `CheckedTwice` says whether a [second kernel](second.md) came to the same verdict.
 `Reason` explains a rejected or declined file in words, and `FailedDeclaration` names the declaration

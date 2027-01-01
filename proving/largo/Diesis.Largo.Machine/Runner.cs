@@ -3,6 +3,7 @@
 
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Largo;
 
@@ -135,6 +136,7 @@ internal sealed class Runner
     }
 
     /// <summary>One instruction.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Step()
     {
         int at = _at;
@@ -170,6 +172,7 @@ internal sealed class Runner
         _at = IsLess(GetValue(_code[at + 1]), GetValue(_code[at + 2])) ? at + 4 : elsewhere;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int GetValue(int place)
     {
         if (place < 0) return _constants[~place];
@@ -177,6 +180,7 @@ internal sealed class Runner
         return _stack[_frame + place];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Push(int value)
     {
         _stack[_top] = value;
@@ -184,11 +188,13 @@ internal sealed class Runner
     }
 
     /// <summary>Copies the values in places of the program to a place of the stack.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Collect(int places, int count, int to)
     {
         for (int i = 0; i < count; i++) _stack[to + i] = GetValue(_code[places + i]);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Make(int at)
     {
         int tag = _code[at + 1];
@@ -198,6 +204,7 @@ internal sealed class Runner
         _at = at + 3 + count;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Match(int at)
     {
         int value = GetValue(_code[at + 1]);
@@ -211,6 +218,7 @@ internal sealed class Runner
     }
 
     /// <summary>Copies the branches of a tree to the end of the frame.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Open(int value, int count)
     {
         for (int i = 0; i < count; i++) _stack[_top + i] = _trees.Branch(value, i);
@@ -226,6 +234,7 @@ internal sealed class Runner
         _at = _code[at + 3];
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Call(int at)
     {
         int function = _code[at + 1];
@@ -280,6 +289,7 @@ internal sealed class Runner
     }
 
     /// <summary>What the function gives for these values, if that can be said without its program.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Know(int function, int start, int count)
     {
         if (count != _counts[function]) throw new InvalidOperationException("The function takes another number of values.");
@@ -290,6 +300,7 @@ internal sealed class Runner
         return _answers.Recent(function, _stack[start], _stack[start + 1], _stack[start + 2]);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Return(int value)
     {
         Learn(value);
@@ -307,6 +318,7 @@ internal sealed class Runner
     }
 
     /// <summary>Remembers what the function of this frame gives.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Learn(int value)
     {
         int function = _stack[_frame - 1];

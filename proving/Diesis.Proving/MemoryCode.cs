@@ -146,8 +146,7 @@ internal sealed partial class MemoryCode
     public static CilType TypeOf(CilMethod method)
     {
         CodeAssembly assembly = method.Assembly;
-        bool isStruct = CodeTypes.IsStruct(assembly, method.DeclaringType);
-        CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, method.DeclaringType, (byte)(isStruct ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, method.DeclaringType, 0));
         return method.Context.OfType.Count == 0 ? declared : assembly.Types.GetGenericInstantiation(declared, [.. method.Context.OfType]);
     }
 

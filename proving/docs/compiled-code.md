@@ -48,11 +48,15 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
   Shop.Pricing.Discounted(int, int)
 ```
 
-So a proof about an example that somebody copied from the product is not taken for one about the product, and nobody can leave a method out without a trace. What
+So a proof about an example that somebody copied from the product is not taken for one about the product, and a method that the test calls is not left out without a trace, as long as the code of the test says which one it is. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
-Properties without a body need no mention. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
+What the compiler writes by itself, for a property without a body, an event or a record, needs no mention when the theorem speaks about the object: then it speaks about the fields behind that, too. It says nothing about a `static` field, about one that the structure of the object leaves out,
+or about an object of another type. That also holds for a call by way of an interface, and for an object that the test gets from a method, as in `Shop.Newest().ToString()`. When `Newest` gives back an interface, nobody can read off which class the object has. Then `Shop.Newest().Cost()`
+needs a theorem that no model can have, about the method of the interface, and the test stays, unless it names each class of the project that the object can have. With `((Price)Shop.Newest()).Cost()` it names the class, and a theorem about `Price.Cost` counts. For an object with the declared type
+`object`, or with one of .NET such as `IComparable`, `Check` does not ask what it can be. There are [a few more ways](../../docs/changes.md#changes-in-230) for an object to come in that it [does not notice yet](https://github.com/michaelreaton/Diesis/issues/271). `CheckByRunning` sees what ran. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
+For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
 
 **Code in the test project counts as a part of the test.** A condition that stands beside the test is fine, and the theorem can speak about it. But if the product itself is in the same project as its tests,
@@ -291,9 +295,11 @@ status is 0 when each claim is proved and each assembly is the build that the te
 | `List<T>`; `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | the same `Array α`, with the elements in their order. Index, `Count`, `Add`, `Clear`, `ToArray`, and `foreach` have a model. An index outside is `.throws .argumentOutOfRange` |
 | `Dictionary<K, V>`: `d[key]`, `d[key] = value`, `Add`, `ContainsKey` and `TryGetValue`; `IDictionary<K, V>`, written to by `d[key] = value` only | `Array (K × V)`: the pairs that were written, in their order. The last pair with a key is the one that counts, and `Dotnet.lookup` finds it. The order in which .NET lists them is not in it. A method that looks for a key or writes one, in a dictionary that it is given, has [a condition](#what-a-dictionary-has-for-a-key) |
 | a lambda, a local function or a method handed to another method of your code | the called method has a model for each function that it is given |
-| LINQ over an array or a list: `Where`, `Select`, and at the end `Sum`, `Average`, `Max`, `Min`, `Count`, `Any`, `All`, `First`, `FirstOrDefault`, `ToArray` or `ToList` | one loop from the first element to the last, read when the end is called and not before. Each element goes through all steps before the next one is read, and an exception of a lambda comes where .NET throws it |
+| LINQ over an array, a list or the characters of a `string`: `Where`, `Select`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, and at the end `Sum`, `Average`, `Max`, `Min`, `Count`, `Any`, `All`, `First`, `Last`, `Single`, each of these three with `OrDefault`, `ToArray`, `ToList`, or `string.Concat` of a query that gives `char` | one loop from the first element to the last, read when the end is called and not before. Each element goes through all steps before the next one is read, and an exception of a lambda comes where .NET throws it. `Take` stops the loop when it has enough. `Distinct` keeps the first of the elements that are equal. A `string` that is null gives an `ArgumentNullException` at the first step |
+| `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `OrderDescending` and `Reverse` in such a query, by whole numbers of 8 to 128 bits, enums, `char`, `bool`, `double`, `float` or `decimal` | `Dotnet.sortBy`: the elements in the order of their keys, where those with equal keys stay as they stand. `values.Order().ToArray()` is `Dotnet.sortBy BitVec.sle values values`. See [below](#orders) |
 | a `static readonly` number, struct or text | its value. An array becomes a definition with its elements, up to 1,024: `Compiled.Shop.Prices.Rates`. When a number in the table changes, the proof no longer fits. A table can be chosen first, as in `(isLeap ? Leap : Usual)[month]` |
 | `Array.Fill`, `Clear`, `Copy`, `CopyTo`, `Reverse`, `List.AddRange`, `List.Reverse` | what they do, with the exceptions of .NET in their order. Into an array of a class that is not `sealed`, or of an interface, nothing is written, by these or in generic code, unless `ToArray` of the same method made it: it can really be an array of a derived class, and .NET throws for an object that is none of these. `Reverse` only moves what is there, so it has a model for each array of numbers, texts, structs, or objects that never change. That of objects that can change is refused, and so is `List.Reverse` of a part. Clearing an array of objects, or of structs with an object in them, leaves null there. It has a model for `string`, and where the type says that null can be there, as `Node?[]` does |
+| `Array.Sort`, `List.Sort` and `Sort` of a span, for whole numbers of 8 to 128 bits, enums, `char` and `bool`, without a comparer | the same `Dotnet.sortBy`. Equal numbers are the same number, so nobody can see which of them stands first. For `decimal` one can, since `1.0` and `1.00` are equal and print differently, and for structs and objects too, so these are refused. `double` and `float` have [an unknown order](#numbers-with-a-rounding-of-their-own) |
 | `Array.IndexOf`, `List.IndexOf` and `List.Contains`, also `LastIndexOf`, for whole numbers, `bool`, `char`, enums and `string` | one loop that compares each element, with -1 at its end. Other elements are refused, because their own `Equals` may say anything, and so are `nint`, `LastIndexOf` with a start, and `List.IndexOf` with one |
 | `foreach` | a loop with the number of the next element. A change of the list during it is refused |
 | `double`, `float` | `Dotnet.Double` and `Dotnet.Single`, `decimal` is `Dotnet.Decimal`: see [below](#numbers-with-a-rounding-of-their-own) |
@@ -326,7 +332,10 @@ without a model today: the bits of a `double` or `float` (`BitConverter.DoubleTo
 Of LINQ, these are refused:
 
 - `values.Sum()` over whole numbers in an array or a list, without a step before it, unless the array is made in the same method with fewer than 16 elements. From 16 elements on, .NET adds such numbers in several sums side by side, as many as the processor has room for. One of them can overflow where a sum from the first to the last does not, so what the method does depends on the machine. The same goes for `Average()` of `long`. `values.Sum(x => x)` goes from the first to the last, throws on every machine for the same inputs, and has a model.
-- `Max` and `Min` of `double`, all four of `float`, `Any()` after a `Select` without a `Where`, and every other method of LINQ, such as `OrderBy`, `GroupBy`, `Take` or `Last`.
+- `Max` and `Min` of `double`, and `Sum`, `Average`, `Max` and `Min` of `float`. `Max` and `Min` have a model for `decimal`, `char` and whole numbers up to 64 bits. Every other type is refused, and so is every other method of LINQ, such as `GroupBy`, `SelectMany` or `Contains`. A range or a default of your own, as in `Take(1..3)` and `LastOrDefault(-1)`, too.
+- a lambda that can fail or that changes something, where it depends on the build of .NET for which elements LINQ calls it: before `Last` and `LastOrDefault`, in a `Select` with `Any()` behind it and no filter, in a `Select` with a `Take` or `Skip` anywhere after it, and anywhere in a query with two `Take` or `Skip` in a row, with an order, or with `Reverse`. .NET has two builds of LINQ, one for speed and one for small programs, and only some of its ways ask the lambda for each element.
+- An order by a `string`, because each culture has another one, by a type of your own, or with a comparer.
+- `Distinct` of anything but whole numbers, enums, `bool`, `char` and `string`: other types can have an equality of their own. So has `decimal`, where `1.0` and `1.00` are equal and print differently.
 - a query that is given back, handed to another method, walked with `foreach`, or used in a loop outside of which it was made. End it with `ToArray()` or `ToList()` first.
 - a lambda that changes an array or list of its method, or the object with the list that is walked. One that only reads them has a model.
 
@@ -340,6 +349,31 @@ one stands in the caller's variable.
 
 Of a text, everything is refused that depends on a language or on more than its characters: `Compare`, `CompareTo`, `ToUpper`, `ToLower`, `StartsWith`, `EndsWith` and `IndexOf` with a text and without `StringComparison.Ordinal`, `Equals` and every search with another `StringComparison` than `Ordinal`, a text made from a number,
 `GetHashCode`, which differs from run to run, and whether two texts are the same object: `(object)a == b`, `ReferenceEquals` and `string.Intern`. So are `Equals` of a record class with an `object`, and `char.ToUpper`, `char.ToLower` and their relatives, which change a character as a language wants it. Only of `ToUpperInvariant` and `ToLowerInvariant`, and only for what is ASCII, there is a model: see the table above.
+
+### Orders
+
+`Dotnet.sortBy le keys a` has the elements of `a` in the order of their `keys`, one for each. `le` is `BitVec.sle` for numbers with a sign, `BitVec.ule` for those without one and for `char`, `Dotnet.boolLe` for `bool` and
+`Dotnet.Decimal.le` for `decimal`. `Dotnet.down le` begins with the largest. A `ThenBy` is an order inside of another one: the elements are put in the order of the last key first. These theorems say what it is to be sorted:
+
+| Theorem | It says |
+|---|---|
+| `sortBy_perm`, `size_sortBy`, `mem_sortBy` | the same elements are there, each as often as before |
+| `sortBy_sle_le`, `sortBy_ule_le` | in numbers that are sorted by themselves, none stands before a smaller one |
+| `sortBy_sle_first`, `sortBy_sle_last` | the first one is the smallest of all, and the last one the largest |
+| `sortBy_self_pairwise` | the same for every `le` that compares any two and that goes from one to the next |
+
+So this is proved in one line for `values.OrderBy(x => x).ToArray()`:
+
+```lean
+theorem smallest_come_first (values : Array (BitVec 32)) : (QueriesInOrder.Smallest values).returns fun r =>
+    r.toList.Perm values.toList ∧ ∀ i j (h : j < r.size) (g : i ≤ j), (r[i]'(Nat.lt_of_le_of_lt g h)).toInt ≤ r[j].toInt :=
+  ⟨sortBy_perm .., fun i j h g => sortBy_sle_le values i j h g⟩
+```
+
+With `double` and `float` for a key, what is not a number comes first and `0.0` and `-0.0` are equal, as in .NET. Of `<` nothing else is known there, so that no number stands before a smaller one cannot be proved for them.
+
+An order needs all elements before it gives the first one, and LINQ has shorter ways for `First`, `Last`, `Count`, `Take` and others, which ask the lambdas for other elements. So in a query with an order, a lambda that can fail or
+that changes something is refused.
 
 ### Spans
 
@@ -370,7 +404,9 @@ theorem swap_is_right (a b : BitVec 32) (apart : DifferentPlaces "a" "b") : Comp
 ```
 
 Nothing can prove `DifferentPlaces`, so it stands in the statement, and in `States` of the test, where a reader sees it. It says that what the two parameters have when the call begins shares nothing: not one array, list, object or
-variable, neither in the other, no two spans that overlap, also not as numbers of other types, and no span over a field or an element of the other. A reference to a number of another type counts too: `ref MemoryMarshal.Cast<int, byte>(values)[0]` is a `ref byte` into an `int[]`, so `static bool TryRead(byte[] from, out int value)`, which writes to `value`, asks for it. A field goes by its name, as in `"rows.Upper"`. A method that only gives a field another array, as in `rows.Upper = []`, writes into no array and needs no condition about the arrays. One that takes the old array out and hands it on, as in `int[] taken = rows.Upper; rows.Upper = []; return taken;`,
+variable, neither in the other, no two spans that overlap, also not as numbers of other types, and no span over a field or an element of the other. A reference to a number of another type counts too: `ref MemoryMarshal.Cast<int, byte>(values)[0]` is a `ref byte` into an `int[]`, so `static bool TryRead(byte[] from, out int value)`, which writes to `value`, asks for it. And so does one to another struct:
+in a type with `[StructLayout(LayoutKind.Explicit)]`, which needs no `unsafe`, a `Seat` and a `Coupon` can lie over each other, also with a text in each. Two parameters that are `ref`, `in`, `out` or a span are asked for it unless one of them has nothing but objects
+in it and the other has none, as `ref string` and `ref int`: .NET loads no type in which an object lies over a number. A struct that says its size or where its fields are counts as one with numbers, since it can have room that is no field. Of an array or an object it is known what is in it, so `Seat[]` and `ref Coupon` need no condition, but `Seat[]` and `ref int` do. A field goes by its name, as in `"rows.Upper"`. A method that only gives a field another array, as in `rows.Upper = []`, writes into no array and needs no condition about the arrays. One that takes the old array out and hands it on, as in `int[] taken = rows.Upper; rows.Upper = []; return taken;`,
 does need it: whoever gets the array can write to it, and `rows.Lower` may be the same one. `diesis --model`, `--start` and `--propose` write the condition by themselves. **A theorem with it says nothing about a call
 in which the two are one**, and Diesis does not look for such calls: a method that makes one has no model. Some methods are refused as before, since no condition helps: one that changes an object which may also stand in an array that it is given.
 
@@ -378,7 +414,7 @@ in which the two are one**, and Diesis does not look for such calls: a method th
 the same method or by one that gives a new one, and goes into this one field; and what is in the field is never given back, put into another field, an array, a struct or a lambda, handed to code that may keep it, or reached by a reference
 to the field. Then no other field can have the same array, and no array of a caller can be it, so a model says nothing about them. `diesis --model` finds this out by itself. If a condition about such a field is still there, look for
 the place that hands the array out: a property that gives it, `Array.Resize(ref _items, n)`, `_items.AsSpan()` or a LINQ query is enough. The same field of two objects is still asked for, unless one of the two objects is itself in such a field.
-Reflection, `Unsafe` and an `UnsafeAccessor` in another assembly can break this rule as they can break every other one of C#. An attribute can invite them: a field with one that is not for the compiler or for tools, such as `[JsonInclude]`, does not
+Reflection and `Unsafe` can break this rule as they can break every other one of C#. An `[UnsafeAccessor]` can too, and Diesis looks for one in the whole program. An attribute can invite them: a field with one that is not for the compiler or for tools, such as `[JsonInclude]`, does not
 count, and neither do the fields of a class that has such an attribute or `[Serializable]`.
 
 ### An object behind an interface
@@ -449,8 +485,8 @@ a dictionary in a static field.
 
 ### Numbers with a rounding of their own
 
-Of a `double`, a `float` or a `decimal` a model says **which calculations are made, and in which order**. The same goes for `Math.Sin`, `MathF.Log2` and other functions of `double` and `float`, and for sorting an array or list of
-them. What a calculation with a `double` or `float` gives is an unknown function: the same operands give the same result, and nothing else is known, not even that `a + b` is `b + a`. So you can prove:
+Of a `double`, a `float` or a `decimal` a model says **which calculations are made, and in which order**. The same goes for `Math.Sin`, `MathF.Log2` and other functions of `double` and `float`, and for `Array.Sort`, `List.Sort` and `Sort` of a span with
+them. (Of `Order` and `OrderBy` in LINQ [more is known](#orders).) What a calculation with a `double` or `float` gives is an unknown function: the same operands give the same result, and nothing else is known, not even that `a + b` is `b + a`. So you can prove:
 
 - A total that is kept up to date is the one that is calculated afresh, since both add the same numbers in the same order.
 - A new way to write a loop makes the same calculations as the old one, for every input.
@@ -507,7 +543,7 @@ something else than the code. Five tests stand against this:
 These are tests. They do not show that there is no mistake.
 
 A few methods of .NET are not read from their code. Their meaning is written into the translator, and the same tests compare it with the runtime: those of `List<T>`
-and of the interfaces to read from one, those of spans, `Memory<T>`, `ReadOnlyMemory<T>` and the search and comparison methods and `Reverse` of `MemoryExtensions`, `Fill`, `Clear`, `Copy`, `Reverse`, `IndexOf`, `LastIndexOf` and `Sort` of `Array`, the comparer that records use, the operators, conversions and rounding of `Int128`, `UInt128`, `decimal` and `BigInteger`, `BinaryPrimitives` for whole numbers, the methods of `string`, `Ascii` and `Path` in the table above (but not `Ascii.Trim`, `TrimStart` and `TrimEnd`, nor `Ascii.IsValid` of one byte or character, whose code is read), which characters are white space, the methods of `Math` and `MathF` for `double`, `float` and `decimal`, the methods of LINQ in the table above, `PopCount`, `LeadingZeroCount`, `TrailingZeroCount`, `Log2` and `RoundUpToPowerOf2` of `BitOperations`, `BitConverter.Int64BitsToDouble`, `UInt64BitsToDouble`, `Int32BitsToSingle` and `UInt32BitsToSingle`, `Math.BigMul`
+and of the interfaces to read from one, those of spans, `Memory<T>`, `ReadOnlyMemory<T>` and the search and comparison methods, `Reverse` and `Sort` of `MemoryExtensions`, `Fill`, `Clear`, `Copy`, `Reverse`, `IndexOf`, `LastIndexOf` and `Sort` of `Array`, the comparer that records use, the operators, conversions and rounding of `Int128`, `UInt128`, `decimal` and `BigInteger`, `BinaryPrimitives` for whole numbers, the methods of `string`, `Ascii` and `Path` in the table above (but not `Ascii.Trim`, `TrimStart` and `TrimEnd`, nor `Ascii.IsValid` of one byte or character, whose code is read), which characters are white space, the methods of `Math` and `MathF` for `double`, `float` and `decimal`, the methods of LINQ in the table above, `PopCount`, `LeadingZeroCount`, `TrailingZeroCount`, `Log2` and `RoundUpToPowerOf2` of `BitOperations`, `BitConverter.Int64BitsToDouble`, `UInt64BitsToDouble`, `Int32BitsToSingle` and `UInt32BitsToSingle`, `Math.BigMul`
 for numbers of 64 bits, `Bmi2.X64.MultiplyNoFlags`, and whole-number calls of `DateTime.AddDays` through `AddMicroseconds` and `TimeSpan.FromDays(double)` through `FromMicroseconds(double)`. For these you trust us and not the IL.
 
 **2. The runtime.** The model says what ECMA-335 says about the instructions. That the just-in-time compiler and the processor do this
@@ -576,11 +612,16 @@ Also assumed:
 - Every `BigInteger` parameter (and any `BigInteger` in a field, array, list or span handed in) has at most 2147483584 bits. This is a limit of what a proof says about parameters: in .NET 10 and 11 a caller can construct a larger one from more than 268435448 bytes, and in .NET 11.0.0 by shifting, and a theorem speaks about no such call.
 - Texts of exception messages are made with cultures as .NET ships them; a class of one's own derived from `CultureInfo` is not looked at.
 - No other thread changes them during the call.
-- Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan` or an expression tree, and does not rely on the field if there is one.
+- Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan`, an expression tree or `[UnsafeAccessor]`, and does not rely on the field if there is one.
   It looks in the assembly with the field and, where others can name the field, in all that belong to the program: the one that you give to `diesis` or that has the method of your claim, and those beside it that these refer to.
   An assembly that uses yours and that Diesis does not hear of, such as a program of one of your customers, is not asked.
+- Nobody takes an array, an object, a reference or a span for one of another type, as `Unsafe.As` and `unsafe` code can. A type with `LayoutKind.Explicit` can do it too, without `unsafe`, when two fields of different classes are in one place, or in a `ref struct` two `ref` fields or
+  two spans of different types: .NET loads such a type. Two structs in one place are another matter, and a model [has a condition for that](#two-places-and-not-one).
+- Nobody works out where a `readonly` field lies from its distance to another place, which `Unsafe.ByteOffset` gives, and writes there.
+- Nobody calls an `init` setter of an object that is finished, or a constructor by reflection. C# does not allow the first, and reflection and other languages do. Diesis looks for constructors that are called in such a way,
+  also through `[UnsafeAccessor]` or with the token of a static constructor, and not for setters.
 - Nobody writes into a `string`. .NET forbids it, and a program can do it all the same, with a reference that `MemoryMarshal` gives or with `unsafe` code.
-- Nobody makes a `ref` to a private field of your program by reflection or `[UnsafeAccessor]`. Diesis looks for every ordinary `ref` to it in the assembly.
+- Nobody makes a `ref` to a private field of your program by reflection. Diesis looks for every ordinary `ref` to it in the assembly, and in the whole program for an `[UnsafeAccessor]` with the name of the field. When a library of the program has the attribute `IgnoresAccessChecksTo`, no field counts as private.
 
 **4. The checker.** It is the kernel of Diesis with its known limits, as for every other proof: see [the design](https://github.com/michaelreaton/Diesis/blob/main/docs/design.md). The proof may rest on
 Lean's three axioms `propext`, `Quot.sound` and `Classical.choice`, and on nothing else. A proof with `sorry` or another axiom is not
@@ -658,6 +699,7 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   - when it asks for the time, a thread or a hash code, writes to a field or object of another type, makes an object with a finalizer, or reads something that can change,
   - when its type and another one need each other: what they find depends on which of them the program uses first,
   - when an array that it has made is known by a second name, so that somebody else could write to it,
+  - when a method that it calls reads the field, or what is in it, and that changes afterwards: for this call the model of the method would be wrong,
   - and when the number has more than 8,192 bits.
 - **Module initializers.** Code that a `[ModuleInitializer]` runs when the assembly is loaded is not looked at. When it throws, .NET ends every use of the assembly.
 - **Types that .NET cannot load.** Where a method names one, .NET can end it with an exception, also in code that never runs. Diesis refuses such a method. The C# compiler says nothing of some of these types: one with an object over a number,
@@ -668,11 +710,17 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
   `class Row<T> { (T, Row<T[]>) next; }`. And it refuses a method that reads a static field of a generic type whose constructors read one of a larger one of itself, and so on.
   But it takes for granted that the files were compiled as they lie there together. When a package is replaced by another version without a new build, a class can lack a method that its interface asks for or have
   one in the place of a method that is `sealed` now, a struct can have become a class, and a type may no longer be allowed as a type argument.
+- **Two types with one name.** Two libraries of a program can have an `internal enum Level` each. Diesis tells them apart by where they are defined. In one Lean file there is room for one of them only, so prove
+  claims about the two in two files. A method is refused when it names a type of a library that is not there, or to which one assembly refers in two versions, and the model depends on which type that
+  is: nobody can tell then whether two of them are one. What a theorem says about a type in `AboutTypes` has to be about the type in that library. Its other methods can be in the libraries that the claim names, or else in
+  those that these refer to, and so on, and the claim is refused when two of these fit.
+- **A library that is loaded twice.** Diesis takes it that a program has each library once, as .NET loads it by itself, whatever versions its assemblies were built with. A program with an `AssemblyLoadContext` of its own can
+  have two of one library. Then a type of one is not that of the other, and a cast between them fails, of which no model speaks.
 - **An object after an exception.** The model of a call that throws says which exception, and nothing about what the call had changed before.
 - **An object that is not finished.** A constructor and an `init` setter can write `readonly` fields. While one of them runs, and between `new` and the last `init` setter in the braces behind it, whoever has the
   object already would see that. So it is refused to give the object away before: to store it or to give it back, also by a call that does it, however many methods lie between, such as `Register(rows); _count = count;`
   with `void Register(Rows rows) => rows.Last = this`. A call counts when its result, or something that it writes to, only could have the object in it. A setter without `init` counts as one that can run in braces.
   When an `init` setter takes an array or object out of a `readonly` field and then calls another `init` setter that calculates what it puts there, the use of the old one is refused, too.
-- **Fields without a model.** A theorem about an object says nothing about the fields that the comment of its structure names, and nothing about those of a class derived from it.
+- **Fields without a model.** A theorem about an object says nothing about the fields that the comment of its structure names, nothing about `static` ones, and nothing about those of a class derived from it.
 
 A test for one of these stays a test.

@@ -152,6 +152,16 @@ internal static class Proposed
 
     public static void OldWrongRoundtrip() => ForMany(static x => UnzigzagWrong(Zigzag(x)) == x);
 
+    public static void OldWrongArithmetic() => ForMany(static x => x + 1 == x);
+
+    /// <summary>Two of the three are wrong.</summary>
+    public static void OldWrongTwice()
+    {
+        ForMany(static x => UnzigzagWrong(Zigzag(x)) == x);
+        ForMany(static x => Unzigzag(Zigzag(x)) == x);
+        ForMany(static x => Up8ButOne(x) == Up8(x));
+    }
+
     // ---- old tests with questions to a test framework ----
 
     public static void OldEveryNumber()
@@ -404,6 +414,9 @@ public sealed class ProposeTests
     [InlineData("SameBeginningIsEqualWrong", null, "\") returns false")]
     [InlineData("WhatContainsItBeginsWithItWrong", null, "\") returns false")]
     [InlineData("TrimmedIsAsLongWrong", null, "\") returns false")]
+    [InlineData("AnInvoiceHasNoSlashWrong", null, "NO: ProposedTexts.AnInvoiceHasNoSlashWrong(\"/.invoice.pdf\") returns false")]
+    [InlineData("AnOrderHasTenCharactersWrong", null, "NO: ProposedTexts.AnOrderHasTenCharactersWrong(\"order-eu\") returns false")]
+    [InlineData("AnOrderHasNoSpaceWrong", null, "NO: ProposedTexts.AnOrderHasNoSpaceWrong(\"order- -eu\") returns false")]
     [InlineData("Parts", "PartsWrong", "NO: ProposedTexts.Parts(\"JPY\") gives 1, but PartsWrong gives 100")]
     [InlineData("Sum", "SumWrong", ") throws System.InvalidOperationException, but SumWrong gives new Diesis.Proving.Tests.Priced { Cents = 0, Currency = \"")]
     public void A_wrong_claim_about_texts_gets_an_example_with_texts(string first, string? second, string says)
@@ -421,6 +434,7 @@ public sealed class ProposeTests
     [InlineData("HasParts", null)]
     [InlineData("ACommentHasTwoSlashes", null)]
     [InlineData("ASourceIsNotEmpty", null)]
+    [InlineData("AnOrderHasEightCharacters", null)]
     [InlineData("EqualBothWays", null)]
     [InlineData("EqualHaveOneLength", null)]
     [InlineData("EmptyIsNullOrEmpty", null)]
@@ -432,7 +446,7 @@ public sealed class ProposeTests
         Assert.Null(search.Run(20_000));
         Assert.True(search.Tried > 1000);
         // Only where a method asks for the length does it matter that no text is longer than an int can say.
-        Assert.Equal(first is "EqualHaveOneLength" or "EmptyIsNullOrEmpty" or "HasAt" or "ACommentHasTwoSlashes" or "ASourceIsNotEmpty", claim.InLean().Before.Contains(".units.size < 2147483648", StringComparison.Ordinal));
+        Assert.Equal(first is "EqualHaveOneLength" or "EmptyIsNullOrEmpty" or "HasAt" or "ACommentHasTwoSlashes" or "ASourceIsNotEmpty" or "AnOrderHasEightCharacters", claim.InLean().Before.Contains(".units.size < 2147483648", StringComparison.Ordinal));
     }
 
     public static TheoryData<string, string, string> WrongPairs => new()
@@ -565,6 +579,26 @@ public sealed class ProposeTests
         Assert.Equal(CheckExport.ExitRejected, wrong);
         Assert.Contains($"NO: {nameof(ProposedQueries)}.{name}(", example, StringComparison.Ordinal);
         Assert.DoesNotContain("theorem", example, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whoever has found something is asked once to name Diesis, beneath the first example, however many there are, and is told that nobody has to. Without an example nobody is asked, and neither is anybody when the claim is
+    /// about no method of the program.
+    /// </summary>
+    [Theory]
+    [InlineData(".OldRoundtrip", 0)]
+    [InlineData(".OldWrongRoundtrip", 1)]
+    [InlineData(".OldWrongTwice", 2)]
+    [InlineData(".OldWrongArithmetic", 1, false)]
+    public void Only_an_example_comes_with_the_request_to_be_named(string test, int examples, bool isAboutAMethod = true)
+    {
+        (int exit, string text) = Propose(test);
+        Assert.Equal(examples == 0 ? CheckExport.ExitAccepted : CheckExport.ExitRejected, exit);
+        Assert.Equal(examples, text.Split("  NO: ").Length - 1);
+        string[] lines = text.Split('\n', StringSplitOptions.TrimEntries);
+        int first = Array.FindIndex(lines, static l => l.StartsWith("NO: ", StringComparison.Ordinal));
+        Assert.Equal(first < 0 || !isAboutAMethod ? [] : [first + 1], Enumerable.Range(0, lines.Length).Where(i => lines[i] == ProposeCommand.PleaseName));
+        Assert.Contains("a request, not a condition", ProposeCommand.PleaseName, StringComparison.Ordinal);
     }
 
     /// <summary>A limit that a person has given stands in the sentence and in the statement, and no example lies outside of it.</summary>

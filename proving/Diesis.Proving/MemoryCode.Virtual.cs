@@ -378,7 +378,7 @@ internal sealed partial class MemoryCode
     private static CilType NamedOfNet(CodeAssembly core, string name, params CilType[] arguments)
     {
         if (!core.TryFindType(name, out TypeDefinitionHandle handle)) throw new NotModeledException($"the type {name}");
-        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)(CodeTypes.IsStruct(core, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
         return arguments.Length == 0 ? open : core.Types.GetGenericInstantiation(open, [.. arguments]);
     }
 
@@ -490,11 +490,11 @@ internal sealed partial class MemoryCode
         ClassesGiven.Answer answer = origin.Method.Assembly.Library.ClassesGiven.On(origin.Method, origin.Offset);
         // All that it can call, when the code says where it comes from.
         CilMethod[] codes = [.. answer.Codes.Where(Fits)];
-        bool isAll = answer is { IsKnown: true, Arguments.Length: 0 } && codes.Length > 0 && codes.All(IsReadable);
+        bool isAll = answer is { IsKnown: true, Arguments.Length: 0 } && codes.Length is > 0 and <= MostClasses && codes.All(IsReadable);
         CilMethod[] known = isAll ? codes : [.. MethodsGivenTo(on, origin).Union(ShownAt(origin).Codes).Where(Fits).Where(IsReadable)];
         CilMethod[] comers = [.. (Arrivals?.At(Method, origin)?.Codes ?? []).Where(Fits).Where(IsReadable)];
         if (!isAll) known = [.. comers.Union(known)];
-        if (known.Length > MostClasses) known = isAll ? [] : comers;
+        if (known.Length > MostClasses) known = comers.Length > MostClasses ? [] : comers;
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
         for (int i = count - 1; i >= 0; i--) Write(origin, ILOpCode.Stloc, first + i);

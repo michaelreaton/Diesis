@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
 ```
 
 Save it as `.github/workflows/proofs.yml`. It needs no secret and no setting. To show the result in
@@ -29,7 +29,8 @@ your README, use GitHub's own badge, with your names in place of the capitals:
 
 The action runs on Linux, on x64 and arm64. The project's `lean-toolchain` must name Lean 4.35.0,
 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1. With any other version the action stops before it downloads
-anything and says so. It never checks with the rules of another version, because the answer could
+anything and says so. That goes for 4.33.1 to 4.34.1 too, which the command `diesis` can check: these
+do not bring the exporter that the action uses. It never checks with the rules of another version, because the answer could
 be another one. See [Lean versions](lean-versions.md).
 
 ## How a run ends
@@ -67,7 +68,7 @@ shows a fingerprint for each named theorem. It covers the statement and every de
 Read the statement, then put the fingerprint into the workflow:
 
 ```yaml
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
         with:
           theorems: |
             Sorting.sort_sorted=<64 hexadecimal digits>
@@ -109,7 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
         id: diesis
         with:
           theorems: Sorting.sort_sorted
@@ -124,7 +125,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: export
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
         with:
           export: export.ndjson
           theorems: Sorting.sort_sorted=<64 hexadecimal digits>
@@ -140,7 +141,7 @@ Only the name of a theorem shows that it is still there.
 - What `lake build` fetches for your project. If the project uses Mathlib, first its published build.
 
 The two actions it uses, `actions/setup-dotnet` and `actions/cache`, are named by full commit. You can
-name this one so too: write the commit of the release in place of `v2.2.0`.
+name this one so too: write the commit of the release in place of `v2.3.0`.
 
 ## Time
 

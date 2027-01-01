@@ -16,11 +16,15 @@ public sealed class Trees(Diesis.Rules.Rules machine, int mostCells = Trees.Most
     /// <summary>A little less than the machine has room for.</summary>
     public const int MostCells = (1 << 30) - (1 << 20);
 
+    /// <summary>The check takes no number above 128 MiB. The proof is about callers that hand in at most 2,147,483,584 bits, and this is about half of it.</summary>
+    public const int MostBits = 1 << 30;
+
     private readonly Dictionary<int, int> _characters = [];
 
     public int Number(BigInteger number)
     {
         RequireRoom();
+        if (number.GetBitLength() > MostBits) throw new DeclinedException("A number is too large for the machine.");
         return machine.Number(number);
     }
 
@@ -30,12 +34,20 @@ public sealed class Trees(Diesis.Rules.Rules machine, int mostCells = Trees.Most
     public int Tree(int tag, params int[] parts)
     {
         RequireRoom();
-        return parts.Length switch
-        {
-            1 => machine.Tree1(tag, parts[0]),
-            2 => machine.Tree2(tag, parts[0], parts[1]),
-            _ => machine.Tree(tag, parts),
-        };
+        return machine.Tree(tag, parts);
+    }
+
+    /// <summary>The same for one part and for two, which most trees have. These need no array.</summary>
+    public int Tree(int tag, int part)
+    {
+        RequireRoom();
+        return machine.Tree1(tag, part);
+    }
+
+    public int Tree(int tag, int first, int second)
+    {
+        RequireRoom();
+        return machine.Tree2(tag, first, second);
     }
 
     private void RequireRoom()

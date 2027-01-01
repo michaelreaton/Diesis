@@ -19,7 +19,7 @@ open Dotnet ConLeche ConLeche.Rules ConLeche.Expr Depth
 /-!
 Every way to use the rules and the interpreter: any calls, in any order, with any numbers. `tools/reachable.py` writes this file from the C# source, so that no public method is left out.
 
-These only tell something: IsNumber, GetNumber, Tag, Branches, Branch, Cells, Answers, HasNoRule, ValueAtWork, Unread, Used, PairAt, Term, Fact, Constant, NumberOf.
+These only tell something: IsNumber, GetNumber, Tag, Branches, Branch, Cells, Answers, HasNoRule, ValueAtWork, Unread, Used, PairAt, Term, Fact, LevelFact, Constant, NumberOf.
 -/
 
 namespace Allegro
@@ -70,12 +70,14 @@ inductive Reachable : M → Prop
   | row {j r k a0 a1 a2 a3 a4 a5} : Reachable j → j.Row a0 a1 a2 a3 a4 a5 = .value (r, k) → Reachable k
   | levelRow {j r k a0 a1 a2 a3 a4} : Reachable j → j.LevelRow a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | ended {j r k a0} : Reachable j → j.End a0 = .value (r, k) → Reachable k
+  | keepLevelFact {j r k a0} : Reachable j → j.KeepLevelFact a0 = .value (r, k) → Reachable k
   | inTurn {j r k a0 a1} : Reachable j → j.InTurn a0 a1 = .value (r, k) → Reachable k
   | beta {j r k a0 a1 a2 a3 a4} : Reachable j → j.Beta a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | letValue {j r k a0 a1 a2 a3} : Reachable j → j.LetValue a0 a1 a2 a3 = .value (r, k) → Reachable k
   | applied {j r k a0 a1 a2 a3 a4} : Reachable j → j.Applied a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | unfold {j r k a0 a1 a2 a3} : Reachable j → j.Unfold a0 a1 a2 a3 = .value (r, k) → Reachable k
   | numberOpens {j r k a0 a1 a2} : Reachable j → j.NumberOpens a0 a1 a2 = .value (r, k) → Reachable k
+  | textOpens {j r k a0 a1 a2 a3 a4} : Reachable j → j.TextOpens a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | successor {j r k a0 a1 a2 a3} : Reachable j → j.Successor a0 a1 a2 a3 = .value (r, k) → Reachable k
   | compare {j r k a0 a1 a2 a3 a4} : Reachable j → j.Compare a0 a1 a2 a3 a4 = .value (r, k) → Reachable k
   | calculate {j r k a0 a1 a2 a3} : Reachable j → j.Calculate a0 a1 a2 a3 = .value (r, k) → Reachable k
@@ -182,12 +184,14 @@ theorem reached {j : M} (h : Reachable j) : ∃ E, Joined E j := by
   | row _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => row_kept (h.good nm a) _ _ _ _ _ _) e⟩
   | levelRow _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => levelRow_kept (h.good nm a) _ _ _ _ _) e⟩
   | ended _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => end_kept (h.good nm a) _) e⟩
+  | keepLevelFact _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (keepLevelFact_joined h _) e⟩
   | inTurn _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => inTurn_kept h.wf (h.good nm a) _ _) e⟩
   | beta _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => beta_kept h.wf (h.good nm a) _ _ _ _ _) e⟩
   | letValue _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => letValue_kept h.wf (h.good nm a) _ _ _ _) e⟩
   | applied _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => applied_kept h.wf (h.good nm a) _ _ _ _ _) e⟩
   | unfold _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => unfold_kept h.wf (h.good nm a) _ _ _ _) e⟩
   | numberOpens _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => numberOpens_kept h.wf (h.good nm a) _ _ _) e⟩
+  | textOpens _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (textOpens_joined h _ _ _ _ _) e⟩
   | successor _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => successor_kept h.wf (h.good nm a) _ _ _ _) e⟩
   | compare _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => compare_kept h.wf (h.good nm a) _ _ _ _ _) e⟩
   | calculate _ e ih => obtain ⟨E, h⟩ := ih; exact ⟨E, answered (h.rule fun nm a => calculate_kept h.wf (h.good nm a) _ _ _ _) e⟩

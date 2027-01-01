@@ -15,11 +15,11 @@ attribute [local irreducible] Array.getD
 /-! ### What is kept for a while -/
 
 
-theorem place_of (f a b c : BitVec 32) : (AnswerTable.PlaceOf f a b c).ifReturns fun r => ∃ k, k < 2 ^ 22 ∧ r.toNat = k * 5 := by
+theorem place_of (f a b c : BitVec 32) : (AnswerTable.PlaceOf f a b c).ifReturns fun r => ∃ k, k < 2 ^ 18 ∧ r.toNat = k * 5 := by
   simp only [AnswerTable.PlaceOf, Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (any_ifReturns _) fun _ _ => Outcome.ifReturns_mono (any_ifReturns _) fun _ _ => Outcome.ifReturns_mono (any_ifReturns _) fun h _ => ?_
   generalize h ^^^ (h >>> 15#32) = x
-  have : (x &&& 4194303#32).toNat < 2 ^ 22 := by rw [BitVec.toNat_and]; exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
+  have : (x &&& 262143#32).toNat < 2 ^ 18 := by rw [BitVec.toNat_and]; exact Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
   exact ⟨_, this, by rw [BitVec.toNat_mul]; simp only [BitVec.toNat_ofNat]; omega⟩
 
 theorem recent_ok {t : TreeTable} {D : Giving} {a : AnswerTable} (good : Answers t D a) {f : BitVec 32} (small : f.toNat < 2 ^ 31) (x y z : BitVec 32) :

@@ -59,7 +59,7 @@ internal sealed partial class ClassesGiven
         public ImmutableArray<CilMethod> Codes { get; private init; } = [];
 
         /// <summary>What is left of it behind a cast.</summary>
-        public Answer Below(CilType type) => Classes.All(c => MemoryTranslator.MayBeBelow(c, type)) ? this : this with { Classes = [.. Classes.Where(c => MemoryTranslator.MayBeBelow(c, type))] };
+        public Answer Below(CilType type) => Classes.All(c => MemoryTranslator.CanBe(c, type)) ? this : this with { Classes = [.. Classes.Where(c => MemoryTranslator.CanBe(c, type))] };
 
         /// <summary>Whether there were more classes than are counted. Then there are none here any more.</summary>
         private bool IsFull { get; init; }
@@ -698,7 +698,7 @@ internal sealed partial class ClassesGiven
 
     /// <summary>The class of all objects of <c>Type</c> that .NET makes for types that exist.</summary>
     private CilType TypeOfTypes(CodeAssembly core)
-        => _typeOfTypes ??= core.TryFindType("System.RuntimeType", out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, (byte)SignatureTypeKind.Class)) : throw new NotModeledException("the type System.RuntimeType");
+        => _typeOfTypes ??= core.TryFindType("System.RuntimeType", out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, 0)) : throw new NotModeledException("the type System.RuntimeType");
 
     private static bool IsOpen(CilType type) => (type.Kind == CilTypeKind.Other && type.Text.StartsWith('!')) || (type.Element is { } element && IsOpen(element)) || type.Arguments.Any(IsOpen);
 

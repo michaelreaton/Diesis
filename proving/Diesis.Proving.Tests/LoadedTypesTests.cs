@@ -51,6 +51,14 @@ public class LoadedTypesTests
     [InlineData("two structs that only have a size", true)]
     [InlineData("a number that others can change at any time", true)]
     [InlineData("an object beside three numbers in one place", true)]
+    [InlineData("two structs of one form with an object", true)]
+    [InlineData("a struct with an object behind a number", true)]
+    [InlineData("two structs with an object and something else behind it", false)]
+    [InlineData("two structs of one form at two places", false)]
+    [InlineData("two structs with an object, and an enum or a number of its size", false)]
+    [InlineData("two structs with an object, and an enum or another object", false)]
+    [InlineData("a struct with an object over a number", false)]
+    [InlineData("a struct with an object at an odd place", false)]
     [InlineData("an object over a number", false)]
     [InlineData("an object over a part of a number", false)]
     [InlineData("an object over a struct without fields", false)]
@@ -88,6 +96,58 @@ public class LoadedTypesTests
                     Type many = typeof(byte);
                     for (int i = 0; i < 15; i++) many = types[^1].MakeGenericType(many);
                     Field(holder, "A", many, 0);
+                    break;
+                case "two structs of one form with an object":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(decimal)), 0);
+                    Field(holder, "C", types[^1].MakeGenericType(typeof(string)), 0);
+                    break;
+                case "a struct with an object behind a number":
+                    types.Add(Part(module));
+                    Field(holder, "A", typeof(long), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(byte)), 8);
+                    break;
+                case "two structs with an object and something else behind it":
+                    types.Add(Part(module));
+                    types.Add(Struct(module, "Objects", TypeAttributes.SequentialLayout));
+                    foreach (string name in FourNames) types[^1].DefineField(name, typeof(object), FieldAttributes.Public);
+                    Field(holder, "A", types[^2].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1], 0);
+                    break;
+                case "two structs of one form at two places":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", types[^1].MakeGenericType(typeof(int)), 8);
+                    break;
+                case "two structs with an object, and an enum or a number of its size":
+                case "two structs with an object, and an enum or another object":
+                    TypeBuilder names = module.DefineType("Written.Many", TypeAttributes.Public | TypeAttributes.Sealed, typeof(Enum));
+                    names.DefineField("value__", typeof(long), FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName);
+                    types.Add(names);
+                    foreach (string name in FourNames[..2])
+                    {
+                        types.Add(Struct(module, "One" + name, TypeAttributes.SequentialLayout));
+                        types[^1].DefineField("Value", name == FourNames[0] ? typeof(long) : typeof(object), FieldAttributes.Public);
+                    }
+                    TypeBuilder number = types[^2], thing = types[^1];
+                    foreach (Type last in new Type[] { names, content.EndsWith("size", StringComparison.Ordinal) ? number : typeof(object) })
+                    {
+                        types.Add(Struct(module, "With" + last.Name, TypeAttributes.SequentialLayout));
+                        types[^1].DefineField("A", typeof(object), FieldAttributes.Public);
+                        types[^1].DefineField("B", thing, FieldAttributes.Public);
+                        types[^1].DefineField("C", last, FieldAttributes.Public);
+                        Field(holder, "Of" + last.Name, types[^1], 0);
+                    }
+                    break;
+                case "a struct with an object over a number":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 0);
+                    Field(holder, "B", typeof(long), 0);
+                    break;
+                case "a struct with an object at an odd place":
+                    types.Add(Part(module));
+                    Field(holder, "A", types[^1].MakeGenericType(typeof(byte)), 4);
                     break;
                 case "two numbers in one place":
                     Field(holder, "A", typeof(long), 0);
@@ -137,6 +197,62 @@ public class LoadedTypesTests
             CallNext(user, own == holder ? next : TypeBuilder.GetMethod(own, next));
             return [.. types, holder, user];
         }, isLoaded);
+
+    /// <summary>
+    /// The runtime knows a struct that has its field twice by the name of an attribute and the namespace beside it. It does not ask whether the attribute stands in another type or has type arguments. Then the objects behind such
+    /// a struct are at other places.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void A_struct_that_has_its_number_twice_is_told_from_one_that_has_it_once(bool isInside, bool isGeneric)
+        => KeptDelegateTests.Check(OwnLayout, "", module =>
+        {
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false), holder = Struct(module, "Holder", TypeAttributes.ExplicitLayout), thing = Struct(module, "Thing", TypeAttributes.SequentialLayout);
+            thing.DefineField("Value", typeof(object), FieldAttributes.Public);
+            List<TypeBuilder> types = [thing, .. AttributeOf(module, typeof(InlineArrayAttribute).FullName!, isInside, isGeneric, [typeof(int)], out ConstructorInfo mark)];
+            foreach (string name in FourNames[..2])
+            {
+                TypeBuilder number = Struct(module, "Number" + name, TypeAttributes.SequentialLayout), whole = Struct(module, "Whole" + name, TypeAttributes.SequentialLayout);
+                number.DefineField("Value", typeof(long), FieldAttributes.Public);
+                if (name == FourNames[1]) number.SetCustomAttribute(mark, [1, 0, 2, 0, 0, 0, 0, 0]);
+                whole.DefineField("Number", number, FieldAttributes.Public);
+                whole.DefineField("Thing", thing, FieldAttributes.Public);
+                Field(holder, name, whole, 0);
+                types.AddRange([number, whole]);
+            }
+            CallNext(user, Next(holder));
+            return [.. types, holder, user];
+        }, isLoaded: false);
+
+    /// <summary>The same for a struct that only stands in variables. What only looks like the name to C# is none for the runtime, and here we go by what the runtime says.</summary>
+    [Theory]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", false, false, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", true, false, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", false, true, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", true, true, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute`1", false, true, false)]
+    [InlineData("IsByRefLikeAttribute", true, false, false)]
+    [InlineData("IsByRefLikeAttribute", false, false, false)]
+    public void A_struct_only_stands_in_variables_when_the_runtime_says_so(string attribute, bool isInside, bool isGeneric, bool isSo)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = Struct(module, "Marked", TypeAttributes.SequentialLayout);
+                type.DefineField("Value", typeof(long), FieldAttributes.Public);
+                TypeBuilder[] types = AttributeOf(module, attribute, isInside, isGeneric, [], out ConstructorInfo mark);
+                type.SetCustomAttribute(mark, [1, 0, 0, 0]);
+                foreach (TypeBuilder one in types.Append(type)) one.CreateType();
+            });
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            Assert.True(read.TryFindType("Written.Marked", out TypeDefinitionHandle marked));
+            Assert.Equal(isSo, CodeTypes.IsRefStruct(read, marked));
+            TwinTypesTests.InDotnet(folder, "Written", assembly => Assert.Equal(isSo, assembly.GetType("Written.Marked")!.IsByRefLike));
+        });
 
     /// <summary>
     /// .NET loads a type with what it is derived from, with the structs in its fields and with its type arguments, and not with the classes in its fields. It asks for those when it compiles a method that uses the field, and
@@ -1034,6 +1150,30 @@ public class LoadedTypesTests
         Type content = four.DefineGenericParameters("T")[0];
         foreach (string field in FourNames) four.DefineField(field, content, FieldAttributes.Public);
         return four;
+    }
+
+    /// <summary>A struct with an object and numbers in it. What stands for the type parameter does not change its size.</summary>
+    private static TypeBuilder Part(ModuleBuilder module)
+    {
+        TypeBuilder part = Struct(module, "Part`1", TypeAttributes.SequentialLayout);
+        Type content = part.DefineGenericParameters("T")[0];
+        foreach (Type of in new[] { typeof(byte), typeof(object), content.MakePointerType(), typeof(KeyValuePair<string, int>), content.MakeArrayType() }) part.DefineField("Of" + of.Name, of, FieldAttributes.Public);
+        return part;
+    }
+
+    /// <summary>An attribute with a certain name and a constructor, and the type around it.</summary>
+    private static TypeBuilder[] AttributeOf(ModuleBuilder module, string name, bool isInside, bool isGeneric, Type[] parameters, out ConstructorInfo constructor)
+    {
+        TypeBuilder outer = module.DefineType("Written.Outer", TypeAttributes.Public);
+        TypeBuilder type = isInside ? outer.DefineNestedType(name, TypeAttributes.NestedPublic | TypeAttributes.Sealed, typeof(Attribute)) : module.DefineType(name, TypeAttributes.Public | TypeAttributes.Sealed, typeof(Attribute));
+        if (isGeneric) type.DefineGenericParameters("T");
+        ConstructorBuilder made = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, parameters);
+        ILGenerator code = made.GetILGenerator();
+        code.Emit(OpCodes.Ldarg_0);
+        code.Emit(OpCodes.Call, typeof(Attribute).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, [])!);
+        code.Emit(OpCodes.Ret);
+        constructor = isGeneric ? TypeBuilder.GetConstructor(type.MakeGenericType(typeof(int)), made) : made;
+        return [outer, type];
     }
 
     /// <summary>A class that .NET does not load.</summary>

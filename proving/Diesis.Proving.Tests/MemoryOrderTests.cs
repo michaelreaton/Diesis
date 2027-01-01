@@ -70,7 +70,9 @@ public sealed class MemoryOrderTests : IDisposable
 {
     private const string Texts = "string.Equals with a constant text after an operand that has an effect", Larger = "Math.Min or Math.Max with NaN and an operand that has an effect";
 
-    private readonly Assembly _loaded = typeof(RuntimeOrderSamples).Assembly;
+    /// <summary>A copy, because .NET compiles that as well as it can from the first call on. Otherwise the order would stay as the code has it.</summary>
+    private static readonly Assembly s_loaded = CompiledCodeSupport.LoadCopy(LoadedCopies.New("the order of operands"), typeof(RuntimeOrderSamples).Assembly.Location);
+
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(RuntimeOrderSamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
 
     public void Dispose() => _library.Dispose();
@@ -91,7 +93,7 @@ public sealed class MemoryOrderTests : IDisposable
                 CilMethod compiled = Compiled(method);
                 CodeModels.InMemoryWithCallees(compiled);
                 keepsOperands = CodeModels.WithConditionsOf(CodeModels.InMemoryOf(compiled)).KeepsOperands;
-                check = new MemoryRuns(_library, _loaded).Check(compiled, 60, new RealInputs(new Random(3), _loaded));
+                check = new MemoryRuns(_library, s_loaded).Check(compiled, 60, new RealInputs(new Random(3), s_loaded));
             }
             catch (NotModeledException)
             {
@@ -153,6 +155,8 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(MemoryOrderSamples.EqualsBehindAStatement))]
     [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
     [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatAChoiceGives))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsOfAChoiceThatFails))]
     public void A_model_goes_on_where_nobody_can_see_the_order(string name)
     {
         string rests = string.Join(Environment.NewLine, RestsOf(name).Select(static c => c.Unknown));
@@ -231,7 +235,7 @@ public sealed class MemoryOrderTests : IDisposable
     private static MethodInfo Named(string name) => (typeof(RuntimeOrderSamples).GetMethod(name) ?? typeof(MemoryOrderSamples).GetMethod(name))!;
 
     private CilMethod Compiled(MethodInfo method)
-        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        => CilMethod.OfType(_library.Open(typeof(RuntimeOrderSamples).Assembly.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private MemoryCallStep[] RestsOf(string name)
         => [.. MethodTranslator.EveryPlace(CodeModels.InMemoryOf(Compiled(Named(name))).Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.IsRest).Distinct()];

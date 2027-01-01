@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -34,7 +33,7 @@ public class TextSearchTests(Xunit.Abstractions.ITestOutputHelper output)
     {
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
-        var context = new AssemblyLoadContext("texts", isCollectible: true);
+        var context = LoadedCopies.New("texts");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var runner = new ModelRunner(models);
         var random = new Random(227);
@@ -53,7 +52,6 @@ public class TextSearchTests(Xunit.Abstractions.ITestOutputHelper output)
                 if (exception is not null) failed++;
             }
         }
-        context.Unload();
         output.WriteLine($"{methods} methods, {runs} runs, {failed} of them with an exception");
         Assert.Equal(48, methods);
         Assert.True(failed > 1000, $"{failed} runs with an exception");
