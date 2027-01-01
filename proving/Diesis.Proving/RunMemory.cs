@@ -587,9 +587,10 @@ internal sealed class RunMemory
             case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
             case "unknownText":
             {
-                // Nobody compares what depends on it, so it has another length each time as well.
+                // Nobody compares what depends on it. Of two worlds with opposite numbers, one has an even number here and the other an odd one. So the two texts differ in their length, in the first character and in the last one.
                 ulong any = _store.World.Answer("the characters of a text", Asked);
-                return ModelRunner.UnitsOf(new string('.', (int)(any % 50)) + any.ToString(CultureInfo.InvariantCulture));
+                char end = any % 2 == 0 ? 'e' : 'o';
+                return end + new string('.', (int)(any % 50)) + any.ToString("D20", CultureInfo.InvariantCulture) + end;
             }
             case "withText" when U(0) == 0: throw Outside("a text");
             case "withText": return this;

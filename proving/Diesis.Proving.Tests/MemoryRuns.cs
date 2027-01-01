@@ -692,13 +692,28 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             RunObject model = after.Find(number)!;
             (string type, uint length, object?[] cells) = world.Read(real);
+            RunObject?[] second = [.. others.Select(o => o.Find(number))];
+            // How long it is can hang on what nobody knows. Then the runs agree on how a text begins and ends, and on nothing of an array.
+            if (model.Type == type && second.Any(s => s is not null && s.Length != model.Length)) return real is string text ? Ends([.. second.OfType<RunObject>().Append(model).Select(LettersOf)], text, path) : null;
             if (model.Type != type || model.Length != length) return $"{path}: the model has {model.Type} with {model.Length} elements, the method {type} with {length}";
             if (!model.Dimensions.AsSpan().SequenceEqual(RealMemory.DimensionsOf(real))) return $"{path}: the model has an array of {string.Join(", ", model.Dimensions)}, the method one of {string.Join(", ", RealMemory.DimensionsOf(real))}";
             if (model.Cells.Length < cells.Length) return $"{path}: the model has {model.Cells.Length} cells for a {type}, the method {cells.Length}";
-            RunObject?[] second = [.. others.Select(o => o.Find(number))];
             for (int i = 0; i < cells.Length; i++)
                 if (!world.IsWrittenByRuntime(real, i) && Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong && !WritesElsewhere(number, i, model.Cells[i], second)) return wrong;
             return null;
+        }
+
+        private static string LettersOf(RunObject text) => new(MemoryMarshal.Cast<byte, char>((byte[])text.Cells[0]!)[..(int)text.Length]);
+
+        /// <summary>Compares a text with what some others have in common at the beginning and at the end.</summary>
+        private static string? Ends(string[] all, string real, string path)
+        {
+            int least = all.Min(static t => t.Length), begin = 0, end = 0;
+            while (begin < least && all.All(t => t[begin] == all[0][begin])) begin++;
+            while (end < least - begin && all.All(t => t[^(end + 1)] == all[0][^(end + 1)])) end++;
+            (string first, string last) = (all[0][..begin], all[0][^end..]);
+            return real.Length >= begin + end && real.StartsWith(first, StringComparison.Ordinal) && real.EndsWith(last, StringComparison.Ordinal) ? null
+                : $"{path}: the model has a text that begins with '{first}' and ends with '{last}', the method '{real}'";
         }
 
         /// <summary>Whether one run has left bytes of an old cell as they were, to which another one has written.</summary>

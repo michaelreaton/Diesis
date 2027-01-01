@@ -22,6 +22,19 @@ internal static unsafe class Runners
     public static int Run(delegate*<int, long> code, int n) { int sum = code == null ? 1 : 0; for (int i = 0; i < (n & 7); i++) sum += 5; return sum; }
 }
 
+/// <summary>Addresses of code in a generic struct.</summary>
+internal readonly unsafe struct TwoSteps<T>(delegate*<T, T, T> first, delegate*<T, int> second) where T : unmanaged
+{
+    public int Known => (first == null ? 0 : 1) + (second == null ? 0 : 2);
+}
+
+/// <summary>Some of these types are one for .NET.</summary>
+internal static unsafe class CodeTypesInAList
+{
+    public static void Take(delegate*<int, int> a, delegate*<int, long> b, delegate* unmanaged<int, int> c, delegate* unmanaged[Cdecl]<int, int> d, delegate*<ref int, int> e, delegate*<in int, int> f, delegate*<int, int, int> g,
+        delegate*<int, int> h, delegate*<void> i, delegate*<delegate*<int, int>, int> j, delegate*<delegate*<int, long>, int> k, delegate*<int, int>[] l, delegate*<int, long>[] m, delegate*<int, int>* n) { }
+}
+
 /// <summary>Pointers and references that go through an array. Where one leads out of it, the model says nothing.</summary>
 internal static unsafe class Pointers
 {
@@ -75,6 +88,11 @@ internal static unsafe class Pointers
     private static long Wide(int n) => n * 3L;
 
     public static int OfEither(int n) => Runners.Run(&Twice, n) + (10 * Runners.Run(&Wide, n));
+
+    private static int Add(int a, int b) => a + b;
+    private static int Multiply(int a, int b) => a * b;
+    private static int Negative(int n) => -n;
+    public static int OfTwoSteps(bool adds) { TwoSteps<int> steps = adds ? new TwoSteps<int>(&Add, &Twice) : new TwoSteps<int>(&Multiply, &Negative); return steps.Known; }
     public static bool IsSomewhere(int n) => (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref n) > 4096;
     public static ref int Null() => ref Unsafe.NullRef<int>();
     public static bool IsNullPlace(bool isNull) { int own = 1; ref int at = ref isNull ? ref Null() : ref own; return Unsafe.IsNullRef(ref at); }

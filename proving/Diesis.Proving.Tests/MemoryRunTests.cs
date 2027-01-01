@@ -338,6 +338,48 @@ public class MemoryRunTests
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
 
+    /// <summary>Two methods can have different conditions with the same things in their hands, and then the answers can be different. So the answer depends on the method and on all that it was given.</summary>
+    [Fact]
+    public void The_answer_of_a_condition_that_changes_something_depends_on_the_method()
+        => WithSamples("Diesis.Samples.Memory", true, static (_, assembly, _) =>
+        {
+            string text = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Conditions.OfALateChange")));
+            text = text[text.IndexOf("def Compiled.Diesis.Samples.Memory.Conditions.OfALateChange.inMemory", StringComparison.Ordinal)..];
+            int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), name = text.IndexOf("\"Diesis.Samples.Memory.Conditions.OfALateChange(int[], int)\"", StringComparison.Ordinal), asked = text.IndexOf("\"the condition of a catch\"", StringComparison.Ordinal);
+            Assert.InRange(told, 0, asked);
+            Assert.InRange(name, told, asked);
+        });
+
+    /// <summary>All types of addresses of code are written in one way. .NET tells them apart by what the code takes and gives, and so does a model.</summary>
+    [Fact]
+    public void Two_addresses_of_code_have_one_type_where_dotnet_says_so()
+        => WithSamples("Diesis.Samples.Memory", true, static (_, assembly, loaded) =>
+        {
+            CilType[] types = [.. Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.CodeTypesInAList.Take")).Signature.ParameterTypes];
+            Type[] real = [.. loaded.GetType("Diesis.Samples.Memory.CodeTypesInAList", throwOnError: true)!.GetMethod("Take")!.GetParameters().Select(static p => p.ParameterType)];
+            Assert.Equal(real.Length, types.Length);
+            for (int i = 0; i < types.Length; i++)
+                for (int k = 0; k < types.Length; k++) Assert.True((real[i] == real[k]) == types[i].SameAs(types[k]), $"{i} and {k}: {real[i]} and {real[k]}");
+            Assert.Equal(11, real.Distinct().Count());
+        });
+
+    /// <summary>A library can have a hidden class with the name of one of .NET, and then both can be in one file of Lean. Whoever asks for the method itself still finds it by its model.</summary>
+    [Fact]
+    public void A_hidden_class_with_a_name_of_dotnet_has_its_library_in_the_name_of_the_model()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            const string Name = "Compiled.System.Collections.HashHelpers.GetPrime";
+            string either = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Names.RoomFor")));
+            string[] models = [.. either.Split('\n').Where(static l => l.StartsWith("def " + Name, StringComparison.Ordinal)).Select(static l => l[4..(l.IndexOf(LeanNames.InMemory, StringComparison.Ordinal) + LeanNames.InMemory.Length)]).Distinct()];
+            Assert.Equal([Name + LeanNames.InMemory, Name + ".«in Diesis_Samples_Memory»" + LeanNames.InMemory], models.Order(StringComparer.Ordinal));
+            CilMethod own = Assert.Single(CodeModels.Find(assembly, "System.Collections.HashHelpers.GetPrime"));
+            Assert.Equal(Name, LeanNames.Of(own));
+            Assert.Equal(Name, LeanNames.WithoutMemory(LeanNames.OfInMemory(own)));
+            Assert.Equal(Name, LeanNames.WithoutMemory(LeanNames.OfInMemory(own) + LeanNames.When));
+            CilMethod usual = Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Names.Length"));
+            Assert.Equal(LeanNames.Of(usual) + LeanNames.InMemory, LeanNames.OfInMemory(usual));
+        });
+
     /// <summary>System.Private.CoreLib and System.Runtime.Numerics both have a type System.Number, and some of its methods have the same names.</summary>
     [Fact]
     public void Two_types_of_dotnet_with_one_name_have_two_names_in_Lean()
@@ -371,6 +413,31 @@ public class MemoryRunTests
         models.AddInMemory(method);
         return models.Write();
     }
+
+    /// <summary>Of a text with characters in it that nobody knows, a run is compared with what stands before them and behind them.</summary>
+    [Fact]
+    public void A_text_with_unknown_characters_is_compared_at_both_ends()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, loaded) =>
+        {
+            CilMethod[] all = MethodsOf(assembly, "Diesis.Samples.Memory.Written");
+            MethodModel model = CodeModels.InMemoryOf(all.Single(static m => m.Name == "Between"));
+            Type written = loaded.GetType("Diesis.Samples.Memory.Written")!;
+            foreach (int n in new[] { 0, 7, -1_234_567 })
+            {
+                Assert.Equal((MemoryRunOutcome.Same, "returns"), With("Between", n));
+                IsAnother("BetweenOthers", n);
+                IsAnother("BeforeAnother", n);
+            }
+
+            void IsAnother(string method, int n)
+            {
+                (MemoryRunOutcome outcome, string about) = With(method, n);
+                Assert.Equal(MemoryRunOutcome.Different, outcome);
+                Assert.Contains("the model has a text that begins with 'from ' and ends with ' on', the method '", about, StringComparison.Ordinal);
+            }
+
+            (MemoryRunOutcome, string) With(string name, int n) => new MemoryRuns(library, loaded).Compare(model, new RealCall(written.GetMethod(name)!), [n]);
+        });
 
     /// <summary>A test can load an assembly with a type of its own that has the name <c>int</c>, and it stays there for the tests behind it. What a model calls so is the number.</summary>
     [Fact]

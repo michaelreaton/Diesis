@@ -895,7 +895,16 @@ internal static class LeanNames
     public static string WithoutCondition(string name) => name.EndsWith(When, StringComparison.Ordinal) ? name[..^When.Length] : name;
 
     /// <summary>The name of the model of the same method of the usual kind, for one with one memory. Null for any other name.</summary>
-    public static string? WithoutMemory(string name) => WithoutCondition(name) is var plain && plain.EndsWith(InMemory, StringComparison.Ordinal) ? plain[..^InMemory.Length] : null;
+    public static string? WithoutMemory(string name)
+    {
+        string plain = WithoutCondition(name);
+        if (!plain.EndsWith(InMemory, StringComparison.Ordinal)) return null;
+        plain = plain[..^InMemory.Length];
+        return plain.EndsWith('»') && plain.LastIndexOf(OfHome, StringComparison.Ordinal) is > 0 and var home && plain.IndexOf('»', home) == plain.Length - 1 ? plain[..home] : plain;
+    }
+
+    /// <summary>What begins the part of a name that says from which library a hidden type is, where several libraries can each have one with its name. C# has no method with a space in its name.</summary>
+    private const string OfHome = ".«in ";
 
     /// <summary>Whether a name is that of a round of a loop in a method, of what comes after loops, or of one call of a method that calls itself.</summary>
     /// <param name="name">Any name.</param>
@@ -973,18 +982,30 @@ internal static class LeanNames
     public static string OfType(string name) => string.Join('.', [Models, .. name.Split('.').Where(static p => p.Length > 0).Select(Own)]);
 
     /// <summary>The name of the model of a method that works in one memory with everything else.</summary>
-    /// <remarks>Such a model comes to the inside of .NET, where several assemblies have a type of their own with one name, as <c>System.Number</c>. So the assembly is a part of the name for all but the largest of them.</remarks>
+    /// <remarks>
+    /// Such a model comes to the inside of .NET, where several assemblies have a type of their own with one name, as <c>System.Number</c>. So the assembly is a part of the name for all but the largest of them.
+    /// Another library can have a hidden type with the name of one of .NET, too, since it also runs where .NET does not have that one yet: its own <c>System.Diagnostics.UnreachableException</c>. And what the compiler
+    /// writes for itself, as <c>&lt;PrivateImplementationDetails&gt;</c>, each library has. There the library is a part behind the name.
+    /// </remarks>
     public static string OfInMemory(CilMethod method)
     {
         CodeAssembly home = method.Assembly;
-        string inside = !home.IsPartOfDotnet || home.Name == "System.Private.CoreLib" || IsPublic(home, method.DeclaringType) ? "" : "_in_" + PlainText(home.Name);
         string name = Of(method);
-        return (inside.Length == 0 ? name : name.EndsWith('»') ? name[..^1] + inside + "»" : name + inside) + InMemory;
+        if (home.Name == "System.Private.CoreLib" || IsPublic(home, method.DeclaringType)) return name + InMemory;
+        if (!home.IsPartOfDotnet) return name + (IsOfEachLibrary(home, method.DeclaringType) ? $"{OfHome}{PlainText(home.Name)}»" : "") + InMemory;
+        string inside = "_in_" + PlainText(home.Name);
+        return (name.EndsWith('»') ? name[..^1] + inside + "»" : name + inside) + InMemory;
 
         static bool IsPublic(CodeAssembly assembly, System.Reflection.Metadata.TypeDefinitionHandle type)
         {
             System.Reflection.Metadata.TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
             return definition.GetDeclaringType() is { IsNil: false } around ? IsPublic(assembly, around) : (definition.Attributes & System.Reflection.TypeAttributes.VisibilityMask) == System.Reflection.TypeAttributes.Public;
+        }
+
+        static bool IsOfEachLibrary(CodeAssembly assembly, System.Reflection.Metadata.TypeDefinitionHandle type)
+        {
+            string name = assembly.NameOf(type);
+            return name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith('<');
         }
     }
 

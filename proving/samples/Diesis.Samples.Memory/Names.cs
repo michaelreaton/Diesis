@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
@@ -56,6 +57,8 @@ internal static class Names
     public static int AsAnother(ref Node a) => Unsafe.As<Node, Leaf>(ref a).Row.Length;
     public static void PutAnother(ref string a, object it) => Unsafe.As<string, object>(ref a) = it;
     public static int OfTheFirst(ref Kept a) => Unsafe.As<Kept, string>(ref a).Length;
+    /// <summary>The library has a hidden class with the name of a hidden one of .NET, and here methods of both run that have one name.</summary>
+    public static int RoomFor(int count) { var set = new HashSet<int>(count & 31); return HashHelpers.GetPrime(set.EnsureCapacity(0) + 1); }
     public static int[] Shared(int[] row, Node a, Node b) { a.Row = row; b.Row = row; a.Row[0] = 1; b.Row[0]++; return a.Row; }
 }
 
@@ -67,6 +70,9 @@ internal static class TwoWays
     public static bool IsLeaf(bool first) { Node it = first ? new Leaf() : new Twig(); return it is Leaf; }
     public static object Boxed(bool first, int n) { object it = first ? n : (object)(long)n; return it is int whole ? whole + 1 : (long)it + 2; }
     public static int Call(bool first, int n) { Func<int, int> f = first ? static x => x + 1 : static x => x * 2; return f(n); }
+    private static int LettersIn(this string? s, int more) => s is null ? -1 : s.Length + more;
+    public static Func<int, int> WithItsText(string? s) => s.LettersIn;
+    public static int CallWithItsText(string? s, int n) => WithItsText(s)(n);
     public static int CallWith(bool first, int n) { int m = n; Action f = first ? () => m++ : () => m *= 2; m += 5; f(); return m; }
     public static int InLoop(bool[] ways) { int sum = 0; foreach (bool way in ways) { Node it = way ? new Leaf() : new Twig(); sum += it.Kind(); } return sum; }
     public static string Name(bool first) { Exception it = first ? new InvalidOperationException() : new ArgumentException(null, nameof(first)); try { throw it; } catch (ArgumentException) { return "argument"; } catch (InvalidOperationException) { return "operation"; } }
