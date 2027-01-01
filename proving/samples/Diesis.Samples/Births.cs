@@ -1,0 +1,233 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
+using System.Threading.Tasks;
+
+namespace Diesis.Samples;
+
+/// <summary>Objects that a test makes itself, and others that come to it from somewhere. Each method that stands for another one notes when it runs.</summary>
+internal static class Births
+{
+    /// <summary>What has run, in the words in which the list for an old test names it.</summary>
+    public static readonly List<string> Ran = [];
+
+    private static T Note<T>(T value, string method)
+    {
+        Ran.Add(method);
+        return value;
+    }
+
+    public interface IItem
+    {
+        int Cost();
+    }
+
+    public class Price : IItem
+    {
+        public virtual int Cost() => Note(17, "Price.Cost()");
+
+        public override string ToString() => Note("price", "Price.ToString()");
+    }
+
+    public sealed class Sale : Price
+    {
+        public override int Cost() => Note(9, "Sale.Cost()");
+    }
+
+    public sealed class Gift : IItem
+    {
+        public int Cost() => Note(0, "Gift.Cost()");
+    }
+
+    /// <summary>Anybody can put something there.</summary>
+    public static IItem? Last;
+
+    /// <summary>In the project there is only one class that has it.</summary>
+    public interface IRare
+    {
+        int Count();
+    }
+
+    public sealed class Found : IRare
+    {
+        public int Count() => Note(1, "Found.Count()");
+    }
+
+    /// <summary>It is not rare. A class of the test that is derived from it can be.</summary>
+    public class Many
+    {
+        public virtual int Count() => Note(41, "Many.Count()");
+    }
+
+    private static IRare? s_kept;
+
+    public static void Keep(IRare one) => s_kept = one;
+
+    public static IRare Kept() => s_kept!;
+
+    /// <summary>The code says which class comes.</summary>
+    public static IItem Best() => new Sale();
+
+    public static int Special() => Note(27, "Special()");
+
+    public static void Load<T>(T list) where T : IList<IItem> => list[0] = new Price();
+
+    public static void Fill<T>(T list)
+    {
+        if (list is IList<IItem> items) items[0] = new Price();
+    }
+
+    public static void Reset(IEnumerable<IItem> list)
+    {
+        if (list is IList<IItem> items) items[0] = new Price();
+    }
+
+    /// <summary>A list of itself. What is in it can be of a class below.</summary>
+    public class Node : List<Node>
+    {
+        public Node() => Add(new Leaf());
+
+        protected Node(bool isLeaf) => Capacity = isLeaf ? 0 : 1;
+
+        public virtual int Size() => Note(1, "Node.Size()");
+    }
+
+    public sealed class Leaf : Node
+    {
+        public Leaf() : base(true)
+        {
+        }
+
+        public override int Size() => Note(29, "Leaf.Size()");
+    }
+
+    /// <summary>A list of the same class for another type argument.</summary>
+    public class Tree<T> : List<Tree<IItem>>
+    {
+        public virtual int Size() => Note(0, "Tree<Diesis.Samples.Births.IItem>.Size()");
+    }
+
+    public sealed class Branch : Tree<IItem>
+    {
+        public override int Size() => Note(19, "Branch.Size()");
+    }
+
+    public static Tree<int> Root() => [new Branch()];
+
+    public interface IPair<TFirst, TSecond>
+    {
+        int Pair();
+    }
+
+    /// <summary>It has the interface twice, and the two are not the same.</summary>
+    public sealed class Repeated : IPair<int, string>, IPair<string, int>
+    {
+        int IPair<int, string>.Pair() => Note(1, "Repeated.Diesis.Samples.Births.IPair<System.Int32,System.String>.Pair()");
+
+        int IPair<string, int>.Pair() => Note(2, "Repeated.Diesis.Samples.Births.IPair<System.String,System.Int32>.Pair()");
+    }
+
+    public interface IReads<in T>
+    {
+        int Read(T item);
+    }
+
+    /// <summary>What reads everything also reads words.</summary>
+    public sealed class ReadsAll : IReads<object>
+    {
+        public int Read(object item) => Note(5, "ReadsAll.Read(object)");
+    }
+
+    public sealed class ReadsWords : IReads<string>
+    {
+        public int Read(string item) => Note(6, "ReadsWords.Read(string)");
+    }
+
+    /// <summary>A price that says itself what it is, for the comparisons that only .NET makes.</summary>
+    public readonly struct Amount(int euros) : IEquatable<Amount>, IComparable<Amount>
+    {
+        public int Euros => euros;
+
+        public bool Equals(Amount other) => Note(Euros == other.Euros, "Amount.Equals(Diesis.Samples.Births.Amount)");
+
+        public override bool Equals(object? obj) => Note(obj is Amount other && Euros == other.Euros, "Amount.Equals(object)");
+
+        public override int GetHashCode() => Note(Euros, "Amount.GetHashCode()");
+
+        public int CompareTo(Amount other) => Note(Euros.CompareTo(other.Euros), "Amount.CompareTo(Diesis.Samples.Births.Amount)");
+    }
+
+    /// <summary>The code of a method with <c>yield</c> runs when somebody goes through what it gives.</summary>
+    public sealed class Stock
+    {
+        private readonly IEnumerable<int> _numbers = Count();
+
+        /// <summary>Anybody can put something else there.</summary>
+        public IEnumerable<int> Numbers { get; set; } = Count();
+
+        public IEnumerable<int> Read() => _numbers;
+
+        private static IEnumerable<int> Count()
+        {
+            yield return Note(1, "Stock.Count()");
+        }
+
+        public static IEnumerable<int> Inside()
+        {
+            return Inner();
+
+            static IEnumerable<int> Inner()
+            {
+                yield return Note(2, "Stock.Inside()");
+            }
+        }
+
+        public static IEnumerable<string> Words()
+        {
+            yield return Note("word", "Stock.Words()");
+        }
+
+        public static IAsyncEnumerable<int> Later { get; set; } = Wait();
+
+        private static async IAsyncEnumerable<int> Wait()
+        {
+            await Task.Yield();
+            yield return Note(3, "Stock.Wait()");
+        }
+    }
+
+    /// <summary>A method that gives a row of rows leads from each type to the next one, without an end.</summary>
+    public class Row<T>
+    {
+        public virtual Row<Row<T>> Rows() => new();
+
+        public virtual int Count() => 0;
+    }
+
+    /// <summary>It gives something to run. Nobody can read off its type what that does.</summary>
+    public static Func<int> Rule() => Special;
+
+    /// <summary>.NET calls the method here from another one with the same name and fewer parameters.</summary>
+    public sealed class Words : TypeConverter
+    {
+        public override object ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) => Note(value, "Words.ConvertFrom(System.ComponentModel.ITypeDescriptorContext, System.Globalization.CultureInfo, object)");
+    }
+
+    public static TypeConverter Reader() => new Words();
+
+    /// <summary>Only the class itself can open it, and make one.</summary>
+    public sealed class Safe
+    {
+        private readonly int _content;
+
+        private Safe(int content) => _content = Note(content, "Safe.new(int)");
+
+        private int Open(int more) => Note(_content + more, "Safe.Open(int)");
+
+        public static int Opened() => new Safe(1).Open(2);
+    }
+}

@@ -166,7 +166,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         : Task.Factory.StartNew(() => new Walk(this, method, begins).Run(), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
 
     /// <summary>A text for a call of a method with some objects. What does not tell one call from another is not in it.</summary>
-    public string KeyOf(CilMethod method, IReadOnlyList<Births>? given) => KeyOf(method, BeginOf(method, given));
+    public static string KeyOf(CilMethod method, IReadOnlyList<Births>? given) => KeyOf(method, BeginOf(method, given));
 
     private static string KeyOf(CilMethod method, Births[] begins)
     {
@@ -318,13 +318,15 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
                 continue;
             }
             // In the code of a generic type its type parameters stand for themselves.
-            foreach (Birth one in kept) open.Push(one.Kind == BirthKind.OfDotnet || IsToldHere(one) ? one : Birth.Elsewhere(next.Type));
+            foreach (Birth one in kept) open.Push(IsToldAnywhere(one) ? one : Birth.Elsewhere(next.Type));
         }
         return all.ToImmutable();
-
-        // Another test can have made the delegate. Without its method nobody knows what it runs.
-        static bool IsToldHere(Birth one) => one.Method is not null || (one.Type?.Text.Contains('!') == false && !(one.Kind == BirthKind.Made && IsDelegate(one.Type)));
     }
+
+    /// <summary>
+    /// Whether what is said of an object also says something where other code has it. A type parameter stands for another type there. And another test can have made a delegate: without its method nobody knows what that runs.
+    /// </summary>
+    private static bool IsToldAnywhere(Birth one) => one.Kind == BirthKind.OfDotnet || one.Method is not null || (one.Type?.Text.Contains('!') == false && !(one.Kind == BirthKind.Made && IsDelegate(one.Type)));
 
     /// <summary>What all code together puts into a field. Null when nobody can tell.</summary>
     private Births? KeptIn(FieldDefinitionHandle field)

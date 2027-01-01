@@ -89,6 +89,27 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
 
     private readonly Dictionary<(string Type, bool IsExactly, string Name, int Parameters), IReadOnlyList<CilMethod>> _byOthers = [];
 
+    /// <summary>What a method of another library can run with its own name on the object of which it is called, for more arguments or fewer: the <c>CopyTo</c> of a stream calls one for a buffer of some size, and a class of the program can have that.</summary>
+    /// <param name="type">What is known of the object.</param>
+    /// <param name="isExactly">Whether the type is its class.</param>
+    /// <param name="called">The method that is called.</param>
+    public IReadOnlyList<CilMethod> ByItself(CilType? type, bool isExactly, CilMethod called)
+    {
+        string name = LastPart(called.Name);
+        // What `object` itself has calls nothing with more.
+        if (!NamesFromOutside.Contains(name) || called.Assembly.NameOf(called.DeclaringType) == "System.Object") return [];
+        // A struct gives its address.
+        if (type is { IsPlace: true, Element: { } element }) type = element;
+        if (type is not { Kind: CilTypeKind.Named or CilTypeKind.Generic }) (type, isExactly) = (called.Assembly.Types.GetTypeFromDefinition(called.Assembly.Metadata, called.DeclaringType, 0), false);
+        (string, bool, string, int) key = (KeyOf(type), isExactly, name, -1);
+        int parameters = called.Signature.ParameterTypes.Length;
+        if (!_byOthers.TryGetValue(key, out IReadOnlyList<CilMethod>? known)) _byOthers.Add(key, known = [.. FindByOthers(type, isExactly, name, null).Distinct()]);
+        // The one with as many is the one that is called, and it is known which of them runs.
+        return [.. known.Where(m => m.Signature.ParameterTypes.Length != parameters)];
+    }
+
+    private HashSet<string> NamesFromOutside => field ??= [.. FromOutside.Select(static m => m.Name)];
+
     /// <summary>The virtual methods that types of the program have from other libraries, and how many parameters each has.</summary>
     private HashSet<(string Name, int Parameters)> FromOutside => field ??= [.. homes.SelectMany(static h => h.Metadata.TypeDefinitions.SelectMany(t => TypesAbove.Of(h, t, null)).Select(static a => (a.Assembly, a.Type)))
         .Distinct().Where(a => !IsHome(a.Assembly)).SelectMany(static a => a.Assembly.Metadata.GetTypeDefinition(a.Type).GetMethods().Select(a.Assembly.Metadata.GetMethodDefinition)
@@ -100,7 +121,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         return signature.ReadCompressedInteger();
     }
 
-    private IEnumerable<CilMethod> FindByOthers(CilType? type, bool isExactly, string name, int parameters)
+    private IEnumerable<CilMethod> FindByOthers(CilType? type, bool isExactly, string name, int? parameters)
     {
         // No object of the program is a number or a text.
         if (type is { Kind: CilTypeKind.Primitive } && !type.Is(PrimitiveTypeCode.Object)) return [];
@@ -275,7 +296,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         => assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Any(p => (assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0);
 
     /// <summary>What a type of the program has for a method that it has from above, also when the type itself has no objects.</summary>
-    private IReadOnlyList<CilMethod> On(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType>? arguments, CilMethod called)
+    private CilMethod[] On(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType>? arguments, CilMethod called)
     {
         try
         {
@@ -318,7 +339,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
     public IEnumerable<CilMethod> Named(string name, int? parameters = null) => OfAny(name, parameters, [], homes.SelectMany(h => FillersIn(h)[LastPart(name)].Select(t => (h, t, (IReadOnlyList<CilType>?)null))));
 
     /// <summary>All methods that some types have with the name of another one and as many parameters. When there is none, it is that one itself.</summary>
-    private IReadOnlyList<CilMethod> OfAny(CilMethod called, IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)>? types = null)
+    private CilMethod[] OfAny(CilMethod called, IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)>? types = null)
     {
         CilMethod[] found = [.. types is null ? Named(called.Name, called.Signature.ParameterTypes.Length) : OfAny(called.Name, called.Signature.ParameterTypes.Length, called.TypeArguments, types)];
         return found.Length > 0 || !IsHome(called.Assembly) ? found : [called];

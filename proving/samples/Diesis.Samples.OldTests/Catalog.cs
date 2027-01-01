@@ -14,6 +14,7 @@ internal static class Catalog
         nameof(OldTests.SignThroughHelpers) => static _ => OldTests.SignThroughHelpers(),
         nameof(OldTests.SignAndMidpoint) => static _ => OldTests.SignAndMidpoint(),
         nameof(OldTests.SignAndFail) => static _ => OldTests.SignAndFail(),
+        nameof(OldTests.SignOfAKeptObject) => static _ => OldTests.SignOfAKeptObject(),
         nameof(OldTests.SignThroughATypeParameter) => static _ => OldTests.SignThroughATypeParameter(),
         nameof(OldTests.SignThroughAnInheritedMethod) => static _ => OldTests.SignThroughAnInheritedMethod(),
         nameof(OldTests.SignThroughATypeOfTheProject) => static _ => OldTests.SignThroughATypeOfTheProject(),

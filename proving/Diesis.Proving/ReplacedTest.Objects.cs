@@ -157,7 +157,7 @@ internal sealed partial class ReplacedTest
         void AddUnknown(CilType? type)
         {
             CilType? named = type?.Element ?? type;
-            Add(new CodeUse($"a delegate that the test does not make{(type is null ? "" : $", of the type {type.Text}")}", null, named is { Kind: CilTypeKind.Named, Assembly: { } home } && home.Resolve(named.Handle) is var (assembly, found) ? OwnerOf(assembly, found) : ""));
+            Add(new CodeUse($"a delegate that the test does not make{(type is null ? "" : $", of the type {type.Text}")}", null, named is { Kind: CilTypeKind.Named, Assembly: { } home } && home.Resolve(named.Handle) is var (assembly, found) ? OwnerOf(assembly, found) : "") { IsUnread = true });
         }
     }
 
@@ -220,10 +220,16 @@ internal sealed partial class ReplacedTest
     /// <param name="given">What it is called with. Null when nobody knows.</param>
     private void GiveToOthers(CilMethod called, IReadOnlyList<Births>? given)
     {
-        (string Name, int Parameters) named = (called.Name, called.Signature.ParameterTypes.Length);
-        if (called.Assembly == _own || _isProject(called.Assembly.Name) || !Runs.MayRunByOthers(named.Name, named.Parameters)) return;
-        foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments).Concat(given is null ? called.Signature.ParameterTypes : [])) Give(type, false);
+        if (called.Assembly == _own || _isProject(called.Assembly.Name)) return;
         int ofObject = called.IsStatic ? 0 : 1;
+        if (ofObject > 0 && called.Name != ".ctor")
+        {
+            foreach (Birth one in given is null ? Birth.Unknown : Runs.ObjectsIn(_own).WithoutFields(given[0]))
+                if (one.Kind != BirthKind.OfDotnet) foreach (CilMethod method in Runs.ByItself(one.Type, one.Kind == BirthKind.Made, called)) Run(method, null, _own);
+        }
+        (string Name, int Parameters) named = (called.Name, called.Signature.ParameterTypes.Length);
+        if (!Runs.MayRunByOthers(named.Name, named.Parameters)) return;
+        foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments).Concat(given is null ? called.Signature.ParameterTypes : [])) Give(type, false);
         // What runs on the object of the call itself is known. But it can be a pair of others.
         foreach (Birth one in given?.Take(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
             foreach (CilType argument in one.Type?.Arguments ?? []) Give(argument, false);

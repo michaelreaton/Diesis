@@ -65,13 +65,6 @@ internal static class Given
         public string Next() => "word";
     }
 
-    public class Row<T>
-    {
-        public virtual Row<Row<T>> Rows() => new();
-
-        public virtual int Count() => 0;
-    }
-
     public sealed class Basket : List<IItem>;
 
     public sealed class SoldOutException : Exception

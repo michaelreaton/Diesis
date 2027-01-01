@@ -92,7 +92,7 @@ internal static class UnknownObjects
     /// <summary>The class that the test has for one type argument only, and another one for each.</summary>
     public static int BesideOneForEveryType() => Given.Packed(17).Content + new Empty<string>().Count(static held => held.Content is null);
 
-    /// <summary>The words fit for a source of objects. But nothing here was made for one, and another source may have come in unseen.</summary>
+    /// <summary>Nobody else has the array. So the words in it are the source of objects.</summary>
     public static string OfAnotherTypeArgumentThatFits() => new Given.ISource<object>[] { new Given.Words() }[0].Next().ToString()!;
 
     public static int ThroughAHelperForEveryType(Given.IHolds<int> held) => ContentOf(held) + new Empty<string>().Count(static other => other.Content is null);
@@ -146,9 +146,6 @@ internal static class UnknownObjects
     public static bool OfAPair() => (new Given.Coin(1), 2).Equals((new Given.Coin(1), 2));
 
     public static int OfACallWithItsOwnObject() => Given.Show(0, new Ignores());
-
-    /// <summary>A method that gives a row of rows leads from each type to the next one, without an end.</summary>
-    public static int OfRows() => new Given.Row<int>().Rows().Count();
 
     private interface ICosts
     {

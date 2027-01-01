@@ -831,7 +831,7 @@ public class CodeProofsTests
     [InlineData("ThroughBaseType", Shelf + ".ToString()", Shelf + ".new(int)")]
     [InlineData("Fields", "Diesis.Samples.Counter.new()", "the field Diesis.Samples.Counter.Count", "the field Diesis.Samples.Shelf.Largest")]
     [InlineData("GenericCode", "Diesis.Samples.Drawer<int>.Add(int)", "Diesis.Samples.Drawer<int>.get_Count()", "Diesis.Samples.Drawer<int>.new()")]
-    [InlineData("Reflected", "typeof(Diesis.Samples.Integers)")]
+    [InlineData("Reflected", "System.Reflection.MethodBase.Invoke(object, object[]), which can run any method of the project", "typeof(Diesis.Samples.Integers)")]
     [InlineData("WithObjectOfTheClass", "Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()")]
     // The test stands in the class above, and what is left out is called by the constructor of the class of the object.
     [InlineData("SignAfterMidpoint", "Diesis.Samples.Integers.Midpoint(int, int)")]
@@ -850,6 +850,8 @@ public class CodeProofsTests
     // It has written all of these. The theorem speaks about another type, and not about what became of the fields of this one.
     [InlineData("SignAndAPropertyOfAnotherType", "Diesis.Samples.Cell.get_Row()")]
     [InlineData("SignAndTwoValuesOfAnotherType", "Diesis.Samples.Cell.Equals(Diesis.Samples.Cell)")]
+    // The test keeps an object of its own in a field. Another test has put one of the project there, and this one asks that first.
+    [InlineData("SignOfAKeptObject", "Diesis.Samples.Births.Price.Cost()")]
     public void A_method_that_the_old_test_calls_and_the_theorem_leaves_out_is_named(string oldTest, params string[] left)
         => Assert.Equal(left, LeftOut(Replace(oldTest)));
 

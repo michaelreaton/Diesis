@@ -42,6 +42,9 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// <summary>For a call that cannot be followed to a method: why.</summary>
     public string? Refusal { get; init; }
 
+    /// <summary>Whether nobody can read off the code what runs there: the test calls a delegate that it does not make, or a method by its name. Running the test shows it.</summary>
+    public bool IsUnread { get; init; }
+
     /// <summary>For a method that ran: whether it is generic. Then a theorem for any type arguments counts, since .NET does not say what stood for the type parameters.</summary>
     public bool IsOpen { get; init; }
 
@@ -154,7 +157,7 @@ internal sealed partial class ReplacedTest
         if (method.Context != CilContext.None && method.Context.OfType.Concat(method.TypeArguments).Any(static t => HeightOf(t) > Highest)) (method, given) = (new CilMethod(_own, method.Handle), null);
         if (_claimed.Contains(method.Handle)) Use(method, given);
         else if (given is null && method.Context == CilContext.None && !_reached.Add(method.Handle)) return;
-        else if (_methods.Add(Runs.ObjectsIn(_own).KeyOf(method, given))) _open.Push((method, given));
+        else if (_methods.Add(ObjectsInCode.KeyOf(method, given))) _open.Push((method, given));
     }
 
     private void Reach(MethodDefinitionHandle method) => Reach(new CilMethod(_own, method), null);
@@ -383,7 +386,7 @@ internal sealed partial class ReplacedTest
         if (objects is null || !called.IsOverridable) Run(named, given, _own);
         else CallOn(called, named, objects, given, _own);
         if (called is { Name: "CreateInstance", TypeArguments: [{ } made] } && called.Assembly.IsPartOfDotnet) CallNew(made);
-        if (CanRunAnything(called)) Add(new CodeUse($"{called.Display}, which can run any method of the project", null, OwnerOf(called.Assembly, called.DeclaringType)));
+        if (CanRunAnything(called)) Add(new CodeUse($"{called.Display}, which can run any method of the project", null, OwnerOf(called.Assembly, called.DeclaringType)) { IsUnread = true });
         CallDelegates(called, given);
         GiveToOthers(called, given);
     }
@@ -552,7 +555,7 @@ internal sealed partial class ReplacedTest
         {
             Add(use);
         }
-        else if (_madeByCompiler.Add($"{use.Key} {Runs.ObjectsIn(method.Assembly).KeyOf(method, given)}"))
+        else if (_madeByCompiler.Add($"{use.Key} {ObjectsInCode.KeyOf(method, given)}"))
         {
             if (UseOfFields(method) is { } ofFields) Add(ofFields);
             LookThrough(method, use, given);

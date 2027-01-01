@@ -288,7 +288,8 @@ public sealed class HandWrittenCodeTests
             using CodeLibrary library = CodeLibrary.Beside(path);
             CodeAssembly own = library.Open(path);
             Assert.Equal(["Plain.Find(int)", "Renamed.Helper(int)"], UsesOf("Use"));
-            Assert.Equal(["IFind.Off(int)", "Plain.Off(int)", "Plain.new()"], UsesOf("UseObject"));
+            // The test makes the object, and its class has a method of its own in place of that of the interface.
+            Assert.Equal(["Plain.Off(int)", "Plain.new()"], UsesOf("UseObject"));
 
             IEnumerable<string> UsesOf(string test) => ReplacedTest.Read(own, own.Metadata.MethodDefinitions.Where(m => own.Metadata.StringComparer.Equals(own.Metadata.GetMethodDefinition(m).Name, test)), [],
                 static name => name == "Project", []).Select(static u => u.Text).Order(StringComparer.Ordinal);

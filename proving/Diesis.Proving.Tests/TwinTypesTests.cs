@@ -966,7 +966,8 @@ public sealed class TwinTypesTests
     /// method without a body stays in the list, whatever other classes the test names, and a method with one brings those in its place along. Where the test names the class of every object, the method without a body goes.
     /// </summary>
     [Theory]
-    [InlineData("OfAMethod", Item, OneGift, NewGift, "Of(int)")]
+    // The method of the project says itself that it makes a price or a gift. So that of the interface is not needed.
+    [InlineData("OfAMethod", OneGift, NewGift, "Price.Cost()", "Of(int)")]
     [InlineData("OfAField", Item, OneGift, NewGift, "First")]
     [InlineData("OfAFieldOfTheTest", Item, OneGift, NewGift)]
     [InlineData("OfAFieldThatAnotherOneFills", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)")]
@@ -981,18 +982,21 @@ public sealed class TwinTypesTests
     [InlineData("OfACast", Item, OneGift, NewGift, "Anything(int)")]
     [InlineData("OfAQuestion", Item, OneGift, NewGift, "Anything(int)")]
     [InlineData("OfAMethodOfNet", Item, OneGift, NewGift, "Anything(int)")]
-    [InlineData("OfCodeForEveryType", Item, OneGift, NewGift, "Same<!!0>(!!0)")]
-    [InlineData("OfAnotherTypeArgument", "IHolds<int>.get_Content()", "Packed(int)", "Letter<string>.new(string)", "Parcel<string>.get_Content()")]
-    [InlineData("BesideOneForEveryType", "IHolds<int>.get_Content()", "Packed(int)")]
+    // It gives back what it gets, and that is a gift.
+    [InlineData("OfCodeForEveryType", OneGift, NewGift, "Same<!!0>(!!0)")]
+    // It makes a parcel, and that is the class of the object.
+    [InlineData("OfAnotherTypeArgument", "Parcel<int>.get_Content()", "Packed(int)", "Letter<string>.new(string)", "Parcel<string>.get_Content()")]
+    // LINQ calls the lambda. With what is not in the code.
+    [InlineData("BesideOneForEveryType", "IHolds<string>.get_Content()", "Parcel<int>.get_Content()", "Packed(int)")]
     [InlineData("ThroughAHelperForEveryType", "IHolds<!!0>.get_Content()", "IHolds<string>.get_Content()")]
     [InlineData("TextOfOne", "Of(int)", "Price.ToString()")]
     [InlineData("TextOfTheLast", "Owner.Last()", "Owner.new()", "Seller.Last()", "Seller.new()", "Price.ToString()")]
     [InlineData("TextOfAnException", "Sell(int)", "SoldOutException.get_Message()")]
     [InlineData("ThroughAnInterfaceOfTheTest", "Fee.Cost()", "Fee.new()")]
-    [InlineData("OfBoth", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
+    [InlineData("OfBoth", Item, OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
     [InlineData("OfAFieldThatTheTestFills", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
     [InlineData("OfAFieldThatOthersRead", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
-    [InlineData("OfAnotherTypeArgumentThatFits", "ISource<object>.Next()", "Words.Next()", "Words.new()")]
+    [InlineData("OfAnotherTypeArgumentThatFits", "Words.Next()", "Words.new()")]
     [InlineData("OfAPair", "Coin.Equals(object)", "Coin.new(int)")]
     [InlineData("OfACallWithItsOwnObject", "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
     public void An_old_test_uses_what_every_object_can_have_that_comes_from_elsewhere(string name, params string[] used)
@@ -1015,8 +1019,8 @@ public sealed class TwinTypesTests
         string tests = CompiledCodeSupport.OldTests(true);
         using CodeLibrary library = CodeLibrary.Beside(tests);
         CodeAssembly own = library.Open(tests);
-        string[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.UnknownObjects.OfRows")).Handle], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text)];
-        const string Row = "Diesis.Samples.Given.Row";
+        string[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.BirthsOfObjects.OfRowsWithoutAnEnd")).Handle], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text)];
+        const string Row = "Diesis.Samples.Births.Row";
         Assert.Contains(Row + "<int>.Rows()", uses);
         Assert.Contains($"{Row}<{Row}<int>>.Count()", uses);
         Assert.Contains(Row + "`1.Count()", uses);

@@ -185,6 +185,9 @@ public sealed class CodeProofs
         /// <summary>The methods that the statement itself has. The claim may name only their type.</summary>
         public CilMethod[] Stated { get; set; } = [];
 
+        /// <summary>Whether the old test runs as well, and shows what nobody can read off its code.</summary>
+        public bool IsRun { get; init; }
+
         /// <summary>How long it took, without the proof file.</summary>
         public TimeSpan Time { get; set; }
     }
@@ -339,7 +342,7 @@ public sealed class CodeProofs
     [RequiresUnreferencedCode("The project's assemblies are loaded a second time.")]
     public ClaimResult CheckByRunning(CodeClaim claim)
     {
-        var found = new Found();
+        var found = new Found { IsRun = true };
         ClaimResult result = Check(claim, found);
         if (result.Status != ClaimStatus.Proved) return result;
         if (claim.Otherwise is null) throw new ArgumentException("The claim names no old test.", nameof(claim));
@@ -373,7 +376,7 @@ public sealed class CodeProofs
         {
             return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}";
         }
-        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found, code);
+        if (uses.Any(static u => !u.IsUnread)) return Left(claim, uses.Where(u => !(found.IsRun && u.IsUnread)).Select(static u => (u, true)), statement.Named, found, code);
         return $"{NoReplacement(claim)}As far as its code shows, the test calls no method of the project. A call through reflection, or of a delegate that the test is given, is not seen.";
     }
 
@@ -396,12 +399,13 @@ public sealed class CodeProofs
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));
+        string unread = all.Any(u => u.Use.IsUnread && left.Any(l => l.Text == u.Use.Text)) ? "What a delegate from elsewhere runs, or a method that can run any other, nobody can read off the code. CheckByRunning runs the test once and says it. Then the type of the delegate or of the method can go into ApartTypes.\n" : "";
         string whose = perhaps.Length == 0 ? "" : $"It may also be another test that ran at the same time and called {perhaps}: .NET does not say for which test it compiles a method. "
             + "To be sure, run this test alone, or put its class into a collection with DisableParallelization.\n";
         return $"""
             {NoReplacement(claim)}The test uses this, and the theorem says nothing about it:
               {string.Join("\n  ", left.Select(static l => l.Text))}
-            {whose}Prove something about it too. What the test needs only to make its input or to compare results belongs in Apart or ApartTypes, where a reader sees it.
+            {whose}{unread}Prove something about it too. What the test needs only to make its input or to compare results belongs in Apart or ApartTypes, where a reader sees it.
             """;
     }
 

@@ -38,6 +38,29 @@ internal sealed class OldTests
         Require(false);
     }
 
+    /// <summary>This test keeps only an object of its own class. But it asks the one that is there, and <see cref="KeepAPrice"/> can have run before.</summary>
+    public static void SignOfAKeptObject()
+    {
+        Require(Kept.Item.Cost() < 20);
+        Kept.Keep(new SignOfOne());
+    }
+
+    public static void KeepAPrice() => Kept.Keep(new Births.Price());
+
+    private static class Kept
+    {
+        private static Births.IItem s_item = new SignOfOne();
+
+        public static Births.IItem Item => s_item;
+
+        public static void Keep(Births.IItem item) => s_item = item;
+    }
+
+    private sealed class SignOfOne : Births.IItem
+    {
+        public int Cost() => Integers.Sign(-5);
+    }
+
     /// <summary>No instruction names the method that runs: the type is beside the test, and stands for a type parameter.</summary>
     public static void SignThroughATypeParameter()
     {

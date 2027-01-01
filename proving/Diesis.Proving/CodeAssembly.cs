@@ -184,6 +184,10 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public string Name { get; }
 
+    /// <summary>The method with which the program begins. None for a library.</summary>
+    public MethodDefinitionHandle Main => _file.PEHeaders.CorHeader is { } header && (header.Flags & CorFlags.NativeEntryPoint) == 0
+        && MetadataTokens.EntityHandle(header.EntryPointTokenOrRelativeVirtualAddress) is { Kind: HandleKind.MethodDefinition } main ? (MethodDefinitionHandle)main : default;
+
     /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 

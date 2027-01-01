@@ -58,8 +58,6 @@ internal sealed partial class ObjectsInCode
         }
         // In the code of a generic caller its type parameters stand for themselves. They are not those of the method.
         return all is null ? null : [.. all.Select(static a => a.All(IsToldAnywhere) ? a : [.. a.Select(static o => IsToldAnywhere(o) ? o : Birth.Elsewhere(null))])];
-
-        static bool IsToldAnywhere(Birth one) => one.Method is not null || one.Type?.Text.Contains('!') != true;
     }
 
     private CallersInCode Callers => field ??= new CallersInCode(assembly, this);
@@ -124,13 +122,15 @@ internal sealed partial class ObjectsInCode
         {
             MethodDefinition declared = _assembly.Metadata.GetMethodDefinition(method);
             string name = _assembly.Metadata.GetString(declared.Name);
-            if (!_isRead || _named.Contains(method) || (declared.Attributes & MethodAttributes.Virtual) != 0 || OwnFields.TellsOthers(_assembly, declared.GetCustomAttributes())) return true;
+            if (!_isRead || method == _assembly.Main || _named.Contains(method) || (declared.Attributes & MethodAttributes.Virtual) != 0 || OwnFields.TellsOthers(_assembly, declared.GetCustomAttributes())) return true;
             if ((_isReferredTo && !CodeTypes.IsHidden(_assembly, method)) || _assembly.Library.IsNothingHidden || _assembly.Library.ReachesMethod(name)) return true;
-            // A static constructor, and the method with which a program begins, have nothing that somebody gives them.
+            // .NET calls a static constructor.
             if ((declared.Attributes & MethodAttributes.RTSpecialName) != 0) return name != ".ctor" || CanBeMadeByOthers(declared.GetDeclaringType());
+            bool isSetter = name.StartsWith("set_", StringComparison.Ordinal);
+            // Whoever prints an object, or compares it part by part, asks for all its properties. And an expression finds an operator by the types.
+            if ((declared.Attributes & MethodAttributes.SpecialName) != 0 && !isSetter) return true;
             // Whoever makes an object can also set its properties, and finds them without the first part of the name.
-            string property = name.StartsWith("set_", StringComparison.Ordinal) ? name[4..] : name;
-            return _texts.Contains(name) || _texts.Contains(property) || IsInAttributes(name) || (property != name && CanBeMadeByOthers(declared.GetDeclaringType()));
+            return _texts.Contains(name) || IsInAttributes(name) || (isSetter && (_texts.Contains(name[4..]) || CanBeMadeByOthers(declared.GetDeclaringType())));
         }
 
         /// <summary>Whether a container, a serializer or a test framework can make an object of a type, and choose what it gives to the constructor.</summary>
