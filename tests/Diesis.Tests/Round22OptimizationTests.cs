@@ -12,7 +12,7 @@ namespace Diesis.Tests;
 /// - MatchBinderApp / TryUpgradeAppWrapper and monotonic MatchBinderGeneral upgrades with by-value TelescopeBinder
 /// - EvalNeutral / EvalNeutralSpine8 loaded & non-loaded ExprArena fallback + ExactClosureFor
 /// - InferAppSpecialized TryResolveClosedPrefix outline + CreateSpan across arities 1..33 and ill-typed rejections
-/// - ExecTelePlanCore Seen2 compilation, ExecPlanAppConstN arities 6..9, and recursive _planTempBuf growth safety
+/// - ExecTelePlanCore Seen2 compilation, ExecPlanAppConstNUnified arities 6..9, and recursive _planTempBuf growth safety
 /// - DeltaTarget and TryConstructorField (NeuApp, NeuConst, LitRef expansion, level-arity checks)
 /// </summary>
 public abstract class Round22OptimizationTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
@@ -156,7 +156,7 @@ public abstract class Round22OptimizationTestsBase(ValueKernelClassGuard guard) 
         ExprId f9 = arena.Const(f9Name, ReadOnlySpan<LevelId>.Empty);
 
         // Build an id-like helper with a compound AppConstN(arity 9) + AppVal1 return type
-        // that triggers TelePlan compilation on its 3rd call (Seen2) and exercises ExecPlanAppConstN.
+        // that triggers TelePlan compilation on its 3rd call (Seen2) and exercises ExecPlanAppConstNUnified.
         // h : (fn : A -> A) -> (x0..x8 : A) -> F9 (fn x0) (fn x1) ... (fn x8)
         ExprId fnTy = arena.Forall(names.FromParts("v"), a, a);
         ExprId ret = f9;
