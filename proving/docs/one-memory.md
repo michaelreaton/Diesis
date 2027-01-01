@@ -109,7 +109,8 @@ Everything can be proved about an array with less than 100 elements then, and no
 object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
 
 A model stops as well before `Math.Max(double.NaN, Next())`. .NET can leave out all that `Next` does when it finds that the other operand is a constant that is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). In
-`Math.Max(x, Next())` only a caller could give it such a constant, and the model asks by [a condition](#what-the-model-assumes) that this does not happen.
+`Math.Max(x, Next())` with a parameter `x`, only a caller could give it such a constant, and the model asks by [a condition](#what-the-model-assumes) that this does not happen. What stands in a variable of the method itself .NET does not
+know at that time, so nothing is asked there.
 
 The same goes for `Add(prices[i], name.Equals("gift"))`. .NET compares with a constant text before it does what stands to the left ([133966](https://github.com/dotnet/runtime/issues/133966)), so a `name` that is null comes before an `i` that is too large.
 The model ends before such a statement when the part to the left can throw or write. It goes on where nobody can see the order: when `name` is a variable that nothing else can change and that is known to be there. `==` is not affected. A count of zeros
