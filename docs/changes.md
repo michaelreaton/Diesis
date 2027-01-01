@@ -25,7 +25,8 @@ than it is. It says "the file has no declaration, so nothing was checked" now, i
 `no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
 
 **Diesis Largo is faster.** [Largo](../proving/largo/README.md), our checker with a proof of consistency in Lean, accepts Mathlib in 1,923 s by the clock and 1,898 s of
-processor time. With 2.2.0 it was 2,805 s and 2,580 s. The clock runs inside the checker, from the opening of the file to the answer, and the processor time is that of the whole process.
+processor time. With 2.2.0 it was 2,805 s and 2,580 s. The clock runs inside the checker, from the reading of its own basic library to the answer, and the processor time is that of the
+whole process.
 The library of con-leche takes 132 s of processor time in place of 309 s, because the rules can open the bytes of a text now. These are single runs with one
 thread, less than a day apart, on a computer that was overloaded with other work. Measured on the same day, 100,000 declarations of Mathlib take 27% fewer instructions than with 2.2.0.
 [All numbers](../proving/largo/DETAILS.md#what-it-accepts)
@@ -34,6 +35,8 @@ thread, less than a day apart, on a computer that was overloaded with other work
 - It needs a little more memory for Mathlib, 12.1 GiB in place of 11.6, and more for cslib, 6.1 in place of 4.5. It keeps what the levels of a constant make of its type.
 - A search finds the steps of a check, and what it does not find goes a slower way. After one constant that was too deep for the stack, and sometimes after one that was too large, 2.2.0 did not
   search any more in the rest of the file. No answer was wrong because of it. Now only that constant is left out.
+- The search asks for no product that could have more than 128 MiB. Before, a much larger one ended the check with an exception. One that would just fit is not asked for either, so a
+  theorem about two numbers that together have one bit more than that can be declined now.
 - With `--trees`, a damaged line ended the program with an exception. The file is declined now, and so is an empty one, as an empty export is.
 - `--why` and `--trace` print MiB and say so. They called it MB.
 - The list of [what you trust](../proving/largo/README.md#what-you-trust) names every file of the reader. It had left out `LineReader.cs`, `Trees.cs` and `TreeFile.cs`.

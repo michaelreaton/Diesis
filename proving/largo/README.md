@@ -47,7 +47,7 @@ This makes the model of the compiled machine again, compares it with [Compiled.l
 
 ## Numbers
 
-Measured on 31 December 2026. The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it. The checker ran with one thread, on a computer that was overloaded with other work. The 557 small tests had the Arena's limits as seconds of processor time, and 14.5 GiB for the objects of .NET. Six of them first took longer than that by the clock, and not when they ran alone. The 7 large files had 16 GiB for the whole process, and we compared their times with the Arena's limits afterwards. The small ones ran with the checker of commit cc086c30, the last one that changed it, and the large ones with earlier ones of the same day: Mathlib with 64fabe85, the others with d34bf5c3. [What changed after them](DETAILS.md#what-it-accepts)
+Measured on 31 December 2026. The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it. The checker ran with one thread, on a computer that was overloaded with other work. The 557 small tests had the Arena's limits as seconds of processor time, or 100 s where it has none, and 14.5 GiB for the objects of .NET. Six of them first took longer than that by the clock, and not when they ran alone. The 7 large files had 16 GiB for the whole process, and we compared their times with the Arena's limits afterwards. The small ones ran with the checker of commit cc086c30, the last one that changed it, and the large ones with earlier ones of the same day: Mathlib with 64fabe85, the others with d34bf5c3. [What changed after them](DETAILS.md#what-it-accepts)
 
 | | |
 |---|---|
