@@ -25,7 +25,7 @@ internal static unsafe class Pointers
     public static bool IsOneBegin(int[] a, int[] b) => Unsafe.AreSame(ref MemoryMarshal.GetArrayDataReference(a), ref MemoryMarshal.GetArrayDataReference(b));
     public static bool AreEqual(ReadOnlySpan<int> a, ReadOnlySpan<int> b) => a.SequenceEqual(b);
     public static bool HaveSame(Square[] a, Square[] b) => a.AsSpan().SequenceEqual(b);
-    public static bool Meet(Span<int> a, Span<int> b) => a.Overlaps(b);
+    public static bool Meet(ReadOnlySpan<int> a, ReadOnlySpan<int> b) => a.Overlaps(b);
     public static bool IsBefore(int[] a, int[] b) => a.Length > 0 && b.Length > 0 && Unsafe.IsAddressLessThan(ref a[0], ref b[^1]);
     public static long Bytes(int[] all, int i) => i < 0 || i >= all.Length ? 0 : (long)Unsafe.ByteOffset(ref all[0], ref all[i]);
     public static int OnTheStack(int n) { int* few = stackalloc int[8]; for (int i = 0; i < 8; i++) few[i] = i * n; return few[3] + few[7]; }
