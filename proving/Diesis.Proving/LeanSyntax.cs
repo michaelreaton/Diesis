@@ -945,7 +945,14 @@ internal static class LeanNames
         if (same.Length > 1)
         {
             // Those with another number of type parameters have other names, since what stands for these is a part of the name.
-            if (same.Count(m => m.Signature.GenericParameterCount == declared.Signature.GenericParameterCount && PlainText(m.Signature.ReturnType.Text) == PlainText(declared.Signature.ReturnType.Text)) > 1) throw new NotModeledException("two methods with one name in Lean", method.Display);
+            CilMethod[] alike = [.. same.Where(m => m.Signature.GenericParameterCount == declared.Signature.GenericParameterCount && PlainText(m.Signature.ReturnType.Text) == PlainText(declared.Signature.ReturnType.Text))];
+            if (alike.Length > 1)
+            {
+                // One can take a reference where the other one takes a pointer.
+                string[] exact = ExactTextsOf(declared);
+                if (alike.Count(m => ExactTextsOf(m).SequenceEqual(exact)) > 1) throw new NotModeledException("two methods with one name in Lean", method.Display);
+                name = string.Join('_', [method.IsConstructor ? "new" : method.Name, .. exact]);
+            }
             name = $"{name}_to_{PlainText(declared.Signature.ReturnType.Text)}";
         }
         System.Reflection.Metadata.TypeDefinitionHandle type = ofLambda is null ? method.DeclaringType : method.Assembly.CompilerNames.OwnerOf(method.DeclaringType);
@@ -1005,6 +1012,9 @@ internal static class LeanNames
         => assembly.TypesInLean[structure].Select(type => CodeTypes.RecordOf(assembly, type, [])).FirstOrDefault();
 
     private static IEnumerable<string> TextsOf(CilMethod method) => method.Signature.ParameterTypes.Select(static p => PlainText(p.Text));
+
+    private static string[] ExactTextsOf(CilMethod method)
+        => [.. method.Signature.ParameterTypes.Select(static p => PlainText(p.Text.Replace("&", "_ref", StringComparison.Ordinal).Replace("*", "_ptr", StringComparison.Ordinal)))];
 
     private static string PlainText(string type)
     {
