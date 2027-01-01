@@ -51,9 +51,16 @@ internal static class StructSizes
             multiple = Math.Max(multiple, each);
             at = Up(at, each) + room.Bytes;
         }
-        at = Math.Max(Up(at, multiple), Math.Max(layout.Wanted.Size, 1));
+        at = WithSize(at, multiple, layout.Wanted.Size);
         return at <= int.MaxValue ? new Room((int)at, multiple, false) : null;
     }
+
+    /// <summary>How long a struct is whose fields stand in the order of the code.</summary>
+    /// <remarks>.NET rounds up what it works out itself, and takes a size that the code gives as it is, unless a field ends behind it.</remarks>
+    /// <param name="end">Where its last field ends.</param>
+    /// <param name="multiple">What its place is a multiple of.</param>
+    /// <param name="wanted">The size that the code gives, or 0.</param>
+    public static long WithSize(long end, int multiple, int wanted) => wanted > 0 ? Math.Max(wanted, end) : Math.Max(Up(end, multiple), 1);
 
     private static Room? InOrderOfNet((bool IsStruct, Room Room)[] fields) => InOrderOfNet(fields, new long[fields.Length]);
 
