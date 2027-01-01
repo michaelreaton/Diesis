@@ -548,6 +548,15 @@ public sealed class CheckerTests : IDisposable
         Assert.InRange(checker.Answers.Steps.TermCount, 50, 500);
     }
 
+    /// <summary>The term for the product of two numbers.</summary>
+    private static int ProductOf(Answers answers, BigInteger left, BigInteger right)
+    {
+        var trees = new Trees(answers.Core);
+        int none = trees.Tree(0), multiply = trees.Tree(3, trees.Tree(1, trees.Tree(1, none, trees.Text("Nat")), trees.Text("mul")), none);
+        int Literal(BigInteger number) => trees.Tree(8, trees.Tree(0, trees.Number(number)));
+        return answers.Core.PairAt(answers.PairOf(trees.Tree(4, trees.Tree(4, multiply, Literal(left)), Literal(right)))).Term;
+    }
+
     /// <summary>The number of a name can be the number of a term, too. Then a fact about a constructor looks like a substitution in all but its kind.</summary>
     [Fact]
     public void AFactAboutAConstructorIsNotTakenForASubstitution()
@@ -639,20 +648,25 @@ public sealed class CheckerTests : IDisposable
         var checker = new Checker(AppContext.BaseDirectory);
         Assert.Equal(Verdict.Accepted, checker.Check(Path.Combine(AppContext.BaseDirectory, "powers.ndjson")));
         Answers answers = checker.Answers!;
-        var trees = new Trees(answers.Core);
-        int none = trees.Tree(0), multiply = trees.Tree(3, trees.Tree(1, trees.Tree(1, none, trees.Text("Nat")), trees.Text("mul")), none);
-        int Literal(BigInteger number) => trees.Tree(8, trees.Tree(0, trees.Number(number)));
         BigInteger Product(BigInteger left, BigInteger right)
         {
-            int term = answers.Core.PairAt(answers.PairOf(trees.Tree(4, trees.Tree(4, multiply, Literal(left)), Literal(right)))).Term;
-            return answers.Core.NumberOf(answers.Core.Fact(new Search(answers.Steps).ReduceFully(term)).Right);
+            int term = ProductOf(answers, left, right);
+            Fact fact = answers.Core.Fact(new Search(answers.Steps).ReduceFully(term));
+            // There is a fact, and it is about this product. Without one, the number would be zero.
+            Assert.Equal((Says.Reduces, term, Kinds.Number), (fact.Kind, fact.Left, answers.Core.Term(fact.Right).Kind));
+            return answers.Core.NumberOf(fact.Right);
         }
         Assert.Equal(42, Product(6, 7));
-        // The largest one has 2^30 bits.
-        BigInteger large = BigInteger.One << (1 << 30) - 64;
-        Assert.Equal(large << 63, Product(large, BigInteger.One << 63));
-        Assert.Equal(0, Product(large << 63, 0));
-        foreach (BigInteger other in new[] { BigInteger.One << 64, large }) Assert.Equal("a product is too large", Assert.Throws<NoAnswerException>(() => Product(large, other)).Message);
+        // Both factors together have 2^30 bits, and so has the product.
+        const int Most = 1 << 30;
+        BigInteger three = new BigInteger(3) << Most - 4, product = Product(three, 3);
+        Assert.Equal((Most, three + (three << 1)), (product.GetBitLength(), product));
+        Assert.Equal(0, Product(BigInteger.One << Most - 1, 0));
+        // With one bit more, the product may fit, as the first one here does, or not. It is not asked for.
+        foreach ((BigInteger left, BigInteger right) in new (BigInteger, BigInteger)[] { (three << 1, 2), (three << 1, 3), (three, three) })
+        {
+            Assert.Equal("a product is too large", Assert.Throws<NoAnswerException>(() => Product(left, right)).Message);
+        }
     }
 
     [Fact]

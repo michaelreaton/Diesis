@@ -210,7 +210,8 @@ public sealed partial class Search
         bool grows = operation switch { Power => one > 1, ShiftLeft => !one.IsZero, _ => false };
         if (grows && other > 1 << 24) throw new NoAnswerException("a power or a shift is too large");
         // A product they make first, and then they look at its size. That can take minutes, and .NET has no number of more than 2,147,483,584 bits.
-        if (operation == Times && one.GetBitLength() + other.GetBitLength() > Trees.MostBits + 1L) throw new NoAnswerException("a product is too large");
+        // It has as many bits as both factors together, or one less. So they are never asked for one that they refuse, and now and then not for one that would just fit.
+        if (operation == Times && one.GetBitLength() + other.GetBitLength() > Trees.MostBits) throw new NoAnswerException("a product is too large");
         return _steps.Calculate(before, term, leftReduces, rightReduces);
     }
 
