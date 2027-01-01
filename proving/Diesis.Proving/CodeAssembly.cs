@@ -546,6 +546,13 @@ internal sealed partial class CodeAssembly : IDisposable
     public bool HasAttributeOfDotnet(CustomAttributeHandleCollection attributes, string name) => attributes.Any(a => IsAttributeOfDotnet(a, name));
 
     /// <summary>
+    /// Whether .NET lets this library name what is private in some other one. No library of .NET declares the attribute. Those who want that do it themselves, and it names the other library.
+    /// </summary>
+    public bool IgnoresAccess => _ignoresAccess ??= HasAttributeOfDotnet(Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.IgnoresAccessChecksToAttribute");
+
+    private bool? _ignoresAccess;
+
+    /// <summary>
     /// The runtime compares the name of an attribute and the namespace beside it, as they stand in the file. It does not ask in which library the attribute is, in which other type it stands or which type arguments it has. So
     /// what it does is not decided by the whole name that C# has for the type.
     /// </summary>
@@ -672,6 +679,7 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>Whether only the code of this assembly can name a type.</summary>
     private bool IsHidden(TypeDefinitionHandle type)
     {
+        if (Library.IsNothingHidden) return false;
         for (; !type.IsNil; type = Metadata.GetTypeDefinition(type).GetDeclaringType())
         {
             switch (Metadata.GetTypeDefinition(type).Attributes & TypeAttributes.VisibilityMask)
@@ -760,6 +768,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             return false;
         }
     }
+
+    /// <summary>Whether a library of the program may name what is private in others. It does not matter in which: then nothing counts as private.</summary>
+    public bool IsNothingHidden => Program.Any(static a => a.IgnoresAccess);
 
     /// <summary>Whether some assembly of the program gets a reference to a field by its name, with <c>[UnsafeAccessor]</c>. It does not matter who can name the field in C#. The type is not looked at.</summary>
     /// <param name="home">The assembly with the field.</param>

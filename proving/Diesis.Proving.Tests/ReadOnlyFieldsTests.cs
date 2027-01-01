@@ -230,6 +230,7 @@ public class ReadOnlyFieldsTests
     [InlineData("after an exception", 5)]
     [InlineData("after an exception that has the object", 5)]
     [InlineData("for another object, with a jump back to the call", 99)]
+    [InlineData("for another object, after an exception", 99)]
     [InlineData("once more behind a finally", 5)]
     [InlineData("once more behind a filter", 5)]
     [InlineData("or not at all", 5)]
@@ -237,6 +238,7 @@ public class ReadOnlyFieldsTests
         => TwinTypesTests.InAFolder(folder =>
         {
             ConstructorInfo? made = null;
+            (int At, int Length) handler = default;
             TwinTypesTests.Save(folder, "Written", module =>
             {
                 TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
@@ -318,6 +320,32 @@ public class ReadOnlyFieldsTests
                     code.Emit(OpCodes.Ldarg_1);
                     code.Emit(OpCodes.Br, call);
                 }
+                if (way == "for another object, after an exception")
+                {
+                    Label call = code.DefineLabel(), other = code.DefineLabel();
+                    code.Emit(OpCodes.Ldsfld, known);
+                    code.Emit(OpCodes.Brfalse, again);
+                    code.BeginExceptionBlock();
+                    code.Emit(OpCodes.Ldnull);
+                    code.Emit(OpCodes.Throw);
+                    code.BeginCatchBlock(typeof(object));
+                    code.EndExceptionBlock();
+                    code.MarkLabel(again);
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Br, call);
+                    // This handles the exception, once the file says so. The writer of the file has no place for it here.
+                    handler.At = code.ILOffset;
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Leave, other);
+                    handler.Length = code.ILOffset - handler.At;
+                    code.MarkLabel(other);
+                    code.Emit(OpCodes.Ldsfld, known);
+                    code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                    code.MarkLabel(call);
+                    code.Emit(OpCodes.Call, constructor);
+                    code.Emit(OpCodes.Ret);
+                }
                 if (way.StartsWith("once more", StringComparison.Ordinal))
                 {
                     code.BeginExceptionBlock();
@@ -396,7 +424,8 @@ public class ReadOnlyFieldsTests
             if (way == "with a delegate") Exchange([0xFE, 0x06]);
             if (way == "with a jump") Exchange([0x00, 0x27]);
             if (way == "again, by an accessor") TakeCode(Path.Combine(folder, "Written.dll"), "Renew");
-            if (way == "after an exception") HandleBefore(Path.Combine(folder, "Written.dll"));
+            if (way == "after an exception") Handle(Path.Combine(folder, "Written.dll"), static r => (r.HandlerOffset, r.HandlerLength, r.TryOffset, r.TryLength));
+            if (handler.Length > 0) Handle(Path.Combine(folder, "Written.dll"), r => (r.TryOffset, r.TryLength, handler.At, handler.Length));
             TwinTypesTests.Save(folder, "Other", Again);
             bool isOther = way == "again, by another library";
             using (CodeLibrary library = TwinTypesTests.Open(folder, "Written"))
@@ -757,6 +786,155 @@ public class ReadOnlyFieldsTests
         });
 
     /// <summary>
+    /// An attribute on a library lets another one name its <c>internal</c> fields, and one on that other library lets it name the private ones too. .NET finds both by the name and the namespace, in whatever library the class
+    /// stands, and it can have a type parameter.
+    /// </summary>
+    [Theory]
+    [InlineData("InternalsVisibleToAttribute", false, 99)]
+    [InlineData("InternalsVisibleToAttribute", true, 99)]
+    [InlineData("InternalsVisibleAttribute", false, 5)]
+    [InlineData("IgnoresAccessChecksToAttribute", false, 99)]
+    [InlineData("IgnoresAccessChecksToAttribute", true, 99)]
+    [InlineData("IgnoresAccessChecksAttribute", false, 5)]
+    public void A_readonly_field_can_change_when_an_attribute_opens_it_to_another_library(string attribute, bool isGeneric, int last)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            bool isForAFriend = attribute.StartsWith("Internals", StringComparison.Ordinal);
+            ConstructorInfo? marks = null;
+            TwinTypesTests.Save(folder, "Marks", module =>
+            {
+                TypeBuilder type = module.DefineType("System.Runtime.CompilerServices." + attribute, TypeAttributes.Public, typeof(Attribute));
+                if (isGeneric) type.DefineGenericParameters("T");
+                ConstructorBuilder constructor = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [typeof(string)]);
+                ILGenerator code = constructor.GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, typeof(Attribute).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, [])!);
+                code.Emit(OpCodes.Ret);
+                type.CreateType();
+                marks = isGeneric ? TypeBuilder.GetConstructor(type.MakeGenericType(typeof(int)), constructor) : constructor;
+            });
+            Type? made = null;
+            FieldBuilder? field = null;
+            SaveMarked("Written", isForAFriend ? "Other" : null, module =>
+            {
+                module.DefineType("Alone", TypeAttributes.NotPublic).CreateType();
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
+                field = type.DefineField("N", typeof(int), FieldAttributes.InitOnly | (isForAFriend ? FieldAttributes.Assembly : FieldAttributes.Private));
+                FieldBuilder array = type.DefineField("All", typeof(int[]), FieldAttributes.Private), table = type.DefineField("Table", typeof(int[]), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+                ILGenerator code = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, []).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_5);
+                code.Emit(OpCodes.Stfld, field);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_2);
+                code.Emit(OpCodes.Newarr, typeof(int));
+                code.Emit(OpCodes.Stfld, array);
+                code.Emit(OpCodes.Ret);
+                code = type.DefineTypeInitializer().GetILGenerator();
+                code.Emit(OpCodes.Ldc_I4_2);
+                code.Emit(OpCodes.Newarr, typeof(int));
+                code.Emit(OpCodes.Stsfld, table);
+                code.Emit(OpCodes.Ret);
+                made = type.CreateType();
+            });
+            SaveMarked("Other", isForAFriend ? null : "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                ILGenerator code = user.DefineMethod("Write", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [made!]).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                code.Emit(OpCodes.Stfld, field!);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            using (CodeLibrary library = TwinTypesTests.Open(folder, "Other"))
+            {
+                library.Open(Path.Combine(folder, "Other.dll"));
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                Assert.True(read.TryFindType("Kept", out TypeDefinitionHandle type));
+                Assert.True(read.TryFindType("Alone", out TypeDefinitionHandle alone));
+                FieldDefinitionHandle[] fields = [.. read.Metadata.GetTypeDefinition(type).GetFields()];
+                Assert.Equal((last != 5, last != 5), (library.StaticFields.MayBeWritten(read, fields[0]), CodeTypes.MayBeReferredTo(read, fields[0])));
+                Assert.Equal(last == 5, read.IsLast(alone));
+                bool isPrivate = isForAFriend || last == 5;
+                Assert.Equal((isPrivate, isPrivate), (read.OwnFields.IsOwn(fields[1]), library.StaticFields.IsOnlyRead(read, fields[2], isMadeByRun: true)));
+            }
+            InDotnet(Path.Combine(folder, "Other.dll"), assembly =>
+            {
+                Type type = CompiledCodeSupport.LoadCopy(AssemblyLoadContext.GetLoadContext(assembly)!, Path.Combine(folder, "Written.dll")).GetType("Kept")!;
+                CompiledCodeSupport.LoadCopy(AssemblyLoadContext.GetLoadContext(assembly)!, Path.Combine(folder, "Marks.dll"));
+                object it = Activator.CreateInstance(type)!;
+                Exception? thrown = Record.Exception(() => assembly.GetType("User")!.GetMethod("Write")!.Invoke(null, [it]));
+                Assert.Equal(last == 5 ? typeof(FieldAccessException) : null, thrown?.InnerException?.GetType());
+                Assert.Equal(last, type.GetField("N", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(it));
+            });
+
+            void SaveMarked(string name, string? names, Action<ModuleBuilder> write)
+            {
+                var assembly = new PersistedAssemblyBuilder(new AssemblyName(name), typeof(object).Assembly);
+                if (names is not null) assembly.SetCustomAttribute(marks!, [1, 0, (byte)names.Length, .. System.Text.Encoding.ASCII.GetBytes(names), 0, 0]);
+                write(assembly.DefineDynamicModule(name));
+                assembly.Save(Path.Combine(folder, name + ".dll"));
+            }
+        });
+
+    /// <summary>An array that only its object has, and one that only a class has. An accessor in another library gives a reference to the field, and through that one everybody can write to the array.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_array_can_change_when_an_accessor_of_another_library_reaches_its_field(bool isStatic)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            FieldAttributes access = FieldAttributes.Private | (isStatic ? FieldAttributes.Static | FieldAttributes.InitOnly : 0);
+            Type? made = null;
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public);
+                FieldBuilder field = type.DefineField("All", typeof(int[]), access);
+                ILGenerator code = (isStatic ? type.DefineTypeInitializer() : type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, [])).GetILGenerator();
+                if (!isStatic) code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldc_I4_1);
+                code.Emit(OpCodes.Newarr, typeof(int));
+                code.Emit(isStatic ? OpCodes.Stsfld : OpCodes.Stfld, field);
+                code.Emit(OpCodes.Ret);
+                if (isStatic) type.DefineDefaultConstructor(MethodAttributes.Public);
+                made = type.CreateType();
+            });
+            TwinTypesTests.Save(folder, "Other", module =>
+            {
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                MethodBuilder place = Accessor(user, isStatic ? UnsafeAccessorKind.StaticField : UnsafeAccessorKind.Field, "All", [made!], typeof(int[]).MakeByRefType());
+                ILGenerator code = user.DefineMethod("Write", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [made!]).GetILGenerator();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Call, place);
+                code.Emit(OpCodes.Ldind_Ref);
+                code.Emit(OpCodes.Ldc_I4_0);
+                code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                code.Emit(OpCodes.Stelem_I4);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            string path = Path.Combine(folder, "Other.dll");
+            TakeCode(path, "Renew");
+            for (int round = 0; round < 2; round++)
+            {
+                bool isThere = round == 1;
+                using CodeLibrary library = TwinTypesTests.Open(folder, isThere ? "Other" : "Written");
+                if (isThere) library.Open(path);
+                CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+                FieldDefinitionHandle field = read.Metadata.FieldDefinitions.Single();
+                Assert.Equal(!isThere, isStatic ? library.StaticFields.IsOnlyRead(read, field, isMadeByRun: true) : read.OwnFields.IsOwn(field));
+            }
+            InDotnet(path, assembly =>
+            {
+                Type type = CompiledCodeSupport.LoadCopy(AssemblyLoadContext.GetLoadContext(assembly)!, Path.Combine(folder, "Written.dll")).GetType("Kept")!;
+                object it = Activator.CreateInstance(type)!;
+                assembly.GetType("User")!.GetMethod("Write")!.Invoke(null, [it]);
+                Assert.Equal(99, ((int[])type.GetField("All", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)!.GetValue(it)!)[0]);
+            });
+        });
+
+    /// <summary>
     /// Anybody can sign with the key of <c>System.Text.Json</c>: its secret half is public, and libraries such as NumSharp do. Such a library is no part of .NET, and what it does to its own fields counts, whether it is the one
     /// that was opened or one that this refers to.
     /// </summary>
@@ -883,8 +1061,8 @@ public class ReadOnlyFieldsTests
         File.WriteAllBytes(path, file);
     }
 
-    /// <summary>In the only method that handles an exception, the block that comes first handles what the other one throws from now on.</summary>
-    private static void HandleBefore(string path)
+    /// <summary>In the only method that handles an exception, another block handles what another one throws from now on. The writer of the file puts the two one after the other, and .NET does not ask for that.</summary>
+    private static void Handle(string path, Func<ExceptionRegion, (int TryAt, int TryLength, int At, int Length)> with)
     {
         byte[] file = File.ReadAllBytes(path);
         ExceptionRegion region;
@@ -893,13 +1071,13 @@ public class ReadOnlyFieldsTests
             MetadataReader metadata = read.GetMetadataReader();
             region = metadata.MethodDefinitions.Select(m => metadata.GetMethodDefinition(m).RelativeVirtualAddress).Where(static a => a != 0).SelectMany(a => read.GetMethodBody(a).ExceptionRegions).Single();
         }
-        byte[] clause = Clause(region.TryOffset, region.TryLength, region.HandlerOffset, region.HandlerLength);
+        byte[] clause = Clause((region.TryOffset, region.TryLength, region.HandlerOffset, region.HandlerLength));
         int at = file.AsSpan().IndexOf(clause);
         Assert.True(at > 0 && file.AsSpan(at + 1).IndexOf(clause) < 0);
-        Clause(region.HandlerOffset, region.HandlerLength, region.TryOffset, region.TryLength).CopyTo(file.AsSpan(at));
+        Clause(with(region)).CopyTo(file.AsSpan(at));
         File.WriteAllBytes(path, file);
 
-        static byte[] Clause(int tryAt, int tryLength, int at, int length) => [0, 0, .. BitConverter.GetBytes((ushort)tryAt), (byte)tryLength, .. BitConverter.GetBytes((ushort)at), (byte)length];
+        static byte[] Clause((int TryAt, int TryLength, int At, int Length) of) => [0, 0, .. BitConverter.GetBytes((ushort)of.TryAt), (byte)of.TryLength, .. BitConverter.GetBytes((ushort)of.At), (byte)of.Length];
     }
 
     /// <summary>A struct in a field answers a question of .NET where it stands. It can change there, and the question can have the object with the field in it.</summary>

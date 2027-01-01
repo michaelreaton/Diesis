@@ -815,11 +815,11 @@ internal sealed partial class StaticFields
         }
 
         /// <summary>Whether an instruction that writes a field writes one of <c>this</c>, whatever way led to it. C# lets a constructor write to no other object, and other languages do.</summary>
-        public bool IsWrittenToThis(List<CilInstruction> code, int at)
+        public bool IsWrittenToThis(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int at)
         {
             if (!HasOneThis(code)) return false;
             for (int i = at - 1; i >= 0; i--)
-                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return takers.Count == 1 && !IsEnteredWithin(code, i, at);
+                if (CilStack.ArgumentOf(code[i]) == 0 && TakersOf(code, i, 0) is { } takers && takers.TryGetValue(at, out int above) && above == 1) return takers.Count == 1 && !IsEnteredWithin(code, regions, i, at);
             return false;
         }
 
@@ -847,7 +847,7 @@ internal sealed partial class StaticFields
                     ILOpCode.Stfld => t.Value == 1,
                     _ => false,
                 })) return false;
-                if (takers.Count == 1 && takers.Keys.Single() is var call && calls.Contains(call) && !IsEnteredWithin(code, i, call)) given.Add(call);
+                if (takers.Count == 1 && takers.Keys.Single() is var call && calls.Contains(call) && !IsEnteredWithin(code, regions, i, call)) given.Add(call);
             }
             return given.Count == calls.Length;
 

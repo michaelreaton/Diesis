@@ -475,12 +475,13 @@ internal static partial class CodeTypes
     /// <summary>Whether other code than that of the assembly itself could make a reference to a field, or the assembly does so anywhere.</summary>
     public static bool MayBeReferredTo(CodeAssembly assembly, FieldDefinitionHandle field)
     {
-        return !IsHidden(assembly, field) || assembly.ReferredFields.Contains(field) || assembly.Library.ReachesField(assembly, field);
+        return !IsHidden(assembly, field) || assembly.ReferredFields.Contains(field);
     }
 
-    /// <summary>Whether only the code of its own assembly can name a field.</summary>
+    /// <summary>Whether only the code of its own assembly can name a field. An attribute can give a method, or a whole library, what is private elsewhere.</summary>
     public static bool IsHidden(CodeAssembly assembly, FieldDefinitionHandle field)
     {
+        if (assembly.Library.IsNothingHidden || assembly.Library.ReachesField(assembly, field)) return false;
         FieldAttributes access = assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.FieldAccessMask;
         return access == FieldAttributes.Private || (access is FieldAttributes.Assembly or FieldAttributes.FamANDAssem && !HasFriends(assembly))
             || (assembly.Metadata.GetTypeDefinition(assembly.Metadata.GetFieldDefinition(field).GetDeclaringType()).Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPrivate;
@@ -594,5 +595,5 @@ internal static partial class CodeTypes
     }
 
     public static bool HasFriends(CodeAssembly assembly)
-        => assembly.HasAttribute(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");
+        => assembly.HasAttributeOfDotnet(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");
 }
