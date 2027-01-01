@@ -48,6 +48,78 @@ public static class MadeTextSamples
         return all;
     }
 
+    private static string End(DefaultInterpolatedStringHandler a) => a.ToStringAndClear();
+
+    public static string InAHandlerThatIsAnArgument(int a, bool b) => End($"<{a}>{b}");
+
+    public static string InAHandlerThatIsChosen(int a, string? b)
+    {
+        DefaultInterpolatedStringHandler made = default;
+        if (a > 9)
+        {
+            made = new DefaultInterpolatedStringHandler(0, 1);
+            made.AppendFormatted(a);
+        }
+        made.AppendFormatted(b);
+        return made.ToStringAndClear();
+    }
+
+    public static string InARoomOnTheStack(int a, string? b) => string.Create(CultureInfo.InvariantCulture, stackalloc char[12], $"{a}|{b}|{a:x}");
+
+    /// <summary>The text stands in the room, and whoever has the room can change it.</summary>
+    public static string WrittenToTheRoom(int a, string? b)
+    {
+        Span<char> room = stackalloc char[6];
+        var made = new DefaultInterpolatedStringHandler(0, 2, CultureInfo.InvariantCulture, room);
+        made.AppendFormatted(a);
+        room[0] = 'X';
+        string first = made.ToString();
+        made.AppendFormatted(b);
+        room[1] = 'Y';
+        return first + made.ToStringAndClear();
+    }
+
+    /// <summary>A part that does not fit takes the whole text out of the room.</summary>
+    public static string WrittenToTheRoomBefore(uint a, string? b, int c)
+    {
+        Span<char> room = new char[c & 15];
+        var made = new DefaultInterpolatedStringHandler(0, 2, null, room);
+        made.AppendFormatted(a);
+        if (room.Length > 0) room[0] = '#';
+        made.AppendFormatted(b, 4);
+        if (room.Length > 0) room[0] = '+';
+        made.AppendFormatted(b, -3);
+        return made.ToStringAndClear();
+    }
+
+    public static string WhatIsInARoomOfSixteen(byte a, bool b)
+    {
+        Span<char> room = new char[16];
+        string all = string.Create(CultureInfo.InvariantCulture, room, $"{a,4}{b,-6}.");
+        return all + new string(room);
+    }
+
+    /// <summary>Each of them is copied once, and the copy is the only one that is used.</summary>
+    public static string HandlersThatAreHandedOn(int a, int b)
+    {
+        string all = "";
+        for (int i = 0; i < (b & 3); i++)
+        {
+            var made = new DefaultInterpolatedStringHandler(1, 1);
+            made.AppendFormatted(a);
+            made.AppendLiteral(";");
+            all += Ended(made);
+        }
+        return all;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string Ended(DefaultInterpolatedStringHandler made)
+    {
+        made.AppendLiteral("!");
+        return made.ToStringAndClear();
+    }
+
     public static string HandlerThatIsUsedAgain(int a)
     {
         var made = new DefaultInterpolatedStringHandler(1, 1);
@@ -164,8 +236,14 @@ public static class MadeTextSamples
 
     // ---- the order of texts ---------------------------------------------------------------
 
+    // Each comparison is a statement of its own: .NET can run one with a constant text before the operands to its left.
     public static int PlacesForAnyLetters(string? a, string? b)
-        => (a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0) + (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase) ? 2 : 0) + (4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase)) + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    {
+        int all = a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase)) all += 2;
+        all += 4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase);
+        return all + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    }
 
     public static int Places(string? a, string? b) => a!.IndexOf(b!, StringComparison.Ordinal) + (100 * a.LastIndexOf(b!, StringComparison.Ordinal)) + (a.Contains(b!, StringComparison.Ordinal) ? 10_000 : 0);
 
@@ -179,7 +257,13 @@ public static class MadeTextSamples
 
     public static bool AreSameInACulture(string? a, string? b, bool isInvariant) => string.Equals(a, b, isInvariant ? StringComparison.InvariantCultureIgnoreCase : StringComparison.CurrentCulture);
 
-    public static int PlacesInTheCulture(string? a, string? b) => (a!.StartsWith(b!) ? 1 : 0) + (a.EndsWith(b!) ? 2 : 0) + (4 * a.IndexOf(b!)) + (400 * a.LastIndexOf(b!));
+    public static int PlacesInTheCulture(string? a, string? b)
+    {
+        int all = a!.StartsWith(b!) ? 1 : 0;
+        if (a.EndsWith(b!)) all += 2;
+        all += 4 * a.IndexOf(b!);
+        return all + (400 * a.LastIndexOf(b!));
+    }
 
     public static int PlaceWithItsLength(string a, string b, bool isAtTheEnd)
     {
@@ -211,9 +295,115 @@ public static class MadeTextSamples
     }
 }
 
+/// <summary>Questions with a number that the compiler knows. .NET goes a shorter way for some of these. Each is compiled with optimization from the first call on, so that the compiler does know it.</summary>
+public static class KnownSamples
+{
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool BeginsWithALetter(string a) => a.StartsWith('a');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool EndsWithALetter(string a) => a.EndsWith('z');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool BeginsWithAZero(string a) => a.StartsWith('\0') || a.EndsWith('\0');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static bool HasALetter(string a) => Has(a, "X");
+
+    /// <summary>It stands in the place of its call, and then the compiler knows the second text.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static bool Has(string a, string part) => a.Contains(part);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static int IndexInBothCases(string a) => a.AsSpan().IndexOfAny('x', 'X');
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static long InJanuary(int year, int day) => new DateTime(year % 3000, 1, day % 33).Ticks;
+}
+
+/// <summary>Two handlers that write into one array. What one of them appends stands in the text of the other.</summary>
+public static class CopiedHandlerSamples
+{
+    public static string Both(string a, string b)
+    {
+        var first = new DefaultInterpolatedStringHandler(4, 0);
+        first.AppendLiteral(a);
+        DefaultInterpolatedStringHandler second = first;
+        second.AppendLiteral(b);
+        first.AppendLiteral("-");
+        return first.ToString() + second.ToString();
+    }
+
+    public static string InTwoRounds(string a, int b)
+    {
+        var made = new DefaultInterpolatedStringHandler(4, 0);
+        made.AppendLiteral(a);
+        string all = "";
+        for (int i = 0; i < b; i++) all += WithAMark(made);
+        return all;
+    }
+
+    public static string BehindAReference(ref DefaultInterpolatedStringHandler a, string b)
+    {
+        DefaultInterpolatedStringHandler copy = a;
+        copy.AppendLiteral(b);
+        return copy.ToString();
+    }
+
+    public static string TwoThatSomebodyGives(DefaultInterpolatedStringHandler a, DefaultInterpolatedStringHandler b)
+    {
+        a.AppendLiteral("a");
+        b.AppendLiteral("b");
+        return a.ToString() + b.ToString();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string WithAMark(DefaultInterpolatedStringHandler made)
+    {
+        made.AppendLiteral("!");
+        return made.ToString();
+    }
+}
+
 /// <summary>Texts of which a model does not say each character, because others decide about them.</summary>
 public static class HalfMadeTextSamples
 {
+    /// <summary>A handler of a program that has one of .NET inside.</summary>
+    [InterpolatedStringHandler]
+    public ref struct Marked
+    {
+        private DefaultInterpolatedStringHandler _inside;
+        private int _holes;
+
+        public Marked(int length, int holes)
+        {
+            _inside = new DefaultInterpolatedStringHandler(length, holes);
+            _holes = 0;
+        }
+
+        public void AppendLiteral(string a) => _inside.AppendLiteral(a);
+
+        public void AppendFormatted<T>(T a)
+        {
+            _inside.AppendFormatted(a);
+            _holes++;
+        }
+
+        public readonly int Holes => _holes;
+
+        public string Take() => _inside.ToStringAndClear();
+    }
+
+    private static string Mark(Marked a) => a.Take() + a.Holes;
+
+    private static string MarkThere(ref Marked a) => a.Take() + a.Holes;
+
+    /// <summary>The methods of the handler do not know who made it, and with a provider that nobody knows.</summary>
+    public static string InAHandlerOfItsOwn(int a, string? b) => Mark($"{a}:{b}!") + MarkThere($"{b}{a}");
+
+    /// <summary>The room that the code gives has letters of the text in it afterwards. How many, the sizes of the parts decide.</summary>
+    public static string WhatStaysInARoom(int a, string? b)
+    {
+        Span<char> room = stackalloc char[6];
+        room.Fill('-');
+        string first = new(room);
+        string all = string.Create(CultureInfo.InvariantCulture, room, $"{a}{b}");
+        return first + all + new string(room);
+    }
+
     public static string OfAnyObject(object? a) => $"{a}!";
 
     public static string OfAnyObjectWithAFormat(object? a, int b) => string.Format("{1}{0,5:x}", a, b);

@@ -162,6 +162,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return new("Dotnet.typeOf", [name], number, false);
         yield return new("Dotnet.typeSays", [number, name, number], ModelType.Bool, false);
         yield return new("Dotnet.typeGives", [number, name], number, false);
+        yield return new("Dotnet.typeText", [number, name], units, false);
         yield return Make("typeOf", number, number);
         yield return Make("isSameType", ModelType.Bool, number, number);
         yield return Make("placeAt", place, number);
@@ -195,6 +196,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("addBytes", memory, bytes);
         yield return Make("addUnits", memory, units);
         yield return Make("keptName", number, name, units);
+        yield return Make("keptTypeText", number, number, name);
         yield return Make("enumText", number, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number);
         yield return Make("makeEnumText", memory, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number, units);
         yield return Make("makeWrittenNumber", memory, number, units);

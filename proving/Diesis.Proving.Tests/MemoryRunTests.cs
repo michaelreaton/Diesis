@@ -104,6 +104,32 @@ public class MemoryRunTests
         Assert.InRange(compared, 60, int.MaxValue);
     }
 
+    /// <summary>The functions of the system run in the middle of the model and in its order. So it has to open, write and close what the method does, with the same bytes.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_model_does_with_files_what_the_compiled_method_does(bool optimized)
+    {
+        // .NET for another system asks other functions.
+        if (!OperatingSystem.IsLinux()) return;
+        var wrong = new List<string>();
+        int compared = 0;
+        WithSamples("Diesis.Samples.Memory", optimized, (library, assembly, loaded) =>
+        {
+            foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Files"))
+            {
+                // The model does not know the text of a message of .NET, and these two ask for its characters.
+                string? reason = method.Name is "OpensNothing" or "Names" ? "the characters of a text of .NET" : null;
+                MemoryCheck check = new MemoryRuns(library, loaded) { MayRun = static _ => true, AsksSystem = true }.CheckInPieces(method, 10, i => new RealInputs(new Random(i), loaded) { Below = 6 });
+                compared += check.Same;
+                if (check.Difference is { } difference) wrong.Add($"{method.Name}: {difference}");
+                else if (check.Lost > 0 || (reason is null ? check.Same == 0 : check.Same > 0 || check.Why != reason)) wrong.Add($"{method.Name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+            }
+        });
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(compared, 60, int.MaxValue);
+    }
+
     /// <summary>A model knows where a copy goes that the method makes itself. Where the struct comes from somebody else, or goes to somebody else, it asks for what it cannot see.</summary>
     [Fact]
     public void A_struct_that_goes_through_a_call_asks_that_no_copy_lies_partly_over_another()

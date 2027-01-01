@@ -209,6 +209,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         "ContainsGCPointers" => !CanBePinned((Type)_objects[type]),
         "HasSameNumbersAs" => CanBeTakenOutAs((Type)_objects[type], (Type)_objects[other]),
         "CanBeCastInto" => CanBeCopiedInto((Type)_objects[type], (Type)_objects[other]),
+        _ when question.StartsWith("HasNo", StringComparison.Ordinal) => TypeText(type, question["HasNo".Length..]) is null,
         _ => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!,
     };
 

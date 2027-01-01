@@ -221,6 +221,9 @@ internal sealed class CodeBlocks
 
     public bool IsInLoop(int first, int block) => _inLoop[first].Contains(block);
 
+    /// <summary>All instructions of the loop that begins with this block.</summary>
+    public IEnumerable<CilInstruction> InLoop(int first) => _inLoop[first].SelectMany(Instructions);
+
     /// <summary>Whether a variable can have another value in the next round of the loop that begins at a block.</summary>
     public bool ChangesInLoop(int block, int variable) => _loops[block][variable];
 

@@ -48,6 +48,7 @@ internal sealed partial class MemoryTranslator
     {
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
+        AskForNoCopies(called, given, instruction, state);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
             // Those of Unsafe work with the reference itself, and ask when they use what stands there.
@@ -144,7 +145,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null ? null : Surroundings.Of(called)?.Asks, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
             Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         if (wraps) ThrowAround(exception, after, state, failed);
         else Throw(exception, after, state, failed, isOfCall: true);
@@ -167,21 +168,11 @@ internal sealed partial class MemoryTranslator
             NewDelegate(type, call, state, ref at);
             return;
         }
-        if (IsExceptionOfNet(type))
+        // Of one that leaves the method at once, its class is enough. Its text is for a reader, and .NET may take it from its resources. Some constructors do more than to keep what they are given: that of AggregateException throws when there is no list.
+        if (IsExceptionOfNet(type) && IsThrownOut(call) && OnlyKeeps(call.Method, 0))
         {
-            // Some do more, as that of AggregateException, which goes through a list.
-            if (!OnlyKeeps(call.Method, 0))
-            {
-                if (_code.NameOfUnknown(call.Method) is null) MakeObject(type, assembly, handle, call, state, ref at);
-                else CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
-                return;
-            }
-            // Of one that leaves the method at once, its class is enough. Its text is for a reader, and .NET may take it from its resources.
-            if (IsThrownOut(call))
-            {
-                Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
-                return;
-            }
+            Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            return;
         }
         MakeObject(type, assembly, handle, call, state, ref at);
     }
@@ -450,7 +441,7 @@ internal sealed partial class MemoryTranslator
             "System.AppContext" when called.Name == "TryGetHostPropertyValue" && count == 2 => GiveSetting,
             "System.Activator" when called.Name == "CreateInstance" && count == 0 && called.TypeArguments.Count == 1 => called.TypeArguments[0].Kind == CilTypeKind.AnyClass ? SaysNothing : NewByReflection,
             "System.Delegate" or "System.MulticastDelegate" => MeaningOfDelegate(called, count),
-            "System.Exception" when called.Name == "GetClassName" => SomeText,
+            "System.Exception" when called.Name == "GetClassName" => NameOfClass,
             "System.Exception" => MeaningOfException(called),
             "System.Runtime.InteropServices.GCHandle" => MeaningOfHandle(called, count),
             "System.Runtime.InteropServices.Marshal" when called.Name == "IsPinnable" && count == 1 => IsPinnable,
@@ -485,8 +476,8 @@ internal sealed partial class MemoryTranslator
                 {
                     if (t.Compare(ILOpCode.Ceq, c.Given[0], c.Given[1], c.Instruction, s, ref at) is { } same) t.PushBool(s, same);
                 },
-                // Whether the compiler knows the value depends on where it puts the method. Both answers have to lead to the same result.
-                "IsKnownConstant" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Says("whether the compiler knows a value", s)),
+                // Whether the compiler knows the value depends on where it puts the method.
+                "IsKnownConstant" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, KnownConstants.AreTheSame(t._code.OriginOf(c.Instruction).Method) ? t._values.False : t.Says("whether the compiler knows a value", s)),
                 "CreateSpan" when called.TypeArguments.Count == 1 => SpanOfData,
                 "InitializeArray" when count == 2 => ArrayOfData,
                 "GetHashCode" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.identityHash"), c.Given[0].Single)),
@@ -624,6 +615,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Reads such a value. .NET does not look whether the objects in it are what they are taken for.</summary>
     private void LoadAsAnother(MemorySlot place, MemoryLayout from, MemoryLayout to, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        AskForNoHandler(from, instruction);
         ModelValue?[] leaves = Read(state, place, from, ref at);
         if (at is null) return;
         leaves = leaves[..to.Leaves.Length];
@@ -877,14 +869,43 @@ internal sealed partial class MemoryTranslator
     /// <summary>The text of a message. It is made of the texts of some objects, and those of .NET itself do nothing else when they are asked for one.</summary>
     private static void TextOfMessage(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        foreach (MemorySlot part in call.Given)
+        // A class of .NET gives the same text however often it is asked, and all that it can do besides is to throw.
+        for (int i = 0; i < call.Given.Length; i++)
         {
-            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && (known.Type.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(known.Type))))))) continue;
-            // Another object says itself how it is written, and that can be a method of the program.
-            t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
-            return;
+            ModelValue part = call.Given[i].Single;
+            if (call.Given[i].Kind != StackKind.Object || t.ExactOf(part, state) is not { } exact || t.IsWrittenByNet(part, exact, state) != t._values.False) continue;
+            if (t.AskedForText(exact) is not { } asked || !CilMethod.DefinitionOf(exact, t._method.Assembly).Assembly.IsPartOfDotnet || t._code.MethodFor(asked, exact) is not { } runs) continue;
+            if (t.AskForText(part, exact, asked, runs, null, t.Number(0), call, state, ref at) is not { } its) return;
+            call.Given[i] = t.OnObject(t.TypeOfText, its);
         }
-        t.PushText(state);
+        ModelValue areOfNet = call.Given.Aggregate(t._values.True, (all, part) => t._values.And(all, part.Kind == StackKind.Object ? t.IsWrittenByNet(part.Single, part.Layout?.Type, state) : t._values.False));
+        ModelValue? text = t.Either(areOfNet, state, ref at, (MemoryState s, ref StepPlace? _) =>
+        {
+            t.PushText(s);
+            return t.PopObject(s, call.Instruction);
+        }, (MemoryState s, ref StepPlace? there) =>
+        {
+            // Another object says itself how it is written, and that can be a method of the program.
+            bool isOfAnyClass = call.Given.Any(part => part.Kind == StackKind.Object && t.ExactOrNull(part.Single, state) is null);
+            t.CallUnknown((isOfAnyClass ? "virtual " : "") + ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, s, ref there);
+            return there is null ? null : t.PopObject(s, call.Instruction);
+        });
+        if (text is not null) Push(state, t.OnObject(t.TypeOfText, text));
+    }
+
+    /// <summary>Whether only code of .NET runs when an object is asked for its text, and changes nothing. Null has none.</summary>
+    private ModelValue IsWrittenByNet(ModelValue number, CilType? type, MemoryState state)
+    {
+        if (number.Operation == ModelOperation.Select) return _values.Select(number.Arguments[0], IsWrittenByNet(number.Arguments[1], type, state), IsWrittenByNet(number.Arguments[2], type, state));
+        if (IsNumber(number) || type?.Is(PrimitiveTypeCode.String) == true || KnownTextOf(number) is not null) return _values.True;
+        if (ExactOrNull(number, state) is not { } known) return type?.Text is ClassOfTypes or "System.Type" ? _values.Or(IsNull(number), IsRuntimeType(number, state)) : _values.False;
+        bool asksCulture = CodeTypes.Underlying(known) is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.Single or PrimitiveTypeCode.Double }
+            || known.Text is "System.Decimal" or "System.Half" or "System.Int128";
+        // How a number below zero is written says the culture of the thread. A date is not among them: a calendar can have none for it.
+        if (asksCulture) _conditions.Add(ConditionKind.PlainCulture);
+        if (IsNumber(CodeTypes.Underlying(known)) || asksCulture || known.Text is ClassOfTypes or "System.UInt128" or "System.Guid" or "System.TimeSpan" || known.Is(PrimitiveTypeCode.String)) return _values.True;
+        // A class that says nothing itself has the name of its type.
+        return _values.Bool(AskedForText(known) is { } asked && _code.MethodFor(asked, known) is { TypeName: "System.Object" });
     }
 
     /// <summary>Such a text for the call that is looked at. It depends on what the call is given.</summary>
@@ -944,7 +965,7 @@ internal static class KnownIntrinsics
             "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1" => method.Name == "get_Default",
             "System.MemoryExtensions" => method.Name is "SequenceEqual" or "AsSpan" or "StartsWith" or "EndsWith" or "Equals",
             // With a text of the code, the runtime compares many characters at once.
-            "System.String" => method.Name is "StartsWith" or "EndsWith" or "Equals",
+            "System.String" => method.Name is "StartsWith" or "EndsWith" or "Equals" or "op_Implicit",
             // What an array has for the interfaces of collections. The runtime knows that it is an array.
             "System.SZArrayHelper" => true,
             "System.ArgumentNullException" => method.Name == "ThrowIfNull",

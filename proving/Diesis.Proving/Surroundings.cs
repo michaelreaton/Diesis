@@ -224,6 +224,23 @@ internal static partial class Surroundings
     /// <summary>What a method asks when it calls code at an address. Null when that is not known.</summary>
     public static Entry? BehindAddressIn(CilMethod caller) => caller.Assembly.IsPartOfDotnet ? s_addresses.GetValueOrDefault($"{caller.TypeName}.{caller.Name}") : null;
 
+    /// <summary>The other libraries that .NET brings along. They are written in C, and the code that can be read only hands on to them. What they write goes through addresses in their own structs, so that each counts as a call that can change all that it can reach.</summary>
+    private static readonly FrozenDictionary<string, Entry> s_libraries = new Dictionary<string, Entry>
+    {
+        ["libSystem.Security.Cryptography.Native.OpenSsl"] = new(Effect.Anything, "what OpenSSL gives"),
+        ["libSystem.Net.Security.Native"] = new(Effect.Anything, "what the library for Kerberos gives"),
+        ["libSystem.IO.Compression.Native"] = new(Effect.Anything, "what the library for compression gives"),
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What an unknown call asks for that runs code outside of all files that are there: a function of a library that is not written for .NET, or a method of a library whose file is missing. Null for any other method.
+    /// </summary>
+    public static string? AskedOutside(CilMethod called)
+        => Of(called) is { } entry ? entry.Asks
+            : called.Assembly.IsPartOfDotnet ? null
+            : called.Foreign is { } foreign ? $"what the function {foreign.Function} of {foreign.Library} does, which is not written for .NET"
+            : called.Assembly.IsMissing ? $"what {called.Assembly.Name} does, whose file is not there" : null;
+
     /// <summary>What there is to say of a function without code by its name.</summary>
     public static Entry? OfFunction(string name) => s_functions.GetValueOrDefault(name) ?? s_system.GetValueOrDefault(name);
 
@@ -232,6 +249,7 @@ internal static partial class Surroundings
     {
         if (!called.Assembly.IsPartOfDotnet) return null;
         string name = $"{called.TypeName}.{called.Name}";
+        if (called.Foreign is { } of && s_libraries.TryGetValue(of.Library, out Entry? library)) return library;
         return MemoryCode.HasNoCode(called) ? OfFunction(called.Foreign is { } foreign ? foreign.Function : name) : s_methods.GetValueOrDefault(name);
     }
 }

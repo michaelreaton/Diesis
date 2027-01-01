@@ -71,9 +71,10 @@ internal sealed partial class MemoryTranslator
     /// <param name="units">Its characters.</param>
     /// <param name="memory">The memory with it.</param>
     /// <param name="state">What there is.</param>
-    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state)
+    /// <param name="canBeNull">Whether the object is null on some way. Then it has no characters there.</param>
+    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state, bool canBeNull = false)
     {
-        _new.Add(text);
+        if (!canBeNull) _new.Add(text);
         _unitsOf.TryAdd(text, units);
         _lengths.TryAdd(text, KnownUnits(units) is { } known ? _values.Literal(32, (UInt128)known.Length) : _values.Length(units));
         IsOfClass(text, TypeOfText, state);
@@ -376,39 +377,51 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>
     /// The fields of a handler in which the model keeps what it needs: the provider, and in place of the buffer the text so far. Nobody but .NET can see the buffer. In a variable these are the characters, and in a memory it is a text.
+    /// The code can also give it a room to begin with, such as one on the stack. As long as the text fits into it, it stands there and nowhere else, and everybody can read it and write to it. What was in the room before is then lost.
     /// </summary>
-    private const string ProviderOfHandler = "_provider", BufferOfHandler = "_arrayToReturnToPool";
+    private const string ProviderOfHandler = "_provider", BufferOfHandler = "_arrayToReturnToPool", RoomOfHandler = "_chars";
+
+    /// <summary>The parts of a value as the place keeps them: a variable that is a handler has the characters, and any other place has a text for them.</summary>
+    private ModelValue?[] AsKeptIn(MemorySlot place, ModelValue?[] leaves, MemoryState state)
+    {
+        if (place.Variable is not { } variable || LayoutOf(variable.Variable) is not { Type.Text: Interpolation } handler || leaves.Length != handler.Leaves.Length) return AsObjects(leaves, state);
+        int at = FieldOf(handler, BufferOfHandler).First;
+        return leaves[at] is not { } text || text.Type == CharactersOfText ? leaves : [.. leaves.Select((l, i) => i == at ? UnitsOf(text, state) : l)];
+    }
+
+    /// <summary>The same with a text for the characters of each handler.</summary>
+    private ModelValue?[] AsObjects(ModelValue?[] leaves, MemoryState state) => Array.TrueForAll(leaves, static l => l?.Type != CharactersOfText) ? leaves : [.. leaves.Select(l =>
+    {
+        if (l?.Type != CharactersOfText) return l;
+        PushNewText(l, state);
+        return PopObject(state, _now);
+    })];
 
     private static MemoryField FieldOf(MemoryLayout handler, string name) => handler.Fields.Values.Single(f => f.Name == name);
 
-    /// <summary>The characters that a handler has so far, and its provider.</summary>
+    /// <summary>The characters that a handler has so far, its provider, and the room that it was given.</summary>
     /// <returns>Null when the way ends here.</returns>
-    private (ModelValue Units, ModelValue Provider)? ReadHandler(MemorySlot handler, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private (ModelValue Units, ModelValue Provider, ModelValue[] Room)? ReadHandler(MemorySlot handler, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        AskForNoCopy(handler, state, instruction);
         ModelValue?[] leaves = Read(state, handler, layout, ref at);
         if (at is null) return null;
         if (leaves[FieldOf(layout, BufferOfHandler).First] is not { } buffer || leaves[FieldOf(layout, ProviderOfHandler).First] is not { } provider) throw Refuse("a variable that is read before it is written", instruction);
-        return (buffer.Type == CharactersOfText ? buffer : UnitsOf(buffer, state), provider);
+        MemoryField room = FieldOf(layout, RoomOfHandler);
+        return (buffer.Type == CharactersOfText ? buffer : UnitsOf(buffer, state), provider, Written(leaves[room.First..(room.First + room.Layout.Leaves.Length)], state, instruction));
     }
 
-    private void WriteHandler(MemorySlot handler, MemoryLayout layout, ModelValue units, ModelValue provider, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    private void WriteHandler(MemorySlot handler, MemoryLayout layout, ModelValue units, ModelValue provider, CilInstruction instruction, MemoryState state, ref StepPlace? at, ModelValue[]? room = null)
     {
-        ModelValue buffer = units;
-        if (handler.Variable is null)
-        {
-            PushNewText(units, state);
-            buffer = PopObject(state, instruction);
-        }
-        ModelValue?[] leaves = Zeros(layout);
-        leaves[FieldOf(layout, BufferOfHandler).First] = buffer;
-        leaves[FieldOf(layout, ProviderOfHandler).First] = provider;
+        ModelValue?[] leaves = NewHandler(provider, room);
+        leaves[FieldOf(layout, BufferOfHandler).First] = units;
         if (!Write(state, handler, layout, leaves, ValueSource.Own, instruction, ref at)) at = null;
     }
 
     /// <summary>What <c>$"..."</c> is compiled to. All methods of the handler have a meaning, since it does not stand in the memory of a model as it does in .NET.</summary>
     private static Meaning MeaningOfHandler(CilMethod called, int count) => called.Name switch
     {
-        ".ctor" when count is 2 or 3 && called.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.Int32) && called.Signature.ParameterTypes[1].Is(PrimitiveTypeCode.Int32) => StartOfHandler,
+        ".ctor" when count is 2 or 3 or 4 && called.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.Int32) && called.Signature.ParameterTypes[1].Is(PrimitiveTypeCode.Int32) => StartOfHandler,
         "AppendLiteral" or "AppendFormatted" => AppendToHandler,
         "ToStringAndClear" or "ToString" when count == 0 => TextOfHandler,
         _ => static (MemoryTranslator t, MemoryCall c, MemoryState _, ref StepPlace? _) => throw t.Refuse($"the method {c.Method.Display}", c.Instruction),
@@ -421,20 +434,61 @@ internal sealed partial class MemoryTranslator
         MemoryLayout layout = t.LayoutOfHandler;
         bool isNew = call.Instruction.Operation == ILOpCode.Newobj;
         int first = isNew ? 0 : 1;
-        ModelValue provider = call.Given.Length == first + 3 ? call.Given[first + 2].Single : t.Number(0);
+        ModelValue provider = call.Given.Length >= first + 3 ? call.Given[first + 2].Single : t.Number(0);
+        ModelValue[]? room = null;
+        if (call.Given.Length == first + 4)
+        {
+            MemorySlot given = call.Given[first + 3];
+            if (given.Kind == StackKind.Known) throw t.Refuse(KnownText(given), call.Instruction);
+            room = t.Written(given.Leaves, state, call.Instruction);
+            t.PassOn(given, FieldOf(layout, RoomOfHandler).Layout);
+        }
         if (!isNew)
         {
-            t.WriteHandler(t.PlaceIn(call, 0), layout, t.NoCharacters, provider, call.Instruction, state, ref at);
+            t.WriteHandler(t.PlaceIn(call, 0), layout, t.NoCharacters, provider, call.Instruction, state, ref at, room);
             return;
         }
-        Push(state, t.OnStack(layout, t.NewHandler(provider), call.Instruction) with { Source = ValueSource.Own });
+        Push(state, t.OnStack(layout, t.NewHandler(provider, room), call.Instruction) with { Source = ValueSource.Own });
+    }
+
+    /// <summary>In which memories a text stands in the room of its handler, if it fits into it.</summary>
+    private readonly HashSet<(ModelValue Memory, ModelValue On, ModelValue Cell, ModelValue Offset, ModelValue Units)> _inRoom = [];
+
+    /// <summary>The characters of a handler as they are now. Those in its room somebody can have written to since.</summary>
+    private ModelValue TextNow(ModelValue units, ModelValue[] room, CilInstruction instruction, MemoryState state)
+    {
+        if (KnownUnits(units) is "" || RoomIn(room, instruction, state) is not [var on, var cell, var offset, var length] || _inRoom.Contains((state.Memory, on, cell, offset, units))) return units;
+        ModelValue count = _values.Length(units);
+        return _values.Select(UnsignedLess(length, count), units, Of("unitsAt", state.Memory, on, cell, offset, count));
+    }
+
+    /// <summary>The object, the cell, the offset and the length of a room. Null when it has no place at all.</summary>
+    private ModelValue[]? RoomIn(ModelValue[] room, CilInstruction instruction, MemoryState state)
+        => PartsOfSpan(OnStack(FieldOf(LayoutOfHandler, RoomOfHandler).Layout, room, instruction), CharacterOfText, state, instruction) is var parts && !(parts[3].IsLiteral && parts[3].Literal == 0) ? parts : null;
+
+    /// <summary>A handler writes a part into its room when there is enough place. If not, nobody says what it leaves behind there, and from then on the text stands somewhere else.</summary>
+    /// <param name="room">The room.</param>
+    /// <param name="before">The text without the part.</param>
+    /// <param name="part">The part.</param>
+    /// <param name="all">The text with it.</param>
+    /// <param name="instruction">Who appends.</param>
+    /// <param name="state">What there is.</param>
+    private void WriteToRoom(ModelValue[] room, ModelValue before, ModelValue part, ModelValue all, CilInstruction instruction, MemoryState state)
+    {
+        if (KnownUnits(part) is "" || RoomIn(room, instruction, state) is not [var on, var cell, var offset, var length]) return;
+        ModelValue begin = _values.Length(before), behind = Plus(offset, Times(_values.Resize(begin, 64, signed: false), 2)), rest = Times(_values.Resize(_values.Binary(ModelOperation.Subtract, length, begin), 64, signed: false), 2);
+        state.Memory = _values.Select(UnsignedLess(length, _values.Length(all)),
+            _values.Select(UnsignedLess(begin, length), Of("forget", state.Memory, on, cell, behind, rest), state.Memory),
+            Of("writeUnits", state.Memory, on, cell, behind, part));
+        _inRoom.Add((state.Memory, on, cell, offset, all));
     }
 
     /// <summary>What a variable with a handler has before the first part.</summary>
-    private ModelValue?[] NewHandler(ModelValue provider)
+    private ModelValue?[] NewHandler(ModelValue provider, ModelValue[]? room = null)
     {
         MemoryLayout layout = LayoutOfHandler;
         ModelValue?[] leaves = Zeros(layout);
+        room?.CopyTo(leaves, FieldOf(layout, RoomOfHandler).First);
         leaves[FieldOf(layout, BufferOfHandler).First] = NoCharacters;
         leaves[FieldOf(layout, ProviderOfHandler).First] = provider;
         return leaves;
@@ -444,7 +498,7 @@ internal sealed partial class MemoryTranslator
     {
         MemorySlot handler = t.PlaceIn(call, call.Given.Length - 1);
         if (t.ReadHandler(handler, t.LayoutOfHandler, call.Instruction, state, ref at) is not { } has) return;
-        t.PushNewText(has.Units, state);
+        t.PushNewText(t.TextNow(has.Units, has.Room, call.Instruction, state), state);
         if (call.Method.Name == "ToString") return;
         // It has no buffer any more, and nobody gives it one.
         MemorySlot text = t.Pop(state, call.Instruction);
@@ -467,10 +521,21 @@ internal sealed partial class MemoryTranslator
         }
         // The code of the compiler gives it a text that is there.
         if (call.Method.Name == "AppendLiteral" && !t.AskForObject(call.Given[1].Single, state, ref at)) return;
-        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state) : !isKnown ? t.SomeUnits(state) : t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, state, ref at);
+        t._decidesItself = !isKnown;
+        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state) : !isKnown ? t.SomeUnits(state)
+            // Of a handler that the method was given nobody knows the provider. Most have none.
+            : t.SourceOf(has.Provider, state) != FormatSource.Unknown || t.IsNull(has.Provider) == t._values.False ? t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, state, ref at)
+            : t.Either(t.IsNull(has.Provider), state, ref at, (MemoryState s, ref StepPlace? there) => t.UnitsOfPart(call.Given[1], type, format, t.Number(0), call, s, ref there), (MemoryState s, ref StepPlace? there) => t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, s, ref there));
         if (part is null || at is null) return;
-        t.WriteHandler(handler, t.LayoutOfHandler, t.Joined(has.Units, t.Aligned(part, width)), has.Provider, call.Instruction, state, ref at);
+        // Whether such an object says that it has enough place, only it knows.
+        if (t._decidesItself && t.RoomIn(has.Room, call.Instruction, state) is [.., var length] && !t.Require(t._values.Equal(length, t._values.Literal(32, 0)), ref at, Lost, state)) return;
+        ModelValue before = t.TextNow(has.Units, has.Room, call.Instruction, state), aligned = t.Aligned(part, width), all = t.Joined(before, aligned);
+        t.WriteToRoom(has.Room, before, aligned, all, call.Instruction, state);
+        t.WriteHandler(handler, t.LayoutOfHandler, all, has.Provider, call.Instruction, state, ref at, has.Room);
     }
+
+    /// <summary>Whether a part was written by an object that can have a way of its own to write into a span.</summary>
+    private bool _decidesItself;
 
     /// <summary>The characters that .NET writes for a value in a hole of a text.</summary>
     /// <param name="value">The value.</param>
@@ -522,14 +587,22 @@ internal sealed partial class MemoryTranslator
             return UnitsOfDate(date, [.. ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction)).Select(static l => l!)], plan, provider, state, ref at);
         if (AskedForText(exact) is { } asked && _code.MethodFor(asked, exact) is { } runs)
         {
-            MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
-                ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
-            MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
-                : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
-            CallKnown(runs, given, call.Instruction, state, ref at);
-            return at is null ? null : UnitsOf(PopObject(state, call.Instruction), state);
+            _decidesItself |= IsBelow(exact, CoreType("System.ISpanFormattable")) && CilMethod.DefinitionOf(exact, _method.Assembly).Assembly.Name != RunMemory.CoreLibrary;
+            return AskForText(number, exact, asked, runs, format, provider, call, state, ref at) is { } text ? UnitsOf(text, state) : null;
         }
         return UnitsByCall(number, exact, format, provider, call, state, ref at);
+    }
+
+    /// <summary>The text that an object gives when it is asked for one.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue? AskForText(ModelValue number, CilType exact, CilMethod asked, CilMethod runs, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
+            ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
+        MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
+            : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
+        CallKnown(runs, given, call.Instruction, state, ref at);
+        return at is null ? null : PopObject(state, call.Instruction);
     }
 
     /// <summary>The method by which .NET asks an object of this class for its text. Null for a class that writes into a span in a way of its own.</summary>
@@ -556,6 +629,7 @@ internal sealed partial class MemoryTranslator
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? UnitsByCall(ModelValue number, CilType? exact, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
+        _decidesItself = true;
         CodeAssembly core = _method.Assembly.Library.Load(RunMemory.CoreLibrary);
         if (!core.TryFindType("System.String", out TypeDefinitionHandle text)) throw Refuse("string.Format", call.Instruction);
         CilMethod one = CilMethod.OfType(core, text).Single(static m => m.Name == "Format" && m.Signature.ParameterTypes is [{ Text: "System.IFormatProvider" }, { Primitive: PrimitiveTypeCode.String }, { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Object }]);
@@ -613,6 +687,7 @@ internal sealed partial class MemoryTranslator
         for (int k = 0; k < open.Length; k++) ends[open[k]]!.Step = new GoStep(join, arguments[k]);
         state.Memory = memory;
         state.Classes = open.Select(i => states[i].Classes).Aggregate(MemoryState.ClassesOfBoth);
+        state.Copied = [.. open.SelectMany(i => states[i].Copied)];
         at = join.Joined;
         return value;
 

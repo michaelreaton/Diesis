@@ -626,6 +626,7 @@ internal sealed class ModelRunner(CodeModels models)
             "Dotnet.Memory.isBelow" => world.IsBelow((string)Of(value.Arguments[0]), (string)Of(value.Arguments[1])),
             "Dotnet.typeSays" => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
             "Dotnet.typeGives" => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
+            "Dotnet.typeText" => UnitsOf(world.TypeText((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!) ?? ""),
             _ => null,
         };
 

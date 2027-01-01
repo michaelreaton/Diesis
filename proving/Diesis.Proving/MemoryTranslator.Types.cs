@@ -70,6 +70,10 @@ internal sealed partial class MemoryTranslator
         if (only is not null) state.Classes = state.Classes.SetItem(number, new KnownClass(only, OrNull: true));
     }
 
+    /// <summary>What is known on this way of the class of an object.</summary>
+    private KnownClass? ClassOf(ModelValue number, MemoryState state)
+        => state.Classes.TryGetValue(number, out KnownClass? known) ? known : _classesOfValues.TryGetValue(number, out CilType? type) ? new KnownClass(type) : null;
+
     /// <summary>The class of an object, when it is known on this way that it has this one or is null.</summary>
     private CilType? ExactOrNull(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
 
