@@ -1667,9 +1667,10 @@ def addText (m : Memory) (text : Text) : Memory :=
   m.add "string" (BitVec.ofNat 32 text.units.size) fun c =>
     if c = 0#64 then .bytes (2 * (text.units.size + 1)) (text.units.toList.foldr (fun unit rest => unit.toNat + 65536 * rest) 0) else .nothing
 
-/-- The memory with a new text of so many characters, all of them zeros. .NET writes to it before anybody else sees it. -/
+/-- The memory with a new text of so many characters, all of them zeros. .NET writes to it, or lets other code write to it, before it gives it to anybody as a text: `finishText`. Until then it is no `string`, and every call that nobody
+knows can change it. -/
 def addBlankText (m : Memory) (length : BitVec 32) : Memory :=
-  m.add "string" length fun c => if c = 0#64 then .bytes (2 * (length.toNat + 1)) 0 else .nothing
+  m.add "a text that is being made" length fun c => if c = 0#64 then .bytes (2 * (length.toNat + 1)) 0 else .nothing
 
 /-- What a text says that .NET makes for a message or takes from its resources. -/
 opaque unknownText (m : Memory) : Text
@@ -3082,5 +3083,11 @@ def Memory.addArrayOf (m : Memory) (type : BitVec 64) (length : BitVec 32) : Mem
     | .inl size => m.addNumbers (nameOfType type ++ "[]") size length
     | .inr cells => m.addArray (nameOfType type ++ "[]") cells length
   else m.addArray (nameOfType type ++ "[]") [.object 0#64] length
+
+/-! Texts that .NET makes by writing into a new one. -/
+
+/-- The memory when such a text is finished. From now on it is a `string`, and nobody changes it any more. Every other object stays as it is. -/
+def Memory.finishText (m : Memory) (text : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = text && decide ((m.objects o).type = "a text that is being made") then { m.objects o with type := "string" } else m.objects o }
 
 end Dotnet

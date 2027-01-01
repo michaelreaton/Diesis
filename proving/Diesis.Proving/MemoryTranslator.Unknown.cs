@@ -34,6 +34,7 @@ internal sealed partial class MemoryTranslator
         if (on is not null && !called.IsStatic) parameters[0] = _method.Assembly.Types.GetByReferenceType(on);
         if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
         AskForNoCopies(called, given, instruction, state);
+        AskForFinished(given, state);
         if (HasTwoHandlers(parameters.Append(type).Where(static t => t.IsPlace || CodeTypes.IsStruct(t)).Select(t => LayoutOf(t, instruction)))) throw Refuse(TwoHandlers, instruction);
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.

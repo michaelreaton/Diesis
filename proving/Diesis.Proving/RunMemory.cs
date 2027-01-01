@@ -205,6 +205,9 @@ internal sealed class RunMemory
     /// <summary>The type of a text of which nobody knows what it says. In the memory of a model it is a <c>string</c>.</summary>
     public const string UnknownText = "a text of .NET";
 
+    /// <summary>The type of a text that .NET has not finished yet.</summary>
+    public const string TextBeingMade = "a text that is being made";
+
     /// <summary>The type of a block that the system gives outside of all objects of .NET.</summary>
     public const string Block = "memory of the system";
 
@@ -619,7 +622,8 @@ internal sealed class RunMemory
             case "beginsWith": return _store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: true, Units(3), Units(4)).Index >= 0;
             case "indexInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: false, Units(3), Units(4)).Index;
             case "lengthInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[3], (bool)a[2], Units(4), Units(5)).Length;
-            case "addBlankText": return Add(new RunObject("string", (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
+            case "addBlankText": return Add(new RunObject(TextBeingMade, (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
+            case "finishText": return Find(U(0)) is { Type: TextBeingMade } made ? With(new NewObject(U(0), new RunObject("string", made.Length, made.Cells))) : this;
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
             case "addArray": return Add(ArrayOf());

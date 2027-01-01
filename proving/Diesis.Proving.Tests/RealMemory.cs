@@ -643,7 +643,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             cells[first] = MemoryMarshal.CreateSpan(ref place, SizeOf(type, layout)).ToArray();
             if (type == typeof(DependentHandle)) Note(Unsafe.As<byte, DependentHandle>(ref place));
         }
-        else if (layout.IsPlace) throw new NotSupportedException($"a value of the type {type}");
+        else if (layout.IsPlace) cells[first] = PlaceOf(Unsafe.As<byte, nint>(ref place), type);
         else FillFields(cells, first, layout, ref place, type);
     }
 

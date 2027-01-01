@@ -248,6 +248,7 @@ Dotnet.Memory.enter
 Dotnet.Memory.enumText
 Dotnet.Memory.exit
 Dotnet.Memory.fill
+Dotnet.Memory.finishText
 Dotnet.Memory.firstIndex
 Dotnet.Memory.fitting
 Dotnet.Memory.forget

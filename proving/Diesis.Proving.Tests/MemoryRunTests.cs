@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Reflection.Metadata.Ecma335;
 using System.Runtime.Loader;
 using System.Threading.Tasks;
 using Xunit;
@@ -22,7 +23,6 @@ public class MemoryRunTests
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
-        ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
         ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
         ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
@@ -37,7 +37,6 @@ public class MemoryRunTests
         ["DelegatesAsValues.SameHash(int)"] = "the hash code of a delegate that the model has made",
         ["CastsAndArrays.ClearAll(System.Array)"] = "Nobody knows what void System.Array.Clear(System.Array) does.",
         // Inputs for a struct with pointers in it are not made.
-        ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
         // A class of the program or a provider writes a part of a text. Such a part is a call of its own, and the model does not know what it does.
         ["Written.Room()"] = ByAFormat,
         ["Written.RoomBehindALiteral()"] = ByAFormat,
@@ -196,6 +195,57 @@ public class MemoryRunTests
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         Assert.InRange(compared, 60, int.MaxValue);
     }
+
+    /// <summary>A text of .NET never changes, but while .NET makes it, whoever has the address of a character can write there. So until then it is no text for a model, and every call that nobody knows can change it.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public void Others_change_a_text_until_it_is_finished(bool optimized)
+        => WithSamples("Diesis.Samples.Memory", optimized, static (library, assembly, loaded) =>
+        {
+            (s_keptLetter, s_keptObject) = (loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("At")!, loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("One")!);
+            foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Unfinished"))
+            {
+                CodeModels.InMemoryWithCallees(method);
+                var call = new RealCall(loaded.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!);
+                int asked = 0;
+                var runs = new MemoryRuns(library, loaded) { MayRun = static _ => true, Asked = names => asked += names.Count };
+                foreach (Delegate act in method.Signature.ParameterTypes[0].Text == "System.Action" ? [WritesAnX, WritesNothing, ThrowsAfterAnX] : new Delegate[] { WritesInto })
+                    foreach (int n in (int[])[0, 1, -3])
+                    {
+                        (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(CodeModels.InMemoryOf(method), call, () =>
+                        {
+                            s_keptLetter.SetValue(null, null);
+                            s_keptObject.SetValue(null, null);
+                            return method.Signature.ParameterTypes.Length == 1 ? [act] : [act, n];
+                        });
+                        Assert.True(outcome == MemoryRunOutcome.Same, $"{method.Name} with {act.Method.Name} and {n}: {outcome}, {about}");
+                    }
+                Assert.True(asked > 0, $"{method.Name}: no code that nobody knows has run.");
+                // The call is given nothing of the text. So what it can change there the model has to say of the text itself.
+                MemoryCallStep unknown = Assert.Single(CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => MethodTranslator.EveryPlace(CodeModels.InMemoryOf(m).Root)).Select(static p => p.Step).OfType<MemoryCallStep>(), static c => c.Unknown is not null);
+                Assert.Empty(unknown.Written ?? []);
+                Assert.Equal(method.Name != "OfAnArray", TextOf(method).Contains(".finishText ", StringComparison.Ordinal));
+            }
+        });
+
+    private static FieldInfo s_keptLetter = null!, s_keptObject = null!;
+
+    private static unsafe void WritesAnX()
+    {
+        if (Pointer.Unbox(s_keptLetter.GetValue(null)!) is var at && at is not null) *(char*)at = 'x';
+        if (s_keptObject.GetValue(null) is { } one) WritesInto(one);
+    }
+
+    private static void WritesNothing()
+    {
+    }
+
+    private static void ThrowsAfterAnX()
+    {
+        WritesAnX();
+        throw new InvalidOperationException();
+    }
+
+    private static unsafe void WritesInto(object one) => *(char*)Pointer.Unbox(one.GetType().GetField("At")!.GetValue(one)!) = 'x';
 
     /// <summary>A model knows where a copy goes that the method makes itself. Where the struct comes from somebody else, or goes to somebody else, it asks for what it cannot see.</summary>
     [Fact]

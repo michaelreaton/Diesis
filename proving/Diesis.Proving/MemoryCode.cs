@@ -737,7 +737,26 @@ internal sealed partial class MemoryCode
         around.RemoveAt(around.Count - 1);
         // A return goes on behind the last instruction. There is always one more, so that something stands there.
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
-        Write(origin, ILOpCode.Nop, 0);
+        if (MakesText(called)) Write(origin, ILOpCode.Ckfinite, GivesText);
+        else Write(origin, ILOpCode.Nop, 0);
+    }
+
+    /// <summary>The operand with which <c>ckfinite</c> stands for the end of a method of .NET in the place of its call, when it gives back a text that it has made.</summary>
+    public const long GivesText = -31;
+
+    /// <summary>
+    /// Whether a method of .NET makes a text by writing into a new one, and gives it back. Until then others can write into it as well: <c>string.Create</c> gives it to a method of the program, and that can give its address to anybody.
+    /// </summary>
+    public static bool MakesText(CilMethod method)
+    {
+        if (method.Assembly.Name != RunMemory.CoreLibrary || method.Address == 0 || method.IsOpen || !method.Signature.ReturnType.Is(PrimitiveTypeCode.String)) return false;
+        return CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display).Exists(i => i.Operation == ILOpCode.Call && CilStack.TokenOf(i) is { Kind: HandleKind.MethodDefinition } token && IsMaker((MethodDefinitionHandle)token));
+
+        bool IsMaker(MethodDefinitionHandle called)
+        {
+            MetadataReader metadata = method.Assembly.Metadata;
+            return metadata.StringComparer.Equals(metadata.GetMethodDefinition(called).Name, "FastAllocateString");
+        }
     }
 
     /// <summary>The operand with which <c>ckfinite</c> stands for a call of a method that the runtime gives an array with several dimensions.</summary>

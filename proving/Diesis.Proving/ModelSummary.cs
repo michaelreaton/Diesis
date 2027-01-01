@@ -14,7 +14,7 @@ internal sealed class ModelSummary
     private static readonly HashSet<string> s_harmless =
     [
         "write8", "write16", "write32", "write64", "write128", "writeDouble", "writeSingle", "forget", "overlaid", "copy", "clear", "clearCells", "fill", "ask", "askUnless", "tellNumber", "tellWide", "tellDouble", "tellSingle", "tellName", "tellMemory",
-        "push", "pushBytes", "pushArray", "pop", "drop", "addObject", "addNumbers", "addArray", "addArrayOf", "addThrown", "addCopy", "addBlankText", "giveText", "withData", "enter", "exit", "setHandle", "freeHandle", "setDimension",
+        "push", "pushBytes", "pushArray", "pop", "drop", "addObject", "addNumbers", "addArray", "addArrayOf", "addThrown", "addCopy", "addBlankText", "finishText", "giveText", "withData", "enter", "exit", "setHandle", "freeHandle", "setDimension",
         "addObjectFrom", "addText", "addBytes", "addUnits", "makeText", "makeNumberText", "makeWrittenNumber", "makeEnumText", "withText", "writeUnits", "writeBytes", "learnNumber",
         "addBlock", "freeBlock", "addCombined", "removeCalls",
     ];

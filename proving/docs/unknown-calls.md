@@ -44,8 +44,9 @@ A method of your own program that has no model is not made an unknown call. Its 
 Unknown means unknown: the call may write to every array and to every field of every object and every static field. What the model says of the memory behind it is only what no code can change:
 
 - an object keeps its type, and an array its length;
-- a text keeps its characters, and a delegate its method. A text can change when the call gets a reference with which one can write to it, as a `Span<char>` over it: .NET makes texts in this way, as in `string.Create`. The model names the texts for
-  which that is so;
+- a text keeps its characters, and a delegate its method. For a text that is so from the moment at which .NET has finished it. While .NET makes one, as in `string.Create`, whoever has the address of a character can write there. So `addBlankText`
+  makes an object that is no text yet and that every unknown call can change, and `finishText` makes a text of it where the method of .NET gives it back. A finished text can change when the call itself gets a reference with which one can write to
+  it, and the model names the texts for which that is so. Code that keeps an address and writes there when the text is finished breaks a rule of .NET, and no model speaks of it;
 - a `readonly` static field keeps what the static constructor has put there;
 - a new object is none of those that were there before.
 

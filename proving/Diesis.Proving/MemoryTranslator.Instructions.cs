@@ -132,6 +132,7 @@ internal sealed partial class MemoryTranslator
             StepPlace? there = at;
             if (For(_returns, Pop(state, instruction), state, ref there) is not { } returned) return;
             at = there!;
+            if (MemoryCode.MakesText(_method) && returned.Kind == StackKind.Object) FinishText(returned.Single, state);
             if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), state, instruction)]);
             PassOn(returned, _returns);
         }
@@ -829,6 +830,10 @@ internal sealed partial class MemoryTranslator
             }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForObject:
                 AskForObject(PopObject(state, instruction), state, ref at);
+                return;
+
+            case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.GivesText:
+                if (state.Stack[^1] is { Kind: StackKind.Object } given) FinishText(given.Single, state);
                 return;
 
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:

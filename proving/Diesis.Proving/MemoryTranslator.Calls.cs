@@ -67,6 +67,7 @@ internal sealed partial class MemoryTranslator
             _asking = null;
             return;
         }
+        if (isNew || called.Signature.ReturnType.IsReference) AskForFinished(given, state);
         if (isNew)
         {
             NewObject(new MemoryCall(instruction, called, given), state, ref at);
