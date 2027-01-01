@@ -667,6 +667,8 @@ internal sealed partial class MemoryCode
         if (IsReplaced(method)) return false;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0 || body.GetILBytes() is not { } bytes || bytes.Length > (method.Assembly.IsPartOfDotnet ? MostBytesOfNet : MostOwnBytes)) return false;
+        // In its caller a variable gets its first value anew by way of the stack, and this one never stands there.
+        if (VariablesOf(method).Any(method.Assembly.Library.MemoryLayouts.IsOnlyPlace)) return false;
         // A loop has a definition of its own, and is better proved once.
         // What it reserves on the stack is gone when it returns.
         return !CilCode.Read(body.GetILReader(), method.Display).Exists(static i => (i.IsBranch && i.Operand <= i.Offset) || i.Operation == ILOpCode.Localloc);

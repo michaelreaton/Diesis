@@ -314,7 +314,7 @@ internal sealed partial class MemoryTranslator
             }
         }
         // Of what has very many parts there is only the place.
-        var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => IsOnlyPlace(code.Variables[v].Type)));
+        var homes = new SortedSet<int>(Enumerable.Range(0, code.Variables.Count).Where(v => method.Assembly.Library.MemoryLayouts.IsOnlyPlace(code.Variables[v].Type)));
         var rows = new HashSet<int>();
         var turns = new HashSet<Turn>();
         Beginning begin = Beginning.Nothing;
@@ -357,19 +357,6 @@ internal sealed partial class MemoryTranslator
             catch (NeedsChange need)
             {
                 if (!turns.Add(need.Turn)) throw new InvalidOperationException("A reference that changes is handed on.");
-            }
-        }
-
-        bool IsOnlyPlace(CilType type)
-        {
-            try
-            {
-                return !method.Assembly.Library.MemoryLayouts.Of(type).HasLeaves;
-            }
-            catch (NotModeledException)
-            {
-                // The method may not need the variable.
-                return false;
             }
         }
 

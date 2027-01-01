@@ -165,6 +165,20 @@ internal sealed class MemoryLayouts(CodeLibrary library)
 
     private readonly Dictionary<PrimitiveTypeCode, MemoryLayout> _native = [];
 
+    /// <summary>Whether a value of a type has so many parts that it is never on the stack of a model. A variable of this type is a place in the memory.</summary>
+    public bool IsOnlyPlace(CilType type)
+    {
+        try
+        {
+            return !Of(type).HasLeaves;
+        }
+        catch (NotModeledException)
+        {
+            // The method may not need the variable.
+            return false;
+        }
+    }
+
     /// <summary>The layout of a value of a type.</summary>
     /// <exception cref="NotModeledException">Nobody can say how it looks.</exception>
     public MemoryLayout Of(CilType type)

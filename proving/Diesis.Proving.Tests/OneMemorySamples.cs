@@ -292,6 +292,22 @@ internal static unsafe class OneMemorySamples
         return one.First + one.Last + one.Bytes[at & 1023] + one.Bytes[(at + 1) & 1023];
     }
 
+    /// <summary>It is short, but has a variable that no model has on its stack. It begins anew in each round.</summary>
+    public static int SumOfALargeOne(int value, int at)
+    {
+        Large one = default;
+        one.First += value;
+        one.Bytes[at & 1023] += (byte)value;
+        return one.First + one.Bytes[at & 1023] + one.Last;
+    }
+
+    public static int UsesALargeOneThere(int value, int at)
+    {
+        int sum = 0;
+        for (int i = 0; i < 3; i++) sum += SumOfALargeOne(value + i, at);
+        return sum;
+    }
+
     public static void ClearsALargeOne(Large[] all, int at) => all[at] = default;
 
     public static void CopiesALargeOne(Large[] all, int from, int to) => all[to] = all[from];
