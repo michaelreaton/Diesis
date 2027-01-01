@@ -29,6 +29,15 @@ internal enum Outcome
 
     /// <summary>The translator ended with an error, where it should have made a model or said what has none.</summary>
     Broken,
+
+    /// <summary>There is a model. Nobody ran the method, and the three that follow are only counted too.</summary>
+    Model,
+
+    /// <summary>There is a model under a condition that Diesis names.</summary>
+    Condition,
+
+    /// <summary>There is no model because the method or its type has type parameters.</summary>
+    Generic,
 }
 
 /// <summary>
@@ -78,6 +87,10 @@ internal sealed class Report : IDisposable
         => _file.WriteLine(string.Join('\t', outcome, method, runs, shared, about.ReplaceLineEndings(" ").Replace('\t', ' ')));
 
     public void Dispose() => _file.Dispose();
+
+    /// <summary>The methods in a report for which there is no answer, because the translator ended with an error or took the process with it. That is a fault of ours, and never a method without a model.</summary>
+    public static IEnumerable<string> Faults(string path)
+        => File.ReadLines(path).Select(static l => l.Split('\t')).Where(static p => p[0] is nameof(Outcome.Broken) or nameof(Outcome.Died)).Select(static p => $"{p[1]}: {p[^1]}");
 
     public static void Sum(IReadOnlyList<string> reports, TextWriter output)
     {

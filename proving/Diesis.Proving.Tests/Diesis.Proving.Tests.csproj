@@ -18,7 +18,7 @@
     <Compile Include="..\..\src\Diesis.Tool\LeanInUse.cs" Link="LeanInUse.cs" />
     <Compile Include="..\..\src\Diesis.Cli\Project\LeanProject.cs" Link="LeanProject.cs" />
     <!-- The program that runs whole libraries beside their models, all but its start. -->
-    <Compile Include="..\Diesis.Proving.Agreement\LibraryCheck.cs;..\Diesis.Proving.Agreement\Report.cs;..\Diesis.Proving.Agreement\UnseenWrites.cs" LinkBase="Agreement" />
+    <Compile Include="..\Diesis.Proving.Agreement\LibraryCheck.cs;..\Diesis.Proving.Agreement\LibraryCount.cs;..\Diesis.Proving.Agreement\Report.cs;..\Diesis.Proving.Agreement\UnseenWrites.cs" LinkBase="Agreement" />
   </ItemGroup>
 
   <ItemGroup>

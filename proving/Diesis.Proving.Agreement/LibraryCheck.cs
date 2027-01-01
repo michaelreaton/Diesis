@@ -81,14 +81,17 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
     }
 
     /// <summary>A hash of what the answers depend on: the assembly and the libraries beside it, this program, its .NET, and how many inputs there are.</summary>
-    internal static string Subject(string path, int inputs)
+    /// <param name="path">The assembly.</param>
+    /// <param name="inputs">How many inputs each method gets.</param>
+    /// <param name="framework">The folder with the libraries of .NET, when they are not those of the .NET that runs this.</param>
+    internal static string Subject(string path, int inputs, string? framework = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (Type of in (Type[])[typeof(LibraryCheck), typeof(CompiledCodeSupport), typeof(object)]) hash.AppendData(of.Module.ModuleVersionId.ToByteArray());
         foreach (Guid build in SecondOpinions.Builds().Values) hash.AppendData(build.ToByteArray());
         hash.AppendData(BitConverter.GetBytes(inputs));
-        IEnumerable<string> beside = Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Where(static f => Path.GetExtension(f) is ".dll" or ".so" or ".dylib");
-        foreach (string file in beside.Order(StringComparer.Ordinal).Prepend(path))
+        static IEnumerable<string> In(string folder) => Directory.EnumerateFiles(folder).Where(static f => Path.GetExtension(f) is ".dll" or ".so" or ".dylib").Order(StringComparer.Ordinal);
+        foreach (string file in In(Path.GetDirectoryName(path)!).Prepend(path).Concat(framework is null ? [] : In(framework)))
         {
             hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFileName(file))));
             using FileStream open = File.OpenRead(file);

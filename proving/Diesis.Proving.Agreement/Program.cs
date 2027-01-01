@@ -13,6 +13,7 @@ namespace Diesis.Proving.Agreement;
 /// For each method of an assembly that has a model: makes inputs, runs the method and follows the model, and compares the result, the exception and what was written. Nobody writes a test for that.
 /// <c>check ASSEMBLY REPORT PART PARTS [INPUTS]</c> adds one line for each method to the report, and goes on where an earlier run of the same part has ended, also when a method took the process with it.
 /// <c>sum REPORT...</c> counts.
+/// <c>count ASSEMBLY FRAMEWORK REPORT PART PARTS</c> runs nothing: it only asks which methods have a model, as <c>proving/scripts/count-models.py</c> needs it. It ends with 1 when there is a method without an answer.
 /// </summary>
 internal static class Program
 {
@@ -49,23 +50,47 @@ internal static class Program
             Report.Sum(reports, Console.Out);
             return 0;
         }
+        if (args is ["count", string counted, string framework, string answers, string first, string all])
+        {
+            if (WithDeepStack(() => new LibraryCount(Path.GetFullPath(counted), Path.GetFullPath(framework), answers).Run(Number(first), Number(all))) is { } fault) return Say(fault);
+            string[] faults = [.. Report.Faults(answers), .. LibraryCount.Strangers(AppDomain.CurrentDomain.GetAssemblies()).Select(static a => $"{a} was loaded, and a count only reads")];
+            foreach (string line in faults) Console.Error.WriteLine(line);
+            return faults.Length == 0 ? 0 : 1;
+        }
         if (args is not ["check", string assembly, string report, string part, string parts, ..])
         {
-            Console.Error.WriteLine("check ASSEMBLY REPORT PART PARTS [INPUTS], or sum REPORT...");
+            Console.Error.WriteLine("check ASSEMBLY REPORT PART PARTS [INPUTS], or sum REPORT..., or count ASSEMBLY FRAMEWORK REPORT PART PARTS");
             return 2;
         }
         Leave();
         GC.Collect();
-        Exception? problem = null;
         bool isDone = false;
-        // The models of long methods, and methods that call themselves, need more than an ordinary stack.
+        Exception? problem = WithDeepStack(() =>
+        {
+            string? only = Environment.GetEnvironmentVariable("AGREEMENT_ONLY");
+            var check = new LibraryCheck(Path.GetFullPath(assembly), report, args.Length > 5 ? Number(args[5]) : 200, only) { TellsCalls = only is not null };
+            isDone = check.Run(Number(part), Number(parts));
+        });
+        return End(problem is null ? isDone ? 0 : 3 : Say(problem));
+    }
+
+    private static int Number(string text) => int.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static int Say(Exception problem)
+    {
+        Console.Error.WriteLine(problem is InvalidDataException ? problem.Message : problem.ToString());
+        return 1;
+    }
+
+    /// <summary>The models of long methods, and methods that call themselves, need more than an ordinary stack.</summary>
+    private static Exception? WithDeepStack(Action run)
+    {
+        Exception? problem = null;
         var thread = new Thread(() =>
         {
             try
             {
-                string? only = Environment.GetEnvironmentVariable("AGREEMENT_ONLY");
-                var check = new LibraryCheck(Path.GetFullPath(assembly), report, args.Length > 5 ? int.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture) : 200, only) { TellsCalls = only is not null };
-                isDone = check.Run(int.Parse(part, System.Globalization.CultureInfo.InvariantCulture), int.Parse(parts, System.Globalization.CultureInfo.InvariantCulture));
+                run();
             }
             catch (Exception e)
             {
@@ -74,8 +99,6 @@ internal static class Program
         }, 512 << 20);
         thread.Start();
         thread.Join();
-        if (problem is null) return End(isDone ? 0 : 3);
-        Console.Error.WriteLine(problem is InvalidDataException ? problem.Message : problem.ToString());
-        return End(1);
+        return problem;
     }
 }
