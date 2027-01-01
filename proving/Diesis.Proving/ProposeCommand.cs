@@ -245,11 +245,7 @@ internal sealed class ProposeCommand
             var several => throw new FormatException($"{name} may be {string.Join(" or ", several.Select(static m => m.Display))}."),
         };
 
-    private static ClaimKind KindOf(CilMethod first, CilMethod second)
-    {
-        string[] From(CilMethod m) => [.. m.Parameters.Select(static p => p.Type.Text)];
-        return From(first).SequenceEqual(From(second)) && first.Signature.ReturnType.SameAs(second.Signature.ReturnType) ? ClaimKind.Same : ClaimKind.Back;
-    }
+    private static ClaimKind KindOf(CilMethod first, CilMethod second) => MethodClaim.HaveOneSignature(first, second) ? ClaimKind.Same : ClaimKind.Back;
 
     private const int MostInputs = 10_000;
 

@@ -369,7 +369,7 @@ internal sealed partial class MethodTranslator
 
         ModelValue destination = SpanOf(Pop(state, instruction), state, instruction);
         ModelValue source = SpanOf(Pop(state, instruction), state, instruction);
-        RequireApart(new PlacesApart(0, [], 1, []), [source, destination], state, instruction);
+        RequireApart(null, new PlacesApart(0, [], 1, []), [source, destination], state, instruction);
 
         ModelValue srcVal = Read(state, source, instruction);
         ModelValue dstVal = Read(state, destination, instruction);

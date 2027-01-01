@@ -196,7 +196,7 @@ public class InterfacesTests
 
     [Theory]
     [InlineData("SpreadTurned", CheckExport.ExitAccepted, "(steady1 : SteadyProperties \"Diesis.Proving.Tests.IPrices\")")]
-    [InlineData("SpreadTurned", CheckExport.ExitAccepted, ", where the properties of every Diesis.Proving.Tests.IPrices give the same each time, throw nothing and change nothing: ")]
+    [InlineData("SpreadTurned", CheckExport.ExitAccepted, ", where the properties of every Diesis.Proving.Tests.IPrices, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing: ")]
     [InlineData("SpreadAlways", CheckExport.ExitRejected, "NO: ProposedPrices.Spread(Diesis.Proving.Tests.IPrices { Low = ")]
     public void A_proposed_claim_says_that_the_properties_are_steady(string second, int expected, string says)
     {
@@ -214,7 +214,7 @@ public class InterfacesTests
             Assert.Equal(CheckExport.ExitAccepted, ModelCommand.Run([CompiledCodeSupport.Samples(true), $"{Samples}.Capped", "--out", folder, "--start", "Start.lean"], static (_, run) => run()));
             string text = File.ReadAllText(Path.Combine(folder, "Start.lean")), models = File.ReadAllText(Path.Combine(folder, "Compiled.lean"));
             Assert.Contains("Capped_is_right (rules : Compiled.Diesis.Samples.IRules) (amount : BitVec 64) (_steady : Dotnet.SteadyProperties \"Diesis.Samples.IRules\") :\n    (Compiled.Diesis.Samples.Interfaces.Capped.when rules amount _steady).returns fun r => sorry", text, StringComparison.Ordinal);
-            Assert.Contains("for calls in which the properties of every `Diesis.Samples.IRules` give the same each time, throw nothing and change nothing", models, StringComparison.Ordinal);
+            Assert.Contains("for calls in which the properties of every `Diesis.Samples.IRules`, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing", models, StringComparison.Ordinal);
         }
         finally
         {
