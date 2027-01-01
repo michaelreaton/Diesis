@@ -22,6 +22,9 @@ internal sealed class NobodyKnowsAttribute(params string[] calls) : Attribute
 
     /// <summary>How many objects, or parts of the variables, the model keeps at the call where it keeps the fewest.</summary>
     public int Keeps { get; init; }
+
+    /// <summary>The first version of .NET whose code for these calls nobody can follow. With one before it, the model knows them all.</summary>
+    public int From { get; init; }
 }
 
 /// <summary>Methods that call code of which nobody knows what it does, for the models with one memory. Each one runs beside its model.</summary>
@@ -258,7 +261,16 @@ internal static class UnknownCallSamples
 
     // ---- calls that only calculate --------------------------------------------------------
 
-    [NobodyKnows("System.Half System.Half.op_Addition(System.Half, System.Half)", OnlyCalculates = true)]
+    [NobodyKnows("System.ValueTuple<double, double> System.Math.SinCos(double)", OnlyCalculates = true)]
+    public static int KeepsAllBesideASine(int number)
+    {
+        int[] shared = Kept.Array!;
+        shared[0] = 7;
+        (double sine, double cosine) = Math.SinCos(number);
+        return shared[0] + (sine < 0 ? 100 : 0) + (cosine < 0 ? 1000 : 0);
+    }
+
+    [NobodyKnows("System.Half System.Half.op_Addition(System.Half, System.Half)", OnlyCalculates = true, From = 11)]
     public static int KeepsAllBesideASum(Half number)
     {
         int[] shared = Kept.Array!;
@@ -268,7 +280,7 @@ internal static class UnknownCallSamples
     }
 
     /// <summary>What it throws is an object that was not there before.</summary>
-    [NobodyKnows("byte System.Half.op_CheckedExplicit(System.Half)", OnlyCalculates = true)]
+    [NobodyKnows("byte System.Half.op_CheckedExplicit(System.Half)", OnlyCalculates = true, From = 11)]
     public static int KeepsAllWhenItThrows(Half number)
     {
         int[] shared = Kept.Array!;
@@ -283,13 +295,13 @@ internal static class UnknownCallSamples
         }
     }
 
-    /// <summary>The text of a number depends on the culture, and that can be a class of the program.</summary>
-    [NobodyKnows("string System.Half.ToString()")]
-    public static int DoesMoreThanCalculate(Half number)
+    /// <summary>It is given a text and makes an array, so the memory behind it is another one.</summary>
+    [NobodyKnows("byte[] System.Convert.FromHexString(string)")]
+    public static int DoesMoreThanCalculate(int number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
-        return number.ToString().Length + shared[0];
+        return Convert.FromHexString(number > 3 ? "no number" : "0a0B7f").Length + shared[0];
     }
 
     // ---- what a method gives away ---------------------------------------------------------

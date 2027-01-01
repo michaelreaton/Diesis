@@ -61,7 +61,7 @@ exception, a struct that is handed on, or to a call that may keep it. A method o
 while it runs, unless the call gives back a reference itself or gets a place where it can put one. An object with a
 variable that goes to code at an address (`delegate*`) counts as given away. In doubt, the object counts as given away.
 
-**A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as the sum of two `Half`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
+**A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as `Math.SinCos(x)`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
 before it: `m1.keepAll m`. The list of these types is short and written out in the code. A method that gets or gives an object, a reference or a text is never one of them, since it could keep it, change it, or ask for the culture of the thread.
 
 ## What this takes for granted
