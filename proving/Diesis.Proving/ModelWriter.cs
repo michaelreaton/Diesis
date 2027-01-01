@@ -57,9 +57,9 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
     public string Write()
     {
         string body = Body.Write(2);
-        // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more.
+        // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more. With what is written in a choice, fewer than a hundred can be too deep.
         int depth = body.Split('\n').Max(static line => line.Length - line.AsSpan().TrimStart(' ').Length) / 2;
-        string deep = depth < 100 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
+        string deep = depth < 50 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
         return $"{deep}/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {body}\n";
     }
 

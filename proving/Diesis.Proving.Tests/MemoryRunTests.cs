@@ -25,11 +25,11 @@ public class MemoryRunTests
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
-        ["Pointers.Pinned(int[])"] = "the model does not end within the steps",
+        ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
     };
 
-    /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the copy is an unknown call.</summary>
-    private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "the model does not end within the steps" };
+    /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
+    private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
 
     public static TheoryData<bool, string> Types()
     {
