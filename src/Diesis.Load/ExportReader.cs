@@ -224,7 +224,21 @@ public sealed class ExportReader
     public ExportFile Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        if (stream is not CompressedExport compressed) return ReadText(stream);
+        try
+        {
+            return ReadText(stream);
+        }
+        catch (ExportFormatException)
+        {
+            // A damaged file gets no verdict, not even that its text is wrong.
+            compressed.ReadToEnd();
+            throw;
+        }
+    }
 
+    private ExportFile ReadText(Stream stream)
+    {
         bool bulkLoad = !_options.InternLoadedNodes && _options.TermTableSlots is null;
         // Where the length of the input is known, the term table is sized from it: see
         // ProjectTerms. In bulk-load mode the main intern table is not populated.

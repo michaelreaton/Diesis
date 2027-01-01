@@ -58,7 +58,7 @@ public sealed class CompressedExportTests : IDisposable
             // The first name of a declaration that the file has twice.
             "twice" => text + text[(text.TrimEnd('\n').LastIndexOf('\n') + 1)..],
             "no JSON" => text + "{\"in\":\n",
-            "other format" => text.Replace("\"format\":{\"version\":\"3.1.0\"}", "\"format\":{\"version\":\"9.1.0\"}", StringComparison.Ordinal),
+            "other format" => Regex.Replace(text, "(?<=\"format\":\\{\"version\":\")[0-9.]+", "9.1.0"),
             _ => throw new ArgumentOutOfRangeException(nameof(what)),
         });
     }
@@ -105,21 +105,56 @@ public sealed class CompressedExportTests : IDisposable
             string path = Write("cut.ndjson.gz", file[..length]);
             (int exit, string output, string error) = Cli.Run("--check-export", path);
             Assert.DoesNotContain("accepted", output, StringComparison.Ordinal);
+            if (length < 2)
+            {
+                Assert.NotEqual(0, exit);
+                continue;
+            }
+            Assert.Equal(CheckExport.ExitNoInput, exit);
+            Assert.Contains("damaged, cut off", error, StringComparison.Ordinal);
             // What is left ends with a line: the text is an export, and .NET has no word about the rest.
             if (length > textAt && length <= file.Length - 8 && file[length - 1] == '\n')
             {
                 lines++;
                 Assert.Equal(0, Cli.Run("--check-export", Write("cut.ndjson", file[textAt..length])).Exit);
-                Assert.Equal(CheckExport.ExitNoInput, exit);
-                Assert.Contains("damaged, cut off", error, StringComparison.Ordinal);
             }
-            else Assert.NotEqual(0, exit);
         }
         Assert.Equal(3, lines);
         Assert.Equal(0, Cli.Run("--check-export", Write("whole.ndjson.gz", file)).Exit);
     }
 
-    public static TheoryData<string> Damages => ["a wrong checksum", "a wrong length", "a byte behind it", "zeros behind it", "a second file behind it", "a second file that is cut off"];
+    /// <summary>
+    /// The text is complete lines, and the last four bytes of the file are its length by chance. So a reader that looks at the
+    /// length alone takes it for a whole file.
+    /// </summary>
+    [Fact]
+    public void A_file_that_was_cut_off_where_its_last_bytes_are_the_length_is_not_accepted()
+    {
+        // A block that holds its text as it is, and the first two bytes of the next block. Before them the text ends with "}\n".
+        const int Length = 0x00000a7d;
+        string line = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n";
+        byte[] text = Encoding.UTF8.GetBytes(ProfileFixtures.Header + "\n" + line.PadLeft(Length - ProfileFixtures.Header.Length - 1));
+        Assert.Equal(Length, text.Length);
+        byte[] file = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255, 0, Length & 255, Length >> 8, (~Length) & 255, (~Length >> 8) & 255, .. text, 0, 0];
+        Assert.Equal(Length, BitConverter.ToInt32(file, file.Length - 4));
+
+        Assert.Equal(0, Cli.Run("--check-export", Write("cut.ndjson", text)).Exit);
+        (int exit, _, string error) = Cli.Run("--check-export", Write("cut.ndjson.gz", file));
+        Assert.Equal(CheckExport.ExitNoInput, exit);
+        Assert.Contains("damaged, cut off", error, StringComparison.Ordinal);
+
+        // With the right checksum and length, and still without the block that has to come last. `gzip -d` says "unexpected end of file".
+        Assert.Equal(CheckExport.ExitNoInput, Cli.Run("--check-export", Write("open.ndjson.gz", [.. file[..^2], .. Pack(text)[^8..]])).Exit);
+        // The same bytes in a last block are a whole file.
+        file[10] = 1;
+        Assert.Equal(0, Cli.Run("--check-export", Write("closed.ndjson.gz", [.. file[..^2], .. Pack(text)[^8..]])).Exit);
+    }
+
+    public static TheoryData<string> Damages =>
+    [
+        "a wrong checksum", "a wrong length", "a byte behind it", "zeros behind it", "a second file behind it", "a second file that is cut off",
+        "the same file behind it", "a short file twice", "bytes behind it that end as it does", "text that is no export and a wrong checksum", "another method", "an unknown mark",
+    ];
 
     [Theory]
     [MemberData(nameof(Damages))]
@@ -132,6 +167,21 @@ public sealed class CompressedExportTests : IDisposable
             case "a wrong length": file[^2] ^= 1; break;
             case "a byte behind it": file = [.. file, 1]; break;
             case "zeros behind it": file = [.. file, .. new byte[20000]]; break;
+            case "the same file behind it": file = [.. file, .. file]; break;
+            // Short enough to be read at once, with all that stands behind the text.
+            case "a short file twice":
+                file = Pack([.. Encoding.UTF8.GetBytes(ProfileFixtures.Header), (byte)'\n']);
+                file = [.. file, .. file];
+                break;
+            // `gzip -d` reads on where these two bytes stand, and .NET does not.
+            case "bytes behind it that end as it does": file = [.. file, 0x1f, 0x9e, .. file[2..]]; break;
+            case "text that is no export and a wrong checksum":
+                // Long enough that the reader refuses the first line before it has seen the end.
+                file = Pack([.. "no record\n"u8, .. Enumerable.Repeat((byte)' ', 6 << 20), (byte)'\n']);
+                file[^6] ^= 1;
+                break;
+            case "another method": file[2] = 7; break;
+            case "an unknown mark": file[3] |= 0x20; break;
             default:
                 // Both halves one after the other are the whole text again.
                 byte[] text = Gate;
@@ -152,6 +202,39 @@ public sealed class CompressedExportTests : IDisposable
         Assert.Throws<IOException>(() => ProofChecker.Check(path));
     }
 
+    /// <summary>What may stand before the compressed part: more fields, a name, a comment and a checksum of all that.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(2)]
+    [InlineData(1 + 2 + 4 + 8 + 16)]
+    public void The_beginning_of_the_file_may_say_more(int marks)
+    {
+        byte[] file = Pack(Gate);
+        byte[] beginning =
+        [
+            .. file[..3], (byte)marks, .. file[4..10],
+            .. (marks & 4) != 0 ? [5, 0, 1, 2, 0, 3, 4] : Array.Empty<byte>(),
+            .. (marks & 8) != 0 ? "gate.ndjson\0"u8 : default,
+            .. (marks & 16) != 0 ? "a comment\0"u8 : default,
+        ];
+        // The checksum of the format is at the end of a file that holds the same bytes, and here are its first two.
+        byte[] own = (marks & 2) != 0 ? Pack(beginning)[^8..^6] : [];
+        string path = Write("more.ndjson.gz", [.. beginning, .. own, .. file[10..]]);
+        Assert.Equal(0, Cli.Run("--check-export", path).Exit);
+        using (var gzip = new GZipStream(File.OpenRead(path), CompressionMode.Decompress))
+        using (var text = new MemoryStream())
+        {
+            gzip.CopyTo(text);
+            Assert.Equal(Gate, text.ToArray());
+        }
+        if (own.Length == 0) return;
+        own[0] ^= 1;
+        Assert.Equal(CheckExport.ExitNoInput, Cli.Run("--check-export", Write("more.ndjson.gz", [.. beginning, .. own, .. file[10..]])).Exit);
+    }
+
     /// <summary>A reader that looks for the end of a long line begins at its start again after each read.</summary>
     [Fact]
     public void A_read_fills_the_buffer_as_that_of_a_plain_file_does()
@@ -160,8 +243,8 @@ public sealed class CompressedExportTests : IDisposable
         new Random(7).NextBytes(text);
         using Stream lines = CompressedExport.Open(Write("noise.gz", Pack(text)));
         byte[] buffer = new byte[1 << 20];
-        int[] reads = [lines.Read(buffer), lines.Read(buffer), lines.Read(buffer), lines.Read(buffer)];
-        Assert.Equal([1 << 20, 1 << 20, text.Length - (2 << 20), 0], reads);
+        int[] reads = [lines.Read(buffer), lines.Read(buffer), lines.Read(buffer), lines.Read(buffer), lines.Read(buffer)];
+        Assert.Equal([1 << 20, 1 << 20, text.Length - (2 << 20), 0, 0], reads);
     }
 
     [Fact]

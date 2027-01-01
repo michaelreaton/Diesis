@@ -53,7 +53,7 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 
 **Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
 file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,
-so Diesis compares the length itself. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.
+so Diesis reads the frame of the format itself: the compressed part has to end where the checksum begins, and the checksum and the length have to fit. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.
 
 ## Changes in 2.3.0
 
