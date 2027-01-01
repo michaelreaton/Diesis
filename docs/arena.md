@@ -56,6 +56,29 @@ the kernel checked 812,809 declarations and admitted four axioms after
 checking their types. It reported zero failures and zero budget declines.
 <!-- end of the Arena -->
 
+## What depends on the size of a file
+
+The Arena runs `scripts/arena-check.sh`, which starts the same program with the same command for every file. `diesis --check-export` checks a file in the same way for everybody.
+The kernel's rules are the same for every file, too. But how the work is shared among eight workers, and how much each of them remembers, depends on the file. Everything that we know of:
+
+| What | When | What it changes |
+|---|---|---|
+| The first thread checks the file alone | until it has taken 131,072 steps or one second | A small file is accepted or refused before there are workers |
+| The workers start at once, types are admitted ahead of the checks that they rest on, and declarations that say the same are checked once | from 1,048,576 terms on, and in a smaller file once the first thread has used up its share | The order of the checks, and which thread makes them |
+| An admission ahead is given up and made again after the checks | after three seconds | The order |
+| Declarations of related names are checked together | from 12.8 million terms on behind the last built-in | The order. A check that takes more than 1,048,576 steps is put off to the end, in the order of the file |
+| This order is prepared while the file is registered | from 25.7 million terms on | Which thread prepares it |
+| Terms of one shape get a common number, which the memories use as a key | from 524,288 terms on, if there is memory for it and the processor has BMI2 and SSE4.2 | What is found again |
+| Workers keep more before they begin with an empty memory | from about 16.8 million terms on with eight workers, by how much memory is free | What is found again. Larger tables are used from 1,048,576 terms on |
+
+None of this is asked before something is rejected: if the workers do not accept a file, one thread checks it again from the beginning, and only that run can reject. So what has to be shown is that the workers never
+accept what one thread refuses. Why that is so is written in [the design notes](design.md#11-checking-on-several-threads). It is not proved.
+
+**What we tried.** The wrong exports of the Arena are small: the longest has 87,709 lines. So we put them into large right ones with [a program for that](../tools/Diesis.LargeFiles/README.md), each at the beginning,
+in the middle and at the end, and ran the command of our entry. Beside each went the longest right part of the same export, which has to be accepted.
+
+How many went in, and how large the files were, stands in the description of our entry, measured with the commit that the entry names.
+
 The [experiment log](history/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 

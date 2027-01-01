@@ -39,6 +39,7 @@
     <ProjectReference Include="..\..\src\Diesis.Kernel\Diesis.Kernel.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Load\Diesis.Load.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Second\Diesis.Second.csproj" />
+    <ProjectReference Include="..\..\tools\Diesis.LargeFiles\Diesis.LargeFiles.csproj" />
     <ProjectReference Include="..\..\tools\Diesis.LeanAgreement\Diesis.LeanAgreement.csproj" />
   </ItemGroup>
 
