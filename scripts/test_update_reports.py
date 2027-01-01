@@ -4,6 +4,8 @@ import copy
 import json
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,10 +62,16 @@ class ArenaTests(unittest.TestCase):
         def negative(arena):
             next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == "init")["wall_time"] = -3.5
 
+        def tiny(arena):
+            next(r for r in arena["results"] if r["checker"] == "quick" and r["test"] == "mathlib")["instructions"] = 0.5
+
+        def huge(arena):
+            next(r for r in arena["results"] if r["checker"] == "slow" and r["test"] == "mathlib")["max_rss"] = 1e300
+
         def alone(arena):
             next(c for c in arena["checkers"] if c["name"] == "diesis")["threads"] = 1
 
-        for change in (less, old, negative, alone):
+        for change in (less, old, negative, tiny, huge, alone):
             arena = small()
             change(arena)
             with self.assertRaises(update["Unfit"], msg=change.__name__):
@@ -80,7 +88,7 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual((new["place"], new["faster count"]), (1, 1))
 
     def test_what_comes_from_elsewhere_has_to_have_the_form_that_we_expect(self):
-        for name, job in (("quick](https://example.org)", JOB.format(1)), ("<b>quick</b>", JOB.format(1)), ("quick", "https://example.org/job/2"), ("quick", JOB.format(1) + "?a")):
+        for name, job in (("quick](https://example.org)", JOB.format(1)), ("<b>quick</b>", JOB.format(1)), ("quick __look here__", JOB.format(1)), ("quick", "https://example.org/job/2"), ("quick", JOB.format(1) + "?a")):
             arena = small()
             for row in arena["results"]:
                 if row["checker"] == "quick":
@@ -88,6 +96,20 @@ class ArenaTests(unittest.TestCase):
             arena["checkers"][0]["name"] = name
             with self.assertRaises(update["Unfit"], msg=name + job):
                 update["keep"](arena, {})
+
+    def test_a_fault_leaves_everything_as_it_was(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"], "scripts/update-reports.py"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / name, root / name)
+            (root / "docs/nuget.md").write_text("no place for it", encoding="utf-8")
+            (root / "new.json").write_text(json.dumps(small()), encoding="utf-8")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            run = subprocess.run([sys.executable, "-B", str(root / "scripts/update-reports.py"), "--results", str(root / "new.json")], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("Unfit", run.stderr)
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
 
     def test_the_figures_of_the_version_before_are_kept(self):
         before = update["keep"](small(), {})

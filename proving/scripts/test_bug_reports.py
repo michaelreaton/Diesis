@@ -10,9 +10,9 @@ reports = runpy.run_path(str(ROOT / "scripts/check-reports.py"))
 OWN = "https://github.com/them/it/"
 
 
-def pull(number, state="open", merged=None, body="Fixes #7", own=OWN, when="2026-12-31T10:00:00Z"):
+def pull(number, state="open", merged=None, body="Fixes #7", own=OWN, when="2026-12-31T10:00:00Z", who="CONTRIBUTOR"):
     return {"event": "cross-referenced", "created_at": when,
-            "source": {"issue": {"html_url": f"{own}pull/{number}", "state": state, "title": "A repair", "body": body, "pull_request": {"merged_at": merged}}}}
+            "source": {"issue": {"html_url": f"{own}pull/{number}", "state": state, "title": "A repair", "body": body, "author_association": who, "pull_request": {"merged_at": merged}}}}
 
 
 def comment(who, when="2026-12-31T10:00:00Z"):
@@ -34,7 +34,7 @@ class JudgeTests(unittest.TestCase):
         new, needs = judge("open", pull(9))
         self.assertEqual((new, needs), (f"open. A [repair]({OWN}pull/9) is proposed", []))
         self.assertEqual(judge(new, pull(9)), (None, []))
-        self.assertEqual(judge(new, pull(9), pull(10))[1], [f"{OWN}pull/10 proposes one more repair"])
+        self.assertEqual(judge(new, pull(9), pull(10))[1], [f"{OWN}pull/10 proposes a repair"])
 
     def test_a_proposal_that_was_closed_is_taken_back(self):
         state = f"confirmed. A [repair]({OWN}pull/9) is proposed"
@@ -56,7 +56,8 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(len(judge(f"[repaired]({OWN}pull/9) on 29 Dec", comment("MEMBER"), closed="completed")[1]), 1)
 
     def test_no_answer_is_no_good_news(self):
-        for answer, found in (("It: timed out", None), ("It: 1.0 (2026-12-01)", []), ("It: 1.0 (2026-12-01), 1.1 (2026-12-29)", ["1.1"])):
+        for answer, found in (("It: timed out", None), ("It: 1.0 (2026-12-01)", []), ("It: 1.0 (2026-12-01), 1.1 (2026-12-29)", ["1.1"]),
+                              ("It: 1.0 (2026-12-01), 1.1.0-look.at.example (2026-12-29), 1.1.0+that (2026-12-30)", ["1.1.0 (a preview)", "1.1.0"])):
             bugs["versions_since"].__globals__["versions"] = lambda library, answer=answer: answer
             self.assertEqual(bugs["versions_since"]("It", "2026-12-29"), found)
         pages = {1: [{"event": "labeled"}] * 100, 2: [comment("OWNER")]}
@@ -73,6 +74,13 @@ class JudgeTests(unittest.TestCase):
             self.assertEqual(len(needs), 1, (events, closed, needs))
         self.assertEqual(len(judge(f"open. A [repair]({OWN}pull/9) is proposed", pull(9, "closed", "2026-12-29T08:00:00Z"))[1]), 1)
         self.assertEqual(len(judge(f"[released]({OWN}) in 2.0")[1]), 1)
+
+    def test_a_repair_by_a_stranger_is_for_a_person(self):
+        self.assertEqual(judge("open", pull(9, who="NONE")), (None, [f"{OWN}pull/9 proposes a repair"]))
+        self.assertEqual(judge("open", pull(9, who="FIRST_TIME_CONTRIBUTOR"))[0], None)
+        # The number of one is the beginning of the number of another.
+        state = f"open. A [repair]({OWN}pull/118) is proposed"
+        self.assertEqual(judge(state, pull(118), pull(11, "closed", body="like #7", when="2026-12-30T10:00:00Z")), (None, []))
 
     def test_others_cannot_change_the_page_or_put_words_into_it(self):
         self.assertEqual(judge("open", pull(9, own="https://github.com/else/where/"), comment("NONE"), comment("MEMBER", "2026-12-30T10:00:00Z")), (None, []))

@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PAGE, README = ROOT / "proving/docs/bugs-found.md", ROOT / "README.md"
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
+MOST = 5  # lines about one report
 PACKAGES = {"Math.NET Numerics": "MathNet.Numerics", "BigDecimal": "ExtendedNumerics.BigDecimal"}  # the others have the name of the library
 
 
@@ -100,8 +101,10 @@ def judge(state, repository, number, issue, events, since):
         if event.get("event") == "cross-referenced" and pull and source.get("pull_request"):
             text = f"{source.get('title') or ''}\n{source.get('body') or ''}"
             closes = re.search(rf"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b:?\s+(#|{re.escape(own)}issues/|{re.escape(repository)}#){number}\b", text, re.I)
-            repairs[f"{own}pull/{pull.group(1)}"] = (source["pull_request"].get("merged_at"), source.get("state"), bool(closes), event.get("created_at") or "")
-    merged = [(when, url) for url, (when, _, closes, _) in repairs.items() if when and closes]
+            # Anybody can open a pull request there. Only one by somebody who has worked on the project before goes onto our page without a person.
+            known = source.get("author_association") in (*MAINTAINERS, "CONTRIBUTOR")
+            repairs[f"{own}pull/{pull.group(1)}"] = (source["pull_request"].get("merged_at"), source.get("state"), bool(closes), event.get("created_at") or "", known)
+    merged = [(when, url) for url, (when, _, closes, *_) in repairs.items() if when and closes]
     # A repair is the one that closed the report only if there is no other, nobody opened the report again, and both happened within a day.
     sure = (issue.get("state_reason") == "completed" and len(merged) == 1 and not any(e.get("event") == "reopened" for e in events)
             and abs((moment(issue["closed_at"]) - moment(merged[0][0])).total_seconds()) < 86400) if issue["state"] == "closed" and issue.get("closed_at") else False
@@ -113,16 +116,16 @@ def judge(state, repository, number, issue, events, since):
                 return f"[repaired]({merged[0][1]}) on {day(merged[0][0])}", said
             return None, ["it is closed, and it is not clear by which repair", *said]
         text = state
-        for url, (when, now, closes, named) in sorted(repairs.items(), key=lambda repair: repair[0] not in state):
-            if url in state:
+        for url, (when, now, closes, named, known) in sorted(repairs.items(), key=lambda repair: f"({repair[0]})" not in state):
+            if f"({url})" in state:
                 if now == "closed" and not when and text.endswith(f". A [repair]({url}) is proposed"):
                     text = text.removesuffix(f". A [repair]({url}) is proposed")
                 elif now == "closed":
                     needs.append(f"the repair {url} is {'in the source, and the report is still open' if when else 'closed without being taken'}")
-            elif now == "open" and closes and "proposed" not in text:
+            elif now == "open" and closes and known and "proposed" not in text:
                 text += f". A [repair]({url}) is proposed"
             elif named >= since:
-                needs.append(f"{url} {'proposes one more repair' if now == 'open' and closes else 'was closed without being taken' if now == 'closed' and not when else 'speaks about it'}")
+                needs.append(f"{url} {'proposes a repair' if now == 'open' and closes else 'was closed without being taken' if now == 'closed' and not when else 'speaks about it'}")
         return text if text != state else None, [*needs, *said]
     if word in ("repaired", "released") and issue["state"] == "open":
         needs.append(f"we say {word}, and it is open")
@@ -146,8 +149,8 @@ def timeline(repository, number):
 
 def versions_since(library, date):
     """The versions that came out on that day or later, or None when NuGet does not answer."""
-    found = re.findall(r"(\d[\w.+-]*) \((\d{4}-\d\d-\d\d)\)", versions(library))
-    return [version for version, published in found if published >= date] if found else None
+    found = re.findall(r"(\d+(?:\.\d+)+)([-+]\S*)? \((\d{4}-\d\d-\d\d)\)", versions(library))
+    return [f"{version}{' (a preview)' if rest.startswith('-') else ''}" for version, rest, published in found if published >= date] if found else None
 
 
 def looked_at():
@@ -181,7 +184,10 @@ def update(since):
                 look_at.append("NuGet gives no answer about newer versions")
             elif out:
                 look_at.append(f"version {out[-1]} came out on the day of the repair or later, so it may have it. Try it with the example of the report")
-        needs += [f"{library}, {link}: {what}" for what in look_at]
+        # Strangers decide how many there are.
+        needs += [f"{library}, {link}: {what}" for what in look_at[:MOST]]
+        if len(look_at) > MOST:
+            needs.append(f"{library}, {link}: {len(look_at) - MOST} more like these")
     reports = runpy.run_path(str(ROOT / "scripts/check-reports.py"))
     PAGE.write_text(reports["with_numbers"](page, page), encoding="utf-8", newline="\n")
     README.write_text(reports["with_numbers"](README.read_text(encoding="utf-8"), page), encoding="utf-8", newline="\n")

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Writes the numbers that grow old by themselves into the README and the other pages.
 
-  python3 scripts/update-reports.py                   Asks the Lean Kernel Arena for its newest results and writes them. The workflow reports.yml does this every day.
+  python3 scripts/update-reports.py                   Asks the Lean Kernel Arena for its newest results and writes them. The workflow publish-reports.yml does this twice a day.
   python3 scripts/update-reports.py --results FILE    The same with a results.json that is here already.
   python3 scripts/update-reports.py --version 2.3.0   Calls this version so in the project files and in every example that names a release.
   python3 scripts/update-reports.py --offline         Writes the pages again from docs/images/arena.json, after a change of the words below.
@@ -27,7 +27,8 @@ PROJECTS = ("src/Diesis.Cli/Diesis.Cli.csproj", "src/Diesis.Tool/Diesis.Tool.csp
 OURS, LEANS = "diesis", "official"  # as the Arena calls them
 WORKLOADS = (("Init.Prelude", "init-prelude"), ("Init", "init"), ("Mathlib", "mathlib"))
 SHOWN = 6
-NAME, VERSION, JOB = r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,40}", r"\d+\.\d+\.\d+", r"https://github\.com/leanprover/lean-kernel-arena/actions/runs/\d+(/job/\d+)?"
+LIMITS = {"instructions": (10**6, 10**16), "wall_time": (0.001, 10**6), "cpu_time": (0.001, 10**7), "max_rss": (2**20, 2**45)}  # beyond these, a figure is a mistake
+NAME, VERSION, JOB = r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}", r"\d+\.\d+\.\d+", r"https://github\.com/leanprover/lean-kernel-arena/actions/runs/\d+(/job/\d+)?"
 WORDS = "no one two three four five six seven eight nine ten eleven twelve".split()
 BEGIN, END = "<!-- {}: written by scripts/update-reports.py -->\n", "<!-- end of {} -->\n"
 
@@ -77,12 +78,16 @@ def rank(results):
     return expected, rows, {name: key(name) for name in sorted(rows, key=key)}
 
 
+def figure(result, name):
+    value, (least, most) = result[name], LIMITS[name]
+    if not isinstance(value, (int, float)) or not least <= value <= most:
+        raise Unfit(f"{str(result['checker'])[:80]!r} has a figure for {result['test']} that cannot be: {name} {str(value)[:40]}")
+    return value
+
+
 def figures(result):
-    measured = [result["instructions"], result["wall_time"], result["cpu_time"], result["max_rss"]]
-    if not all(isinstance(value, (int, float)) and 0 < value < float("inf") for value in measured):
-        raise Unfit(f"{result['checker']} has a figure for {result['test']} that is none: {measured}")
-    return {"job": held(JOB, result["github_job_url"]), "date": held(r"\d{4}-\d\d-\d\d", result["date"][:10]), "instructions": int(result["instructions"]),
-            "wall": float(result["wall_time"]), "cpu": float(result["cpu_time"]), "memory": int(result["max_rss"])}
+    return {"job": held(JOB, result["github_job_url"]), "date": held(r"\d{4}-\d\d-\d\d", result["date"][:10]), "instructions": int(figure(result, "instructions")),
+            "wall": float(figure(result, "wall_time")), "cpu": float(figure(result, "cpu_time")), "memory": int(figure(result, "max_rss"))}
 
 
 def keep(results, before):
@@ -117,7 +122,7 @@ def keep(results, before):
         "mathlib": {"checked": int(totals.group(1).replace(",", "")), "axioms": int(totals.group(2).replace(",", ""))},
         "workloads": {title: figures(ours[test]) for title, test in WORKLOADS},
         "table": [{"place": order.index(name) + 1, "name": held(NAME, name), "wrong": sum(keys[name][:2]), **({} if name == OURS else figures(rows[name]["mathlib"]))} for name in shown],
-        "faster": [{"name": held(NAME, name), "job": held(JOB, rows[name]["mathlib"]["github_job_url"]), "wall": float(rows[name]["mathlib"]["wall_time"])} for name in faster[:1]], "faster count": len(faster),
+        "faster": [{"name": held(NAME, name), "job": held(JOB, rows[name]["mathlib"]["github_job_url"]), "wall": float(figure(rows[name]["mathlib"], "wall_time"))} for name in faster[:1]], "faster count": len(faster),
     }
     earlier = before.get("before")
     if before and before["version"] != new["version"]:
@@ -281,7 +286,7 @@ def version_pages(root, version):
 
 def write(root, pages):
     changed = []
-    for name, text in pages:
+    for name, text in list(pages):  # first all of them, so that a fault leaves each page as it was
         if (root / name).read_text(encoding="utf-8") != text:
             (root / name).write_text(text, encoding="utf-8", newline="\n")
             changed.append(name)
@@ -294,6 +299,7 @@ def main():
     parser.add_argument("--version", help="the version that is about to come out")
     parser.add_argument("--offline", action="store_true", help="ask nobody")
     given, changed = parser.parse_args(), []
+    figures_before = (ROOT / ARENA).read_bytes() if (ROOT / ARENA).exists() else None
     try:
         if given.version:
             changed += write(ROOT, version_pages(ROOT, held(VERSION, given.version)))
@@ -307,6 +313,8 @@ def main():
                 changed.append(ARENA)
         changed += write(ROOT, arena_pages(ROOT, json.loads((ROOT / ARENA).read_text(encoding="utf-8"))))
     except (Unfit, KeyError, TypeError, OSError, ValueError) as fault:
+        if figures_before is not None:
+            (ROOT / ARENA).write_bytes(figures_before)
         print(f"Nothing more was written: {type(fault).__name__}: {fault}", file=sys.stderr)
         return 1
     runpy.run_path(str(ROOT / DRAW), run_name="__main__")
