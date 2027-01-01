@@ -4,9 +4,12 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Diesis.Samples.Calls;
 
@@ -53,6 +56,19 @@ internal static class WhoDecidesSamples
     internal sealed class Named(string name)
     {
         public override string ToString() => name;
+    }
+
+    private sealed class Packed(object what)
+    {
+        public readonly object What = what;
+    }
+
+    /// <summary>It writes everything in its own way.</summary>
+    private sealed class Provider : IFormatProvider, ICustomFormatter
+    {
+        public object? GetFormat(Type? formatType) => formatType == typeof(ICustomFormatter) ? this : null;
+
+        public string Format(string? format, object? arg, IFormatProvider? formatProvider) => "a part";
     }
 
     /// <summary>Without a text there is an exception in the place of the object, and both would be the first that is made.</summary>
@@ -355,6 +371,21 @@ internal static class WhoDecidesSamples
         /// <summary>The object is of a class that is known, but what is in it is theirs.</summary>
         public static string OfSealedExtra(Ticket ticket) => string.Concat(ticket.Extra, "!");
 
+        /// <summary>.NET fills the hole, and it asks the object for its text.</summary>
+        public static string OfHole(object given) => $"{given}!";
+
+        /// <summary>One of a sealed class has gone another way before.</summary>
+        public static string OfHoleOfOthers(object given) => given is Ticket ticket ? ticket.Itself() : $"{given}!";
+
+        public static string OfFormat(object given) => string.Format(CultureInfo.InvariantCulture, "{0}!", given);
+
+        public static string OfProvider(IFormatProvider provider, object given) => string.Format(provider, "{0}!", given);
+
+        /// <summary>Both of these only have what .NET writes numbers with.</summary>
+        public static string OfOneOfTwoProviders(bool isFirst, object given) => string.Format(isFirst ? CultureInfo.InvariantCulture : NumberFormatInfo.InvariantInfo, "{0}!", given);
+
+        /// <summary>The message of the exception has the texts of both.</summary>
+        public static void OfMessage<T>(T value, T most) where T : class, IComparable<T> => ArgumentOutOfRangeException.ThrowIfGreaterThan(value, most);
 
         public static string OfBoth(object given, string name, bool isGiven) => string.Concat(isGiven ? given : new Named(name), "!");
     }
@@ -392,6 +423,14 @@ internal static class WhoDecidesSamples
     {
         public static string OfWhatItMade(Album album) => album.First;
 
+        /// <summary>.NET keeps the numbers of all such objects in a table of its own. How that one compares them, only its own code says.</summary>
+        public static int OfThisThread(int number)
+        {
+            using var own = new ThreadLocal<int>(() => number + 1);
+            own.Value += 3;
+            return own.Value;
+        }
+
         /// <summary>The list is made with what is given, by methods that only .NET has.</summary>
         public static string OfCopied(Copied copied) => copied.First;
 
@@ -403,6 +442,26 @@ internal static class WhoDecidesSamples
 
         /// <summary>Only .NET has classes behind this one. Nobody here asks for all of them.</summary>
         public static int OfIterators(IEnumerable<int> all) => all.ToList().Count;
+
+        /// <summary>.NET asks the object for its text, and the model does not ask for its class there.</summary>
+        public static string OfHole(bool isFirst, string name) => $"{(isFirst ? new Named(name) : new Triangles(1))}!";
+
+        /// <summary>The object is theirs, and what the provider does is known here.</summary>
+        public static string OfProvider(object given) => string.Format(new Provider(), "{0}!", given);
+
+        /// <summary>Nobody else can have a class behind this type.</summary>
+        public static string OfSealedInHole(object given) => Filled((Ticket)given);
+
+        /// <summary>The same where another method has the object as one of any class, puts it somewhere or gives it back.</summary>
+        public static string OfSealedFromField(object given) => $"{new Packed((Ticket)given).What}!";
+
+        public static string OfSealedFromArray(object given)
+        {
+            object[] all = [(Ticket)given];
+            return Filled(all[0]);
+        }
+
+        private static string Filled(object given) => $"{given}!";
     }
 
     /// <summary>No way leads to the call.</summary>
@@ -455,7 +514,30 @@ internal static class WhoDecidesSamples
 
         public static int OfFieldWithOne() => new Keeper(Newly<Triangle>()).Corners();
 
+        /// <summary>The code knows the class from the cast on.</summary>
+        public static string OfSealedResult(object given) => $"{AsTicket(given)}!";
+
+        private static object AsTicket(object given) => (Ticket)given;
+
         public static int OfOwnDelegate() => Twice(static () => 3);
+
+        public static string OfNetworkName(string name) => new IdnMapping().GetAscii(name);
+
+        public static string OfReadableName(string name) => new IdnMapping().GetUnicode(name);
+
+        public static string OfTwoParts(string text) => text.Normalize(NormalizationForm.FormD);
+
+        public static int OfLanguage(string text) => CultureInfo.InvariantCulture.CompareInfo.GetHashCode(text, CompareOptions.IgnoreCase);
+
+        public static string OfParent(string name) => new CultureInfo(name).Parent.Name;
+
+        public static int OfManySigns(string text) => text.LastIndexOfAny(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+
+        public static int OfDebugger(string text)
+        {
+            Debugger.Log(1, "a", text);
+            return text.Length;
+        }
 
         private static int Twice(Func<int> next)
         {

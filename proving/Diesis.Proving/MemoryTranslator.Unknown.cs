@@ -23,7 +23,8 @@ internal sealed partial class MemoryTranslator
     /// <param name="state">What there is before it.</param>
     /// <param name="at">Where steps are written.</param>
     /// <param name="on">The type that decides which method it is: a type parameter for a static one, or one of a library whose file is not there.</param>
-    private void CallUnknown(string name, CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at, CilType? on = null)
+    /// <param name="decidedBy">When only objects decide what the method does that it is given, their numbers among <paramref name="given"/> and their types. Each of these, and whatever stands before it, is one object.</param>
+    private void CallUnknown(string name, CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at, CilType? on = null, (int Index, CilType? Type)[]? decidedBy = null)
     {
         // `new T()` in C# is a call of this method.
         bool isNewOfAny = called is { Name: "CreateInstance", TypeName: "System.Activator", TypeArguments: [{ Kind: CilTypeKind.AnyClass }], Signature.ParameterTypes.Length: 0 };
@@ -40,7 +41,7 @@ internal sealed partial class MemoryTranslator
         // It may start a thread, and give that whatever it can reach.
         bool calculates = !isNew && !isNewOfAny && OnlyCalculates(called, instruction);
         if (!calculates && ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0)))) _conditions.Add(ConditionKind.OneThread);
-        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on, calculates);
+        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on, calculates, decidedBy: decidedBy);
         if ((!isNew && !isNewOfAny) || CodeTypes.IsStruct(type)) return;
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);

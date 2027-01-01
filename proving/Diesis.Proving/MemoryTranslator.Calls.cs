@@ -99,16 +99,21 @@ internal sealed partial class MemoryTranslator
         NoteSealed(top, state);
     }
 
+    /// <summary>The objects that the call is given that is written now.</summary>
+    private readonly List<MemorySlot> _givenNow = [];
+
     /// <summary>What a call is given, the memory first.</summary>
     /// <returns>Null when the way ends here.</returns>
     private List<ModelValue>? ArgumentsOf(CilType[] types, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout[] parameters = [.. types.Select(t => LayoutOf(t, instruction))];
+        _givenNow.Clear();
         for (int i = 0; i < given.Length; i++)
         {
             if (For(parameters[i], given[i], state, ref at) is not { } sure) return null;
             given[i] = sure;
             PassOn(sure, parameters[i]);
+            if (sure.Kind == StackKind.Object) _givenNow.Add(sure);
         }
         var arguments = new List<ModelValue> { state.Memory };
         for (int i = 0; i < given.Length; i++)
@@ -135,8 +140,9 @@ internal sealed partial class MemoryTranslator
     /// <param name="on">The type parameter that decides which method it is.</param>
     /// <param name="keepsAll">For an unknown call, whether it only calculates.</param>
     /// <param name="wraps">Whether .NET puts an exception that comes out of it into another one.</param>
+    /// <param name="decidedBy">For an unknown call, which of the parameters decide what it does, when only these do.</param>
     /// <returns>The variable with what it gives.</returns>
-    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false, bool wraps = false)
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false, bool wraps = false, (int Index, CilType? Type)[]? decidedBy = null)
     {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
@@ -152,7 +158,9 @@ internal sealed partial class MemoryTranslator
         }
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
         at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null || ProgramBorder.IsOfAnyClass(unknown) ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
-            Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
+            DecidedBy = decidedBy is null ? null : [.. decidedBy.Select(d => (all.Length - arguments.Count + 1 + d.Index, d.Type))], Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
+        foreach (MemorySlot one in _givenNow) NoteSeen(at.Step, one, state);
+        _givenNow.Clear();
         if (wraps) ThrowAround(exception, after, state, failed);
         else Throw(exception, after, state, failed, isOfCall: true);
         state.Memory = memory;
@@ -904,10 +912,25 @@ internal sealed partial class MemoryTranslator
         {
             // Another object says itself how it is written, and that can be a method of the program.
             bool isOfAnyClass = call.Given.Any(part => part.Kind == StackKind.Object && t.ExactOrNull(part.Single, state) is null);
-            t.CallUnknown((isOfAnyClass ? "virtual " : "") + ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, s, ref there);
+            t.CallUnknown((isOfAnyClass ? "virtual " : "") + ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, s, ref there, decidedBy: t.AskedForTexts(call.Given, state));
             return there is null ? null : t.PopObject(s, call.Instruction);
         });
         if (text is not null) Push(state, t.OnObject(t.TypeOfText, text));
+    }
+
+    /// <summary>The objects that say themselves how they are written. Null when the class of one of them is known: then code runs that is there, and the model does not follow it.</summary>
+    private (int Index, CilType? Type)[]? AskedForTexts(MemorySlot[] given, MemoryState state)
+    {
+        var all = new List<(int Index, CilType? Type)>();
+        for (int i = 0; i < given.Length; i++)
+        {
+            if (given[i].Kind != StackKind.Object) return null;
+            ModelValue isOfNet = IsWrittenByNet(given[i].Single, given[i].Layout?.Type, state);
+            if (isOfNet == _values.True) continue;
+            if (ExactOrNull(given[i].Single, state) is null) all.Add((i, given[i].Layout?.Type));
+            else if (isOfNet == _values.False) return null;
+        }
+        return all.Count == 0 ? null : [.. all];
     }
 
     /// <summary>The same for objects in an array, when the code says how many they are and all of them are of .NET.</summary>
