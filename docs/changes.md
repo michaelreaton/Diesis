@@ -24,6 +24,18 @@ Arena has such files. Now only `--arena-export` does. Make an export of 4.29.1 a
 than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
 `no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
 
+**Diesis Largo is faster.** [Largo](../proving/largo/README.md), our checker with a proof of consistency in Lean, accepts Mathlib in 1,923 s, 1,898 s of them processor time. With 2.2.0
+it was 2,806 s and 2,580 s. The library of con-leche takes 132 s of processor time in place of 309 s, because the rules can open the bytes of a text now. These are single runs with one
+thread, less than a day apart, on a computer that was overloaded with other work. Measured on the same day, 100,000 declarations of Mathlib take 27% fewer instructions than with 2.2.0.
+[All numbers](../proving/largo/DETAILS.md#what-it-accepts)
+
+- What Largo proves is the same, and so are its answers for the tests of the Lean Kernel Arena: 551 of 564 right, 13 declined, none wrong.
+- It needs a little more memory for Mathlib, 12.1 GiB in place of 11.6, and more for cslib, 6.1 in place of 4.5. It keeps what the levels of a constant make of its type.
+- A search finds the steps of a check, and what it does not find goes a slower way. After one constant that was too deep for the stack, and sometimes after one that was too large, 2.2.0 did not
+  search any more in the rest of the file. No answer was wrong because of it. Now only that constant is left out.
+- With `--trees`, a damaged line ended the program with an exception. The file is declined now.
+- The list of [what you trust](../proving/largo/README.md#what-you-trust) names every file of the reader. It had left out `LineReader.cs`, `Trees.cs` and `TreeFile.cs`.
+
 ## Changes in 2.2.0
 
 This version is about [proofs of C# methods](../proving/docs/compiled-code.md): more methods have a model, more claims are proved without help, and the
@@ -202,7 +214,7 @@ every round of a loop. Of 500 true claims about public libraries that we work wi
 ([209](https://github.com/michaelreaton/Diesis/issues/209)).
 
 **Diesis Largo is fast enough for whole libraries** ([205](https://github.com/michaelreaton/Diesis/issues/205)). [Largo](../proving/largo/README.md) is our checker with
-a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now it accepts Mathlib in 2,580 s with 11.9 GB of memory, and gives the right answer
+a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now it accepts Mathlib in 2,580 s of processor time with 11.6 GiB of memory, and gives the right answer
 for 551 of 564 tests of the Lean Kernel Arena, up from 542. The other 13 are declined, and none is wrong. The rules of con-leche stand as methods in C# now, each
 one proved, and a search without a proof asks for one after the other. The claim is about what a theorem says, not about which proof of it was checked.
 

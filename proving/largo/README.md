@@ -47,7 +47,7 @@ This makes the model of the compiled machine again, compares it with [Compiled.l
 
 ## Numbers
 
-Measured on 31 December 2026 with the checker of commit 114de165. The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it, with the Arena's own limits of time and 16 GiB of memory. The checker ran with one thread, on a computer that was overloaded with other work:
+Measured on 31 December 2026 with the checker of commit d34bf5c3, and Mathlib with that of 64fabe85, which [does the same work](DETAILS.md#what-it-accepts). The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it, with the Arena's own limits of time and 16 GiB of memory. The checker ran with one thread, on a computer that was overloaded with other work:
 
 | | |
 |---|---|

@@ -18,7 +18,7 @@ Largo has a machine for each of the two, and they work together:
 3. At the end the search hands over the declaration with its facts: the type has a type, that is a sort, the value has a type, and that is equal to the declared one. `Rules.Adopt` looks at these facts. It also goes through the type and the value once: no variable may be free, each level parameter must be declared, and each constant must be there.
 4. The numbers check what is left of the declaration, such as its name. Then it is in the environment.
 
-If the search finds no way, the numbers check the declaration alone. They also check each axiom and each inductive type. In Mathlib that is 7,570 of 820,355 declarations ([measured](#what-it-accepts) with the checker of commit 114de165). The search never rejects anything.
+If the search finds no way, the numbers check the declaration alone. They also check each axiom and each inductive type. In Mathlib that is 7,570 of 820,355 declarations ([measured](#what-it-accepts) with the checker of commit 64fabe85). The search never rejects anything.
 
 ### The parts
 
@@ -77,7 +77,7 @@ It speaks of the declarations that are handed over, not of the file they were re
   - [TreeFile.cs](Diesis.Largo.Checker/TreeFile.cs) takes the place of the first two with `--trees`, for files that hold trees already. It reads `prelude.trees` as well, and for that it needs no trust: the theorem holds whatever is in it.
 - **A few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs).** They hand the list of the reader to `Acceptance.Of` as it is, say `accepted` if there is an `Acceptance` for as many declarations as were read, and print it. In between, only [DeclarationOrder.cs](Diesis.Largo.Checker/DeclarationOrder.cs) gets this list, and it only reads it.
 
-The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,626 runs over 301 files, 241 of them wrong, it told 21,566 lies and offered 143 million facts for wrong declarations. No wrong declaration was accepted. That was on 31 December 2026, with the checker of commit 114de165 and this search in place of its own.
+The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,626 runs over 301 files, 241 of them wrong, it told 22,025 lies and offered 143 million facts for wrong declarations. No wrong declaration was accepted. That was on 31 December 2026, with the checker of commit d34bf5c3 and this search in place of its own.
 The order of the declarations needs no trust. If it leaves out a declaration, or gives the machine one that says something else, there is no `Acceptance`. With another proof of the same statement there would be one: that statement has been proved all the same.
 
 ### One condition without a proof
@@ -132,22 +132,22 @@ The machine has smaller limits of its own. The numbers that it calculates with, 
 
 The rules calculate no further than Lean's own kernel: no exponent of more than 32 bits, even for a power of 1, and no number of more than 128 MiB. Beyond that the numbers decide, with con-leche's limits. The rules look at the size of a product only when they have it, so the search doesn't ask for one that would be larger. That a result is right is proved. That the rules stop where Lean does is only tested.
 
-The answers, the times and the memory in the rest of this section were measured on 31 December 2026 with the checker of commit 114de165.
+The answers, the times and the memory in the rest of this section were measured on 31 December 2026 with the checker of commit d34bf5c3, and only those of Mathlib with that of 64fabe85. For 100,000 declarations of Mathlib the two give the same answers, and the later one takes 0.03% more instructions.
 
-The files are tests of the [Lean Kernel Arena](https://arena.lean-lang.org): the 514 that were published on 27 December, and 50 that were offered in open pull requests. They had the Arena's own limits of time and 16 GiB of memory, and the checker ran with one thread. 551 answers are right, none is wrong, and 13 files are declined. None ran out of time. Five of the small tests first took longer than their limit by the clock, though not in processor time, while we ran many at once. One at a time all five stayed within it.
+The files are tests of the [Lean Kernel Arena](https://arena.lean-lang.org): the 514 that were published on 27 December, and 50 that were offered in open pull requests. They had the Arena's own limits of time and 16 GiB of memory, and the checker ran with one thread. 551 answers are right, none is wrong, and 13 files are declined. None ran out of time. Two of the small tests first took longer than their limit by the clock, though not in processor time, while we ran many at once. One at a time both stayed within it.
 
 Libraries that it accepts:
 
 | library | declarations | time by the clock | processor time | limit | most memory | load |
 |---|---|---|---|---|---|---|
-| init | 68,493 | 78 s | 82 s | 370 s | 1.0 GiB | 137, 139 |
-| std | 120,898 | 121 s | 124 s | 600 s | 1.6 GiB | 139, 115 |
-| con-leche | 46,386 | 131 s | 133 s | 920 s | 1.8 GiB | 115, 122 |
-| cslib | 476,170 | 542 s | 542 s | 1,600 s | 6.1 GiB | 288, 311 |
-| navier-stokes-euler | 126,468 | 803 s | 802 s | 1,840 s | 4.4 GiB | 311, 137 |
+| init | 68,493 | 83 s | 84 s | 370 s | 1.0 GiB | 202, 210 |
+| std | 120,898 | 122 s | 125 s | 600 s | 1.6 GiB | 210, 236 |
+| con-leche | 46,386 | 129 s | 132 s | 920 s | 1.8 GiB | 236, 238 |
+| cslib | 476,170 | 548 s | 548 s | 1,600 s | 6.1 GiB | 206, 195 |
+| navier-stokes-euler | 126,468 | 829 s | 827 s | 1,840 s | 4.4 GiB | 195, 166 |
 | mathlib | 820,355 | 1,923 s | 1,898 s | 4,120 s | 12.1 GiB | 385, 288 |
 
-Each row is one run, and the six ran one after the other. The memory is the largest working set of the process. The processor time is that of the whole process, and it can be the longer one because .NET compiles methods on a thread of its own. The computer has two Intel Xeon Gold 6130 with 2.1 GHz, 64 hardware threads in all, and 372 GiB of memory. It ran Linux and .NET 11.0.1, and it was overloaded with other work: the last column is its load, the average of a minute, at the beginning and at the end of the run. We have no times from a quiet computer.
+Each row is one run, and no two of the six ran at the same time. The memory is the largest working set of the process. The processor time is that of the whole process, and it can be the longer one because .NET compiles methods on a thread of its own. The computer has two Intel Xeon Gold 6130 with 2.1 GHz, 64 hardware threads in all, and 372 GiB of memory. It ran Linux and .NET 11.0.1, and it was overloaded with other work: the last column is its load, the average of a minute, at the beginning and at the end of the run. We have no times from a quiet computer.
 
 The declined files are `cedar`, which con-leche declines as well, and 12 tests with a changed basic library, `bad-prelude`. For ten of those 12, Lean 4.38.0-rc1 accepts the file.
 
