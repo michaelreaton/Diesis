@@ -180,6 +180,16 @@ internal static class UnknownCallSamples
         return own[1] + own.Length;
     }
 
+    [NobodyKnows(Action, Keeps = 1)]
+    public static double KeepsRealNumbers(Action act, int n)
+    {
+        double[] own = [1.5, n];
+        float[] small = [n, 0.25f];
+        double sum = small[0] + small[1];
+        act();
+        return own[0] + own[1] + sum;
+    }
+
     [NobodyKnows(Action, Keeps = 2)]
     public static int KeepsTwoObjects(Action act, int n)
     {

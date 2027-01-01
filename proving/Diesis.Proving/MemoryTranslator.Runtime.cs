@@ -113,7 +113,7 @@ internal sealed partial class MemoryTranslator
         }
         if (!t.Fails(t.IsNull(on), "System.ArgumentNullException", state, ref at)) return;
         state.Memory = t.Of("enter", state.Memory, on);
-        if (call.Given.Length == 2) t.Write(state, t.PlaceIn(call, 1), answer, [t._values.Literal(8, 1)], call.Instruction, ref at);
+        if (call.Given.Length == 2) t.Write(state, t.PlaceIn(call, 1), answer, [t._values.Literal(8, 1)], ValueSource.Own, call.Instruction, ref at);
     }
 
     /// <summary>Goes on only where this thread has the lock.</summary>

@@ -131,6 +131,7 @@ internal sealed class CodeModels
             // A method for objects of one class that has no model can start a thread, as any other of which nobody knows what it does.
             IsForOneThread = all.Any(static m => m.IsForOneThread || InMemoryCallsOf(m).Any(static c => c is { IsForOneClass: true, Unknown: not null })),
             RentsArrays = all.Any(static m => m.RentsArrays),
+            PassesStructs = all.Any(static m => m.PassesStructs),
             StartedTypes = StartedTypesOf(model.Method),
         };
     }

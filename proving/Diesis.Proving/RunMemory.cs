@@ -282,6 +282,14 @@ internal sealed class RunMemory
         => CellAt(number, cell) is byte[] all && offset <= (ulong)all.Length && size <= (ulong)all.Length - offset ? all.AsSpan((int)offset, (int)size)
             : throw new InvalidOperationException($"The model reads or writes {size} bytes at {number}:{cell}:{offset} ({Find(number)?.Type}), where they are not, and has not asked.");
 
+    /// <summary>The memory with other bytes there, which nobody knows.</summary>
+    private RunMemory Forget(ulong number, ulong cell, ulong offset, ulong size)
+    {
+        var unknown = new byte[BytesAt(number, cell, offset, size).Length];
+        for (int i = 0; i < unknown.Length; i++) unknown[i] = _store.World.Leftover((Asked << 20) + (ulong)i);
+        return With(new NewBytes(number, cell, (int)offset, unknown), asked: Asked + 1);
+    }
+
     private static object?[] Cells(string cells)
         => [.. cells.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(static c => c switch { "o" => (object?)0UL, "p" => default(RunPlace), _ => BytesOf(c) })];
 
@@ -339,12 +347,11 @@ internal sealed class RunMemory
             case "holds": return CellAt(U(0), U(1)) is byte[] there && (UInt128)U(2) + U(3) <= (UInt128)there.Length;
             case "holdsObject": return CellAt(U(0), U(1)) is ulong && U(2) == 0;
             case "holdsPlace": return CellAt(U(0), U(1)) is RunPlace && U(2) == 0;
-            case "forget":
-            {
-                var unknown = new byte[BytesAt(U(0), U(1), U(2), U(3)).Length];
-                for (int i = 0; i < unknown.Length; i++) unknown[i] = _store.World.Leftover((Asked << 20) + (ulong)i);
-                return With(new NewBytes(U(0), U(1), (int)U(2), unknown), asked: Asked + 1);
-            }
+            case "forget": return Forget(U(0), U(1), U(2), U(3));
+            case "overlaid":
+                if (U(0) != U(3) || U(1) != U(4) || U(2) == U(5)) return this;
+                (ulong after, ulong before) = (U(2) - U(5), U(5) - U(2));
+                return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
             case "forgetKept":
                 // An object that nobody knows has a number that no object has. What asks for it finds nothing.
                 return With(new NewCells(U(0), 0, [.. Find(U(0))!.Cells.Select((c, i) => c switch

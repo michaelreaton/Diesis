@@ -113,6 +113,6 @@ internal sealed partial class MemoryTranslator
             "ExchangeAdd" => t.Plus(was, given),
             _ => t._values.Select(t._values.Equal(was, t.Narrow(call.Given[2], layout, call.Instruction)[0]!), given, was),
         };
-        if (t.Write(state, place, layout, [after], call.Instruction, ref at)) Push(state, t.OnStack(layout, before, call.Instruction));
+        if (t.Write(state, place, layout, [after], ValueSource.Own, call.Instruction, ref at)) Push(state, t.OnStack(layout, before, call.Instruction));
     }
 }

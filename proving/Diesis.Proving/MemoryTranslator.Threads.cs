@@ -135,7 +135,7 @@ internal sealed partial class MemoryTranslator
         {
             if (!t.AskForHandle(c, s, ref at)) return;
             ModelValue isTaken = t.Says(IsTaken, s), target = t._values.Select(isTaken, t.Number(0), t.Of("targetOf", s.Memory, c.Given[0].Single));
-            if (t.Write(s, t.PlaceIn(c, 1), t.LayoutOf(c.Method.Signature.ReturnType, c.Instruction), [t.DependentOf(c, isTaken, s)], c.Instruction, ref at)) Push(s, t.OnObject(c.Method.Signature.ReturnType, target));
+            if (t.Write(s, t.PlaceIn(c, 1), t.LayoutOf(c.Method.Signature.ReturnType, c.Instruction), [t.DependentOf(c, isTaken, s)], ValueSource.Own, c.Instruction, ref at)) Push(s, t.OnObject(c.Method.Signature.ReturnType, target));
         },
         ("InternalSetDependent", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {

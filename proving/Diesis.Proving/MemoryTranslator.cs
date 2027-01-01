@@ -42,6 +42,17 @@ internal sealed record VariablePlace(int Variable, int First, MemoryLayout Layou
 /// <param name="Array">For an array with cells, its type and how many cells an element has.</param>
 internal sealed record PlaceMove(ModelValue From, int Beyond, (ModelValue Name, int Each)? Array);
 
+/// <summary>
+/// Where the value of a struct comes from. .NET leaves out the variables, and the calls of small methods, through which a value goes on its way, and copies it in pieces from the place where it was read to the one where it is written.
+/// </summary>
+/// <param name="Place">The place, when this method has read it there.</param>
+/// <param name="Slot">The type of which .NET keeps a value there. Null when nobody knows it.</param>
+internal sealed record ValueSource(MemorySlot? Place, MemoryLayout? Slot)
+{
+    /// <summary>The method has made the value itself, or on more than one way. It has then a place of its own before it is written.</summary>
+    public static ValueSource Own { get; } = new(null, null);
+}
+
 /// <summary>A value in a variable or on the evaluation stack.</summary>
 /// <param name="Kind">What it is.</param>
 /// <param name="Leaves">Its parts. Null where nothing was written yet.</param>
@@ -55,6 +66,21 @@ internal sealed record MemorySlot(StackKind Kind, ModelValue?[] Leaves)
 
     /// <summary>For a reference: what is known to be there, because .NET has checked it or because the runtime makes sure of it. Null when nobody knows.</summary>
     public MemoryLayout? Safe { get; init; }
+
+    /// <summary>
+    /// For a reference: the type of which .NET keeps a value there. Two places for values of one struct are the same one or lie apart. Null when the code does not say it: a reference that was given another type, or that was moved by
+    /// bytes, can lead into the middle of a value.
+    /// </summary>
+    public MemoryLayout? Slot { get; init; }
+
+    /// <summary>For a reference: whether only the one who has given it says that it leads to a <see cref="Slot"/>.</summary>
+    public bool IsSlotGiven { get; init; }
+
+    /// <summary>For a reference: whether it leads into an object, and not to a variable of some method.</summary>
+    public bool IsInObject { get; init; }
+
+    /// <summary>For a struct: where .NET takes it from when it is written somewhere. Null when nobody knows.</summary>
+    public ValueSource? Source { get; init; }
 
     /// <summary>For a reference that may have left its object.</summary>
     public PlaceMove? Moved { get; init; }
@@ -363,7 +389,7 @@ internal sealed partial class MemoryTranslator
             string name = _code.Variables[i].Name ?? $"argument{i + 1}";
             ModelValue[] leaves = [.. layout.Leaves.Select(l => _values.Variable(l.Type, l.Name is null ? name : $"{name}_{l.Name.Replace('.', '_')}"))];
             parameters.AddRange(leaves);
-            given[i] = InVariable(layout, leaves);
+            given[i] = InVariable(layout, leaves) with { Source = new ValueSource(null, layout), Slot = ReferredBy(_code.Variables[i].Type), IsSlotGiven = true };
             // What a pointer leads to stays where it is, as long as the method runs.
             if (IsPointer(layout.Type)) _fixed.Add(leaves[0]);
         }
@@ -390,7 +416,7 @@ internal sealed partial class MemoryTranslator
         {
             if (i < given.Length)
             {
-                if (_homes.ContainsKey(i)) Write(state, HomeOf(state, i), LayoutOf(i), given[i].Leaves);
+                if (_homes.ContainsKey(i)) Write(state, HomeOf(state, i), LayoutOf(i), given[i].Leaves, given[i].Source);
                 else state.Variables[i] = given[i];
                 continue;
             }
@@ -399,7 +425,7 @@ internal sealed partial class MemoryTranslator
             // The way ends where the method touches it.
             if (_ends is not null && !HasLayout(i)) continue;
             MemoryLayout layout = LayoutOf(i);
-            if (!_homes.ContainsKey(i)) state.Variables[i] = _code.Variables[i].IsZero ? InVariable(layout, Zeros(layout)) : InVariable(layout, Unwritten(layout));
+            if (!_homes.ContainsKey(i)) state.Variables[i] = _code.Variables[i].IsZero ? InVariable(layout, Zeros(layout)) with { Source = ValueSource.Own } : InVariable(layout, Unwritten(layout)) with { Source = ValueSource.Own };
             else if (!_code.Variables[i].IsZero) Forget(state, i);
         }
 
@@ -426,7 +452,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), StartedTypes = _started };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), StartedTypes = _started };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
@@ -537,7 +563,11 @@ internal sealed partial class MemoryTranslator
 
     // ---- places ---------------------------------------------------------------------------
 
-    private static MemorySlot PlaceAt(ModelValue @object, ModelValue cell, ModelValue offset, MemoryLayout? safe) => new(StackKind.Place, [@object, cell, offset]) { Safe = safe };
+    /// <param name="object">The object.</param>
+    /// <param name="cell">One of its cells.</param>
+    /// <param name="offset">How many bytes behind the beginning of that.</param>
+    /// <param name="safe">The type of the field, element or variable that .NET has there. Null when nobody knows it.</param>
+    private static MemorySlot PlaceAt(ModelValue @object, ModelValue cell, ModelValue offset, MemoryLayout? safe) => new(StackKind.Place, [@object, cell, offset]) { Safe = safe, Slot = safe };
 
     private MemorySlot NullPlace() => PlaceAt(Number(0), Number(0), Number(0), null) with { IsPinned = true };
 
@@ -625,31 +655,41 @@ internal sealed partial class MemoryTranslator
         return leaves;
     }
 
-    private void Write(MemoryState state, MemorySlot place, MemoryLayout layout, ModelValue?[] leaves)
+    private void Write(MemoryState state, MemorySlot place, MemoryLayout layout, ModelValue?[] leaves, ValueSource? source)
     {
         StepPlace? at = null;
         if (place.Safe is null) throw new InvalidOperationException("Somebody has to ask before this is written.");
-        Write(state, place, layout, leaves, null, ref at);
+        Write(state, place, layout, leaves, source, null, ref at);
     }
 
     /// <summary>Writes a value to a place.</summary>
+    /// <param name="state">The state before, and then the one after it.</param>
+    /// <param name="place">Where to.</param>
+    /// <param name="layout">The type of the value.</param>
+    /// <param name="leaves">The value.</param>
+    /// <param name="source">For a struct, where it comes from.</param>
+    /// <param name="instruction">Who writes.</param>
+    /// <param name="at">The place in the model.</param>
     /// <returns>False when the way ends here.</returns>
-    private bool Write(MemoryState state, MemorySlot place, MemoryLayout layout, ModelValue?[] leaves, CilInstruction? instruction, ref StepPlace? at)
+    private bool Write(MemoryState state, MemorySlot place, MemoryLayout layout, ModelValue?[] leaves, ValueSource? source, CilInstruction? instruction, ref StepPlace? at)
     {
         if (place.Variable is { } variable)
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
             MemorySlot before = state.Variables[variable.Variable]!;
-            MemoryLayout whole = LayoutOf(variable.Variable);
+            // A part alone has made the variable a place of its own.
+            MemoryLayout all = LayoutOf(variable.Variable);
+            bool isAll = all.IsBytes && layout.IsBytes && all.Size == layout.Size;
+            ValueSource? from = !isAll || source == ValueSource.Own ? ValueSource.Own : source is { } whole ? whole with { Slot = whole.Slot == layout ? all : null } : null;
             if (before.Kind == StackKind.Known || before.Variable is not null)
             {
-                if (leaves.Length != whole.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
-                state.Variables[variable.Variable] = InVariable(whole, leaves);
+                if (leaves.Length != all.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
+                state.Variables[variable.Variable] = InVariable(all, leaves) with { Source = from };
                 return true;
             }
             ModelValue?[] after = [.. before.Leaves];
             leaves.CopyTo(after, variable.First);
-            state.Variables[variable.Variable] = before with { Leaves = after };
+            state.Variables[variable.Variable] = before with { Leaves = after, Source = from };
             return true;
         }
         if (!Ask(state, place, layout, ref at)) return false;
@@ -683,8 +723,72 @@ internal sealed partial class MemoryTranslator
         }
         // Whether .NET copies what lies between the fields is not said anywhere.
         foreach ((int gap, int size) in layout.Gaps) state.Memory = Of("forget", state.Memory, on, cell, Plus(offset, Number((ulong)gap)), Number((ulong)size));
+        Overlay(state, place, source, layout);
         return true;
     }
+
+    /// <summary>
+    /// Notes that a struct was copied from one place to another that may lie partly over it. .NET copies it in pieces then, and not as a whole as the instructions say.
+    /// </summary>
+    /// <remarks>Only bytes can lie so: a struct with references stands in cells of its own.</remarks>
+    private void Overlay(MemoryState state, MemorySlot into, ValueSource? source, MemoryLayout layout)
+    {
+        if (source == ValueSource.Own || !IsCopiedInPieces(layout)) return;
+        if (into.Slot == layout && source?.Slot == layout)
+        {
+            if (source.Place is not { } given || !(into.IsSlotGiven || given.IsSlotGiven)) return;
+        }
+        // Who reads a variable, or a place that may be one, takes the value from where it was before.
+        else if (source?.Place is not { } from || !from.IsInObject || (!into.IsInObject && source.Slot != layout))
+        {
+            _conditions.Add(ConditionKind.StructsApart);
+        }
+        if (source?.Place is not { } first || first.Leaves[0] == state.Frame || into.Leaves[0] == state.Frame) return;
+        ModelValue[] to = [.. into.Leaves.Select(static l => l!)], of = [.. first.Leaves.Select(static l => l!)];
+        // Two cells of one object, or one place.
+        if (to[1].Operation == ModelOperation.CellNumber && of[1].Operation == ModelOperation.CellNumber && to[1].Literal != of[1].Literal) return;
+        if (to[1] == of[1] && to[2] == of[2]) return;
+        state.Memory = Of("overlaid", [state.Memory, .. to, .. of, Number((ulong)layout.Size)]);
+    }
+
+    /// <summary>Notes that a value goes on to somebody who takes it for one that had a place of its own, or stood where .NET keeps one of its type. The same for a reference to such a value.</summary>
+    private void PassOn(MemorySlot value, MemoryLayout layout)
+    {
+        bool isApart = layout.IsPlace ? ReferredBy(layout.Type) is not { } to || !IsCopiedInPieces(to) || value.Slot == to || value.Variable is not null || IsNull(value)
+            : !IsCopiedInPieces(layout) || value.Source == ValueSource.Own || value.Source?.Slot == layout;
+        if (!isApart) _conditions.Add(ConditionKind.StructsApart);
+    }
+
+    /// <summary>The type of the values that a reference leads to. Null for everything else.</summary>
+    private MemoryLayout? ReferredBy(CilType type)
+    {
+        try
+        {
+            return type is { IsPlace: true, Element: { } element } ? _layouts.Of(element) : null;
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Where a part of a struct comes from.</summary>
+    private ValueSource? PartOf(ValueSource? source, MemoryLayout whole, int first, MemoryLayout part)
+    {
+        if (source is null || source == ValueSource.Own || part.Leaves.Length == 0) return source;
+        MemoryLayout? slot = source.Slot == whole && !whole.IsRaw ? part : null;
+        if (source.Place is not { } place) return new ValueSource(null, slot);
+        int cell = whole.Leaves[first].Cell - part.Leaves[0].Cell, offset = whole.Leaves[first].Offset - part.Leaves[0].Offset;
+        return new ValueSource(PlaceAt(place.Leaves[0]!, cell == 0 ? place.Leaves[1]! : CellAfter(place.Leaves[1]!, cell), Plus(place.Leaves[2]!, Number((ulong)offset)), null) with { Slot = slot, IsSlotGiven = place.IsSlotGiven, IsInObject = place.IsInObject }, slot);
+    }
+
+    /// <summary>Where a struct comes from that is read at a place.</summary>
+    private ValueSource? SourceAt(MemoryState state, MemorySlot place, MemoryLayout layout)
+        => !layout.IsStruct ? null : place.Variable is not { } variable ? new ValueSource(place, place.Slot == layout ? layout : null) : PartOf(state.Variables[variable.Variable]!.Source, LayoutOf(variable.Variable), variable.First, layout);
+
+    /// <summary>A number goes through one register, and so do 128 bits of a vector.</summary>
+    private static bool IsCopiedInPieces(MemoryLayout layout)
+        => layout is { IsStruct: true, IsBytes: true } && (layout.Leaves.Length > 1 || layout.Size > 8) && layout.Type.Element?.Text is not "System.Runtime.Intrinsics.Vector128`1";
 
     /// <summary>Asks whether a value of a type stands at a place, unless it is known.</summary>
     /// <returns>False when the way ends here.</returns>
@@ -1095,7 +1199,7 @@ internal sealed partial class MemoryTranslator
 
         MemorySlot? Either(MemorySlot x, MemorySlot y)
         {
-            if (x.Same(y)) return x with { Safe = x.Safe == y.Safe ? x.Safe : null, Layout = OneLayout(x, y) };
+            if (x.Same(y)) return x with { Safe = x.Safe == y.Safe ? x.Safe : null, Slot = x.Slot == y.Slot ? x.Slot : null, IsSlotGiven = x.IsSlotGiven || y.IsSlotGiven, IsInObject = x.IsInObject && y.IsInObject, Source = x.Source == y.Source ? x.Source : ValueSource.Own, Layout = OneLayout(x, y) };
             if ((x.Moved ?? y.Moved) is not null || x.Kind != y.Kind || x.Kind == StackKind.Known || x.Variable is not null || y.Variable is not null || x.Leaves.Length != y.Leaves.Length) return null;
             var leaves = new ModelValue?[x.Leaves.Length];
             for (int i = 0; i < leaves.Length; i++)
@@ -1104,7 +1208,7 @@ internal sealed partial class MemoryTranslator
                 if (first.Type != second.Type) return null;
                 leaves[i] = _values.Select(choice.Condition, first, second);
             }
-            return x with { Leaves = leaves, Safe = x.Safe == y.Safe ? x.Safe : null, Layout = OneLayout(x, y) };
+            return x with { Leaves = leaves, Safe = x.Safe == y.Safe ? x.Safe : null, Slot = x.Slot == y.Slot ? x.Slot : null, IsSlotGiven = x.IsSlotGiven || y.IsSlotGiven, IsInObject = x.IsInObject && y.IsInObject, Source = ValueSource.Own, Layout = OneLayout(x, y) };
         }
     }
 
@@ -1216,7 +1320,7 @@ internal sealed partial class MemoryTranslator
             var leaves = new ModelValue?[first.Leaves.Length];
             for (int i = 0; i < leaves.Length; i++)
                 if (ways.All(w => w.Leaves[i] is not null)) leaves[i] = One([.. ways.Select(w => w.Leaves[i]!)], name);
-            return first with { Leaves = leaves, Safe = ways.All(w => w.Safe == first.Safe) ? first.Safe : null, Layout = ways.Aggregate(first, static (a, b) => a with { Layout = OneLayout(a, b) }).Layout };
+            return first with { Leaves = leaves, Safe = ways.All(w => w.Safe == first.Safe) ? first.Safe : null, Slot = ways.All(w => w.Slot == first.Slot) ? first.Slot : null, IsSlotGiven = ways.Any(static w => w.IsSlotGiven), IsInObject = ways.All(static w => w.IsInObject), Source = ValueSource.Own, Layout = ways.Aggregate(first, static (a, b) => a with { Layout = OneLayout(a, b) }).Layout };
         }
 
         ModelValue One(ModelValue[] ways, string? name)
@@ -1309,7 +1413,7 @@ internal sealed partial class MemoryTranslator
                 }
                 leaves[i] = changes ? Changing(leaf, name, s => now(s)?.Leaves.ElementAtOrDefault(number)) : Kept(leaf, name);
             }
-            return value with { Leaves = leaves, Safe = changes ? null : value.Safe };
+            return value with { Leaves = leaves, Safe = changes ? null : value.Safe, Slot = changes ? null : value.Slot, IsInObject = !changes && value.IsInObject, Source = ValueSource.Own };
         }
 
         ModelValue Changing(ModelValue value, string? name, Func<MemoryState, ModelValue?> now)

@@ -98,6 +98,7 @@ internal sealed partial class MemoryTranslator
         {
             if (For(parameters[i], given[i], state, ref at) is not { } sure) return null;
             given[i] = sure;
+            PassOn(sure, parameters[i]);
         }
         var arguments = new List<ModelValue> { state.Memory };
         for (int i = 0; i < given.Length; i++)
@@ -138,7 +139,7 @@ internal sealed partial class MemoryTranslator
         state.Memory = memory;
         at = next;
         // A struct without a field is a value as well.
-        if (!returns.Type.Is(PrimitiveTypeCode.Void)) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction));
+        if (!returns.Type.Is(PrimitiveTypeCode.Void)) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction) with { Source = new ValueSource(null, returns), Slot = ReferredBy(returns.Type), IsSlotGiven = true });
         return result;
     }
 
@@ -446,7 +447,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>What the variable said of the type is not so any more.</summary>
     private static void SamePlace(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-        => Push(state, t.PlaceIn(call, 0) is var place && place.Layout is { } was ? place with { Layout = null, IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place);
+        => Push(state, t.PlaceIn(call, 0) is var place && place.Layout is { } was ? place with { Layout = null, Slot = t.SlotAfter(place, call), IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place with { Slot = t.SlotAfter(place, call) });
 
     /// <summary>A pointer and a reference to a byte do not say the type of what is there. So it has to be one of which everybody knows what stands first.</summary>
     private void AskForKnownBegin(CilType type, CilInstruction instruction)
@@ -515,7 +516,9 @@ internal sealed partial class MemoryTranslator
             case "ByteOffset":
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
-                    if (t.Distance(t.PlaceIn(c, 0), t.PlaceIn(c, 1), s, ref at, t.ArrayOfObjects(c.TypeArgument, c.Instruction)) is { } bytes) Push(s, StackKind.Native, bytes);
+                    (MemorySlot from, MemorySlot to) = (t.PlaceIn(c, 0), t.PlaceIn(c, 1));
+                    // From null it is the address, and nobody knows where an object or a variable stands.
+                    if ((IsNull(from) ? t.AddressOf(to, s, ref at) : t.Distance(from, to, s, ref at, t.ArrayOfObjects(c.TypeArgument, c.Instruction))) is { } bytes) Push(s, StackKind.Native, bytes);
                 };
             // An aligned address is a promise of the caller. The processor does the same without it.
             case "CopyBlock" or "CopyBlockUnaligned" when count == 3:
@@ -539,6 +542,13 @@ internal sealed partial class MemoryTranslator
         }
     }
 
+    /// <summary>What still is known of the place behind a reference after <c>Unsafe.As</c> or <c>Unsafe.AsRef</c>.</summary>
+    private MemoryLayout? SlotAfter(MemorySlot place, MemoryCall call)
+        => IsPointer(place) || place.Slot != LayoutOf(call.Method.TypeArguments[^1], call.Instruction) ? null : place.Slot;
+
+    /// <summary>Whether a reference is null, as far as the code itself says it.</summary>
+    private static bool IsNull(MemorySlot place) => place.Variable is null && place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
+
     private MemorySlot PlaceIn(MemoryCall call, int number)
         => call.Given[number] is { Kind: StackKind.Place } place ? place : throw Refuse("an address as a number", call.Instruction);
 
@@ -560,7 +570,7 @@ internal sealed partial class MemoryTranslator
         }
         if (element.IsBytes)
         {
-            if (Moved(place, Times(by, (ulong)element.Size), back, state, ref at) is { } moved) Push(state, moved);
+            if (Moved(place, Times(by, (ulong)element.Size), back, state, ref at) is { } moved) Push(state, moved with { Slot = place.Slot == element ? element : null });
             return;
         }
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
@@ -578,8 +588,8 @@ internal sealed partial class MemoryTranslator
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
         cell = back ? _values.Binary(ModelOperation.Subtract, cell, cells) : Plus(cell, cells);
         // An element of a variable is there, and nobody has to ask.
-        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element));
-        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)) });
+        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = place.IsInObject });
+        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = place.IsInObject });
     }
 
     /// <summary>How many bytes lie between two places in one cell.</summary>
@@ -613,7 +623,7 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue array = call.Given[0].Kind == StackKind.Object ? call.Given[0].Single : throw t.Refuse("a value that is no object where one has to be", call.Instruction);
         // An empty array has no first element, so nobody knows whether something is there.
-        if (t.AskForObject(array, state, ref at)) Push(state, PlaceAt(array, t.Number(0), t.Number(0), null));
+        if (t.AskForObject(array, state, ref at)) Push(state, PlaceAt(array, t.Number(0), t.Number(0), null) with { Slot = t.LayoutOf(call.TypeArgument, call.Instruction), IsInObject = true });
     }
 
     private ModelValue TextIn(MemoryCall call) => call.Given[0].Kind == StackKind.Object ? call.Given[0].Single : throw Refuse("a value that is no object where one has to be", call.Instruction);
