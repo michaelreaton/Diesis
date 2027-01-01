@@ -7,8 +7,9 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata.Ecma335;
+using Diesis.Samples.Calls;
 using Xunit;
-using static Diesis.Proving.Tests.UnknownCallSamples;
+using static Diesis.Samples.Calls.UnknownCallSamples;
 
 namespace Diesis.Proving.Tests;
 

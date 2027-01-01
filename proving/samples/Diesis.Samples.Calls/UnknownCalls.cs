@@ -8,7 +8,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 
-namespace Diesis.Proving.Tests;
+namespace Diesis.Samples.Calls;
 
 /// <summary>What the model of a sample has to say of the calls in it.</summary>
 /// <param name="calls">The calls of which nobody knows what they do, as the model names them, in any order.</param>
@@ -126,7 +126,7 @@ internal static class UnknownCallSamples
     public static string AsHexadecimal(IFormattable one) => one.ToString("X", null);
 
     /// <summary>Nobody has the library, so .NET throws. The model does not know that, and allows it.</summary>
-    [NobodyKnows("int Diesis.Proving.Tests.UnknownCallSamples.OfNoLibrary(int)")]
+    [NobodyKnows("int Diesis.Samples.Calls.UnknownCallSamples.OfNoLibrary(int)")]
     public static int CallsNativeCode(int n) => OfNoLibrary(n) + 1;
 
     [DllImport("diesis-has-no-such-library")]
@@ -160,7 +160,7 @@ internal static class UnknownCallSamples
         return before - (one is int[] second ? second.Length : -1);
     }
 
-    [NobodyKnows("virtual void Diesis.Proving.Tests.UnknownCallSamples.Changer.Invoke(int&)")]
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.Changer.Invoke(int&)")]
     public static int ShowsAVariable(Changer change, int n)
     {
         change(ref n);
@@ -229,7 +229,7 @@ internal static class UnknownCallSamples
     }
 
     /// <summary>A call can use a reference to a variable only while it runs.</summary>
-    [NobodyKnows("virtual void Diesis.Proving.Tests.UnknownCallSamples.Changer.Invoke(int&)", Action)]
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.Changer.Invoke(int&)", Action)]
     public static int KeepsAVariable(Changer change, Action act, int n)
     {
         change(ref n);
@@ -239,7 +239,7 @@ internal static class UnknownCallSamples
 
     // ---- what stood there before ------------------------------------------------------------
 
-    [NobodyKnows("virtual Diesis.Proving.Tests.UnknownCallSamples.Holder System.Func<Diesis.Proving.Tests.UnknownCallSamples.Holder>.Invoke()", "virtual void System.Action.Invoke()")]
+    [NobodyKnows("virtual Diesis.Samples.Calls.UnknownCallSamples.Holder System.Func<Diesis.Samples.Calls.UnknownCallSamples.Holder>.Invoke()", "virtual void System.Action.Invoke()")]
     public static int ReadsWhatWasGivenBeforeAndAfter(Func<Holder> give, Action f)
     {
         Holder one = give();
@@ -567,7 +567,7 @@ internal static class UnknownCallSamples
     // ---- texts ----------------------------------------------------------------------------
 
     /// <summary>Whoever is given the characters of a text as a span can write to them, and .NET itself does so.</summary>
-    [NobodyKnows("virtual void Diesis.Proving.Tests.UnknownCallSamples.Filler.Invoke(System.Span<char>)")]
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.Filler.Invoke(System.Span<char>)")]
     public static string WritesToAText(Filler fill)
     {
         var text = new string('a', 3);
@@ -579,7 +579,7 @@ internal static class UnknownCallSamples
     public static string MakesAText(SpanAction<char, int> fill, int n) => string.Create(3, n, fill);
 
     /// <summary>Nobody writes to a text behind a reference that is only for reading.</summary>
-    [NobodyKnows("virtual int Diesis.Proving.Tests.UnknownCallSamples.Reader.Invoke(System.ReadOnlySpan<char>)")]
+    [NobodyKnows("virtual int Diesis.Samples.Calls.UnknownCallSamples.Reader.Invoke(System.ReadOnlySpan<char>)")]
     public static int ReadsAText(Reader read)
     {
         const string Text = "abc";
