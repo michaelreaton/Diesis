@@ -89,6 +89,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("addressOf", number, number, number);
         yield return Make("forget", memory, number, number, number, number);
         yield return Make("forgetCells", memory, number, number, number);
+        yield return Make("overlaid", memory, number, number, number, number, number, number, number);
         yield return Make("copy", memory, number, number, number, number, number, number, number);
         yield return Make("clear", memory, number, number, number, number);
         yield return Make("sameBytes", ModelType.Bool, number, number, number, number, number, number, number);

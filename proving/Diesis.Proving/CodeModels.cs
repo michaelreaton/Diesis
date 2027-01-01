@@ -87,13 +87,14 @@ internal sealed class CodeModels
     /// <exception cref="NotModeledException">There is something in the method, or in one that it calls, that has no exact model.</exception>
     public string AddInMemory(CilMethod method)
     {
-        bool isForOneThread = false, rentsArrays = false;
+        bool isForOneThread = false, rentsArrays = false, passesStructs = false;
         // Those that others call come first.
         foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
         {
             MethodModel[] models = [.. together.Select(InMemoryOf)];
             isForOneThread |= models.Any(static m => m.IsForOneThread);
             rentsArrays |= models.Any(static m => m.RentsArrays);
+            passesStructs |= models.Any(static m => m.PassesStructs);
             // Of a group, all or none is there.
             if (_addedInMemory.Contains(together[0])) continue;
             if (models.FirstOrDefault(m => _names.ContainsKey(m.Name)) is { } second)
@@ -117,7 +118,7 @@ internal sealed class CodeModels
                 if (model is not null) _methods.Add((model, model.Name));
             }
         }
-        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays, StartedTypes = StartedTypesOf(method) };
+        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays, PassesStructs = passesStructs, StartedTypes = StartedTypesOf(method) };
         if (!asked.HasConditions) return asked.Name;
         string asking = asked.Name + LeanNames.When;
         if (_names.TryAdd(asking, method)) _definitions.Add(ModelWriter.WithCondition(asked, _definitions.First(d => d.Name == asked.Name)));

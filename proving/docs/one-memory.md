@@ -47,7 +47,7 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 
 ## What nobody knows
 
-Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread. The model asks an opaque function for them. Nothing can be proved
+Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved
 about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers.
 
 ## What the model assumes
@@ -64,6 +64,7 @@ Of what happens beside the call, by conditions that a theorem has to name:
 
 - `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended.
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
+- `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
 

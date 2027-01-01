@@ -79,13 +79,13 @@ internal sealed partial class MemoryTranslator
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
         ModelValue offset = place.Leaves[2]!;
         offset = back ? bytes.IsLiteral ? Plus(offset, _values.Literal(64, 0 - bytes.Literal)) : _values.Binary(ModelOperation.Subtract, offset, bytes) : Plus(offset, bytes);
-        return PlaceAt(place.Leaves[0]!, place.Leaves[1]!, offset, null) with { Moved = new PlaceMove(offset, 0, null), IsPinned = IsPointer(place) };
+        return PlaceAt(place.Leaves[0]!, place.Leaves[1]!, offset, null) with { Moved = new PlaceMove(offset, 0, null), IsPinned = IsPointer(place), IsInObject = place.IsInObject, IsSlotGiven = place.IsSlotGiven };
     }
 
     /// <summary>A pointer is a reference that the collector does not follow. So the object has to stay where it is: a variable of a method does, and what <c>fixed</c> holds.</summary>
     private MemorySlot AsPointer(MemorySlot place, CilInstruction instruction, MemoryState state)
     {
-        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!) || place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0)
+        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!) || IsNull(place)
             || state.Variables.Where((v, i) => v is { Kind: StackKind.Place or StackKind.Object, Variable: null } && IsHeld(i) && v.Leaves[0] == place.Leaves[0]).Any();
         return stays ? place with { IsPinned = true } : throw Refuse("the address of something that can move", instruction);
     }

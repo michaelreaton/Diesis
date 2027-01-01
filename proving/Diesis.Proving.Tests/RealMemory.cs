@@ -112,19 +112,35 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     }
 
     /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
-    public ulong Answer(string question, ulong time) => (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
+    /// <remarks>Methods calculate with what lies between two of them, so that has to be another one, too.</remarks>
+    public ulong Answer(string question, ulong time) => Mixed(time, 1) >> 1;
 
-    /// <summary>The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Other objects get a number that no address is.</summary>
+    /// <summary>A number for a time and a seed, which says nothing about the one for another time or another seed.</summary>
+    private ulong Mixed(ulong time, ulong kind) => Mix(Mix(time * 4 + kind) + (ulong)seed);
+
+    private static ulong Mix(ulong bits)
+    {
+        bits *= 0x9E3779B97F4A7C15;
+        bits = (bits ^ bits >> 30) * 0xBF58476D1CE4E5B9;
+        bits = (bits ^ bits >> 27) * 0x94D049BB133111EB;
+        return bits ^ bits >> 31;
+    }
+
+    /// <summary>
+    /// The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Of other objects, and of the variables of a method, nobody knows it: in one run all of them are low, in another one
+    /// high, so that whatever hangs on it is not the same in both.
+    /// </summary>
     public ulong AddressOf(ulong number, ulong cell)
     {
-        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (1UL << 50) + (number << 32 >> 8) + (cell << 3) + 16;
+        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (seed == 1 ? 1UL << 55 : seed == 2 ? 1UL << 20 : Mixed(number, 3) >> 9) + (Mixed(number, 3) << 32 >> 32 & ~63UL) + (cell << 3);
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
 
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
 
-    public byte Leftover(ulong question) => (byte)((question * 0x9E3779B97F4A7C15 >> 56) ^ (ulong)(seed * 0x5B));
+    /// <remarks>One run finds only zeros there and another one only ones. So a single bit that hangs on it is not the same in all of them by chance.</remarks>
+    public byte Leftover(ulong question) => seed switch { 1 => 0, 2 => 0xff, _ => (byte)Mixed(question, 2) };
 
     private readonly Dictionary<ulong, (object? Target, object? Dependent)> _handles = [];
 
