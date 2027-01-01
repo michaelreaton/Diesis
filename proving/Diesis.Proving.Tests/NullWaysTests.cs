@@ -9,7 +9,6 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
-using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -55,7 +54,7 @@ public class NullWaysTests(ITestOutputHelper output)
         string folder = Directory.CreateTempSubdirectory("diesis-").FullName;
         string path = Path.Combine(folder, "Diesis.Samples.Callers.dll");
         File.Copy(samples, Path.Combine(folder, Path.GetFileName(samples)));
-        var context = new AssemblyLoadContext("ways", isCollectible: true);
+        var context = LoadedCopies.New("ways");
         var wrong = new ConcurrentBag<string>();
         var refused = new ConcurrentDictionary<string, int>();
         var answered = new ConcurrentDictionary<string, int>();
@@ -99,7 +98,6 @@ public class NullWaysTests(ITestOutputHelper output)
         }
         finally
         {
-            context.Unload();
             Directory.Delete(folder, recursive: true);
         }
         foreach ((string why, int count) in refused.OrderByDescending(static r => r.Value).Take(40)) output.WriteLine($"  refused {count} {why}");

@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -242,7 +241,7 @@ public sealed class StaticInterfaceMethodsTests
         user.CreateType();
 
         string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "Written.dll");
-        var context = new AssemblyLoadContext(who, isCollectible: true);
+        var context = LoadedCopies.New(who);
         try
         {
             written.Save(path);
@@ -254,7 +253,6 @@ public sealed class StaticInterfaceMethodsTests
         }
         finally
         {
-            context.Unload();
             Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
         }
     }

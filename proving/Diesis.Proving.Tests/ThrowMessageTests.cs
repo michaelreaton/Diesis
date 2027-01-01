@@ -73,7 +73,7 @@ public class ThrowMessageTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("throw-messages", isCollectible: true);
+        var context = LoadedCopies.New("throw-messages");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         var random = new Random(19);
@@ -92,7 +92,6 @@ public class ThrowMessageTests
                 runs++;
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.Equal(35, methods);
         Assert.True(runs > 1000, $"only {runs} runs");

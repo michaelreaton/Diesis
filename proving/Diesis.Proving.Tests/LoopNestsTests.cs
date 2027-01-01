@@ -47,7 +47,7 @@ public class LoopNestsTests
     public void Where_ways_meet_the_model_gives_the_same(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(5);
         var wrong = new List<string>();
@@ -85,7 +85,6 @@ public class LoopNestsTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(8))}");
         Assert.True(compared > 15, $"only {compared} methods");
         CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>

@@ -26,7 +26,7 @@ public sealed class KeptTests(ITestOutputHelper output)
     public void An_array_that_an_object_keeps_is_one_with_the_array_that_was_given(bool optimized)
     {
         string path = Path.Combine(Path.GetDirectoryName(CompiledCodeSupport.Samples(optimized))!, "Diesis.Samples.Ways.dll");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("kept", isCollectible: true);
+        var context = LoadedCopies.New("kept");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         var modeled = new List<string>();
@@ -52,7 +52,6 @@ public sealed class KeptTests(ITestOutputHelper output)
                 }
             }
         });
-        context.Unload();
         output.WriteLine($"{methods} methods, {modeled.Count} with a model, {runs} runs, {wrong.Count} wrong");
         foreach (IGrouping<string, string> why in refused.GroupBy(static r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]).OrderByDescending(static g => g.Count())) output.WriteLine($"  refused {why.Count()} {why.Key}");
         foreach (IGrouping<string, string> of in modeled.GroupBy(static m => m.Split('.')[0]).OrderBy(static g => g.Key, StringComparer.Ordinal)) output.WriteLine($"  {of.Key}: {string.Join(' ', of.Select(static m => m.Split('.')[1]))}");

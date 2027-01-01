@@ -4,21 +4,23 @@
 """Checks what we report about ourselves: how much C# Diesis reads, how far it is with its own kernel, what became of the bugs that it found, and its place in the Arena.
 
   python3 scripts/check-reports.py              The README, proving/docs/progress.md, proving/docs/bugs-found.md and docs/images say the same, and the
-                                                pictures are those that draw.py makes. The figures of the Arena are those of docs/images/arena.json, and every example names
-                                                the version of the project files. CI runs this for every change.
-  python3 scripts/check-reports.py --release    Also: they were brought up to date for the version in the project files. The workflow that publishes the packages
-                                                runs this first, so a release with an old report does not go out.
+                                                pictures are those that draw.py makes. The count of models is that of proving/docs/progress.json, the figures of the Arena
+                                                are those of docs/images/arena.json, and every example names the version of the project files. CI runs this for every change.
+  python3 scripts/check-reports.py --release    Also: they were brought up to date for the version in the project files, and the models were counted from the sources
+                                                that are here. The workflow that publishes the packages runs this first, so a release with an old report does not go out.
 
 It cannot know whether a number is right. CONTRIBUTING.md says how to count and where to look."""
 import argparse
 import json
 import re
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 README, PROGRESS, BUGS, DRAW = "README.md", "proving/docs/progress.md", "proving/docs/bugs-found.md", "docs/images/draw.py"
+COUNT, COUNTS = "proving/docs/progress.json", "proving/scripts/count-models.py"
 PROJECTS = ("src/Diesis.Cli/Diesis.Cli.csproj", "src/Diesis.Tool/Diesis.Tool.csproj", "src/Diesis.Kernel/Diesis.Kernel.csproj", "proving/Diesis.Proving/Diesis.Proving.csproj")
 WORDS = ("no one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty").split()
 STATES = ("open", "confirmed", "repaired", "released", "declined")
@@ -98,6 +100,27 @@ def check_progress(progress, readme, draw):
             yield f"{name}: the words for the picture of our own kernel lack {kernel:,}, {steps[0][2]:,} or {steps[1][2]:,}"
 
 
+def check_count(root):
+    """The pages with the count of models say what proving/docs/progress.json has, in the words of count-models.py, and no sentence beside them has a number that it does not have."""
+    count = runpy.run_path(str(ROOT / COUNTS))
+    try:
+        for name, text in count["pages"](root, count["load"]((root / COUNT).read_text(encoding="utf-8"))):
+            if (root / name).read_text(encoding="utf-8") != text:
+                yield f"{name}: does not say what {COUNT} has. Run python3 {COUNTS} --offline"
+    except count["Unfit"] as fault:
+        yield str(fault)
+
+
+def check_counted(root):
+    """The numbers are those of the sources that are here, and not of an earlier state of them."""
+    count = runpy.run_path(str(ROOT / COUNTS))
+    try:
+        for other in count["due"](root, count["load"]((root / COUNT).read_text(encoding="utf-8"))):
+            yield f"{COUNT}: {other}. The workflow publish-count.yml counts again"
+    except (count["Unfit"], subprocess.CalledProcessError) as fault:
+        yield f"{COUNT}: nobody can say whether it was counted from what is here: {fault}"
+
+
 def check_arena(root):
     """The pages with figures of the Arena say what docs/images/arena.json has, in the words of update-reports.py."""
     update = runpy.run_path(str(ROOT / "scripts/update-reports.py"))
@@ -145,6 +168,7 @@ def check(root, release=False):
     progress, bugs, readme, draw = read(PROGRESS), read(BUGS), read(README), runpy.run_path(str(root / DRAW))
     yield from check_bugs(bugs, readme)
     yield from check_progress(progress, readme, draw)
+    yield from check_count(root)
     yield from check_pictures(root, draw)
     yield from check_arena(root)
     versions = {re.search(r"<Version>(.*?)</Version>", read(p)).group(1) for p in PROJECTS}
@@ -155,6 +179,7 @@ def check(root, release=False):
         yield from check_version(root, version)
         if release:
             yield from check_release(version, progress, bugs, readme, draw)
+            yield from check_counted(root)
 
 
 def main():

@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -43,7 +42,7 @@ public class DictionaryTests
             string path = CompiledCodeSupport.Samples(optimized);
             CodeModels models = CompiledCodeTests.ModelsWithConditionsOf(path, Samples + method);
             (MethodModel model, string name) = models.Methods[^1];
-            var context = new AssemblyLoadContext("samples", isCollectible: true);
+            var context = LoadedCopies.New("samples");
             var compiled = (MethodInfo)CompiledCodeSupport.Loaded(context.LoadFromAssemblyPath(path), model.Method);
             var runner = new ModelRunner(models);
             CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
@@ -77,7 +76,6 @@ public class DictionaryTests
                     Assert.True(export.Checker.IsDefEq(terms.Of(got), terms.Of(wanted)), $"{call} is not {wanted.Write()}");
                 }
             });
-            context.Unload();
         }
     }
 
