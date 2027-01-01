@@ -1,0 +1,144 @@
+"""Run with python3 -B scripts/test_update_reports.py."""
+
+import copy
+import json
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+update = runpy.run_path(str(Path(__file__).with_name("update-reports.py")))
+TAIL = "Checked   812,809   definitions\nAssumed         4   axioms\nFailed          0\nBudget          0   declined\n"
+JOB = "https://github.com/leanprover/lean-kernel-arena/actions/runs/{}/job/2"
+
+
+def results(**mathlib):
+    """A small Arena: for each checker its instructions in billions and its seconds for Mathlib."""
+    tests = [{"name": name, "outcome": outcome, "lean_version": "4.38.0-rc1"} for name, outcome in
+             (("init-prelude", "accept"), ("init", "accept"), ("mathlib", "accept"), ("bad", "reject"), ("odd", "either"))]
+    rows = [{"checker": checker, "test": test["name"], "status": "rejected" if test["outcome"] == "reject" else "accepted", "instructions": billions * 10**9, "wall_time": seconds, "cpu_time": seconds,
+             "max_rss": 2**30, "checker_hash": checker, "checker_commit_date": "2026-12-31", "date": "2027-01-01 01:00:00 UTC", "github_job_url": JOB.format(1), "test_hash": "h", "stdout": TAIL} for checker, (billions, seconds) in mathlib.items() for test in tests]
+    return {"meta": {"timestamp": "2027-01-01 01:00:11 UTC", "github_action_url": JOB.format(3)}, "tests": tests, "results": rows,
+            "checkers": [{"name": checker, "version": "9.1.0", "threads": 8, "commit_date": "2026-12-31"} for checker in mathlib]}
+
+
+def small():
+    return results(quick=(50, 30.0), diesis=(80, 13.0), slow=(90, 5.0), official=(7000, 649.0))
+
+
+class ArenaTests(unittest.TestCase):
+    def test_the_place_is_that_of_the_leaderboard(self):
+        new = update["keep"](small(), {})
+        self.assertEqual((new["place"], new["checkers"], [row["name"] for row in new["table"]], new["faster count"], new["faster"][0]["name"]), (2, 4, ["quick", "diesis", "slow", "official"], 1, "slow"))
+        self.assertIn("**Diesis 9.1.0 placed 2nd of 4** on 1 January 2027", update["in_readme"](new))
+        self.assertIn("The table shows all checkers.", update["in_ranking"](new))
+        self.assertIn("same type of machine:", update["in_readme"](new))
+
+    def test_a_checker_with_a_wrong_verdict_stands_behind(self):
+        arena = small()
+        next(r for r in arena["results"] if r["checker"] == "quick" and r["test"] == "bad")["status"] = "accepted"
+        new = update["keep"](arena, {})
+        self.assertEqual((new["place"], [row["wrong"] for row in new["table"]]), (1, [0, 0, 0, 1]))
+        self.assertIn("No checker stands before it", update["in_readme"](new))
+
+    def test_nothing_is_written_when_diesis_is_wrong_or_silent(self):
+        for test, status in (("bad", "accepted"), ("mathlib", "timeout"), ("init", "declined")):
+            arena = small()
+            next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == test)["status"] = status
+            with self.assertRaises(update["Unfit"], msg=test):
+                update["keep"](arena, {})
+
+    def test_nothing_is_written_from_results_that_are_not_whole(self):
+        def less(arena):
+            arena["results"].pop()
+
+        def old(arena):
+            next(c for c in arena["checkers"] if c["name"] == "diesis")["commit_date"] = None
+
+        def negative(arena):
+            next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == "init")["wall_time"] = -3.5
+
+        def tiny(arena):
+            next(r for r in arena["results"] if r["checker"] == "quick" and r["test"] == "mathlib")["instructions"] = 0.5
+
+        def huge(arena):
+            next(r for r in arena["results"] if r["checker"] == "slow" and r["test"] == "mathlib")["max_rss"] = 1e300
+
+        def alone(arena):
+            next(c for c in arena["checkers"] if c["name"] == "diesis")["threads"] = 1
+
+        for change in (less, old, negative, tiny, huge, alone):
+            arena = small()
+            change(arena)
+            with self.assertRaises(update["Unfit"], msg=change.__name__):
+                update["keep"](arena, {})
+
+    def test_a_checker_without_a_count_can_be_faster_and_a_timeout_ends_a_tie(self):
+        arena = results(aaa=(80, 10.0), diesis=(80, 13.0), official=(90, 30.0), b=(91, 40.0), c=(92, 40.0), d=(93, 40.0), e=(94, 40.0))
+        with self.assertRaises(update["Unfit"]):
+            update["keep"](arena, {})
+        next(r for r in arena["results"] if r["checker"] == "aaa" and r["test"] == "init-prelude")["status"] = "timeout"
+        self.assertEqual(update["keep"](arena, {})["place"], 1)
+        next(r for r in arena["results"] if r["checker"] == "aaa" and r["test"] == "mathlib")["instructions"] = 0
+        new = update["keep"](arena, {})
+        self.assertEqual((new["place"], new["faster count"]), (1, 1))
+
+    def test_what_comes_from_elsewhere_has_to_have_the_form_that_we_expect(self):
+        for name, job in (("quick](https://example.org)", JOB.format(1)), ("<b>quick</b>", JOB.format(1)), ("quick __look here__", JOB.format(1)), ("quick", "https://example.org/job/2"), ("quick", JOB.format(1) + "?a")):
+            arena = small()
+            for row in arena["results"]:
+                if row["checker"] == "quick":
+                    row["checker"], row["github_job_url"] = name, job
+            arena["checkers"][0]["name"] = name
+            with self.assertRaises(update["Unfit"], msg=name + job):
+                update["keep"](arena, {})
+
+    def test_a_fault_leaves_everything_as_it_was(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"], "scripts/update-reports.py"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / name, root / name)
+            (root / "docs/nuget.md").write_text("no place for it", encoding="utf-8")
+            (root / "new.json").write_text(json.dumps(small()), encoding="utf-8")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            run = subprocess.run([sys.executable, "-B", str(root / "scripts/update-reports.py"), "--results", str(root / "new.json")], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("Unfit", run.stderr)
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_the_figures_of_the_version_before_are_kept(self):
+        before = update["keep"](small(), {})
+        arena = small()
+        arena["checkers"][1]["version"] = "9.2.0"
+        new = update["keep"](arena, before)
+        self.assertEqual((new["before"]["version"], new["before"]["instructions"]), ("9.1.0", 80 * 10**9))
+        self.assertEqual(update["keep"](arena, new)["before"], new["before"])
+
+    def test_every_page_is_written_from_the_figures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"]):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / name, root / name)
+            figures = json.loads((root / update["ARENA"]).read_text(encoding="utf-8"))
+            self.assertEqual([name for name, text in update["arena_pages"](root, figures) if text != (root / name).read_text(encoding="utf-8")], [])
+            other = copy.deepcopy(figures)
+            other["workloads"]["Mathlib"]["wall"], other["place"] = 7.0, 3
+            (root / update["ARENA"]).write_text(json.dumps(other), encoding="utf-8")
+            pages = dict(update["arena_pages"](root, other))
+            self.assertIn("checks all of Mathlib in 7 seconds", pages["README.md"])
+            self.assertIn("and 7 on the clock.", pages["README.md"])
+            for page in pages.values():
+                self.assertIn("placed 3rd of", page)
+            (root / "README.md").write_text("no place for it", encoding="utf-8")
+            with self.assertRaises(update["Unfit"]):
+                list(update["arena_pages"](root, figures))
+
+
+if __name__ == "__main__":
+    unittest.main()

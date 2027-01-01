@@ -1,5 +1,7 @@
 """Run with python3 -B scripts/test_check_reports.py."""
 
+import json
+import re
 import runpy
 import shutil
 import tempfile
@@ -8,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 reports = runpy.run_path(str(Path(__file__).with_name("check-reports.py")))
+update = runpy.run_path(str(Path(__file__).with_name("update-reports.py")))
 VERSION = "9.9.9"
 
 
@@ -16,8 +19,8 @@ class ReportTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
-        pictures = [f"docs/images/{name}-{theme}.svg" for name in ("progress", "kernel") for theme in ("light", "dark")]
-        for name in (reports["README"], reports["PROGRESS"], reports["BUGS"], reports["DRAW"], *reports["PROJECTS"], *pictures):
+        pictures = [f"docs/images/{path.name}" for path in (ROOT / "docs/images").glob("*.svg")]
+        for name in (reports["README"], reports["PROGRESS"], reports["BUGS"], reports["DRAW"], update["ARENA"], "docs/arena.md", "docs/nuget.md", "docs/github-action.md", *reports["PROJECTS"], *pictures):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.root / name)
 
@@ -30,15 +33,27 @@ class ReportTests(unittest.TestCase):
         self.assertIn(before, text)
         path.write_text(text.replace(before, after, 1), encoding="utf-8")
 
+    def change_state(self, state, numbers=False):
+        """Gives the first report another state, whatever it has today, and with `numbers` the sentences as well."""
+        text = (self.root / reports["BUGS"]).read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if reports["states_of"](line))
+        text = text.replace(line, f"{line.rstrip().rstrip('|').rstrip().rsplit(' | ', 1)[0]} | {state} |")
+        (self.root / reports["BUGS"]).write_text(reports["with_numbers"](text, text) if numbers else text, encoding="utf-8")
+        if numbers:
+            readme = (self.root / reports["README"]).read_text(encoding="utf-8")
+            (self.root / reports["README"]).write_text(reports["with_numbers"](readme, text), encoding="utf-8")
+
     def test_what_is_in_the_repository_agrees(self):
         self.assertEqual(self.wrong(), [])
 
     def test_a_report_that_changes_its_state_changes_the_numbers(self):
-        self.change(reports["BUGS"], "| open |", "| [released](https://example.org) today |")
+        self.change_state("open", numbers=True)
+        self.assertEqual(self.wrong(), [])
+        self.change_state("[released](https://example.org) today")
         self.assertEqual([w.split(":")[0] for w in self.wrong()], [reports["BUGS"], reports["README"]])
 
     def test_a_state_that_is_none_is_named(self):
-        self.change(reports["BUGS"], "| open |", "| sleeping |")
+        self.change_state("sleeping")
         self.assertIn(f"{reports['BUGS']}: 'sleeping' is no state of a report", self.wrong())
 
     def test_a_new_count_has_to_be_in_every_place(self):
@@ -57,14 +72,42 @@ class ReportTests(unittest.TestCase):
                          {reports["PROGRESS"], reports["README"], "docs/images/kernel-light.svg", "docs/images/kernel-dark.svg"})
 
     def test_a_release_needs_reports_of_its_own(self):
-        for project in reports["PROJECTS"]:
-            path = self.root / project
-            text = path.read_text(encoding="utf-8")
-            path.write_text(text.replace(text.split("<Version>")[1].split("</Version>")[0], VERSION, 1), encoding="utf-8")
+        update["write"](self.root, list(update["version_pages"](self.root, VERSION)))
         self.assertEqual(self.wrong(), [])
         wrong = self.wrong(release=True)
         for name, word in ((reports["PROGRESS"], "counted"), (reports["BUGS"], "looked"), (reports["DRAW"], "picture")):
             self.assertTrue(any(w.startswith(name) and word in w and VERSION in w for w in wrong), (name, wrong))
+
+    def test_a_figure_of_the_arena_cannot_be_changed_by_hand(self):
+        figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))
+        place = f"placed {update['ordinal'](figures['place'])} of"
+        for name in ("README.md", "docs/arena.md", "docs/nuget.md"):
+            self.change(name, place, "placed 99th of")
+        self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/arena.md", "docs/nuget.md"])
+
+    def test_the_picture_of_the_times_has_the_figures_of_the_arena(self):
+        figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))
+        figures["workloads"]["Mathlib"]["wall"] += 10
+        (self.root / update["ARENA"]).write_text(json.dumps(figures), encoding="utf-8")
+        self.assertEqual({w.split(":")[0] for w in self.wrong()}, {"README.md", "docs/arena.md", "docs/nuget.md", "docs/images/mathlib-light.svg", "docs/images/mathlib-dark.svg"})
+
+    def test_every_example_names_the_version_of_the_packages(self):
+        for name in ("README.md", "docs/github-action.md"):
+            path = self.root / name
+            path.write_text(re.sub(r"(Diesis@v\d+\.\d+\.\d+)", r"\1-rc1", path.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/github-action.md"])
+
+    def test_a_proposed_repair_changes_the_sentence(self):
+        self.change_state("open", numbers=True)
+        self.change_state("open. A [repair](https://example.org) is proposed")
+        self.assertEqual(len(self.wrong()), 1)
+        self.change_state("open. A [repair](https://example.org) is proposed", numbers=True)
+        self.assertEqual(self.wrong(), [])
+
+    def test_a_share_has_to_fit_its_count(self):
+        share = f"{100 * runpy.run_path(str(self.root / reports['DRAW']))['MODELS'][-1][2] / runpy.run_path(str(self.root / reports['DRAW']))['METHODS']:.0f} %.\""
+        self.change(reports["README"], share, "99 %.\"")
+        self.assertEqual(len(self.wrong()), 1)
 
     def test_the_packages_have_one_version(self):
         text = (self.root / reports["PROJECTS"][0]).read_text(encoding="utf-8")
