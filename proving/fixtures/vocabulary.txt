@@ -219,6 +219,7 @@ Dotnet.Memory.copy
 Dotnet.Memory.copyCells
 Dotnet.Memory.currentCulture
 Dotnet.Memory.currentNumbers
+Dotnet.Memory.dateInCulture
 Dotnet.Memory.datesOf
 Dotnet.Memory.dependentOf
 Dotnet.Memory.dimension
@@ -257,6 +258,7 @@ Dotnet.Memory.length
 Dotnet.Memory.lengthInCulture
 Dotnet.Memory.letterInCase
 Dotnet.Memory.lettersOf
+Dotnet.Memory.localZone
 Dotnet.Memory.madeText
 Dotnet.Memory.makeEnumText
 Dotnet.Memory.makeNumberText
@@ -433,6 +435,7 @@ Dotnet.bytesOf
 Dotnet.compareUnits
 Dotnet.copy
 Dotnet.dataOf
+Dotnet.dateUnits
 Dotnet.decimal
 Dotnet.decoded
 Dotnet.decodedInto
@@ -468,6 +471,8 @@ Dotnet.recursion
 Dotnet.sameLetters
 Dotnet.signed
 Dotnet.spaces
+Dotnet.spanInFormat
+Dotnet.spanUnits
 Dotnet.staticsOf
 Dotnet.toBase64
 Dotnet.toHex

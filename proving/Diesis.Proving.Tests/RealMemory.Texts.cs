@@ -76,4 +76,24 @@ internal sealed partial class RealMemory
     }
 
     public ulong InvariantFormat(bool isForDates) => NumberOf(isForDates ? DateTimeFormatInfo.InvariantInfo : NumberFormatInfo.InvariantInfo);
+
+    public long LocalZone(ulong time) => TimeZoneInfo.Local.GetUtcOffset(DateTexts.TimeOf(time)).Ticks;
+
+    public (uint Status, string Text) DateInCulture(ulong dates, string format, ulong time, long zone)
+    {
+        var of = (DateTimeFormatInfo)_objects[dates];
+        DateTime at = DateTexts.TimeOf(time);
+        try
+        {
+            return (0, zone == long.MinValue ? at.ToString(format, of) : new DateTimeOffset(at.Ticks, new TimeSpan(zone)).ToString(format, of));
+        }
+        catch (FormatException)
+        {
+            return (1, "");
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return (2, "");
+        }
+    }
 }

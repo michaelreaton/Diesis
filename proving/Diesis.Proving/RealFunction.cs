@@ -183,6 +183,8 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("currentNumbers", number);
         yield return Make("numbersOf", number, number);
         yield return Make("datesOf", number, number);
+        yield return Make("localZone", number, number);
+        yield return Make("dateInCulture", ModelType.TupleOf([ModelType.Bits32, units]), number, units, number, number);
         yield return Make("lettersOf", number, number);
         yield return Make("orderOf", number, number);
         yield return Make("hasPlainLetters", ModelType.Bool, number);
@@ -211,6 +213,9 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return new("Dotnet.decodedInto", [ModelType.Bits32, ModelType.Bool, units, ModelType.Bits32, bytes], ModelType.TupleOf([ModelType.Bits32, units]), false);
         yield return new("Dotnet.areTooMany", [bytes], ModelType.Bool, false);
         yield return new("Dotnet.areTooManyUnits", [units], ModelType.Bool, false);
+        yield return new("Dotnet.dateUnits", [units, ModelType.Bits64, ModelType.Bits64], units, false);
+        yield return new("Dotnet.spanUnits", [ModelType.Bits32, ModelType.Bits64], units, false);
+        yield return new("Dotnet.spanInFormat", [units, ModelType.Bits64], units, false);
         yield return new("Dotnet.hasZero", [units], ModelType.Bool, false);
         yield return new("Dotnet.toBase64", [ModelType.Bool, ModelType.Bool, bytes], units, false);
         yield return new("Dotnet.fromBase64", [ModelType.Bool, units], ModelType.TupleOf([ModelType.Bool, bytes]), false);

@@ -140,6 +140,7 @@ internal sealed partial class MemoryTranslator
         Invariant,
         Culture,
         Numbers,
+        Dates,
 
         /// <summary>It can be of a class of the program.</summary>
         Unknown,
@@ -150,6 +151,8 @@ internal sealed partial class MemoryTranslator
         {
             ClassOfCultures => FormatSource.Culture,
             ClassOfNumberFormats => FormatSource.Numbers,
+            // It knows nothing of numbers, and then the thread is asked.
+            ClassOfDateFormats => FormatSource.Thread,
             _ => FormatSource.Unknown,
         };
 
@@ -481,6 +484,8 @@ internal sealed partial class MemoryTranslator
     private ModelValue? UnitsOfPart(MemorySlot value, CilType type, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         if (value.Kind == StackKind.Known) throw Refuse(KnownText(value), call.Instruction);
+        if (DateKindOf(type) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
+            return UnitsOfDate(date, Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), call.Instruction), plan, provider, state, ref at);
         bool isOfMachine = SourceOf(provider, state) != FormatSource.Unknown;
         if (isOfMachine && IsWrittenHere(type, format)) return UnitsFor(Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), call.Instruction)[0], type, format, provider, state);
         if (isOfMachine && type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var some] } && IsWrittenHere(some, format))
@@ -513,6 +518,8 @@ internal sealed partial class MemoryTranslator
         if (exact.Is(PrimitiveTypeCode.String)) return UnitsOf(number, state);
         // Nobody writes to a box while it is read.
         if (IsWrittenHere(exact, format)) return UnitsFor(ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction))[0]!, exact, format, provider, state);
+        if (DateKindOf(exact) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
+            return UnitsOfDate(date, [.. ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction)).Select(static l => l!)], plan, provider, state, ref at);
         if (AskedForText(exact) is { } asked && _code.MethodFor(asked, exact) is { } runs)
         {
             MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
@@ -772,8 +779,9 @@ internal sealed partial class MemoryTranslator
         CilType any = t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         foreach (FormatPiece piece in pieces)
         {
+            bool isInPieces = piece.Hole is { } own && t.IsWrittenInPieces(t.OnObject(any, objects[own]), any, piece.Format, provider, state);
             ModelValue? units = piece.Hole is not { } hole ? t.UnitsOf(piece.Text) : t.UnitsOfPart(t.OnObject(any, objects[hole]), any, piece.Format, provider, call, state, ref at);
-            if (units is null || at is null || !t.AppendTo(builder, units, piece.Width, call, state, ref at)) return;
+            if (units is null || at is null || !t.AppendTo(builder, units, piece.Width, isInPieces, call, state, ref at)) return;
         }
         Push(state, call.Given[0]);
     }
@@ -801,17 +809,52 @@ internal sealed partial class MemoryTranslator
         ModelValue?[] leaves = t.Read(state, t.PlaceIn(call, 0), layout, ref at);
         if (at is null) return;
         if (leaves[FieldOf(layout, "_stringBuilder").First] is not { } builder || leaves[FieldOf(layout, ProviderOfHandler).First] is not { } provider) throw t.Refuse("a variable that is read before it is written", call.Instruction);
-        if (t.UnitsOfPart(call.Given[1], type, format, provider, call, state, ref at) is { } units && at is not null && t.AskForObject(builder, state, ref at)) t.AppendTo(builder, units, width, call, state, ref at);
+        bool isInPieces = t.IsWrittenInPieces(call.Given[1], type, format, provider, state);
+        if (t.UnitsOfPart(call.Given[1], type, format, provider, call, state, ref at) is { } units && at is not null && t.AskForObject(builder, state, ref at)) t.AppendTo(builder, units, width, isInPieces, call, state, ref at);
     };
 
-    /// <summary>Gives characters to a builder, with spaces to a width: these are a text of their own.</summary>
-    /// <returns>False when the way ends here.</returns>
-    private bool AppendTo(ModelValue builder, ModelValue units, int width, MemoryCall call, MemoryState state, ref StepPlace? at)
+    /// <summary>
+    /// Whether .NET writes a part into the room that the builder has left before it knows that all of it fits. It does so for a date in a format that it goes through letter by letter.
+    /// </summary>
+    private bool IsWrittenInPieces(MemorySlot value, CilType type, string? format, ModelValue provider, MemoryState state)
     {
+        if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var inside] }) type = inside;
+        else if (value.Kind == StackKind.Object && ExactOf(value.Single, state) is { } exact) type = exact;
+        return DateKindOf(type) is { } date and not DateKind.Length && PlanOf(date, format, DateSourceOf(provider, state) == FormatSource.Invariant) is not { IsFixed: true };
+    }
+
+    /// <summary>Gives characters to a builder, with spaces to a width: these are a text of their own.</summary>
+    /// <param name="builder">The builder.</param>
+    /// <param name="units">The characters.</param>
+    /// <param name="width">How wide the part is at least. Below zero the spaces come behind it.</param>
+    /// <param name="isInPieces">Whether the characters were written before .NET knew that there is room for them.</param>
+    /// <param name="call">The call that is looked at.</param>
+    /// <param name="state">What there is.</param>
+    /// <param name="at">Where steps are written.</param>
+    /// <returns>False when the way ends here.</returns>
+    private bool AppendTo(ModelValue builder, ModelValue units, int width, bool isInPieces, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        // With spaces in front the part is written elsewhere first.
+        if (isInPieces && width <= 0 && !ForgetRoom(builder, units, call, state, ref at)) return false;
         if (width == 0) return AppendTo(builder, units, call, state, ref at);
         ModelValue spaces = _values.Calculate(RealFunction.Named("Dotnet.spaces"), units, _values.Literal(32, (uint)width));
         return width < 0 ? AppendTo(builder, units, call, state, ref at) && AppendTo(builder, spaces, call, state, ref at) : AppendTo(builder, spaces, call, state, ref at) && AppendTo(builder, units, call, state, ref at);
     }
+
+    /// <summary>Where a part does not fit, some of it stays in the room behind the last character. The builder writes over it, except when it may not grow.</summary>
+    /// <returns>False when the way ends here.</returns>
+    private bool ForgetRoom(ModelValue builder, ModelValue units, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout layout = ObjectLayout(CoreType(ClassOfBuilders), call.Instruction);
+        ModelValue characters = Of("readObject", state.Memory, builder, CellOf(layout, "m_ChunkChars")), used = Of("read32", state.Memory, builder, CellOf(layout, "m_ChunkLength"), Number(0));
+        if (!AskForObject(characters, state, ref at)) return false;
+        ModelValue all = LengthOf(state, characters), room = _values.Binary(ModelOperation.Subtract, all, used);
+        if (!Fails(UnsignedLess(all, used), "System.ArgumentOutOfRangeException", state, ref at)) return false;
+        state.Memory = _values.Select(Less(ModelOperation.SignedLess, room, _values.Length(units)), Of("forget", state.Memory, characters, Number(0), Times(_values.Resize(used, 64, signed: true), 2), Times(_values.Resize(room, 64, signed: true), 2)), state.Memory);
+        return true;
+    }
+
+    private ModelValue CellOf(MemoryLayout layout, string name) => _values.CellNumber((ulong)layout.Fields.Values.Single(f => f.Name == name).Cell, name);
 
     private bool AppendTo(ModelValue builder, ModelValue units, MemoryCall call, MemoryState state, ref StepPlace? at)
     {

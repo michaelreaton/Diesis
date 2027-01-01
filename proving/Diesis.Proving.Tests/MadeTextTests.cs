@@ -30,7 +30,7 @@ public sealed class MadeTextTests : IDisposable
 
     private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
-    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Select(static m => m.Name)];
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Select(static m => m.Name)];
 
     public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
 
@@ -107,6 +107,44 @@ public sealed class MadeTextTests : IDisposable
         }
     }
 
+    /// <summary>What .NET writes for a date or a length of time in a format, for many made of the characters that say something in it. A model takes the format apart before, and says whether .NET throws for it.</summary>
+    [Fact]
+    public void A_format_of_a_date_is_taken_apart_as_Dotnet_does_it()
+    {
+        const string signs = "ddddMMMyyyyHHhmmsfFtgzK:/'\"\\%-. T";
+        var random = new Random(11);
+        var taken = new int[4];
+        for (int i = 0; i < 200_000; i++)
+        {
+            string format = new([.. Enumerable.Range(0, random.Next(2, 12)).Select(_ => signs[random.Next(signs.Length)])]);
+            long ticks = TicksOf(random.Next(8), random), length = LengthOf(random.Next(8), random.NextInt64(long.MinValue, long.MaxValue), random);
+            int minutes = random.Next(-840, 841);
+            var time = new DateTimeOffset(Math.Clamp(ticks, TimeSpan.TicksPerDay, DateTime.MaxValue.Ticks - TimeSpan.TicksPerDay), TimeSpan.FromMinutes(minutes));
+            (DateOnly day, TimeOnly clock) = (DateOnly.FromDateTime(new DateTime(ticks)), TimeOnly.FromDateTime(new DateTime(ticks)));
+            bool isDate = DateTexts.PartsOf(format, isSpan: false) is not null;
+            Same(0, time, isDate ? DateTexts.Date(format, (ulong)time.Ticks | (1UL << 63), minutes * TimeSpan.TicksPerMinute) : null);
+            Same(1, day, isDate && DateTexts.IsForOnly(format, isTime: false) ? DateTexts.Date(format, (ulong)day.DayNumber * TimeSpan.TicksPerDay, 0) : null);
+            Same(2, clock, isDate && DateTexts.IsForOnly(format, isTime: true) ? DateTexts.Date(format, (ulong)clock.Ticks, 0) : null);
+            Same(3, new TimeSpan(length), DateTexts.PartsOf(format, isSpan: true) is not null ? DateTexts.SpanInFormat(format, length) : null);
+
+            void Same(int kind, IFormattable value, string? said)
+            {
+                string? expected;
+                try
+                {
+                    expected = value.ToString(format, CultureInfo.InvariantCulture);
+                }
+                catch (FormatException)
+                {
+                    expected = null;
+                }
+                Assert.True(expected == said, $"{value.GetType().Name} in {format}: .NET makes '{expected}' of it, and the model '{said}'");
+                if (expected is not null) taken[kind]++;
+            }
+        }
+        Assert.All(taken, static count => Assert.InRange(count, 2_000, 198_000));
+    }
+
     /// <summary>The tables in the library of the models are those that this .NET has.</summary>
     [Theory, InlineData("rowsToLarge", "ToUpper"), InlineData("rowsToSmall", "ToLower")]
     public void The_letters_in_the_library_are_those_of_Dotnet(string table, string method)
@@ -146,7 +184,7 @@ public sealed class MadeTextTests : IDisposable
         Assert.InRange(checkedOnes, 200, int.MaxValue);
     }
 
-    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Single(m => m.Name == name);
+    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Concat(Methods(typeof(EncodingSamples))).Concat(Methods(typeof(DateSamples))).Single(m => m.Name == name);
 
     private void Compare(MethodInfo method)
     {
@@ -214,11 +252,28 @@ public sealed class MadeTextTests : IDisposable
         if (type.IsEnum) return Enum.ToObject(type, kind < 4 ? number % 8 : number);
         if (type == typeof(HalfMadeTextSamples.Counted)) return kind switch { 0 => null, < 4 => new HalfMadeTextSamples.Twice { Count = (int)number }, _ => new HalfMadeTextSamples.Counted { Count = (int)number } };
         if (type == typeof(Action)) return kind < 3 ? s_changes : s_stays;
+        if (type == typeof(DateTime)) return new DateTime(TicksOf(kind, random), (DateTimeKind)random.Next(3));
+        if (type == typeof(DateTime?)) return kind < 2 ? null : new DateTime(TicksOf(kind, random));
+        if (type == typeof(DateTimeOffset)) return new DateTimeOffset(Math.Clamp(TicksOf(kind, random), TimeSpan.TicksPerDay, DateTime.MaxValue.Ticks - TimeSpan.TicksPerDay), TimeSpan.FromMinutes(kind % 2 == 0 ? 0 : random.Next(-840, 841)));
+        if (type == typeof(DateOnly)) return DateOnly.FromDateTime(new DateTime(TicksOf(kind, random)));
+        if (type == typeof(TimeOnly)) return TimeOnly.FromDateTime(new DateTime(TicksOf(kind, random)));
+        if (type == typeof(TimeSpan)) return new TimeSpan(LengthOf(kind, number, random));
+        if (type == typeof(TimeSpan?)) return kind < 2 ? null : new TimeSpan(number);
+        if (type == typeof(DateTimeFormatInfo)) return kind == 0 ? null : RealCultures.All[random.Next(RealCultures.All.Count)].DateTimeFormat;
         if (type == typeof(CultureInfo)) return kind switch { 0 => null, < 3 => RealCultures.Asked(new HalfMadeTextSamples.AskedCulture()), _ => RealCultures.All[random.Next(RealCultures.All.Count)] };
         if (type == typeof(IFormatProvider)) return kind switch { 0 => null, < 3 => CultureInfo.InvariantCulture, < 5 => RealCultures.WithOtherSign, _ => NumberFormatInfo.CurrentInfo };
         if (type == typeof(object)) return kind switch { 0 => null, 1 => text, 2 => (int)number, 3 => (double)number, 4 => new HalfMadeTextSamples.Twice { Count = 4 }, 5 => new MadeTextSamples.NamedNumber { Name = text }, 6 => new object(), _ => 'c' };
         throw new NotSupportedException($"a value of {type}");
     }
+
+    /// <summary>A point in time, often one with a zero where a format leaves it out.</summary>
+    private static long TicksOf(int kind, Random random) => kind switch
+    {
+        0 => 0, 1 => DateTime.MaxValue.Ticks, 2 => random.NextInt64(3_652_059) * TimeSpan.TicksPerDay, 3 => random.NextInt64(315_537_897_600) * TimeSpan.TicksPerSecond, 4 => random.NextInt64(315_537_897_600_000) * TimeSpan.TicksPerMillisecond,
+        _ => random.NextInt64(DateTime.MaxValue.Ticks + 1),
+    };
+
+    private static long LengthOf(int kind, long number, Random random) => kind < 4 ? number : random.NextInt64(-100_000_000, 100_000_000) * (kind < 6 ? TimeSpan.TicksPerSecond : 1);
 
     private static Encoding WithOther(string text)
     {

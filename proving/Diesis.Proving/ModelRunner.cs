@@ -238,7 +238,7 @@ internal sealed class ModelRunner(CodeModels models)
         }
     }
 
-    private static object[] UnitsOf(string text) => [.. text.Select(static c => (object)(UInt128)c)];
+    public static object[] UnitsOf(string text) => [.. text.Select(static c => (object)(UInt128)c)];
 
     private static object[] OfBytes(byte[] bytes) => [.. bytes.Select(static b => (object)(UInt128)b)];
 
@@ -362,6 +362,9 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.decoded" => UnitsOf(Encodings.Decoded((uint)Low(a[0]), TextOf(a[1]), InBytes(a[2]))),
         "Dotnet.isBroken" => Encodings.IsBroken((uint)Low(a[0]), InBytes(a[1])),
         "Dotnet.decodedInto" => Encodings.DecodedInto((uint)Low(a[0]), (bool)a[1], TextOf(a[2]), (uint)Low(a[3]), InBytes(a[4])) is var (read, text) ? new object[] { (UInt128)(uint)read, UnitsOf(text) } : throw new InvalidOperationException(),
+        "Dotnet.dateUnits" => UnitsOf(DateTexts.Date(TextOf(a[0]), Low(a[1]), (long)Low(a[2]))),
+        "Dotnet.spanUnits" => UnitsOf(DateTexts.Span((uint)Low(a[0]), (long)Low(a[1]))),
+        "Dotnet.spanInFormat" => UnitsOf(DateTexts.SpanInFormat(TextOf(a[0]), (long)Low(a[1]))),
         "Dotnet.hasZero" => TextOf(a[0]).Contains('\0', StringComparison.Ordinal),
         "Dotnet.toBase64" => UnitsOf(Encodings.ToBase64((bool)a[0], (bool)a[1], InBytes(a[2]))),
         "Dotnet.fromBase64" => Encodings.FromBase64((bool)a[0], TextOf(a[1])) is { } read64 ? new object[] { true, OfBytes(read64) } : new object[] { false, OfBytes([]) },

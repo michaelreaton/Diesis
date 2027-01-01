@@ -2389,7 +2389,7 @@ opaque Memory.lengthInCulture (m : Memory) (order : BitVec 64) (options : BitVec
 /-- `NumberFormatInfo.CurrentInfo` -/
 def Memory.currentNumbers (m : Memory) : BitVec 64 := m.numbersOf m.currentCulture
 
-/-- The culture of the thread is one of .NET, and not of a class that somebody has derived from `CultureInfo`. What .NET keeps of a culture that the method uses, such as the way it writes numbers, somebody has asked for before, so nothing is
+/-- The culture of the thread is one of .NET, and not of a class that somebody has derived from `CultureInfo`, and so is the calendar of a culture that writes a date. What .NET keeps of a culture that the method uses, such as the way it writes numbers, somebody has asked for before, so nothing is
 looked up any more. A model has this in its name `.when` where it asks a culture. Nothing can prove it. -/
 opaque PlainCulture : Prop
 
@@ -2722,5 +2722,128 @@ def fromHex (units : Array (BitVec 16)) : Bool × Array (BitVec 8) :=
 
 /-- Whether there is a zero among the characters. .NET ends a text that stands for a wrong character there, and then throws for the next wrong one. -/
 def hasZero (units : Array (BitVec 16)) : Bool := units.any fun u => u = 0#16
+
+/-! Dates as texts. A point in time is a number of 64 bits as `DateTime` has it: the ticks of 100 nanoseconds since 1 January of the year 1, and in the two highest bits whether it is a time of no known zone (0), of UTC (1) or of the machine. -/
+
+/-- The characters of a text of this library. -/
+def unitsIn (text : String) : List (BitVec 16) := text.toList.map fun c => BitVec.ofNat 16 c.toNat
+
+/-- A number in decimal digits with zeros in front, at least so many. -/
+def padded (least n : Nat) : List (BitVec 16) := (digits 10 false least n).toList
+
+/-- Year, month and day after so many days since 1 January of the year 1. -/
+def dateAfter (days : Nat) : Nat × Nat × Nat :=
+  let in400 := days % 146097
+  let hundreds := min (in400 / 36524) 3
+  let in100 := in400 - hundreds * 36524
+  let in4 := in100 % 1461
+  let years := min (in4 / 365) 3
+  let year := days / 146097 * 400 + hundreds * 100 + in100 / 1461 * 4 + years + 1
+  let day := in4 - years * 365
+  let more := if year % 4 = 0 ∧ (year % 100 ≠ 0 ∨ year % 400 = 0) then 1 else 0
+  let begins := [0, 31, 59 + more, 90 + more, 120 + more, 151 + more, 181 + more, 212 + more, 243 + more, 273 + more, 304 + more, 334 + more]
+  let month := (begins.filter fun b => b ≤ day).length
+  (year, month, day - begins.getD (month - 1) 0 + 1)
+
+def dayNames : List String := ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+def monthNames : List String := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/-- A name, or its first three characters. -/
+def named (names : List String) (i count : Nat) : List (BitVec 16) := (if count = 3 then fun u => u.take 3 else id) (unitsIn (names.getD i ""))
+
+/-- How far the clock of a zone is from UTC, in ticks: `+2`, `+02` or `+02:00`. -/
+def zoneUnits (count : Nat) (zone : BitVec 64) : List (BitVec 16) :=
+  let minutes := zone.toInt.natAbs / 600000000
+  (if zone.msb then 45#16 else 43#16) :: if count ≤ 1 then padded 1 (minutes / 60 % 24) else padded 2 (minutes / 60 % 24) ++ if count = 2 then [] else 58#16 :: padded 2 (minutes % 60)
+
+/-- The text between two quotes, and what comes behind it. -/
+def quoted (quote : BitVec 16) : List (BitVec 16) → List (BitVec 16) × List (BitVec 16)
+  | [] => ([], [])
+  | u :: rest =>
+    if u = quote then ([], rest)
+    else if u = 92#16 then
+      match rest with
+      | [] => ([], [])
+      | next :: behind => let (text, left) := quoted quote behind; (next :: text, left)
+    else let (text, left) := quoted quote rest; (u :: text, left)
+
+/-- The digits of a part of a second, `count` of them. With `isShort` without the zeros at the end. -/
+def fraction (isShort : Bool) (count ticks : Nat) : List (BitVec 16) :=
+  let all := padded count (ticks % 10000000 / 10 ^ (7 - count))
+  if isShort then (all.reverse.dropWhile fun u => u = 48#16).reverse else all
+
+/-- Goes through a format. `piece` says what stands for a letter of it that is there `count` times, and nothing for any other character. What was written so far comes from the last character to the first. A part of a second that is zero takes the
+point in front of it away where `isDate` says so. -/
+def formatLoop (isDate : Bool) (piece : Nat → Nat → Option (List (BitVec 16))) : Nat → List (BitVec 16) → List (BitVec 16) → List (BitVec 16)
+  | 0, _, written => written
+  | _, [], written => written
+  | left + 1, u :: rest, written =>
+    if u = 39#16 ∨ u = 34#16 then let (text, behind) := quoted u rest; formatLoop isDate piece left behind (text.reverse ++ written)
+    else if u = 92#16 then formatLoop isDate piece left (rest.drop 1) ((rest.take 1) ++ written)
+    else if u = 37#16 then formatLoop isDate piece left (rest.drop 1) (formatLoop isDate piece left (rest.take 1) written)
+    else
+      let more := if u = 75#16 then 0 else (rest.takeWhile fun v => v = u).length
+      match piece u.toNat (more + 1) with
+      | none => formatLoop isDate piece left rest (u :: written)
+      | some [] => formatLoop isDate piece left (rest.drop more) (if isDate ∧ u = 70#16 ∧ written.head? = some 46#16 then written.drop 1 else written)
+      | some text => formatLoop isDate piece left (rest.drop more) (text.reverse ++ written)
+
+/-- What .NET writes for bits that are no point in time. No constructor of `DateTime` makes such ones, and nobody says what is written for them. -/
+opaque noDate (format : Array (BitVec 16)) (time zone : BitVec 64) : Array (BitVec 16)
+
+/-- What .NET writes for a point in time in a format of several characters, in the invariant culture. `zone` is how far the clock is from UTC, in ticks. -/
+def dateUnits (format : Array (BitVec 16)) (time zone : BitVec 64) : Array (BitVec 16) :=
+  if time.toNat % 2 ^ 62 > 3155378975999999999 then noDate format time zone else
+  let ticks := time.toNat % 2 ^ 62
+  let kind := time.toNat / 2 ^ 62
+  let (year, month, day) := dateAfter (ticks / 864000000000)
+  let hour := ticks / 36000000000 % 24
+  let noon := if hour < 12 then "AM" else "PM"
+  let piece (u count : Nat) : Option (List (BitVec 16)) :=
+    if u = 72 then some (padded (min count 2) hour)
+    else if u = 104 then some (padded (min count 2) (if hour % 12 = 0 then 12 else hour % 12))
+    else if u = 109 then some (padded (min count 2) (ticks / 600000000 % 60))
+    else if u = 115 then some (padded (min count 2) (ticks / 10000000 % 60))
+    else if u = 102 then some (fraction false count ticks)
+    else if u = 70 then some (fraction true count ticks)
+    else if u = 116 then some ((unitsIn noon).take (if count = 1 then 1 else 2))
+    else if u = 100 then some (if count ≤ 2 then padded count day else named dayNames ((ticks / 864000000000 + 1) % 7) count)
+    else if u = 77 then some (if count ≤ 2 then padded count month else named monthNames (month - 1) count)
+    else if u = 121 then some (if count ≤ 2 then padded count (year % 100) else padded count year)
+    else if u = 103 then some (unitsIn "A.D.")
+    else if u = 122 then some (zoneUnits count (if kind = 1 then 0 else zone))
+    else if u = 75 then some (if kind = 0 then [] else if kind = 1 then [90#16] else zoneUnits 3 zone)
+    else none
+  (formatLoop true piece (2 * format.size + 2) format.toList []).reverse.toArray
+
+/-- What `TimeSpan.ToString()` writes for a length of time in ticks. `kind` is 0 for that, 1 for the format `g` and 2 for `G` in the invariant culture. -/
+def spanUnits (kind : BitVec 32) (time : BitVec 64) : Array (BitVec 16) :=
+  let ticks := time.toInt.natAbs
+  let days := ticks / 864000000000
+  let part := fraction (kind = 1#32) 7 ticks
+  let sign : List (BitVec 16) := if time.msb then [45#16] else []
+  let front : List (BitVec 16) := if days ≠ 0 ∨ kind = 2#32 then padded 1 days ++ [if kind = 0#32 then 46#16 else 58#16] else []
+  let clock := padded (if kind = 1#32 then 1 else 2) (ticks / 36000000000 % 24) ++ 58#16 :: padded 2 (ticks / 600000000 % 60) ++ 58#16 :: padded 2 (ticks / 10000000 % 60)
+  (sign ++ front ++ clock ++ if ticks % 10000000 = 0 ∧ kind ≠ 2#32 then [] else 46#16 :: part).toArray
+
+/-- The same in a format of several characters. -/
+def spanInFormat (format : Array (BitVec 16)) (time : BitVec 64) : Array (BitVec 16) :=
+  let ticks := time.toInt.natAbs
+  let piece (u count : Nat) : Option (List (BitVec 16)) :=
+    if u = 100 then some (padded count (ticks / 864000000000))
+    else if u = 104 then some (padded count (ticks / 36000000000 % 24))
+    else if u = 109 then some (padded count (ticks / 600000000 % 60))
+    else if u = 115 then some (padded count (ticks / 10000000 % 60))
+    else if u = 102 then some (fraction false count ticks)
+    else if u = 70 then some (fraction true count ticks)
+    else none
+  (formatLoop false piece (2 * format.size + 2) format.toList []).reverse.toArray
+
+/-- How far the clock of the machine is from UTC at a point in time, in ticks. The system says which zone it is in. -/
+opaque Memory.localZone (m : Memory) (time : BitVec 64) : BitVec 64
+
+/-- What .NET writes for a point in time in a format, with the calendar, the names and the signs of a culture: 0 and the text, 1 when the patterns of the culture are none, 2 when its calendar does not have that day. `zone` is the smallest number
+when the time has none of its own. -/
+opaque Memory.dateInCulture (m : Memory) (dates : BitVec 64) (format : Array (BitVec 16)) (time zone : BitVec 64) : BitVec 32 × Array (BitVec 16)
 
 end Dotnet

@@ -232,6 +232,39 @@ public static class HalfMadeTextSamples
 
     public static string OfAnyEncoding(Encoding? a, byte[]? b) => a!.GetString(b!);
 
+    public static string ADateInAGivenCulture(DateTime a, CultureInfo? b) => a.ToString("d MMM", b) + a.ToString("s", b) + a.ToString(b);
+
+    public static string ADateInTheFormatsOfACulture(DateTime a, DateTimeFormatInfo? b) => a.ToString("D", b) + 5.ToString(b);
+
+    /// <summary>.NET writes a date letter by letter into the room that the builder has left. Where it does not fit and the builder may not grow, some letters stay there.</summary>
+    public static StringBuilder DatesInABuilderThatMayNotGrow(byte a, DateTime b)
+    {
+        var all = new StringBuilder(2, 12 + (a % 20));
+        try
+        {
+            all.Append(CultureInfo.InvariantCulture, $"<{b:yyyy-MM-dd}>{b:G}|{b,-24:dd.MM}");
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            all.Length = 1;
+        }
+        return all;
+    }
+
+    public static StringBuilder FormattedDatesInABuilderThatMayNotGrow(byte a, DateTimeOffset b)
+    {
+        var all = new StringBuilder(2, 12 + (a % 20));
+        try
+        {
+            all.AppendFormat(CultureInfo.InvariantCulture, "{0:ddd d.M}.{0:HH:mm}{1,-9:HH}", b, b.Date);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            all.Length = 1;
+        }
+        return all;
+    }
+
     /// <summary>A copy can write something else for what it does not have, and a model does not take it for what it is a copy of.</summary>
     public static byte[] InACopyWithAnotherText(string? a, string? b)
     {

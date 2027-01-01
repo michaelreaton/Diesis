@@ -114,12 +114,26 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             random.NextBytes(bytes);
             return new BigInteger(bytes);
         }
+        if (Date(type) is { } date) return date;
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
         object made = Unwritten(type);
         Fill(made, depth);
         return made;
+    }
+
+    /// <summary>A point in time. Its constructors refuse most numbers, and .NET relies on that when it writes one. Null for another type.</summary>
+    private object? Date(Type type)
+    {
+        if (type != typeof(DateTime) && type != typeof(DateOnly) && type != typeof(TimeOnly) && type != typeof(DateTimeOffset)) return null;
+        long ticks = random.Next(8) switch { 0 => 0, 1 => DateTime.MaxValue.Ticks, 2 => random.NextInt64(3_652_059) * TimeSpan.TicksPerDay, 3 => random.NextInt64(315_537_897_600) * TimeSpan.TicksPerSecond, _ => random.NextInt64(DateTime.MaxValue.Ticks + 1) };
+        var time = new DateTime(ticks, (DateTimeKind)random.Next(3));
+        if (type == typeof(DateTime)) return time;
+        if (type == typeof(DateOnly)) return DateOnly.FromDateTime(time);
+        if (type == typeof(TimeOnly)) return TimeOnly.FromDateTime(time);
+        long least = Math.Max(-840, -(ticks / TimeSpan.TicksPerMinute)), most = Math.Min(840, (DateTime.MaxValue.Ticks - ticks) / TimeSpan.TicksPerMinute);
+        return new DateTimeOffset(ticks, TimeSpan.Zero).ToOffset(TimeSpan.FromMinutes(random.Next(3) == 0 ? 0 : random.NextInt64(least, most + 1)));
     }
 
     /// <summary>An object before its constructor has run. .NET runs the static constructor of the type first, and that can fail outside of the program that it was written for.</summary>

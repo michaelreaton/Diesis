@@ -392,6 +392,7 @@ internal sealed partial class MemoryTranslator
             ClassOfEnums => MeaningOfEnum(called, count),
             ClassOfEncodings or ClassOfUtf8 or ClassOfUtf8 + ".UTF8EncodingSealed" or "System.Text.ASCIIEncoding" or "System.Text.ASCIIEncoding.ASCIIEncodingSealed" or "System.Text.Latin1Encoding" or "System.Text.Latin1Encoding.Latin1EncodingSealed" or ClassOfUtf16 => MeaningOfEncoding(called),
             "System.Number" => MeaningOfNumbers(called, count),
+            "System.DateTime" or "System.DateTimeOffset" or "System.DateOnly" or "System.TimeOnly" or "System.TimeSpan" => MeaningOfWrittenDate(called, count),
             "System.Convert" or "System.HexConverter" or "System.Buffers.Text.Base64" or "System.Buffers.Text.Base64Url" => MeaningOfBytesAsText(called, count),
             "System.MemoryExtensions" when called.Name == "AsSpan" && count == 1 && first!.Is(PrimitiveTypeCode.String) => SpanOfText,
             "System.Char" or ClassOfLetters => MeaningOfLetters(called, count),

@@ -99,6 +99,17 @@ internal interface IRunWorld
     /// <summary>The same for the invariant culture, as its own property gives it.</summary>
     ulong InvariantFormat(bool isForDates);
 
+    /// <summary>How far the clock of the machine is from UTC at a point in time, in ticks.</summary>
+    long LocalZone(ulong time);
+
+    /// <summary>What .NET writes for a point in time with a <c>DateTimeFormatInfo</c>.</summary>
+    /// <param name="dates">The number of that object.</param>
+    /// <param name="format">The format. It can be empty.</param>
+    /// <param name="time">The bits of a <c>DateTime</c>.</param>
+    /// <param name="zone">How far the clock is from UTC in ticks. The smallest number when the time has none of its own.</param>
+    /// <returns>A status and the text. 1 is a format that is none, and 2 a day that the calendar does not have.</returns>
+    (uint Status, string Text) DateInCulture(ulong dates, string format, ulong time, long zone);
+
     /// <summary>The text that .NET keeps for a name of an enum.</summary>
     ulong KeptName(string type, string name);
 
@@ -494,6 +505,12 @@ internal sealed class RunMemory
             case "currentNumbers": return (UInt128)_store.World.PartOf(_store.World.CurrentCulture, "NumberFormat");
             case "numbersOf": return (UInt128)_store.World.PartOf(U(0), "NumberFormat");
             case "datesOf": return (UInt128)_store.World.PartOf(U(0), "DateTimeFormat");
+            case "localZone": return (UInt128)(ulong)_store.World.LocalZone(U(0));
+            case "dateInCulture":
+            {
+                (uint status, string text) = _store.World.DateInCulture(U(0), Units(1), U(2), (long)U(3));
+                return new object[] { (UInt128)status, ModelRunner.UnitsOf(text) };
+            }
             case "lettersOf": return (UInt128)_store.World.PartOf(U(0), "TextInfo");
             case "orderOf": return (UInt128)_store.World.PartOf(U(0), "CompareInfo");
             case "inCase": return UnitsOfText(_store.World.InCase(U(0), (bool)a[1], Units(2)));
