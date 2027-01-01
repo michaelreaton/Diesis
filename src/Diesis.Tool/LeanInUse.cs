@@ -67,7 +67,6 @@ internal static class LeanInUse
     {
         byte[] start = new byte[FirstLine];
         using FileStream plain = File.OpenRead(path);
-        // A command of Diesis reads no compressed export. The kernel says so.
         using Stream file = IsCompressed(plain) ? new GZipStream(plain, CompressionMode.Decompress) : plain;
         int length = Array.IndexOf(start, (byte)'\n', 0, file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false));
         if (length < 0) return null;
