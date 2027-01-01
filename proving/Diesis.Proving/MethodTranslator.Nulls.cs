@@ -131,7 +131,9 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a call hands over null, or something of which nobody has asked yet, for a parameter that has a <c>?</c>.</summary>
-    private bool IsPerhapsNull(CodeParameter parameter, ModelValue argument) => (argument == _null || argument.Type.IsOptional) && parameter.MayBeNull;
+    private bool IsPerhapsNull(CodeParameter parameter, ModelValue argument) => IsPerhapsNull(argument) && parameter.MayBeNull;
+
+    private bool IsPerhapsNull(ModelValue argument) => argument == _null || argument.Type.IsOptional;
 
     /// <summary>The same, for a parameter that is known.</summary>
     private ModelValue HandedOver(ModelValue value, CodeParameter parameter, ModelType type, List<ModelType> handed, CilInstruction instruction)
@@ -143,7 +145,7 @@ internal sealed partial class MethodTranslator
         if (value.Type == type) return value;
         if (type.IsOptional && value == _null) return _values.None(type);
         ModelType content = type.IsOptional ? type.Element! : type;
-        if (value.Type != content) value = AsBase(value, content, instruction, handed) ?? throw Refuse(value == _null ? "an argument that is null" : "a value of another type than its place", instruction);
+        if (value.Type != content) value = AsBase(value, content, instruction, handed) ?? throw Refuse(value == _null ? ArgumentNull : "a value of another type than its place", instruction);
         return type.IsOptional ? _values.Some(value) : value;
     }
 

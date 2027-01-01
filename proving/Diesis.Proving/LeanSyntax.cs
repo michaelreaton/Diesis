@@ -763,6 +763,9 @@ internal static class LeanNames
         }
         foreach (CodeTypeArgument known in method.KnownTypes)
             name += "_type_" + PlainText(known.Type.Display);
+        string?[] parameters = method.NullAt.Count > 0 ? method.ParameterNames() : [];
+        foreach (int at in method.NullAt)
+            name += NullAt + (parameters[at] is { } parameter && IsPlain(parameter) && parameters.Count(p => p == parameter) == 1 ? parameter : (at + 1).ToString(CultureInfo.InvariantCulture));
         if (method.On is { } below) name += "_on_" + PlainText(below.Text);
         return $"{around}.{Own(name)}";
     }
@@ -786,6 +789,13 @@ internal static class LeanNames
         => assembly.TypesInLean[structure].Select(type => CodeTypes.RecordOf(assembly, type, [])).FirstOrDefault();
 
     private static IEnumerable<string> TextsOf(CilMethod method) => method.Signature.ParameterTypes.Select(static p => PlainText(p.Text));
+
+    /// <summary>Between the name of a method and that of a parameter for which a call hands over null.</summary>
+    private const string NullAt = "_null_at_";
+
+    /// <summary>Whether the name of a parameter can stand in that of a method as it is, and is neither like a number nor like two parameters.</summary>
+    private static bool IsPlain(string parameter)
+        => !char.IsAsciiDigit(parameter[0]) && parameter.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_') && !parameter.Contains(NullAt, StringComparison.Ordinal);
 
     private static string PlainText(string type)
     {

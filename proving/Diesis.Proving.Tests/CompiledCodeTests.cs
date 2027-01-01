@@ -75,7 +75,7 @@ public class CompiledCodeTests
     private const string Texts = "Diesis.Samples.Payment.new Diesis.Samples.Payment.Plus Diesis.Samples.Payment.IsIn Diesis.Samples.Label Diesis.Samples.Named Diesis.Samples.Texts Diesis.Samples.Refused.OfText Diesis.Samples.Refused.Text";
 
     /// <summary>Fields and results that may be null.</summary>
-    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir";
+    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir Diesis.Samples.HandedNull";
 
     /// <summary>Objects of any type that are tested for one, as in <c>Equals(object)</c>.</summary>
     private const string OfOneType = "Diesis.Samples.Mark Diesis.Samples.Badge Diesis.Samples.Tested";
@@ -672,9 +672,9 @@ public class CompiledCodeTests
     }
 
     [Theory]
-    [InlineData("OfNull", "an argument that is null")]
-    [InlineData("OfNullToo", "an argument that is null")]
-    [InlineData("OfNullUnmarked", "an argument that is null")]
+    [InlineData("KeptNull", "a field for an array or object that others have")]
+    [InlineData("KeptNullAsked", "a field for an array or object that others have")]
+    [InlineData("CallsItselfWithNull", "a method that calls itself with a place, an array or an object")]
     [InlineData("OfNoFunction", "an argument that is null")]
     [InlineData("Turned", "two references that may be to one place")]
     [InlineData("ByReference", "a reference to a reference")]
@@ -685,7 +685,6 @@ public class CompiledCodeTests
     [InlineData("AskedInAMethod", "a struct with an array or object that is cleared")]
     [InlineData("UsedForNothing", "a struct with an array or object that is cleared")]
     [InlineData("Shared", "a field for an array or object that others have")]
-    [InlineData("Unmarked", "a test whether a field is null")]
     [InlineData("UnmarkedAny", "a test whether a field is null")]
     [InlineData("LastGiven", "a loop that gives a variable an object that may be null")]
     [InlineData("LastInAField", "a loop that gives a variable an object that may be null")]

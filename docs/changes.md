@@ -85,6 +85,9 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 - An `out` struct that is filled field by field, as the code for vectors and matrices does it: `result.X = left.X + right.X; result.Y = …`. Where `result` could
   be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
   can be filled like that also in a method with `SkipLocalsInit`.
+- Null in code without `#nullable`. When the code of an assembly shows that a field may be null, because it asks, writes null there, or has a constructor that
+  can end without a write to the field, a model has both cases. The null may come from a method of the same assembly. A call that hands over null, as in `Print(order, null)`, is about a model of the method with a case for it,
+  also where C# says that the parameter is never null.
 
 **Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
 file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,

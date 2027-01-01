@@ -1066,6 +1066,58 @@ public sealed class HandWrittenCodeTests
         Assert.True(new ModelRunner(models).Agrees(model, given, result, exception, out string ends), $"{name}({string.Join(", ", input)}): the model {ends}, and .NET {exception ?? result?.ToString()}");
     }
 
+    /// <summary>.NET runs a method that does not look at its object also without one, when the call does not ask for it. No compiler writes that.</summary>
+    [Fact]
+    public void A_method_that_does_not_look_at_its_object_is_not_called_on_null()
+        => Check(module =>
+        {
+            TypeBuilder lambda = module.DefineType("Lambda", TypeAttributes.Sealed);
+            lambda.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute).GetConstructor([])!, []));
+            MethodBuilder next = Method(lambda, "Next", MethodAttributes.Assembly, typeof(int), [typeof(int)], OpCodes.Ldarg_1, OpCodes.Ldc_I4_1, OpCodes.Add);
+            TypeBuilder user = module.DefineType("User");
+            Method(user, "Called", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [], OpCodes.Ldnull, OpCodes.Ldc_I4_5, (OpCodes.Call, (MethodInfo)next));
+            Method(user, "Asked", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [], OpCodes.Ldnull, OpCodes.Ldc_I4_5, (OpCodes.Callvirt, (MethodInfo)next));
+            lambda.CreateType();
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Assert.Equal(6, Run(loaded, "Called"));
+            Assert.Equal(typeof(NullReferenceException), Run(loaded, "Asked"));
+            Assert.Equal("an argument that is null", Reason(path, "User.Called"));
+            Assert.Equal("System.NullReferenceException", Assert.IsType<ThrowStep>(CompiledCodeTests.ModelsOf(path, "User.Asked").Methods.Single().Model.Root.Step).Exception);
+        });
+
+    /// <summary>What the code of an assembly shows about null is looked for in all of it. Code that nobody can read, or that names one of two fields, shows nothing, and takes no model from the rest.</summary>
+    [Fact]
+    public void Code_that_cannot_be_read_takes_no_model_from_other_classes()
+        => Check(module =>
+        {
+            TypeBuilder two = module.DefineType("Two`1");
+            two.DefineGenericParameters("T");
+            FieldBuilder number = two.DefineField("X", typeof(int), FieldAttributes.Public);
+            two.DefineField("X", typeof(string), FieldAttributes.Public);
+            TypeBuilder other = module.DefineType("Other");
+            Type closed = two.MakeGenericType(typeof(int));
+            Method(other, "OneOfTwo", MethodAttributes.Public | MethodAttributes.Static, typeof(bool), [closed], OpCodes.Ldarg_0, (OpCodes.Ldfld, TypeBuilder.GetField(closed, number)), OpCodes.Ldnull, OpCodes.Ceq);
+            Method(other, "TooFew", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [], OpCodes.Ldnull, OpCodes.Pop, OpCodes.Pop);
+            // It has a body, and nothing in it.
+            other.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator();
+            TypeBuilder user = module.DefineType("User");
+            FieldBuilder items = user.DefineField("Items", typeof(int[]), FieldAttributes.Public);
+            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int[])]);
+            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, items), OpCodes.Ret]);
+            // No constructor, whatever its name says.
+            Method(user, ".ctor", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []);
+            Method(user, "Length", MethodAttributes.Public, typeof(int), [], OpCodes.Ldarg_0, (OpCodes.Ldfld, items), OpCodes.Ldlen, OpCodes.Conv_I4);
+            two.CreateType();
+            other.CreateType();
+            user.CreateType();
+        }, (path, _) =>
+        {
+            MethodModel model = CompiledCodeTests.ModelsOf(path, "User.Length").Methods.Single().Model;
+            Assert.All(model.Parameters[0].Type.Parts, static field => Assert.False(field.Type.IsOptional));
+        });
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, gives, takes);

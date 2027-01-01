@@ -238,7 +238,7 @@ internal static class NullWays
         public static int SetValueFromOld(Old old) { var made = new New(new One(5)) { SureValue = old.Value }; return made.SureValue is null ? 1 : 0; }
         public static int PerhapsFromOld(Old old) { var made = new New(new One(5)); made.PerhapsValue = old.Get(); return made.PerhapsValue is null ? 1 : 0; }
         public static int EitherOld(bool flag, Old a, Old b) { One x = flag ? a.Value : b.Value; return x is null ? 1 : 0; }
-        public static int OldInALoop(Old old, int count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
+        public static int OldInALoop(Old old, byte count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
         public static int LocalFunction(Old old) { return Asks(old.Value); static int Asks(One x) => x is null ? 1 : 0; }
         public static int Lambda(Old old) { return Apply(old.Value, static x => x is null ? 1 : 0); }
         private static int Apply(One x, Func<One, int> of) => of(x);
@@ -477,7 +477,7 @@ internal static class NullWays
         public static int SetValueFromOld(Old old) { var made = new New(new Box()) { SureValue = old.Value }; return made.SureValue is null ? 1 : 0; }
         public static int PerhapsFromOld(Old old) { var made = new New(new Box()); made.PerhapsValue = old.Get(); return made.PerhapsValue is null ? 1 : 0; }
         public static int EitherOld(bool flag, Old a, Old b) { Box x = flag ? a.Value : b.Value; return x is null ? 1 : 0; }
-        public static int OldInALoop(Old old, int count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
+        public static int OldInALoop(Old old, byte count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
         public static int LocalFunction(Old old) { return Asks(old.Value); static int Asks(Box x) => x is null ? 1 : 0; }
         public static int Lambda(Old old) { return Apply(old.Value, static x => x is null ? 1 : 0); }
         private static int Apply(Box x, Func<Box, int> of) => of(x);
@@ -706,7 +706,7 @@ internal static class NullWays
         public static int SetValueFromOld(Old old) { var made = new New([5]) { SureValue = old.Value }; return made.SureValue is null ? 1 : 0; }
         public static int PerhapsFromOld(Old old) { var made = new New([5]); made.PerhapsValue = old.Get(); return made.PerhapsValue is null ? 1 : 0; }
         public static int EitherOld(bool flag, Old a, Old b) { int[] x = flag ? a.Value : b.Value; return x is null ? 1 : 0; }
-        public static int OldInALoop(Old old, int count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
+        public static int OldInALoop(Old old, byte count) { int found = 0; for (int i = 0; i < count; i++) if (old.Get() is null) found++; return found; }
         public static int LocalFunction(Old old) { return Asks(old.Value); static int Asks(int[] x) => x is null ? 1 : 0; }
         public static int Lambda(Old old) { return Apply(old.Value, static x => x is null ? 1 : 0); }
         private static int Apply(int[] x, Func<int[], int> of) => of(x);

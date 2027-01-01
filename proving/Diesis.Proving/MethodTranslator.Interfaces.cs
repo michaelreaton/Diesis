@@ -50,6 +50,10 @@ internal sealed partial class MethodTranslator
     /// <summary>Whether a property was read through an interface, here or in a method that is called.</summary>
     private bool _restsOnInterfaces;
 
+    /// <summary>Whether a call reads properties through an interface. Behind null there is no object that could have any.</summary>
+    private bool RestsOnInterfaces(MethodModel model, ModelValue?[] given)
+        => model.SteadyInterfaces.Count > 0 && given.Where((g, i) => g != _null && model.Inputs[i] is { } input && InterfacesIn([input]).Length > 0).Any();
+
     /// <summary>The interfaces behind which the method is given objects, as the code calls them. An object of which it only makes a result counts as well: what the result gives is said, too.</summary>
     private string[] SteadyInterfaces(IEnumerable<ModelValue?> inputs)
     {

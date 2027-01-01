@@ -25,7 +25,27 @@ internal sealed partial class CodeAssembly
         CustomAttributeHandleCollection attributes = definition.GetCustomAttributes();
         // What is read or written there may be null all the same. For a field that the compiler makes, it writes that elsewhere.
         if (HasAttribute(attributes, MaybeNull) || HasAttribute(attributes, AllowNull) || MayBeNullBehind(definition, field)) return 2;
-        return MarkIn(attributes, "System.Runtime.CompilerServices.NullableAttribute") ?? MarkAround(definition.GetDeclaringType(), IsSeen((int)(definition.Attributes & FieldAttributes.FieldAccessMask)));
+        int mark = MarkIn(attributes, "System.Runtime.CompilerServices.NullableAttribute") ?? MarkAround(definition.GetDeclaringType(), IsSeen((int)(definition.Attributes & FieldAttributes.FieldAccessMask)));
+        // Code that says nothing about null shows it all the same.
+        return mark == 0 && FieldsThatAreNull.Contains(field) ? 2 : mark;
+    }
+
+    /// <summary>Those of which <see cref="NullsInOldCode"/> finds that they are null at some time.</summary>
+    private HashSet<FieldDefinitionHandle> FieldsThatAreNull => field ??= NullsInOldCode.FieldsOf(this);
+
+    /// <summary>The field of this assembly that a method gives, when it is the getter of a property that does nothing else.</summary>
+    public FieldDefinitionHandle? FieldGivenBy(MethodDefinitionHandle handle)
+    {
+        MethodDefinition method = Metadata.GetMethodDefinition(handle);
+        if (method.RelativeVirtualAddress == 0 || !Metadata.GetString(method.Name).StartsWith("get_", StringComparison.Ordinal)) return null;
+        FieldDefinitionHandle? given = null;
+        foreach (CilInstruction instruction in CilCode.Read(BodyAt(method.RelativeVirtualAddress).GetILReader(), ""))
+        {
+            if (instruction.Operation != ILOpCode.Ldfld) continue;
+            if (given is not null) return null;
+            given = CodeTypes.OwnFieldOf(this, CilStack.TokenOf(instruction));
+        }
+        return given is { } own && OnlyGives(method, own) ? own : null;
     }
 
     /// <summary>The same for what a property gives. The mark is at the result of its getter, or null is allowed at the value of its setter.</summary>

@@ -19,7 +19,7 @@ public class ElementTests
     /// <summary>The methods of <c>RecordCalls</c> that run a method of the object, which a derived record can have of its own.</summary>
     private static readonly string[] AnsweredByAMethod =
     [
-        "IsNothing", "IsSomething", "ThereIsNothing", "ThereIsSomething", "AreEqual", "AreNotEqual", "AreEqualOrNull", "EqualsAnother", "Changed", "Copied", "ReadsWhatOthersCanWrite", "CallsWhatOthersCanWrite",
+        "IsNothing", "IsSomething", "ThereIsNothing", "ThereIsSomething", "AreEqual", "AreNotEqual", "AreEqualOrNull", "EqualsAnother", "EqualsAny", "EqualsAnyNull", "EqualsNull", "Changed", "Copied", "ReadsWhatOthersCanWrite", "CallsWhatOthersCanWrite",
         "ByTheComparer",
     ];
 
@@ -176,10 +176,7 @@ public class ElementTests
         // An object of the derived record would run a method of its own. So the model says that there is none, or there is no model. The questions that no method answers have a model without a condition,
         // and so have all of the sealed record.
         Assert.Equal(AnsweredByAMethod.Order(StringComparer.Ordinal), exact.Order(StringComparer.Ordinal));
-        // The Equals for objects hands null to the one for the record's own type when it has null or an object of another type, and the model of that one does not take null. The model of an Equals that leaves the question for
-        // null to one that a person wrote takes it, so EqualsNullBelow is not among them.
-        string[] expected = [.. ((string[])["EqualsNull", "EqualsAnyNull", "EqualsAny"]).Select(static name => $"{name}: an argument that is null"),
-            "AreEqualOrNullBelowPlain: a comparison of objects", "EqualsOfTwo: the type object", "AreOne: a comparison of objects",
+        string[] expected = ["AreEqualOrNullBelowPlain: a comparison of objects", "EqualsOfTwo: the type object", "AreOne: a comparison of objects",
             // The class is known here, but neither the hash code nor the text of a record has a model.
             "Hash: the method System.Collections.Generic.EqualityComparer<System.Type>.get_Default()", "Text: the method System.String.GetRawStringData()", "InAText: the text of a value of the type Diesis.Samples.OpenDot"];
         Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(refused.Order(StringComparer.Ordinal)), $"not refused: {string.Join("; ", expected.Except(refused))}\nrefused: {string.Join("; ", refused.Except(expected))}");

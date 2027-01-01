@@ -134,32 +134,8 @@ internal sealed partial class MethodTranslator
         _constrained = null;
         if (instruction.Operation == ILOpCode.Callvirt && callee.IsOverridable) callee = Overriding(callee, instruction, state);
 
+        ModelValue?[] given = TakeArguments(ref callee, isNew: false, instruction, state);
         IReadOnlyList<CodeParameter> parameters = callee.Parameters;
-        var given = new ModelValue?[parameters.Count];
-        for (int i = given.Length - 1; i >= 0; i--)
-        {
-            ModelValue argument = Pop(state, instruction);
-            if (IsFunction(argument))
-            {
-                given[i] = Narrow(state, argument, parameters[i].Type, instruction);
-                continue;
-            }
-            given[i] = parameters[i].IsTested ? ToTest(state, argument, parameters[i], instruction) : IsPerhapsNull(parameters[i], argument) ? argument : Taken(i, argument);
-        }
-        for (int i = 0; i < given.Length; i++)
-            if (given[i] is { } argument && IsPerhapsNull(parameters[i], argument) && !IsOptional(parameters[i])) given[i] = Taken(i, argument);
-
-        ModelValue Taken(int number, ModelValue argument)
-        {
-            if (parameters[number].IsThis && argument.Type.CanBeNull) FollowValue(argument, instruction);
-            else if (parameters[number].IsPlace) PlaceOf(argument, instruction);
-            return parameters[number].IsPlace ? argument : Narrow(state, argument, parameters[number].Type, instruction);
-        }
-        if (given.Any(static g => g is not null && IsFunction(g)))
-        {
-            callee = WithFunctions(callee, given, instruction);
-            parameters = callee.Parameters;
-        }
         if (IsItself(callee, instruction)) throw Refuse("a recursive method that gives back an exception", instruction);
 
         if (OnItsClass(callee, given.Length > 0 ? given[0] : null, instruction, state) is { } below)
@@ -171,7 +147,7 @@ internal sealed partial class MethodTranslator
         if (model.UsesThrowOnlyMessages && !_inThrowOnly) throw Refuse("a message of an exception that is not thrown", instruction);
         // Whoever calls this method has to throw what it gives as well.
         _usedThrowOnlyMessages |= model.UsesThrowOnlyMessages;
-        _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
+        _restsOnInterfaces |= RestsOnInterfaces(model, given);
         AskKeysOf(model, given);
         if (model.Written.Count > 0 || model.WrittenPlaces.Count > 0) throw Refuse("an exception from a method that changes state", instruction);
         if (_handled.Count > 0) RequireRoom(model, instruction);

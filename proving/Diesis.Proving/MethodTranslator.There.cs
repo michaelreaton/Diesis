@@ -340,7 +340,7 @@ internal sealed partial class MethodTranslator
     /// <summary>A method that is called has asked whether something is there. Its model has the answer that it is, so the caller has to know that.</summary>
     private void RequireAnswers(MethodModel model, ModelValue?[] given, ModelValue[] arguments, CodeState state, CilInstruction instruction)
     {
-        if (model.Asked.Parameters.Any(n => given[n] == _null)) throw Refuse("an argument that is null", instruction);
+        if (model.Asked.Parameters.Any(n => given[n] == _null)) throw Refuse(ArgumentNull, instruction);
         if (!model.Asked.IsAlways)
         {
             Reason? asked = For(model.Asked, given, arguments, state, instruction);

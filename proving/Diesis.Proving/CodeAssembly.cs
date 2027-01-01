@@ -1065,6 +1065,12 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// <summary>For a method that a class inherits and that calls what the class has in its own way: the class. The method then has a model of its own for each such class. Else null.</summary>
     public CilType? On { get; init; }
 
+    /// <summary>
+    /// The parameters for which a call hands over null, or something that may be null, although nothing in the code says that they may be: a method in code without <c>#nullable</c>, or one that is given <c>null!</c>. The method then
+    /// has a model of its own with a case for null there.
+    /// </summary>
+    public IReadOnlyList<int> NullAt { get; init; } = [];
+
     /// <summary>Whether it is a lambda without captured variables. It has an object without fields, of which nobody ever asks anything.</summary>
     /// <remarks>Anybody can write the mark of the compiler. So the code is asked whether that is so.</remarks>
     public bool HasNoObject => _hasNoObject ??= !IsStatic && !IsConstructor && !IsVirtual && Assembly.IsMadeByCompiler(DeclaringType) && !CodeTypes.IsStruct(Assembly, DeclaringType) && Assembly.IsLast(DeclaringType)
@@ -1235,7 +1241,7 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         IEnumerable<CodeParameter> own = Signature.ParameterTypes.Select((t, i) => Functions.FirstOrDefault(f => f.Parameter == i) is { } function ? ObjectOf(function, names[i])
             : KnownTypes.FirstOrDefault(k => k.Parameter == i) is { } known ? new CodeParameter(names[i], nothing, false, false) { KnownType = known.Type }
             : tested[i] is { } one ? new CodeParameter(names[i], one, CodeTypes.HasPlace(one), false) { IsTested = true, MayBeNull = true }
-            : t.IsPlace ? new CodeParameter(names[i], t.Element!, true, written[i]) { Way = written[i] ? ParameterWay.Out : onlyRead[i] ? ParameterWay.In : ParameterWay.Ref } : new CodeParameter(names[i], t, CodeTypes.HasPlace(t), false) { MayBeNull = marked[i] && t.IsReference });
+            : t.IsPlace ? new CodeParameter(names[i], t.Element!, true, written[i]) { Way = written[i] ? ParameterWay.Out : onlyRead[i] ? ParameterWay.In : ParameterWay.Ref } : new CodeParameter(names[i], t, CodeTypes.HasPlace(t), false) { MayBeNull = (marked[i] || NullAt.Contains(i)) && t.IsReference });
         if (IsStatic) return [.. own];
         if (HasNoObject) return [new CodeParameter("self", nothing, false, false), .. own];
         TypeDefinitionHandle type = DeclaringType;
@@ -1402,11 +1408,11 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool Equals(CilMethod? other) => other is not null && other.Assembly == Assembly && other.Handle == Handle
         && CilContext.AreSame(Context.OfType, other.Context.OfType) && CilContext.AreSame(TypeArguments, other.TypeArguments)
-        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && On.SameAs(other.On));
+        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && NullAt.SequenceEqual(other.NullAt) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && On.SameAs(other.On));
 
     public override bool Equals(object? obj) => Equals(obj as CilMethod);
 
-    public override int GetHashCode() => HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text);
+    public override int GetHashCode() => HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text, NullAt.Count);
 }
 
 /// <summary>How a method is given something.</summary>

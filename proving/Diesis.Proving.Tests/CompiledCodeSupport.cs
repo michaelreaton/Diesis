@@ -250,6 +250,7 @@ internal static class CompiledCodeSupport
     {
         CilTypeKind.Generic => TypeOf(assembly, type.Element!).MakeGenericType([.. type.Arguments.Select(t => TypeOf(assembly, t))]),
         CilTypeKind.Primitive => Type.GetType("System." + type.Primitive, throwOnError: true)!,
+        CilTypeKind.Array => TypeOf(assembly, type.Element!).MakeArrayType(),
         _ => assembly.GetTypes().FirstOrDefault(t => t.FullName?.Replace('+', '.') == type.Text) ?? (type.Text == "System.Numerics.BigInteger" ? typeof(BigInteger) : Type.GetType(type.Text, throwOnError: true)!),
     };
 
