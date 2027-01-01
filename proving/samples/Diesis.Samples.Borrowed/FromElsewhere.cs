@@ -153,7 +153,7 @@ public sealed class Lesson
 /// <summary>A class that has its interface from there.</summary>
 public sealed class Taker : ITake
 {
-    public int Taken;
+    internal int Taken;
 
     public int Take(int given) => Taken += given;
 }
@@ -161,7 +161,7 @@ public sealed class Taker : ITake
 /// <summary>A class that is derived from one of there.</summary>
 public class LargeBasket : Basket
 {
-    public int Extra;
+    internal int Extra;
 
     public override int Take(int given) => base.Take(given) + Extra;
 
@@ -187,7 +187,7 @@ public static class FromElsewhere
 
     public static int TakeAsInterface(int given)
     {
-        ITake taker = new Taker();
+        ITake taker = given < 0 ? new LargeBasket() : new Taker();
         return taker.Take(given) + taker.Take(given);
     }
 
