@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 update = runpy.run_path(str(Path(__file__).with_name("update-reports.py")))
+COUNT = runpy.run_path(str(Path(__file__).with_name("check-reports.py")))["COUNT"]  # the pictures have numbers from there too
 TAIL = "Checked   812,809   definitions\nAssumed         4   axioms\nFailed          0\nBudget          0   declined\n"
 JOB = "https://github.com/leanprover/lean-kernel-arena/actions/runs/{}/job/2"
 
@@ -100,7 +101,7 @@ class ArenaTests(unittest.TestCase):
     def test_a_fault_leaves_everything_as_it_was(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"], "scripts/update-reports.py"):
+            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"], COUNT, "scripts/update-reports.py"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / name, root / name)
             (root / "docs/nuget.md").write_text("no place for it", encoding="utf-8")
@@ -122,7 +123,7 @@ class ArenaTests(unittest.TestCase):
     def test_every_page_is_written_from_the_figures(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"]):
+            for name in ("README.md", "docs/arena.md", "docs/nuget.md", update["DRAW"], update["ARENA"], COUNT):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / name, root / name)
             figures = json.loads((root / update["ARENA"]).read_text(encoding="utf-8"))
