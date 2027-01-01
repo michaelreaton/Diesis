@@ -21,6 +21,9 @@ internal sealed class RunObject(string type, uint length, object?[] cells)
     public uint Length { get; } = length;
 
     public object?[] Cells { get; } = cells;
+
+    /// <summary>For an array with several dimensions, how many elements each of them has, and its first index.</summary>
+    public (uint Count, uint First)[] Dimensions { get; init; } = [];
 }
 
 /// <summary>A reference to a place.</summary>
@@ -43,6 +46,11 @@ internal interface IRunWorld
 
     /// <summary>The number of the object with the static fields of a type.</summary>
     ulong StaticsOf(string type);
+
+    /// <summary>The number of the object in a static field that is written once.</summary>
+    /// <param name="type">The type with the field.</param>
+    /// <param name="cell">The cell of the field.</param>
+    ulong OnceSet(string type, ulong cell);
 
     /// <summary>The number of a text in the code of an assembly.</summary>
     ulong Literal(string assembly, string text);
@@ -70,6 +78,21 @@ internal interface IRunWorld
     /// <summary>A number that only the system or the runtime knows.</summary>
     ulong Answer(string question, ulong time);
 
+    /// <summary>The number of the object that .NET has for a type.</summary>
+    ulong TypeOf(string type);
+
+    /// <summary>What .NET says of a type.</summary>
+    /// <param name="type">The number of its object.</param>
+    /// <param name="question">The name of a property or a method of <c>Type</c>.</param>
+    /// <param name="other">The number of what the method is given, or 0.</param>
+    bool TypeSays(ulong type, string question, ulong other);
+
+    /// <summary>What belongs to a type: the number of an object, or a number.</summary>
+    ulong TypeGives(ulong type, string question);
+
+    /// <summary>The name of the method that a class has for a virtual one.</summary>
+    string CodeFor(string type, string method);
+
     /// <summary>What <c>RuntimeHelpers.GetHashCode</c> gives for an object.</summary>
     int IdentityHash(ulong number);
 
@@ -78,6 +101,13 @@ internal interface IRunWorld
 
     /// <summary>The two objects of a <c>DependentHandle</c> that was there before the run. Null when there is none with this number.</summary>
     (ulong Target, ulong Dependent)? HandleOf(ulong number);
+
+    /// <summary>What a call does of which the model says that nobody knows it. A run that does not find it out ends here.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="memory">The memory before it.</param>
+    /// <param name="given">What it is given behind the memory.</param>
+    /// <param name="written">The texts that it may write to. Null for any.</param>
+    RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written) => throw new NotSupportedException($"Nobody knows what {call.Unknown} does.");
 }
 
 /// <summary>
@@ -91,6 +121,9 @@ internal sealed class RunMemory
 
     /// <summary>The type of a text of which nobody knows what it says. In the memory of a model it is a <c>string</c>.</summary>
     public const string UnknownText = "a text of .NET";
+
+    /// <summary>The number of an object of which nobody knows anything.</summary>
+    private const ulong NoObject = 1UL << 62;
 
     private sealed class Store(IRunWorld world)
     {
@@ -209,6 +242,29 @@ internal sealed class RunMemory
         return made;
     }
 
+    /// <summary>The memory after a call that no model knows.</summary>
+    /// <param name="contents">What stands in the objects now that the run has seen.</param>
+    public RunMemory AfterUnknown(IReadOnlyDictionary<ulong, RunObject> contents) => With(new Several([.. contents.Select(static o => new NewObject(o.Key, o.Value))]), asked: Asked + 1);
+
+    /// <summary>Whether some cells of an object are what they were before a call. What nobody knew before, nobody asks for.</summary>
+    /// <param name="before">The memory before the call.</param>
+    /// <param name="number">The object.</param>
+    /// <param name="first">The first cell.</param>
+    /// <param name="count">How many. Null for the whole object.</param>
+    public bool HasKept(RunMemory before, ulong number, int first, int? count)
+    {
+        if (before.Find(number) is not { } was) return true;
+        (string type, uint length, object?[] cells) = (was.Type, was.Length, [.. was.Cells.Select(Own)]);
+        if (Find(number) is not { } now || now.Type != type || now.Length != length) return false;
+        for (int i = first; i < (count is { } some ? first + some : Math.Min(cells.Length, now.Cells.Length)); i++)
+            if (cells[i] is not null && !(cells[i] is byte[] bytes ? now.Cells[i] is byte[] others && bytes.AsSpan().SequenceEqual(others) : cells[i]!.Equals(now.Cells[i]))) return false;
+        return true;
+    }
+
+    /// <summary>Whether everything that was there is as it was.</summary>
+    /// <param name="before">The memory before the call.</param>
+    public bool HasKeptAll(RunMemory before) => before.Known.ToArray().All(o => HasKept(before, o, 0, null));
+
     private sealed record Nothing : Change
     {
         public override Change Do(Store store) => this;
@@ -269,6 +325,14 @@ internal sealed class RunMemory
                 BytesAt(U(0), U(1), U(2), (ulong)bytes.Length);
                 return With(new NewBytes(U(0), U(1), (int)U(2), bytes));
             }
+            case "writeDouble" or "writeSingle":
+            {
+                byte[] bytes = BitsOf(a[3], out bool isNone);
+                BytesAt(U(0), U(1), U(2), (ulong)bytes.Length);
+                return With(new NewBytes(U(0), U(1), (int)U(2), bytes), asked: isNone ? Asked + 1 : null);
+            }
+            case "bitsOfDouble": return (UInt128)BitConverter.ToUInt64(BitsOf(a[0], out _));
+            case "bitsOfSingle": return (UInt128)BitConverter.ToUInt32(BitsOf(a[0], out _));
             case "readObject": return (UInt128)(CellAt(U(0), U(1)) is ulong number ? number : throw Outside("an object"));
             case "writeObject":
                 if (CellAt(U(0), U(1)) is not ulong) throw Outside("an object");
@@ -288,7 +352,15 @@ internal sealed class RunMemory
                 if (U(0) != U(3) || U(1) != U(4) || U(2) == U(5)) return this;
                 (ulong after, ulong before) = (U(2) - U(5), U(5) - U(2));
                 return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
-            case "ask": return With(null, asked: Asked + 1);
+            case "forgetKept":
+                // An object that nobody knows has a number that no object has. What asks for it finds nothing.
+                return With(new NewCells(U(0), 0, [.. Find(U(0))!.Cells.Select((c, i) => c switch
+                {
+                    ulong => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject,
+                    byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
+                    _ => c,
+                })]), asked: Asked + 1);
+            case "ask" or "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory": return With(null, asked: Asked + 1);
             case "askUnless": return (bool)a[0] ? this : With(null, asked: Asked + 1);
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
@@ -337,6 +409,9 @@ internal sealed class RunMemory
             }
             case "length": return (UInt128)(Find(U(0)) is { } measured ? measured.Type == UnknownText ? throw new NotSupportedException("the length of a text of .NET") : measured.Length : throw Outside("a length"));
             case "isOf": return Find(U(0)) is { } asked && TypeOf(asked) == (string)a[1];
+            case "placeAt": return U(0) == 0 ? Parts(default) : throw new NotSupportedException("where an address leads");
+            case "typeOf": return (UInt128)(Find(U(0)) is { } typed ? _store.World.TypeOf(TypeOf(typed)) : 0);
+            case "isSameType": return Find(U(0)) is { } left && Find(U(1)) is { } right && TypeOf(left) == TypeOf(right);
             case "next": return (UInt128)Next;
             case "top": return (UInt128)Top;
             case "givenText": return (UInt128)Next;
@@ -344,12 +419,8 @@ internal sealed class RunMemory
             case "addBlankText": return Add(new RunObject("string", (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
-            case "addArray":
-            {
-                var one = (string)a[1];
-                Bounded(U(2) * 8);
-                return Add(new RunObject((string)a[0], (uint)U(2), [.. Enumerable.Range(0, (int)U(2)).SelectMany(_ => Cells(one))]));
-            }
+            case "addArray": return Add(ArrayOf());
+            case "pushArray": return With(new NewObject(Top, ArrayOf()), top: Top - 1);
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
             case "push": return With(new NewObject(Top, new RunObject("variables", 0, Cells((string)a[0]))), top: Top - 1);
             case "pushBytes": return With(new NewObject(Top, new RunObject("variables", 0, [new byte[Bounded(U(0))]])), top: Top - 1);
@@ -359,9 +430,22 @@ internal sealed class RunMemory
                 Return();
                 return With(new Several([.. _store.Objects.Where(o => o.Value is not null && o.Key > Top && o.Key <= last).Select(static o => new NewObject(o.Key, null))]));
             }
-            case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("data", 0, Cells((string)a[1]))));
-            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)])) : throw Outside("a copy");
+            case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("a table in a file", 0, Cells((string)a[1]))));
+            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions }) : throw Outside("a copy");
+            case "setDimension":
+            {
+                RunObject grown = Find(U(0)) ?? throw Outside("an array");
+                (uint, uint)[] dimensions = [.. grown.Dimensions];
+                Array.Resize(ref dimensions, Math.Max(dimensions.Length, (int)U(1) + 1));
+                dimensions[(int)U(1)] = ((uint)U(2), 0);
+                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
+            }
+            // The run of the model and that of the method are on one thread.
+            case "threadNumber": return (UInt128)(uint)Environment.CurrentManagedThreadId;
+            case "dimension": return (UInt128)(Find(U(0))?.Dimensions is { } counts && U(1) < (ulong)counts.Length ? counts[(int)U(1)].Count : throw Outside("a dimension"));
+            case "firstIndex": return (UInt128)(Find(U(0))?.Dimensions is { } firsts && U(1) < (ulong)firsts.Length ? firsts[(int)U(1)].First : throw Outside("a dimension"));
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
+            case "virtualCode": return Find(U(0)) is { } self ? _store.World.CodeFor(TypeOf(self), (string)a[1]) : throw Outside("a virtual method");
             case "isCode": return CellAt(U(0), 1) is RunCode code && code.Method == (string)a[1];
             case "enter": return With(null, locks: Locks.SetItem(U(0), Locks.GetValueOrDefault(U(0)) + 1));
             case "exit": return With(null, locks: Locks.SetItem(U(0), Math.Max(0, Locks.GetValueOrDefault(U(0)) - 1)));
@@ -385,10 +469,30 @@ internal sealed class RunMemory
         }
 
         ulong U(int i) => (ulong)(UInt128)a[i];
+
+        // Of a type, with so many elements that have these cells.
+        RunObject ArrayOf()
+        {
+            Bounded(U(2) * 8);
+            return new RunObject((string)a[0], (uint)U(2), [.. Enumerable.Range(0, (int)U(2)).SelectMany(_ => Cells((string)a[1]))]);
+        }
         string[] Names(int i) => (string[])a[i];
         // Without the zero behind the last one.
         static Span<byte> Characters(RunObject text) => ((byte[])text.Cells[0]!).AsSpan(0, 2 * (int)text.Length);
         InvalidOperationException Outside(string what) => new($"The model reads or writes {what} at {U(0)} ({Find(U(0))?.Type}), where it is not, and has not asked.");
+    }
+
+    /// <summary>The bits of a real number. What is no number has some of the many patterns for that, with another seed another one.</summary>
+    private byte[] BitsOf(object real, out bool isNone)
+    {
+        isNone = real is double.NaN or float.NaN;
+        byte[] bytes = real is double number ? BitConverter.GetBytes(number) : BitConverter.GetBytes((float)real);
+        if (!isNone) return bytes;
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = _store.World.Leftover((Asked << 20) + (ulong)i);
+        // All bits of the exponent are ones, and the first one behind them says that nobody has to be told of it.
+        bytes[^1] |= 0x7f;
+        bytes[^2] |= (byte)(bytes.Length == 8 ? 0xf8 : 0xc0);
+        return bytes;
     }
 
     /// <summary>The most bytes that a run may take for one array.</summary>

@@ -69,7 +69,7 @@ internal sealed partial class MemoryTranslator
         CilType type = call.Method.Signature.ReturnType;
         CodeAssembly core = call.Method.Assembly;
         FieldDefinitionHandle field = core.Metadata.GetTypeDefinition(call.Method.DeclaringType).GetFields().Single(f => core.Metadata.StringComparer.Equals(core.Metadata.GetFieldDefinition(f).Name, "t_currentThread"));
-        ModelValue name = t._values.Text(ModelType.Text, t.NameOf(type, call.Instruction)), isThere = t.Says("whether the runtime has an object for this thread already", state), old = t.Answer("the object of this thread", state);
+        ModelValue name = t.NameIn(type, call.Instruction), isThere = t.Says("whether the runtime has an object for this thread already", state), old = t.Answer("the object of this thread", state);
         if (!t.Require(t._values.Or(t._values.Not(isThere), t.Of("isOf", WithoutWrites(state.Memory), old, name)), ref at, Lost, state)) return;
         // Where there was one before, nobody ever sees the new one.
         MemoryLayout layout = t.ObjectLayout(type, call.Instruction);
@@ -84,11 +84,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>For what is so rare that a model may leave it open: the model is lost there, and names the method.</summary>
     private static void SaysNothing(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-    {
-        t._silentAbout.Add(call.Method.Display);
-        Lost(t, state, at!);
-        at = null;
-    }
+        => t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
 
     // ---- the collector --------------------------------------------------------------------
 

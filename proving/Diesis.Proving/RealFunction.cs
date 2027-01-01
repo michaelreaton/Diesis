@@ -105,6 +105,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("top", number);
         yield return new("Dotnet.staticsOf", [name], number, false);
         yield return new("Dotnet.literal", [name, ModelType.Characters], number, false);
+        yield return new("Dotnet.onceSet", [name, number], number, false);
         yield return new("Dotnet.identityHash", [number], ModelType.Bits32, false);
         yield return Make("givenText", number);
         yield return Make("giveText", memory);
@@ -130,9 +131,36 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("isHandle", ModelType.Bool, number);
         yield return Make("targetOf", number, number);
         yield return Make("dependentOf", number, number);
+        yield return Make("keep", memory, memory, number);
+        yield return Make("keepAll", memory, memory);
+        yield return Make("keepCells", memory, memory, number, number, number);
         yield return Make("addBlankText", memory, ModelType.Bits32);
         yield return new("Dotnet.bytesOf", [name], ModelType.Bits32, false);
         yield return Make("fill", memory, number, number, number, number, number, number);
+        yield return new("Dotnet.Memory.isBelow", [name, name], ModelType.Bool, false);
+        yield return new("Dotnet.typeOf", [name], number, false);
+        yield return new("Dotnet.typeSays", [number, name, number], ModelType.Bool, false);
+        yield return new("Dotnet.typeGives", [number, name], number, false);
+        yield return Make("typeOf", number, number);
+        yield return Make("isSameType", ModelType.Bool, number, number);
+        yield return Make("placeAt", place, number);
+        yield return Make("forgetKept", memory, number);
+        yield return Make("virtualCode", name, number, name);
+        yield return Make("setDimension", memory, number, number, ModelType.Bits32);
+        yield return Make("threadNumber", ModelType.Bits32);
+        yield return Make("dimension", ModelType.Bits32, number, number);
+        yield return Make("firstIndex", ModelType.Bits32, number, number);
+        yield return Make("writeDouble", memory, number, number, number, ModelType.Double);
+        yield return Make("writeSingle", memory, number, number, number, ModelType.Single);
+        yield return Make("bitsOfDouble", number, ModelType.Double);
+        yield return Make("bitsOfSingle", ModelType.Bits32, ModelType.Single);
+        yield return Make("tellNumber", memory, number);
+        yield return Make("tellWide", memory, ModelType.Bits128);
+        yield return Make("tellDouble", memory, ModelType.Double);
+        yield return Make("tellSingle", memory, ModelType.Single);
+        yield return Make("tellName", memory, name);
+        yield return Make("tellMemory", memory, memory);
+        yield return Make("pushArray", memory, name, ModelType.Cells, ModelType.Bits32);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
     }
@@ -168,6 +196,17 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
 
     private static readonly Dictionary<string, RealFunction> ByName = All.ToDictionary(static f => f.Name);
 
+    /// <summary>The function that a method of <c>Math</c> is, when all that it is given and what it gives are real numbers of one type.</summary>
+    /// <param name="method">The name of the method.</param>
+    /// <param name="count">How many numbers it is given.</param>
+    /// <returns>Null when the library has none.</returns>
+    public static string? OfMath(string method, int count) => (method, count) switch
+    {
+        ("Abs" or "Sqrt" or "Floor" or "Ceiling" or "Truncate" or "Round" or "Exp" or "Log" or "Log10" or "Log2" or "Cbrt" or "Sin" or "Cos" or "Tan" or "Asin" or "Acos" or "Atan" or "Sinh" or "Cosh" or "Tanh", 1)
+            or ("Pow" or "Atan2" or "Max" or "Min", 2) => method.ToLowerInvariant(),
+        _ => null,
+    };
+
     /// <param name="type">Which kind of number it is about.</param>
     /// <param name="name">Its name in Lean without that of the type.</param>
     public static RealFunction Of(ModelType type, string name) => ByName[$"{type.Name}.{name}"];
@@ -179,6 +218,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     private static IEnumerable<RealFunction> Floating(ModelType type) =>
     [
         .. Same(type, 2, false, "add", "sub", "mul", "div", "rem", "max", "min", "pow", "atan2"),
+        .. Same(type, 3, false, "fma"),
         .. Same(type, 1, false, "neg", "abs", "sqrt", "floor", "ceiling", "truncate", "round", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt", "log2"),
         new($"{type.Name}.sort", [ModelType.ArrayOf(type)], ModelType.ArrayOf(type), false),
         new($"{type.Name}.eq", [type, type], ModelType.Bool, false),

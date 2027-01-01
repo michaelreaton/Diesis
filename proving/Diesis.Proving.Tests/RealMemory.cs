@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -21,7 +23,7 @@ internal sealed record RealReference(object? Object);
 /// <param name="library">Where the code is.</param>
 /// <param name="loaded">The assembly whose methods run.</param>
 /// <param name="seed">Which bytes stand where nobody has written.</param>
-internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
+internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, int seed = 0) : IRunWorld
 {
     private readonly Dictionary<object, ulong> _numbers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ulong, object> _objects = [];
@@ -48,8 +50,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     {
         if (!_objects.TryGetValue(number, out object? one)) return null;
         (string type, uint length, object?[] cells) = Read(one);
-        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]);
+        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one) };
     }
+
+    /// <summary>For an array with several dimensions, how many elements each has, and its first index.</summary>
+    public static (uint Count, uint First)[] DimensionsOf(object one)
+        => one is Array { Rank: > 1 } array ? [.. Enumerable.Range(0, array.Rank).Select(d => ((uint)array.GetLength(d), (uint)array.GetLowerBound(d)))] : [];
 
     public ulong StaticsOf(string type)
     {
@@ -68,6 +74,24 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         _statics.Add(type, number);
         return number;
     }
+
+    /// <summary>What to call an object that was there before, where a difference is told.</summary>
+    public static string NameOf(ulong number, object one) => one is Statics of ? $"the static fields of {of.Type}{(of.IsOfThread ? " (of a thread)" : "")}" : $"object {number}";
+
+    /// <summary>The object with the static fields of a type, or null when this run cannot have it.</summary>
+    public ulong? NumberOfStatics(string type)
+    {
+        try
+        {
+            return StaticsOf(type);
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public ulong OnceSet(string type, ulong cell) => Load(StaticsOf(type))!.Cells[(int)cell] is ulong number ? number : throw new InvalidOperationException($"no object in the cell {cell} of the static fields of {type}");
 
     public ulong Literal(string assembly, string text) => NumberOf(string.Intern(text));
 
@@ -111,9 +135,32 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
     }
 
-    /// <summary>Another number for each seed, so that nobody compares what depends on it.</summary>
-    /// <remarks>Methods calculate with what lies between two of them, so that has to be another one, too.</remarks>
-    public ulong Answer(string question, ulong time) => Mixed(time, 1) >> 1;
+    /// <summary>Whether the model has asked for a number that only the system knows, such as the time.</summary>
+    public bool HasGivenNumbers { get; private set; }
+
+    /// <summary>
+    /// Another number for each seed, so that nobody compares what depends on it. The seeds below 0 give the numbers at the limits, and the time that it is, which can lead another way. The seed 0 gives the time as well: a method that throws at each time that there will ever be does that in one run of its model, too.
+    /// </summary>
+    public ulong Answer(string question, ulong time)
+    {
+        HasGivenNumbers = true;
+        if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
+        // Methods calculate with what lies between two of them, so that has to be another number for each seed, too.
+        ulong any = Mixed(time, 1) >> 8;
+        answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
+        _answers.Add((question, time), answer);
+        return answer;
+    }
+
+    private readonly Dictionary<(string Question, ulong Time), ulong> _answers = [];
+
+    private static ulong? TimeOf(string clock) => clock switch
+    {
+        "the time in milliseconds" => (ulong)Environment.TickCount64,
+        "the time in ticks" => (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).Ticks,
+        "the time of the clock that never goes back" => (ulong)Stopwatch.GetTimestamp(),
+        _ => null,
+    };
 
     /// <summary>A number for a time and a seed, which says nothing about the one for another time or another seed.</summary>
     private ulong Mixed(ulong time, ulong kind) => Mix(Mix(time * 4 + kind) + (ulong)seed);
@@ -140,6 +187,25 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
 
+    public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
+
+    public bool TypeSays(ulong type, string question, ulong other)
+        => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+
+    public string CodeFor(string type, string method)
+    {
+        if (library.TypeNamed(type) is not { } of || library.MethodNamed(method) is not { } called) throw new NotSupportedException($"the method that {type} has for {method}");
+        bool isOfInterface = CodeTypes.IsInterface(called.Assembly, called.DeclaringType);
+        // What an array has for the interfaces of collections, .NET keeps in a class of its own.
+        if (of.Kind == CilTypeKind.Array && isOfInterface) throw new NotSupportedException($"the method that {type} has for {method}");
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(of.Kind == CilTypeKind.Array ? TypeOf(typeof(Array)) : of, called.Assembly);
+        CilMethod? runs = CodeTypes.IsStruct(of) ? CilMethod.InsteadOf(called, of) : isOfInterface ? CilMethod.InsteadOf(assembly, handle, of.Arguments, called) : VirtualMethods.On(assembly, handle, of.Arguments, called);
+        return runs is not null && library.NameOf(runs) is { } name ? name : throw new NotSupportedException($"the method that {type} has for {method}");
+    }
+
+    public ulong TypeGives(ulong type, string question)
+        => question == "GetTypeCode" ? (ulong)Type.GetTypeCode((Type)_objects[type]) : NumberOf(typeof(Type).GetProperty(question) is { } property ? property.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [])!.Invoke(_objects[type], null));
+
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
 
@@ -161,13 +227,36 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private static readonly ConditionalWeakTable<Assembly, Dictionary<string, Type>> s_named = [];
 
     /// <summary>A type by the name that a model has for it.</summary>
-    private Type? TypeNamed(string name) => TypeNamed(loaded, name);
+    private Type? TypeNamed(string name) => TypeNamed(loaded, name, n => library.TypeNamed(n) is { } known ? TypeOf(known) : null);
+
+    /// <summary>The type of .NET for one that the code has. Null when its assembly is not loaded. An assembly can be loaded more than once, and then it is the one that runs here.</summary>
+    private Type? TypeOf(CilType type)
+    {
+        switch (type.Kind)
+        {
+            case CilTypeKind.Array: return TypeOf(type.Element!)?.MakeArrayType();
+            case CilTypeKind.Generic:
+                Type?[] arguments = [.. type.Arguments.Select(TypeOf)];
+                return arguments.Contains(null) ? null : TypeOf(type.Element!)?.MakeGenericType(arguments!);
+            case CilTypeKind.Named:
+                (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
+                return AppDomain.CurrentDomain.GetAssemblies().Prepend(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
+            default: return TypeNamed(typeof(object).Assembly, type.Text);
+        }
+    }
+
+    /// <summary>What a type of .NET is called in a memory.</summary>
+    private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
-    public static Type? TypeNamed(Assembly loaded, string name)
+    /// <param name="loaded">The assembly.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="known">The types that somebody has given a name. Two assemblies can have types that are written alike, and then one of them has another name.</param>
+    public static Type? TypeNamed(Assembly loaded, string name, Func<string, Type?>? known = null)
     {
-        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2])?.MakeArrayType();
-        if (name.IndexOf('<', StringComparison.Ordinal) is > 0 and var at && name.EndsWith('>'))
+        if (known?.Invoke(name) is { } there) return there;
+        if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2], known)?.MakeArrayType();
+        if (name.EndsWith('>') && Opening(name) is > 0 and var at)
         {
             var parts = new List<Type?>();
             int depth = 0, from = at + 1;
@@ -176,7 +265,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                 if (name[i] == '<') depth++;
                 if (depth == 0 && name[i] is ',' or '>')
                 {
-                    parts.Add(TypeNamed(loaded, name[from..i].Trim()));
+                    parts.Add(TypeNamed(loaded, name[from..i].Trim(), known));
                     from = i + 1;
                 }
                 else if (name[i] == '>') depth--;
@@ -208,6 +297,18 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         }
     }
 
+    /// <summary>Where the last type arguments of a name begin. What the compiler makes for a lambda has such marks in its own name.</summary>
+    private static int Opening(string name)
+    {
+        int depth = 0, at = name.Length - 1;
+        for (; at > 0; at--)
+        {
+            if (name[at] == '>') depth++;
+            if (name[at] == '<' && --depth == 0) break;
+        }
+        return at;
+    }
+
     private readonly Dictionary<Type, CilType> _types = [];
 
     /// <summary>A type of .NET as the code has it.</summary>
@@ -217,6 +318,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
         CodeAssembly core = library.Load("System.Private.CoreLib");
         CilType found;
         if (type.IsSZArray) found = core.Types.GetSZArrayType(TypeOf(type.GetElementType()!));
+        else if (type.IsArray && type.GetArrayRank() > 1) found = core.Types.GetArrayType(TypeOf(type.GetElementType()!), new ArrayShape(type.GetArrayRank(), [], []));
         else if (type == typeof(object)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         else if (type == typeof(string)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
         else if (type.IsPrimitive) found = core.Types.GetPrimitiveType(Enum.Parse<PrimitiveTypeCode>(type.Name));
@@ -266,11 +368,11 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
 
     private delegate nint Distance(object boxed);
 
-    private static readonly Dictionary<FieldInfo, nint> s_offsets = [];
-    private static readonly Dictionary<FieldInfo, Action<Visitor>> s_statics = [];
+    private static readonly ConcurrentDictionary<FieldInfo, nint> s_offsets = [];
+    private static readonly ConcurrentDictionary<FieldInfo, Action<Visitor>> s_statics = [];
 
     /// <summary>For each field a class of which there can be an object, since the one that has it may be abstract.</summary>
-    private static readonly Dictionary<FieldInfo, Type> s_makers = [];
+    private static readonly ConcurrentDictionary<FieldInfo, Type> s_makers = [];
 
     /// <summary>How many bytes a field stands behind the first one of an object or a struct. .NET itself says it.</summary>
     private static nint OffsetOf(FieldInfo field)
@@ -317,7 +419,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             code.Emit(OpCodes.Ldsflda, field);
             code.Emit(OpCodes.Callvirt, typeof(Visitor).GetMethod("Invoke")!);
             code.Emit(OpCodes.Ret);
-            s_statics.Add(field, visit = made.CreateDelegate<Action<Visitor>>());
+            s_statics[field] = visit = made.CreateDelegate<Action<Visitor>>();
         }
         visit(visitor);
     }
@@ -336,15 +438,17 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                     FieldInfo own = FieldsOf(of.Type, isStatic: true)[handle];
                     // Each thread has some of them for itself, and those stand in another object.
                     if (own.IsDefined(typeof(ThreadStaticAttribute)) != of.IsOfThread) continue;
+                    // A model leaves out how .NET searches for its own texts, and so what that search notes here for itself.
+                    if (of.Type.FullName == "System.SR" && !own.IsInitOnly) continue;
                     Visit(own, (ref byte place) => Fill(cells, field.Cell, field.Layout, ref place, own.FieldType));
                 }
                 return ("static fields", 0, cells);
             }
             case Delegate called:
             {
-                // One that calls several methods, or has the first argument of its method, is none that a model knows.
-                bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null && !called.Method.DeclaringType!.IsValueType;
-                return (TypeOf(called.GetType()).Text, 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
+                // One that calls several methods, has the first argument of its method, or calls one that was made while the program runs, is none that a model knows.
+                bool isKnown = called.HasSingleTarget && called.Method.DeclaringType is not null && called.Method.IsStatic == called.Target is null;
+                return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:
             {
@@ -356,7 +460,7 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             {
                 Type element = array.GetType().GetElementType()!;
                 MemoryLayout layout = library.MemoryLayouts.Of(TypeOf(element));
-                string name = TypeOf(array.GetType()).Text;
+                string name = NameOf(array.GetType());
                 ref byte first = ref MemoryMarshal.GetArrayDataReference(array);
                 if (layout.IsBytes) return (name, (uint)array.Length, [MemoryMarshal.CreateSpan(ref first, array.Length * SizeOf(element, layout)).ToArray()]);
                 var cells = new object?[array.Length * layout.Cells.Length];
@@ -373,12 +477,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
                     MemoryLayout layout = library.MemoryLayouts.Of(of);
                     var cells = new object?[layout.Cells.Length];
                     Fill(cells, 0, layout, ref first, type);
-                    return (of.Text, 0, cells);
+                    return (NameOf(type), 0, cells);
                 }
                 MemoryLayout own = library.MemoryLayouts.OfObject(of);
                 var all = new object?[own.Cells.Length];
                 FillFields(all, 0, own, ref first, type);
-                return (of.Text, 0, all);
+                return (NameOf(type), 0, all);
             }
         }
     }
@@ -387,7 +491,8 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private string NameOf(MethodInfo method)
     {
         CodeAssembly assembly = library.Load(method.DeclaringType!.Assembly.GetName().Name!);
-        return new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext([.. method.DeclaringType.GetGenericArguments().Select(TypeOf)], [.. method.GetGenericArguments().Select(TypeOf)])).NameInCode;
+        return library.NameOf(new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext([.. method.DeclaringType.GetGenericArguments().Select(TypeOf)], [.. method.GetGenericArguments().Select(TypeOf)])))
+            ?? throw new NotSupportedException($"a name for {method}");
     }
 
     private static int SizeOf(Type type, MemoryLayout layout)
@@ -401,6 +506,12 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
             int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
             // The only field of a buffer is there many times.
             int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            // Fields over each other have one cell together.
+            if (field.Offset != 0 || layout.Cells[field.Cell] != field.Layout.Cells[0])
+            {
+                cells[first + field.Cell] = MemoryMarshal.CreateSpan(ref Unsafe.Add(ref place, OffsetOf(fields[handle]) - field.Offset), layout.Cells[field.Cell]).ToArray();
+                continue;
+            }
             for (int i = 0; i < times; i++) Fill(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
         }
     }
@@ -439,12 +550,15 @@ internal sealed class RealMemory(CodeLibrary library, Assembly loaded, int seed 
     private nint Within(MemoryLayout layout, Type type, int cell)
     {
         if (layout.Fields.Count == 0) return 0;
-        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).Single();
-        return OffsetOf(field) + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+        (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).First();
+        return OffsetOf(field) - found.Value.Offset + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
     }
 
     /// <summary>The same for a place of .NET.</summary>
     public static nint DistanceTo(object one, ref byte place) => Unsafe.ByteOffset(ref Unsafe.As<Raw>(one).First, ref place);
+
+    /// <summary>The place so many bytes behind the beginning of an object.</summary>
+    public static ref byte At(object one, nint distance) => ref Unsafe.AddByteOffset(ref Unsafe.As<Raw>(one).First, distance);
 
     /// <summary>The cells of a value.</summary>
     public object?[] CellsOf(object? value, Type type)

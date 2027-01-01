@@ -16,12 +16,12 @@ internal sealed partial class MemoryTranslator
     private ModelValue CountOf(ModelValue elements, MemoryLayout layout) => Times(elements, (ulong)(layout.IsBytes ? layout.Size : layout.Cells.Length));
 
     /// <summary>Whether so many elements stand at a place. With none, it does not matter where it is.</summary>
-    private ModelValue HasElements(ModelValue memory, MemorySlot place, ModelValue count, MemoryLayout layout, CilInstruction instruction)
+    private ModelValue HasElements(MemoryState state, MemorySlot place, ModelValue count, MemoryLayout layout, CilInstruction instruction)
     {
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
-        if (layout.IsBytes) return Of("holds", WithoutNumbers(memory), on, cell, offset, count);
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction);
-        return Of("holdsCells", WithoutWrites(memory), on, _values.Text(ModelType.Text, name), cell, offset, count, Number((ulong)layout.Cells.Length));
+        if (layout.IsBytes) return Of("holds", WithoutNumbers(state.Memory), on, cell, offset, count);
+        AskForRow(on, cell, state);
+        return Of("holdsCells", WithoutWrites(state.Memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Copies elements, as if all were read before one is written.</summary>
@@ -30,7 +30,7 @@ internal sealed partial class MemoryTranslator
     {
         if ((to.Variable ?? from.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = CountOf(elements, layout);
-        ModelValue isInside = _values.And(HasElements(state.Memory, from, count, layout, instruction), HasElements(state.Memory, to, count, layout, instruction));
+        ModelValue isInside = _values.And(HasElements(state, from, count, layout, instruction), HasElements(state, to, count, layout, instruction));
         if (!Require(_values.Or(_values.Equal(elements, Number(0)), isInside), ref at, Lost, state)) return false;
         state.Memory = layout.IsBytes
             ? Of("copy", state.Memory, to.Leaves[0]!, to.Leaves[1]!, to.Leaves[2]!, from.Leaves[0]!, from.Leaves[1]!, from.Leaves[2]!, count)
@@ -43,7 +43,7 @@ internal sealed partial class MemoryTranslator
     {
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = CountOf(elements, layout);
-        if (!Require(_values.Or(_values.Equal(elements, Number(0)), HasElements(state.Memory, place, count, layout, instruction)), ref at, Lost, state)) return;
+        if (!Require(_values.Or(_values.Equal(elements, Number(0)), HasElements(state, place, count, layout, instruction)), ref at, Lost, state)) return;
         state.Memory = layout.IsBytes ? Of("clear", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, count)
             : Of("clearCells", state.Memory, place.Leaves[0]!, place.Leaves[1]!, count, _values.Cells(MemoryLayout.TextOf(layout.Cells)));
     }
@@ -69,12 +69,41 @@ internal sealed partial class MemoryTranslator
         if (Sure(place, state, ref at) is not { } there) return;
         if (there.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         ModelValue count = _values.Resize(bytes, 64, signed: false);
-        if (!Require(_values.And(IsNotZero(there, instruction), _values.Or(_values.Equal(count, Number(0)), HasElements(state.Memory, there, count, OneByte, instruction))), ref at, Lost, state)) return;
+        if (!Require(_values.And(IsNotZero(there, instruction), _values.Or(_values.Equal(count, Number(0)), HasElements(state, there, count, OneByte, instruction))), ref at, Lost, state)) return;
         state.Memory = Of("fill", state.Memory, there.Leaves[0]!, there.Leaves[1]!, there.Leaves[2]!, _values.Resize(_values.Resize(value, 8, signed: false), 64, signed: false), Number(1), count);
+    }
+
+    /// <summary>Whether an object has elements: an array, or a text.</summary>
+    private ModelValue HasElements(ModelValue number, MemoryState state, CilInstruction instruction)
+    {
+        if (ExactOf(number, state) is { } exact && exact.Kind != CilTypeKind.AnyClass) return _values.Bool(exact.Kind == CilTypeKind.Array || exact.Is(PrimitiveTypeCode.String));
+        return _values.Or(Of("isOf", WithoutWrites(state.Memory), number, _values.Text(ModelType.Text, "string")), IsKind(state, number, CoreType("System.Array"), instruction));
+    }
+
+    /// <summary><c>Buffer.BlockCopy</c>: bytes of one array of numbers into another one.</summary>
+    private static void CopyBytes(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        (MemorySlot from, MemorySlot to) = (call.Given[0], call.Given[2]);
+        if (!(t.ElementsIfKnown(from, call.Instruction, ofAny: true) is { IsBytes: true, Type.Kind: CilTypeKind.Primitive } first) || !(t.ElementsIfKnown(to, call.Instruction, ofAny: true) is { IsBytes: true, Type.Kind: CilTypeKind.Primitive } second))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
+        if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
+        ModelValue begin = call.Given[1].Single, into = call.Given[3].Single, count = call.Given[4].Single;
+        if (!t.Fails(t._values.Or(t.IsNegative(begin), t._values.Or(t.IsNegative(into), t.IsNegative(count))), "System.ArgumentOutOfRangeException", state, ref at)) return;
+        ModelValue bytes = Long(count), isLong = t._values.Or(t.UnsignedLess(BytesIn(from, first), t.Plus(Long(begin), bytes)), t.UnsignedLess(BytesIn(to, second), t.Plus(Long(into), bytes)));
+        if (!t.Fails(isLong, "System.ArgumentException", state, ref at)) return;
+        t.CopyElements(PlaceAt(to.Single, t.Number(0), Long(into), null), PlaceAt(from.Single, t.Number(0), Long(begin), null), bytes, t.OneByte, call.Instruction, state, ref at);
+
+        ModelValue Long(ModelValue number) => t._values.Resize(number, 64, signed: false);
+
+        ModelValue BytesIn(MemorySlot array, MemoryLayout element) => t.Times(Long(t.LengthOf(state, array.Single)), (ulong)element.Size);
     }
 
     private static Meaning? MeaningOfBuffer(CilMethod called, int count) => called.Name switch
     {
+        "BlockCopy" when count == 5 && called.Signature.ParameterTypes[0].Text == "System.Array" => CopyBytes,
         "Memmove" or "BulkMoveWithWriteBarrier" when count == 3 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             MemoryLayout layout = c.Method.TypeArguments.Count == 1 ? t.LayoutOf(c.TypeArgument, c.Instruction) : t.OneByte;
@@ -88,7 +117,7 @@ internal sealed partial class MemoryTranslator
             if (!layout.IsBytes || layout.Leaves is not [{ Offset: 0, Kind: LeafKind.Number, Width: <= 64 } only] || only.Bytes != layout.Size) throw t.Refuse("many elements that get a value of more than one part", c.Instruction);
             (MemorySlot place, ModelValue elements) = (t.PlaceIn(c, 0), t.NativeIn(c, 1));
             if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
-            if (!t.Require(t._values.Or(t._values.Equal(elements, t.Number(0)), t.HasElements(s.Memory, place, t.CountOf(elements, layout), layout, c.Instruction)), ref at, Lost, s)) return;
+            if (!t.Require(t._values.Or(t._values.Equal(elements, t.Number(0)), t.HasElements(s, place, t.CountOf(elements, layout), layout, c.Instruction)), ref at, Lost, s)) return;
             ModelValue value = t._values.Resize(t.Narrow(c.Given[2], layout, c.Instruction)[0]!, 64, signed: false);
             s.Memory = t.Of("fill", s.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, value, t.Number((ulong)layout.Size), elements);
         },
@@ -97,7 +126,7 @@ internal sealed partial class MemoryTranslator
             (MemorySlot a, MemorySlot b, ModelValue bytes) = (t.PlaceIn(c, 0), t.PlaceIn(c, 1), t.NativeIn(c, 2));
             if ((a.Variable ?? b.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
             MemoryLayout one = t.OneByte;
-            ModelValue isInside = t._values.And(t.HasElements(s.Memory, a, bytes, one, c.Instruction), t.HasElements(s.Memory, b, bytes, one, c.Instruction));
+            ModelValue isInside = t._values.And(t.HasElements(s, a, bytes, one, c.Instruction), t.HasElements(s, b, bytes, one, c.Instruction));
             if (t.Require(t._values.Or(t._values.Equal(bytes, t.Number(0)), isInside), ref at, Lost, s))
                 t.PushBool(s, t.Of("sameBytes", s.Memory, a.Leaves[0]!, a.Leaves[1]!, a.Leaves[2]!, b.Leaves[0]!, b.Leaves[1]!, b.Leaves[2]!, bytes));
         },
@@ -119,8 +148,21 @@ internal sealed partial class MemoryTranslator
     // ---- arrays ---------------------------------------------------------------------------
 
     /// <summary>The elements of an array that is given as an <c>Array</c>. What it has is known from the variable that it comes from.</summary>
-    private MemoryLayout ElementsOf(MemorySlot array, CilInstruction instruction)
-        => array is { Kind: StackKind.Object, Layout.Type: { Kind: CilTypeKind.Array, Element: { } element } } ? LayoutOf(element, instruction) : throw Refuse("an array of which the code does not say the type", instruction);
+    /// <param name="array">The array.</param>
+    /// <param name="instruction">Who asks.</param>
+    /// <param name="ofAny">Whether an array with several dimensions will do. What is done with some of its elements has other rules there.</param>
+    private MemoryLayout ElementsOf(MemorySlot array, CilInstruction instruction, bool ofAny = false)
+        => ElementsIfKnown(array, instruction, ofAny) ?? throw Refuse("an array of which the code does not say the type", instruction);
+
+    /// <summary>The same, or null when the variable only says that it is an array.</summary>
+    private MemoryLayout? ElementsIfKnown(MemorySlot array, CilInstruction instruction, bool ofAny = false)
+        => array is { Kind: StackKind.Object, Layout.Type: { Element: { } element } type } && (type.Kind == CilTypeKind.Array || (ofAny && ArrayMethod.DimensionsOf(type) > 0)) ? LayoutOf(element, instruction) : null;
+
+    /// <summary>For what is the same with every array. A variable that has one as an <c>Array</c> will do.</summary>
+    private void AskForArray(MemoryCall call)
+    {
+        if (call.Given[0].Layout?.Type.Text != "System.Array") ElementsOf(call.Given[0], call.Instruction, ofAny: true);
+    }
 
     private ModelValue IsNull(ModelValue number) => IsNew(number) ? _values.False : _values.Equal(number, Number(0));
 
@@ -130,19 +172,27 @@ internal sealed partial class MemoryTranslator
     {
         "get_Length" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            t.ElementsOf(c.Given[0], c.Instruction);
+            t.AskForArray(c);
             Push(s, StackKind.Int32, t.LengthOf(s, c.Given[0].Single));
         },
         "Clear" when count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            MemoryLayout layout = t.ElementsOf(c.Given[0], c.Instruction);
+            if (t.ElementsIfKnown(c.Given[0], c.Instruction, ofAny: true) is not { } layout)
+            {
+                t.CallAsItIs(c, s, ref at);
+                return;
+            }
             ModelValue array = c.Given[0].Single;
             if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", s, ref at) || !t.IsExact(c.Given[0], c.Instruction, s, ref at)) return;
             t.ClearElements(PlaceAt(array, t.Number(0), t.Number(0), null), t._values.Resize(t.LengthOf(s, array), 64, signed: false), layout, c.Instruction, s, ref at);
         },
         "Clear" when count == 3 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            MemoryLayout layout = t.ElementsOf(c.Given[0], c.Instruction);
+            if (t.ElementsIfKnown(c.Given[0], c.Instruction) is not { } layout)
+            {
+                t.CallAsItIs(c, s, ref at);
+                return;
+            }
             (ModelValue array, ModelValue index, ModelValue length) = (c.Given[0].Single, c.Given[1].Single, c.Given[2].Single);
             if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", s, ref at) || !t.IsExact(c.Given[0], c.Instruction, s, ref at)) return;
             ModelValue outside = t._values.Or(t._values.Or(t.IsNegative(index), t.IsNegative(length)), t.UnsignedLess(t.LengthOf(s, array), t.Plus(index, length)));
@@ -151,34 +201,50 @@ internal sealed partial class MemoryTranslator
         },
         "Clone" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
         {
-            t.ElementsOf(c.Given[0], c.Instruction);
-            ModelValue copy = t.New(s);
-            if (s.Classes.TryGetValue(c.Given[0].Single, out KnownClass? known)) s.Classes = s.Classes.SetItem(copy, known);
-            s.Memory = t.Of("addCopy", s.Memory, c.Given[0].Single);
-            Push(s, c.Given[0] with { Leaves = [copy] });
+            t.AskForArray(c);
+            t.AddCopy(c.Given[0], s);
         },
         "CopyTo" when count == 2 && called.Signature.ParameterTypes[1].Is(PrimitiveTypeCode.Int32) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
+            if (!t.AreOfOneType(c.Given[0], c.Given[1], c.Instruction))
+            {
+                t.CallAsItIs(c, s, ref at);
+                return;
+            }
             ModelValue length = t.LengthOf(s, c.Given[0].Single);
             CopyArray(t, c with { Given = [c.Given[0], new MemorySlot(StackKind.Int32, [t._values.Literal(32, 0)]), c.Given[1], c.Given[2], new MemorySlot(StackKind.Int32, [length])] }, s, ref at);
+        },
+        "GetLength" or "GetLowerBound" or "GetUpperBound" when count == 1 => AskForDimension,
+        "get_Rank" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            int dimensions = c.Given[0].Layout?.Type is { } type ? type.Kind == CilTypeKind.Array ? 1 : ArrayMethod.DimensionsOf(type) : 0;
+            if (dimensions == 0) t.CallAsItIs(c, s, ref at);
+            else Push(s, StackKind.Int32, t._values.Literal(32, (ulong)dimensions));
         },
         "Copy" when count is 3 or 5 && called.Signature.ParameterTypes[^1].Is(PrimitiveTypeCode.Int32) => CopyArray,
         _ => null,
     };
 
     /// <summary>An array of objects can be one of a more exact type. What is done with many elements then is another thing, and the model does not say it.</summary>
-    private bool IsExact(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at) => AskForExactArray(array.Single, array.Layout!.Type.Element!, instruction, state, ref at);
+    private bool IsExact(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at) => AskForExactArray(array.Single, array.Layout!.Type, instruction, state, ref at);
 
     private MemorySlot ElementAt(ModelValue array, ModelValue index, MemoryLayout layout)
         => layout.IsBytes ? PlaceAt(array, Number(0), CountOf(_values.Resize(index, 64, signed: false), layout), null) : PlaceAt(array, CountOf(_values.Resize(index, 64, signed: false), layout), Number(0), null);
+
+    /// <summary>Whether two arrays have elements of one type. Between two types .NET makes one of the other where it can, and looks at each object.</summary>
+    private bool AreOfOneType(MemorySlot from, MemorySlot to, CilInstruction instruction) => ElementsIfKnown(from, instruction) is { } first && ElementsIfKnown(to, instruction)?.Type.SameAs(first.Type) == true;
 
     private static void CopyArray(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         bool isShort = call.Given.Length == 3;
         (MemorySlot from, MemorySlot to) = (call.Given[0], call.Given[isShort ? 1 : 2]);
         ModelValue zero = t._values.Literal(32, 0), first = isShort ? zero : call.Given[1].Single, second = isShort ? zero : call.Given[3].Single, length = call.Given[^1].Single;
+        if (!t.AreOfOneType(from, to, call.Instruction))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
         MemoryLayout layout = t.ElementsOf(from, call.Instruction);
-        if (t.ElementsOf(to, call.Instruction).Type.Text != layout.Type.Text) throw t.Refuse("a copy between arrays of two types", call.Instruction);
         if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
         if (!t.IsExact(from, call.Instruction, state, ref at) || !t.IsExact(to, call.Instruction, state, ref at)) return;
         // .NET looks at one array after the other. Two numbers that are not negative have a sum below 2^32.
@@ -210,6 +276,66 @@ internal sealed partial class MemoryTranslator
             t.PushBool(s, c.Method.Name == "op_Inequality" ? t._values.Not(same) : same);
         }
         : null;
+
+    /// <summary>The two kinds of <c>StringComparison</c> that go by the numbers of the characters. The second takes a small and a large letter for the same.</summary>
+    private const int ByNumbers = 4, ByNumbersOfAnyCase = 5;
+
+    /// <summary>
+    /// <c>Equals</c>, <c>StartsWith</c> and <c>EndsWith</c> of a text with a kind of comparison that stands in the code and goes by the numbers of the characters. What the others say is a question to a culture, and that of the user can
+    /// be a class of the program.
+    /// </summary>
+    private static void CompareTexts(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue a = call.Given[0].Single, b = call.Given[1].Single, kind = call.Given[2].Single;
+        if (!kind.IsLiteral || (kind.Literal != ByNumbers && kind.Literal != ByNumbersOfAnyCase))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
+        bool isWhole = call.Method.Name == "Equals", isAnyCase = kind.Literal == ByNumbersOfAnyCase;
+        if (!isWhole && (!t.AskForObject(a, state, ref at) || !t.Fails(t.IsNull(b), "System.ArgumentNullException", state, ref at))) return;
+        ModelValue result;
+        if (isWhole && !isAnyCase) result = t.Of("sameText", state.Memory, a, b);
+        else
+        {
+            // .NET fills a table of letters when it is asked for the first time.
+            if (isAnyCase) t.ForgetStatics("System.Globalization.OrdinalCasing", call.Instruction, state);
+            ModelValue lengthA = t.LengthOf(state, a), lengthB = t.LengthOf(state, b), nothing = t._values.Literal(32, 0);
+            ModelValue fits = isWhole ? t._values.Equal(lengthA, lengthB) : t._values.Not(t.UnsignedLess(lengthA, lengthB));
+            ModelValue from = call.Method.Name == "EndsWith" ? t.Times(t._values.Resize(t._values.Binary(ModelOperation.Subtract, lengthA, lengthB), 64, signed: false), 2) : t.Number(0);
+            ModelValue isThere = isAnyCase ? t._values.Or(t._values.Equal(lengthB, nothing), t.Says("whether two texts are equal but for small and large letters", state))
+                : t.Of("sameBytes", state.Memory, a, t.Number(0), from, b, t.Number(0), t.Number(0), t.Times(t._values.Resize(lengthB, 64, signed: false), 2));
+            result = t._values.And(fits, isThere);
+            if (isAnyCase) result = t._values.Or(t.IsOneObject(a, b), isWhole ? t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), result) : result);
+        }
+        t.PushBool(state, result);
+    }
+
+    /// <summary>A new object that is of the same class as another one and has in it what that one has now.</summary>
+    private void AddCopy(MemorySlot of, MemoryState state)
+    {
+        ModelValue copy = New(state);
+        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known);
+        else if ((ExactOf(of.Single, state) ?? (of.Layout?.Type is { } type && !CodeTypes.IsStruct(type) && IsSealed(type) ? type : null)) is { } exact) IsOfClass(copy, exact, state);
+        state.Memory = Of("addCopy", state.Memory, of.Single);
+        Push(state, of with { Leaves = [copy] });
+    }
+
+    /// <summary><c>MemberwiseClone</c>. The lock of an object and its hash code are its own, and no copy has them.</summary>
+    private static void CopyOfObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue of = t.ObjectIn(call);
+        if (t.AskForObject(of, state, ref at)) t.AddCopy(call.Given[0], state);
+    }
+
+    /// <summary>Forgets the static fields of a type of .NET, also those of this thread.</summary>
+    private void ForgetStatics(string name, CilInstruction instruction, MemoryState state)
+    {
+        CilType type = CoreType(name);
+        ModelValue count = Number((ulong)_layouts.OfStatics(type).Cells.Length);
+        ModelValue own = NameIn(type, instruction);
+        foreach (ModelValue one in (ModelValue[])[own, _values.Joined(own, Constant(" (of a thread)"))]) state.Memory = Of("forgetCells", state.Memory, _values.Calculate(RealFunction.Named("Dotnet.staticsOf"), one), Number(0), count);
+    }
 
     // ---- comparers ------------------------------------------------------------------------
 

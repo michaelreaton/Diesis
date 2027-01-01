@@ -19,33 +19,41 @@ internal sealed partial class MemoryTranslator
 
     private void NewDelegate(CilType type, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
+        if (call.Given is [{ Kind: StackKind.Object } self, { Known: VirtualCode code }] && self.Single == code.Object)
+        {
+            Make(self, Of("virtualCode", WithoutWrites(state.Memory), self.Single, NameIn(code.Method, call.Instruction)), null);
+            return;
+        }
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
         // C# makes such ones of extension methods.
         if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
         if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
-        ModelValue made = New(state);
-        IsOfClass(made, type, state, runs);
-        state.Memory = Of("addDelegate", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), target.Single, _values.Text(ModelType.Text, NameOf(runs, call.Instruction)));
-        Push(state, OnObject(type, made));
+        Make(target, NameIn(runs, call.Instruction), runs);
+
+        void Make(MemorySlot on, ModelValue method, CilMethod? known)
+        {
+            ModelValue made = New(state);
+            IsOfClass(made, type, state, known);
+            state.Memory = Of("addDelegate", state.Memory, NameIn(type, call.Instruction), on.Single, method);
+            Push(state, OnObject(type, made));
+        }
     }
 
-    private string NameOf(CilMethod method, CilInstruction instruction)
-    {
-        NameOf(MemoryCode.TypeOf(method), instruction);
-        return method.NameInCode;
-    }
+    /// <summary>What <c>ldvirtftn</c> gives: the method that an object has for a virtual one.</summary>
+    private sealed record VirtualCode(CilMethod Method, ModelValue Object);
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)
-        => state.Classes.TryGetValue(@delegate, out KnownClass? known) && known.Runs is { } runs ? _values.Bool(runs.Equals(method)) : Of("isCode", WithoutWrites(state.Memory), @delegate, _values.Text(ModelType.Text, NameOf(method, instruction)));
+        => state.Classes.TryGetValue(@delegate, out KnownClass? known) && known.Runs is { } runs ? AreOne(runs, method) : Of("isCode", WithoutWrites(state.Memory), @delegate, NameIn(method, instruction));
+
 
     // ---- static constructors --------------------------------------------------------------
 
     /// <summary>The methods whose code was followed: this one and those that are put in.</summary>
     private readonly HashSet<CilMethod> _begun = [];
 
-    /// <summary>For each type of which the first use was met, whether something has to be said about its static constructor.</summary>
+    /// <summary>The types whose static constructor has to have ended. See <see cref="AnyClass.ForAll"/>.</summary>
     private readonly SortedSet<string> _started = new(StringComparer.Ordinal);
 
     /// <summary>A call of a method can be the first use of its type.</summary>
@@ -57,7 +65,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Notes a type whose static constructor has to have run, unless its code tells that it ends and that nobody can see when it runs. Those of .NET itself end.</summary>
     private void Start(CodeAssembly assembly, TypeDefinitionHandle handle, CilType type)
     {
-        if (assembly.IsPartOfDotnet || _started.Contains(type.Text) || !MethodTranslator.HasStaticConstructor(assembly, assembly.Metadata.GetTypeDefinition(handle))) return;
+        if (assembly.IsPartOfDotnet || _started.Contains(AnyClass.ForAll(type.Text)) || !MethodTranslator.HasStaticConstructor(assembly, assembly.Metadata.GetTypeDefinition(handle))) return;
         // While the constructor itself runs, nobody runs it again.
         if (_method.IsStaticConstructor && _method.Assembly == assembly && _method.DeclaringType == handle) return;
         try
@@ -66,7 +74,7 @@ internal sealed partial class MemoryTranslator
         }
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
-            _started.Add(type.Text);
+            _started.Add(AnyClass.ForAll(type.Text));
         }
     }
 
@@ -118,7 +126,7 @@ internal sealed partial class MemoryTranslator
 
     // ---- tables in the file ---------------------------------------------------------------
 
-    /// <summary>A table with more bytes would make a model that nobody can read.</summary>
+    /// <summary>A table with more bytes would make a model that nobody can read. What is in such a one the model does not say.</summary>
     private const int MostBytesOfData = 1 << 16;
 
     /// <summary>The place of the bytes that stand in the file for a field.</summary>
@@ -127,12 +135,19 @@ internal sealed partial class MemoryTranslator
         FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
         if ((field.Attributes & FieldAttributes.HasFieldRVA) == 0 || (field.Attributes & FieldAttributes.Static) == 0) throw Refuse("a field without bytes in the file", instruction);
         size = SizeOfData(assembly, field.DecodeSignature(assembly.Types, CilContext.None), instruction);
-        if (size > MostBytesOfData) throw Refuse("a table that is too long", instruction);
-        ImmutableArray<byte> bytes = assembly.DataAt(field.GetRelativeVirtualAddress(), size);
-        if (bytes.Length != size) throw Refuse("a table that is not in the file", instruction);
+        bool isSaid = size <= MostBytesOfData;
+        // To write so long a number takes a while, and a table with all letters is read in many methods.
+        if (!assembly.Library.TablesInMemory.TryGetValue((assembly, handle), out string? content))
+        {
+            ImmutableArray<byte> bytes = assembly.DataAt(field.GetRelativeVirtualAddress(), size);
+            if (bytes.Length != size) throw Refuse("a table that is not in the file", instruction);
+            content = string.Create(CultureInfo.InvariantCulture, $"{size}={(isSaid ? new BigInteger(bytes.AsSpan(), isUnsigned: true) : BigInteger.Zero)}");
+            assembly.Library.TablesInMemory.Add((assembly, handle), content);
+        }
         ModelValue name = _values.Text(ModelType.Text, $"{assembly.Name} {assembly.NameOf(field.GetDeclaringType())}.{assembly.Metadata.GetString(field.Name)}"), number = _values.Calculate(RealFunction.Named("Dotnet.dataOf"), name);
         _new.Add(number);
-        state.Memory = Of("withData", state.Memory, name, _values.Cells(string.Create(CultureInfo.InvariantCulture, $"{size}={new BigInteger(bytes.AsSpan(), isUnsigned: true)}")));
+        state.Memory = Of("withData", state.Memory, name, _values.Cells(content));
+        if (!isSaid) state.Memory = Of("forget", state.Memory, number, Number(0), Number(0), Number((ulong)size));
         return PlaceAt(number, Number(0), Number(0), BytesOf(size)) with { IsPinned = true };
     }
 
@@ -152,7 +167,7 @@ internal sealed partial class MemoryTranslator
     }
 
     private MemorySlot DataIn(MemoryCall call, int number, MemoryState state, out int size)
-        => call.Given[number].Known is ValueTuple<CodeAssembly, FieldDefinitionHandle> field ? PlaceOfData(field.Item1, field.Item2, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
+        => call.Given[number].Known is FieldToken field ? PlaceOfData(field.Assembly, field.Field, call.Instruction, state, out size) : throw Refuse("a table that is not known", call.Instruction);
 
     /// <summary><c>RuntimeHelpers.CreateSpan</c>: a table in the file as a span.</summary>
     private static void SpanOfData(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -170,7 +185,7 @@ internal sealed partial class MemoryTranslator
     /// <summary><c>RuntimeHelpers.InitializeArray</c>: copies a table in the file into an array.</summary>
     private static void ArrayOfData(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        MemoryLayout element = t.ElementsOf(call.Given[0], call.Instruction);
+        MemoryLayout element = t.ElementsOf(call.Given[0], call.Instruction, ofAny: true);
         if (!element.IsBytes) throw t.Refuse("a table of objects", call.Instruction);
         ModelValue array = call.Given[0].Single;
         if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", state, ref at)) return;
@@ -224,13 +239,12 @@ internal sealed partial class MemoryTranslator
         _conditions.Add(ConditionKind.ReturnedArrays);
         CilType element = TypeAt(instruction);
         MemoryLayout layout = LayoutOf(element, instruction);
-        // Who had it before may have left objects in it.
-        if (!layout.IsBytes) throw Refuse("an array of objects from a pool", instruction);
         ModelValue length = Pop(state, instruction).Single;
         if (!Fails(IsNegative(length), "System.ArgumentOutOfRangeException", state, ref at)) return;
         length = _values.Select(IsKept(length), LengthInPool(length), length);
         ModelValue array = AddArray(element, length, instruction, state);
-        state.Memory = Of("forget", state.Memory, array, Number(0), Number(0), CountOf(_values.Resize(length, 64, signed: false), layout));
+        // Who had it before may have left something in it.
+        state.Memory = layout.IsBytes ? Of("forget", state.Memory, array, Number(0), Number(0), CountOf(_values.Resize(length, 64, signed: false), layout)) : Of("forgetKept", state.Memory, array);
         Push(state, OnObject(_method.Assembly.Types.GetSZArrayType(element), array));
     }
 
@@ -240,6 +254,7 @@ internal sealed partial class MemoryTranslator
         t._conditions.Add(ConditionKind.ReturnedArrays);
         ModelValue array = call.Given[1].Kind == StackKind.Object ? call.Given[1].Single : throw t.Refuse("a value that is no object where one has to be", call.Instruction);
         if (!t.Fails(t.IsNull(array), "System.ArgumentNullException", state, ref at)) return;
+        t._givenBack.Add(array);
         ModelValue length = t.LengthOf(state, array), isKept = t.IsKept(length), clears = t._values.Not(t._values.Equal(call.Given[2].Single, t._values.Literal(32, 0)));
         MemoryLayout layout = t.LayoutOf(call.Method.Context.OfType[0], call.Instruction);
         ModelValue count = t.CountOf(t._values.Resize(length, 64, signed: false), layout);
@@ -254,18 +269,11 @@ internal sealed partial class MemoryTranslator
     private void ToReal(MemorySlot number, CilInstruction instruction, MemoryState state)
     {
         bool isUnsigned = instruction.Operation == ILOpCode.Conv_r_un, isShort = instruction.Operation == ILOpCode.Conv_r4;
-        // Compilers write two for a float of a number without a sign, and .NET takes them as one.
-        if (isUnsigned && _blocks.Following(instruction.Offset) is ({ Operation: ILOpCode.Conv_r4 }, _)) throw Refuse("a number without a sign as a float", instruction);
+        // For a float of a number without a sign, compilers write two instructions. .NET takes them as one, which rounds once.
+        if (isUnsigned && IsWhole(number.Kind) && _blocks.Following(instruction.Offset) is ({ Operation: ILOpCode.Conv_r4 }, var isEntered)) isShort = isEntered ? throw Refuse("a jump into a conversion to a float", instruction) : true;
         ModelType to = isShort ? ModelType.Single : ModelType.Double;
         if (number.Kind == StackKind.Real && !isUnsigned) Push(state, StackKind.Real, number.Single.Type == to ? number.Single : _values.Calculate(RealFunction.Of(to, isShort ? "ofDouble" : "ofSingle"), number.Single));
         else if (IsWhole(number.Kind)) Push(state, StackKind.Real, _values.Calculate(RealFunction.Of(to, isUnsigned ? "ofUInt64" : "ofInt64"), _values.Resize(number.Single, 64, !isUnsigned)));
         else throw Refuse("a conversion of something that is no number", instruction);
     }
-
-    /// <summary>The methods of <c>Math</c> that work with a <c>double</c> and that the library of the models has.</summary>
-    private static Meaning? MeaningOfMath(CilMethod called, int count, CilType? first)
-        => count == 1 && first!.Is(PrimitiveTypeCode.Double) && called.Signature.ReturnType.Is(PrimitiveTypeCode.Double) && called.Name is "Ceiling" or "Floor" or "Truncate" or "Sqrt" or "Abs"
-            ? static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-                Push(s, StackKind.Real, t._values.Calculate(RealFunction.Of(ModelType.Double, c.Method.Name switch { "Ceiling" => "ceiling", "Floor" => "floor", "Truncate" => "truncate", "Sqrt" => "sqrt", _ => "abs" }), c.Given[0].Single))
-            : null;
 }

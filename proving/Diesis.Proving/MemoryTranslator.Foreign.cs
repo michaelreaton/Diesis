@@ -59,6 +59,8 @@ internal sealed partial class MemoryTranslator
         // It changes no object that anybody can still ask for. What becomes of the others is asked where somebody can see it.
         ("QCall", "GCInterface_Collect", _) => Nothing,
         ("QCall", "GCInterface_GetTotalMemory", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("how many bytes the collector has", s)),
+        ("libSystem.Native", "SystemNative_GetSystemTimeAsTicks", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time in ticks", s)),
+        ("libSystem.Native", "SystemNative_GetTimestamp", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time of the clock that never goes back", s)),
         ("libc", "madvise", 3) when called.Signature.ReturnType.Is(PrimitiveTypeCode.Int32) => AdviseMemory,
         _ => null,
     };

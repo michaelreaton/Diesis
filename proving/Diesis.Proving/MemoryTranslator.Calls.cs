@@ -26,7 +26,23 @@ internal sealed partial class MemoryTranslator
         if (called.Signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a method with a variable number of arguments", instruction);
         var given = new MemorySlot[called.Signature.ParameterTypes.Length + (called.IsStatic || isNew ? 0 : 1)];
         for (int i = given.Length - 1; i >= 0; i--) given[i] = Pop(state, instruction);
+        int self = given.Length - called.Signature.ParameterTypes.Length;
+        for (int i = self; i < given.Length; i++)
+            if (given[i] is { Kind: StackKind.Native, Single: var address } && !(address.IsLiteral && address.Literal == 1) && called.Signature.ParameterTypes[i - self] is var wanted && (wanted.IsPlace || IsPointer(wanted))) given[i] = PointerTo(address, state);
+        if (_code.NameOfUnknown(instruction) is { } unknown)
+        {
+            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs) CallKnown(runs, given, instruction, state, ref at);
+            else CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
+            return;
+        }
+        CallKnown(called, given, instruction, state, ref at);
+    }
+
+    private void CallKnown(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
+        AskOperands(called, given, instruction, state, at!);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
             // Those of Unsafe work with the reference itself, and ask when they use what stands there.
@@ -40,7 +56,9 @@ internal sealed partial class MemoryTranslator
             }
 
             if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
-            meaning(this, new MemoryCall(instruction, called, given), state, ref at);
+            _asking = new MemoryCall(instruction, called, given);
+            meaning(this, _asking, state, ref at);
+            _asking = null;
             return;
         }
         if (isNew)
@@ -63,30 +81,69 @@ internal sealed partial class MemoryTranslator
     {
         if (ThrownBy(called) is { } thrown)
         {
-            Raise(NameOf(thrown, instruction), state, at!);
+            Raise(thrown, state, at!);
             at = null;
             return;
         }
-        MemoryLayout[] parameters = [.. MemoryCode.ParametersOf(called).Select(p => LayoutOf(p.Type, instruction))];
+        if (ArgumentsOf([.. MemoryCode.ParametersOf(called).Select(static p => p.Type)], given, instruction, state, ref at) is not { } arguments) return;
+        AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+    }
+
+    /// <summary>What a call is given, the memory first.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private List<ModelValue>? ArgumentsOf(CilType[] types, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout[] parameters = [.. types.Select(t => LayoutOf(t, instruction))];
         for (int i = 0; i < given.Length; i++)
         {
-            if (For(parameters[i], given[i], state, ref at) is not { } sure) return;
+            if (For(parameters[i], given[i], state, ref at) is not { } sure) return null;
             given[i] = sure;
             PassOn(sure, parameters[i]);
         }
         var arguments = new List<ModelValue> { state.Memory };
-        for (int i = 0; i < given.Length; i++) arguments.AddRange(Written(Narrow(given[i], parameters[i], instruction), instruction));
-        MemoryLayout returns = LayoutOf(called.Signature.ReturnType, instruction);
+        for (int i = 0; i < given.Length; i++)
+        {
+            ModelValue?[] parts = Narrow(given[i], parameters[i], instruction);
+            // Who gets a span goes from one element to the next.
+            if (parameters[i] is { IsStruct: true, HasPlaces: true } of)
+                for (int leaf = 0; leaf + 2 < parts.Length; leaf++)
+                    if (of.Cells[of.Leaves[leaf].Cell] == MemoryLayout.PlaceCell && of.Leaves[leaf].Offset == 0 && parts[leaf] is { } on && parts[leaf + 1] is { } cell) AskForRow(on, cell, state);
+            arguments.AddRange(Written(parts, instruction));
+        }
+        return arguments;
+    }
+
+    /// <summary>Writes a call and goes on behind it.</summary>
+    /// <param name="called">The method.</param>
+    /// <param name="arguments">What it is given.</param>
+    /// <param name="returns">What it gives.</param>
+    /// <param name="unknown">Its name when nobody knows what it does.</param>
+    /// <param name="instruction">Where it is.</param>
+    /// <param name="state">What there is before it.</param>
+    /// <param name="at">Where steps are written.</param>
+    /// <param name="written">For an unknown call, the objects to which it may write even when they are texts. Null for any.</param>
+    /// <param name="on">The type parameter that decides which method it is.</param>
+    /// <param name="keepsAll">For an unknown call, whether it only calculates.</param>
+    /// <returns>The variable with what it gives.</returns>
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false)
+    {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
         _exceptions.Add(exception);
         StepPlace next = at!.Below(), failed = at.Below();
-        at.Step = new MemoryCallStep(called, [.. arguments], result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) };
+        // One model speaks for all classes that can stand for a type parameter, and is given their names.
+        (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
+        ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
-        if (returns.Leaves.Length == 0) return;
-        Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction) with { Source = new ValueSource(null, returns), Slot = ReferredBy(returns.Type), IsSlotGiven = true });
+        // A struct without a field is a value as well.
+        if (returns.Type.Is(PrimitiveTypeCode.Void)) return result;
+        MemorySlot given = OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction);
+        // A method with a model has the condition itself when it gives a struct, or a reference to one, that may lie partly over another one. Of any other method nobody knows that.
+        Push(state, unknown is null ? given with { Source = new ValueSource(null, returns), Slot = ReferredBy(returns.Type), IsSlotGiven = true } : given);
+        return result;
     }
 
     private void NewObject(MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -101,8 +158,9 @@ internal sealed partial class MemoryTranslator
         if (IsExceptionOfNet(type))
         {
             // Its text is for a reader, and .NET may take it from its resources. Some do more: that of AggregateException throws when there is no list.
-            if (!OnlyKeeps(call.Method, 0)) throw Refuse($"new {type.Text}, whose constructor does more than to keep what it gets", call.Instruction);
-            Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            if (OnlyKeeps(call.Method, 0)) Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            else if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
+            else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
             return;
         }
         // The runtime makes these itself, with a size that is not in the type.
@@ -111,7 +169,7 @@ internal sealed partial class MemoryTranslator
         if (assembly.HasFinalizer(handle)) _conditions.Add(ConditionKind.OneThread);
         ModelValue made = New(state);
         IsOfClass(made, type, state);
-        state.Memory = Of("addObject", state.Memory, _values.Text(ModelType.Text, NameOf(type, call.Instruction)), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
+        state.Memory = Of("addObject", state.Memory, NameIn(type, call.Instruction), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
         if (!(call.Method.Assembly.Name == "System.Private.CoreLib" && call.Method.TypeName == "System.Object")) CallMethod(call.Method, [number, .. call.Given], call.Instruction, state, ref at);
@@ -125,7 +183,7 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue made = New(state);
         IsOfClass(made, type, state);
-        state.Memory = Of("addThrown", state.Memory, _values.Text(ModelType.Text, NameOf(type, instruction)));
+        state.Memory = Of("addThrown", state.Memory, NameIn(type, instruction));
         return made;
     }
 
@@ -145,7 +203,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether a type is a class of exceptions that comes with .NET.</summary>
-    private static bool IsExceptionOfNet(CilType type)
+    public static bool IsExceptionOfNet(CilType type)
     {
         if (type.Kind != CilTypeKind.Named) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
@@ -172,7 +230,7 @@ internal sealed partial class MemoryTranslator
                 "System.Object" => called.Name == ".ctor",
                 "System.Exception" when called.Name == "set_HResult" => true,
                 // It asks the runtime for the text.
-                "System.OutOfMemoryException" when called.Name == "GetDefaultMessage" => true,
+                "System.OutOfMemoryException" or "System.InsufficientMemoryException" when called.Name == "GetDefaultMessage" => true,
                 _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
             },
             _ => i.IsBranch && i.Operand > i.Offset,
@@ -187,7 +245,8 @@ internal sealed partial class MemoryTranslator
 
     private static CilType? ExceptionOf(CilMethod method, ILOpCode end, int depth)
     {
-        if (!method.Assembly.IsPartOfDotnet || !method.IsStatic || method.Address == 0 || method.IsOpen || depth > 4) return null;
+        // What the runtime replaces does something else than its code: that often only throws.
+        if (!method.Assembly.IsPartOfDotnet || !method.IsStatic || method.Address == 0 || method.IsOpen || method.IsIntrinsic || depth > 4) return null;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0) return null;
         CilInstruction[] code = [.. CilCode.Read(body.GetILReader(), method.Display).Where(static i => i.Operation != ILOpCode.Nop)];
@@ -219,7 +278,7 @@ internal sealed partial class MemoryTranslator
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", ReturnsText: true, IsStatic: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return SomeText;
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", Name: "Format", ReturnsText: true, IsStatic: true, TypeArguments.Count: 0 } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String) || p.Is(PrimitiveTypeCode.Object))) return TextOfMessage;
         // A number as a text depends on the culture, which may be asked for here for the first time. As in a text with holes, it is a text of which nobody says what is in it.
-        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true }) return SomeText;
+        if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return TextOfBigInteger;
         if (called.Assembly.Name != "System.Private.CoreLib") return null;
         int count = called.Signature.ParameterTypes.Length;
         CilType? first = count > 0 ? called.Signature.ParameterTypes[0] : null;
@@ -232,12 +291,15 @@ internal sealed partial class MemoryTranslator
             "System.Threading.Interlocked" => MeaningOfInterlocked(called, count),
             "System.Threading.Monitor" => MeaningOfMonitor(called, count),
             "System.Buffers.SharedArrayPool`1" when called.Name == "Return" => GiveArrayBack,
-            "System.Math" => MeaningOfMath(called, count, first),
+            "System.Math" or "System.MathF" or "System.Double" or "System.Single" => MeaningOfMath(called),
+            "System.BitConverter" => MeaningOfBits(called, count),
             "System.ObjectDisposedException" when called.Name == "ThrowIf" && count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
                 => t.Fails(t._values.Not(t._values.Equal(c.Given[0].Single, t._values.Literal(32, 0))), "System.ObjectDisposedException", s, ref at),
             "System.Environment" => called.Name switch
             {
                 "get_SystemPageSize" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize"))),
+                // Before .NET 11 it stands in no field.
+                "get_CurrentManagedThreadId" when called.Address == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t.Of("threadNumber", s.Memory)),
                 "get_TickCount64" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time in milliseconds", s)),
                 "get_TickCount" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("the time in milliseconds", s), 32, signed: false)),
                 _ => null,
@@ -267,6 +329,7 @@ internal sealed partial class MemoryTranslator
                 ".ctor" => static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { },
                 "GetType" => TypeOfObject,
                 "ReferenceEquals" => SameObject,
+                "MemberwiseClone" when count == 0 => CopyOfObject,
                 _ => null,
             },
             "System.Runtime.CompilerServices.Unsafe" => MeaningOfUnsafe(called, count, first),
@@ -275,17 +338,16 @@ internal sealed partial class MemoryTranslator
                 "GetArrayDataReference" when count == 1 && called.TypeArguments.Count == 1 => FirstElement,
                 _ => null,
             },
-            "System.Type" => called.Name switch
+            "System.Type" or "System.RuntimeType" => MeaningOfType(called, count),
+            "System.Reflection.MemberInfo" when called.Name is "get_Name" or "get_DeclaringType" or "get_Module" && !called.IsStatic => MeaningOfType(called, count),
+            "System.Reflection.IntrospectionExtensions" when called.Name == "GetTypeInfo" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
             {
-                "GetTypeFromHandle" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, c.Given[0].Known is CilType ? c.Given[0] : throw t.Refuse("a type that is not known", c.Instruction)),
-                "op_Equality" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.IsOneType(c)),
-                "op_Inequality" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Not(t.IsOneType(c))),
-                "get_IsPrimitive" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Bool(IsPrimitive(c.Given[0].Known as CilType ?? throw t.Refuse("a type that is not known", c.Instruction)))),
-                "get_IsValueType" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Bool(CodeTypes.IsStruct(c.Given[0].Known as CilType ?? throw t.Refuse("a type that is not known", c.Instruction)))),
-                _ => null,
+                if (t.Fails(t.IsNull(c.Given[0].Single), "System.ArgumentNullException", s, ref at) && t.TypeIn(c, 0, s, ref at) is { } same) Push(s, t.OnObject(t.CoreType(ClassOfTypes), same));
             },
             "System.Runtime.CompilerServices.RuntimeHelpers" => called.Name switch
             {
+                // Two objects are one or not, and what their bytes are says nothing about them.
+                "IsBitwiseEquatable" when !CodeTypes.IsStruct(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
                 "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
                 // A type that says itself when two values are equal is asked.
                 "IsBitwiseEquatable" when SaysWhatIsEqual(called.TypeArguments[0], called.Assembly) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
@@ -301,6 +363,11 @@ internal sealed partial class MemoryTranslator
                 "TryGetHashCode" when count == 1 => HashCodeIfAny,
                 "TryEnsureSufficientExecutionStack" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Says(RoomOnStack, s)),
                 "EnsureSufficientExecutionStack" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? at) => t.Fails(t._values.Not(t.Says(RoomOnStack, s)), "System.InsufficientExecutionStackException", s, ref at),
+                // An array has it, and a text.
+                "ObjectHasComponentSize" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+                {
+                    if (t.AskForObject(c.Given[0].Single, s, ref at)) t.PushBool(s, t.HasElements(c.Given[0].Single, s, c.Instruction));
+                },
                 "IsReferenceOrContainsReferences" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Bool(t.LayoutOf(c.TypeArgument, c.Instruction).Cells.Any(static n => n < 0))),
                 _ => null,
             },
@@ -309,12 +376,7 @@ internal sealed partial class MemoryTranslator
                 "get_Length" => TextLength,
                 "get_Chars" => Character,
                 "GetRawStringData" or "GetPinnableReference" => FirstCharacter,
-                "Equals" when called.Signature.ParameterTypes[^1].Text == "System.StringComparison" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-                {
-                    // StringComparison.Ordinal. The others ask for a culture.
-                    if (c.Given[^1].Single is not { IsLiteral: true } kind || kind.Literal != 4) throw t.Refuse("a comparison of texts in a culture", c.Instruction);
-                    t.PushBool(s, t.Of("sameText", s.Memory, c.Given[0].Single, c.Given[1].Single));
-                },
+                "Equals" or "StartsWith" or "EndsWith" when count > 1 && called.Signature.ParameterTypes is [.., { Primitive: PrimitiveTypeCode.String }, { Text: "System.StringComparison" }] => CompareTexts,
                 "FastAllocateString" when count == 1 => BlankText,
                 "op_Equality" or "op_Inequality" or "Equals" => MeaningOfTextEquality(called),
                 "Concat" when called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String)) => SomeText,
@@ -373,22 +435,27 @@ internal sealed partial class MemoryTranslator
         };
     }
 
-    /// <summary>
-    /// Whether what <c>Unsafe.As</c> gives has the same classes for the objects in it as what it is given. The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
-    /// </summary>
-    private static bool HasAlikeObjects(CilMethod called)
+    /// <summary><c>Unsafe.As</c> with two types: the same place, as one of another type.</summary>
+    private static void AsOfAnotherType(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        try
-        {
-            MemoryLayouts layouts = called.Assembly.Library.MemoryLayouts;
-            string[] from = [.. layouts.Of(called.TypeArguments[0]).ObjectTypes], to = [.. layouts.Of(called.TypeArguments[1]).ObjectTypes];
-            return to.Length == 0 || from.Length == 0 || from.AsSpan().StartsWith(to);
-        }
-        catch (NotModeledException)
-        {
-            // Who reads or writes there asks for the layout again, and is refused.
-            return true;
-        }
+        MemoryLayout from = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction), to = t.LayoutOf(call.Method.TypeArguments[1], call.Instruction);
+        if (!from.CanBeTakenAs(to)) throw t.Refuse(OrderOfNet, call.Instruction);
+        // The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
+        string[] has = [.. from.ObjectTypes], wanted = [.. to.ObjectTypes];
+        if (has.Length > 0 && !has.AsSpan().StartsWith(wanted)) throw t.Refuse("a reference to an object as one to an object of another class", call.Instruction);
+        SamePlace(t, call, state, ref at);
+    }
+
+    private const string OrderOfNet = "the place of a struct with references as one of another type, since .NET orders its fields itself";
+
+    /// <summary>What the variable said of the type is not so any more.</summary>
+    private static void SamePlace(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+        => Push(state, t.PlaceIn(call, 0) is var place && place.Layout is { } was ? place with { Layout = null, Slot = t.SlotAfter(place, call), IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place with { Slot = t.SlotAfter(place, call) });
+
+    /// <summary>A pointer and a reference to a byte do not say the type of what is there. So it has to be one of which everybody knows what stands first.</summary>
+    private void AskForKnownBegin(CilType type, CilInstruction instruction)
+    {
+        if (!LayoutOf(type, instruction).IsBeginKnown) throw Refuse(OrderOfNet, instruction);
     }
 
     private static Meaning? MeaningOfUnsafe(CilMethod called, int count, CilType? first)
@@ -398,29 +465,28 @@ internal sealed partial class MemoryTranslator
         {
             // An address that no object has. .NET makes a reference of it that is not null, and nobody may use it.
             case "AsRef" when first is { IsPlace: false }:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
-                    => Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
-            case "AsPointer":
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
-            case "As" when called.TypeArguments.Count == 2 && !HasAlikeObjects(called):
-                return static (MemoryTranslator t, MemoryCall c, MemoryState _, ref StepPlace? _) => throw t.Refuse("a reference to an object as one to an object of another class", c.Instruction);
-            case "As" when called.TypeArguments.Count == 2:
-            case "AsRef":
-                // What the variable said of the type is not so any more.
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.PlaceIn(c, 0) is var place && place.Layout is { } was ? place with { Layout = null, Slot = t.SlotAfter(place, c), IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place with { Slot = t.SlotAfter(place, c) });
-            case "BitCast" when called.TypeArguments.Count == 2:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
                 {
-                    MemoryLayout from = t.LayoutOf(c.Method.TypeArguments[0], c.Instruction), to = t.LayoutOf(c.Method.TypeArguments[1], c.Instruction);
-                    // The same bytes under another name. Where the fields differ, they would have to be put together.
-                    if (from.Leaves.Any(static l => l.Kind is not (LeafKind.Number or LeafKind.Place)) || !from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)))) throw t.Refuse("the bytes of a value as one of another type", c.Instruction);
-                    Push(s, t.OnStack(to, t.Narrow(c.Given[0], from, c.Instruction), c.Instruction) with { Source = c.Given[0].Source is { } source && source != ValueSource.Own ? source with { Slot = null } : c.Given[0].Source });
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
                 };
+            case "AsPointer":
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
+                };
+            case "As" when called.TypeArguments.Count == 2:
+                return AsOfAnotherType;
+            case "AsRef":
+                return SamePlace;
+            case "BitCast" when called.TypeArguments.Count == 2:
+                return SameBytesAs;
             case "As" when called.TypeArguments.Count == 1:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
                     ModelValue number = c.Given[0].Kind == StackKind.Object ? c.Given[0].Single : throw t.Refuse("a value that is no object where one has to be", c.Instruction);
-                    ModelValue isOne = t.Of("isOf", WithoutWrites(s.Memory), number, t._values.Text(ModelType.Text, t.NameOf(c.TypeArgument, c.Instruction)));
+                    ModelValue isOne = t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction));
                     // .NET does not look. An object of another class would be taken for what it is not.
                     if (t.Require(t._values.Or(t._values.Equal(number, t.Number(0)), isOne), ref at, static (x, _, there) => there.Step = new ReturnStep(x._values.EndLost(x._result)), s)) Push(s, t.OnObject(c.TypeArgument, number));
                 };
@@ -455,7 +521,7 @@ internal sealed partial class MemoryTranslator
                 {
                     (MemorySlot from, MemorySlot to) = (t.PlaceIn(c, 0), t.PlaceIn(c, 1));
                     // From null it is the address, and nobody knows where an object or a variable stands.
-                    if ((IsNull(from) ? t.AddressOf(to, s, ref at) : t.Distance(from, to, s, ref at)) is { } bytes) Push(s, StackKind.Native, bytes);
+                    if ((IsNull(from) ? t.AddressOf(to, s, ref at) : t.Distance(from, to, s, ref at, t.ArrayOfObjects(c.TypeArgument, c.Instruction))) is { } bytes) Push(s, StackKind.Native, bytes);
                 };
             // An aligned address is a promise of the caller. The processor does the same without it.
             case "CopyBlock" or "CopyBlockUnaligned" when count == 3:
@@ -463,9 +529,17 @@ internal sealed partial class MemoryTranslator
             case "InitBlock" or "InitBlockUnaligned" when count == 3:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.FillBlock(t.PlaceIn(c, 0), c.Given[1].Single, c.Given[2].Single, c.Instruction, s, ref at);
             case "ReadUnaligned" or "Read" when count == 1:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
+                };
             case "WriteUnaligned" or "Write" when count == 2:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Store(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Given[1], c.Instruction, s, ref at);
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    t.Store(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Given[1], c.Instruction, s, ref at);
+                };
             default:
                 return null;
         }
@@ -507,26 +581,37 @@ internal sealed partial class MemoryTranslator
         // No array has 2^31 elements. A number that is much larger could lead around all 2^64 cells to the middle of an element.
         bool isShort = by.IsLiteral ? by.Literal + (1UL << 31) << 64 >> 64 < 1UL << 32 : by.Operation is ModelOperation.SignExtend or ModelOperation.ZeroExtend && by.Arguments[0].Type.Width <= 32;
         if (!isShort && !Require(UnsignedLess(Plus(by, Number(1UL << 31)), Number(1UL << 32)), ref at, Lost, state)) return;
+        AskForRow(place.Leaves[0]!, place.Leaves[1]!, state);
         // The cells of an array stand as its elements do. Of the fields of an object, nobody knows which one follows.
-        string name = NameOf(_method.Assembly.Types.GetSZArrayType(call.TypeArgument), call.Instruction);
-        ModelValue isArray = Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, _values.Text(ModelType.Text, name));
-        if (!Require(isArray, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
+        CilType array = _method.Assembly.Types.GetSZArrayType(call.TypeArgument);
+        ModelValue name = NameIn(array, call.Instruction);
+        int? inRow = CellsInRow(place.Leaves[0]!, array, state);
+        if (inRow is null && !Require(Of("isOf", WithoutWrites(state.Memory), place.Leaves[0]!, name), ref at, Lost, state)) return;
         ModelValue cells = Times(by, (ulong)element.Cells.Length), cell = place.Leaves[1]!;
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
         cell = back ? _values.Binary(ModelOperation.Subtract, cell, cells) : Plus(cell, cells);
-        Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = true });
+        // An element of a variable is there, and nobody has to ask.
+        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = place.IsInObject });
+        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = place.IsInObject });
     }
 
     /// <summary>How many bytes lie between two places. Of two in different cells it is the difference of their addresses, which nobody knows.</summary>
     /// <returns>Null when the way ends here.</returns>
-    private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at)
+    private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at, ModelValue? objects = null)
     {
         if ((from.Variable ?? to.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         if (Sure(from, state, ref at) is null || Sure(to, state, ref at) is null) return null;
         ModelValue isOneCell = InOneCell(from, to, at), inOneCell = Between(to.Leaves[2]!, from.Leaves[2]!);
         if (isOneCell == _values.True) return inOneCell;
-        ModelValue others = Between(AddressIn(state, to), AddressIn(state, from));
-        state.Memory = Of("askUnless", state.Memory, isOneCell);
+        ModelValue others = Between(AddressIn(state, to), AddressIn(state, from)), isKnown = isOneCell;
+        if (objects is not null)
+        {
+            // The elements of one array stand one behind the other.
+            ModelValue isOneArray = InOneArray(from, to, objects, state);
+            others = _values.Select(isOneArray, Plus(Times(_values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!), 8), inOneCell), others);
+            isKnown = _values.Or(isOneCell, isOneArray);
+        }
+        state.Memory = Of("askUnless", state.Memory, isKnown);
         return _values.Select(isOneCell, inOneCell, others);
 
         ModelValue Between(ModelValue a, ModelValue b)
@@ -535,27 +620,8 @@ internal sealed partial class MemoryTranslator
 
     private void PushPlacesCompared(ILOpCode question, MemoryCall call, MemoryState state, ref StepPlace? at, bool isNot = false)
     {
-        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, call.Method.TypeArguments is [var of] ? LayoutOf(of, call.Instruction) : null) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
+        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, ArrayOfObjects(call.TypeArgument, call.Instruction)) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
     }
-
-    // ---- types ----------------------------------------------------------------------------
-
-    /// <summary>The type of an object, as <c>GetType</c> gives it.</summary>
-    private sealed record TypeOfOne(ModelValue Memory, ModelValue Object);
-
-    private static void TypeOfObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-    {
-        ModelValue number = call.Given[0].Kind == StackKind.Object ? call.Given[0].Single : throw t.Refuse("the type of a struct", call.Instruction);
-        if (t.AskForObject(number, state, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = new TypeOfOne(WithoutWrites(state.Memory), number) });
-    }
-
-    private ModelValue IsOneType(MemoryCall call) => (call.Given[0].Known, call.Given[1].Known) switch
-    {
-        (CilType a, CilType b) => _values.Bool(IsSameType(a, b, call.Instruction)),
-        (TypeOfOne a, CilType b) => Of("isOf", a.Memory, a.Object, _values.Text(ModelType.Text, NameOf(CodeTypes.AsInSignature(b), call.Instruction))),
-        (CilType a, TypeOfOne b) => Of("isOf", b.Memory, b.Object, _values.Text(ModelType.Text, NameOf(CodeTypes.AsInSignature(a), call.Instruction))),
-        _ => throw Refuse("a type that is not known", call.Instruction),
-    };
 
     private static void SameObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
         => t.PushBool(state, t.Compare(ILOpCode.Ceq, call.Given[0], call.Given[1], call.Instruction, state, ref at)!);
@@ -595,20 +661,45 @@ internal sealed partial class MemoryTranslator
     /// <summary>A text of which nobody says what is in it, or whether it is a new one.</summary>
     private static void SomeText(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at) => t.PushText(state);
 
+    /// <summary>Writes a call of a method that has a meaning only for some of what it can be given, as if it had none.</summary>
+    private void CallAsItIs(MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        CodeLibrary library = _method.Assembly.Library;
+        if (library.IsOfProgram(_method.Assembly) && !library.IsOfProgram(call.Method.Assembly) && !ProgramBorder.IsKnown(call.Method))
+            CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
+        else CallMethod(call.Method, call.Given, call.Instruction, state, ref at);
+    }
+
+    /// <summary>The text of a <c>BigInteger</c>. It has null or some numbers in its field, and .NET looks at the last one of them. An unknown format is an exception.</summary>
+    private static void TextOfBigInteger(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout layout = t.LayoutOf(MemoryCode.TypeOf(call.Method), call.Instruction);
+        if (call.Given.Length > 1 && !(call.Given[1].Single is { Operation: ModelOperation.Calculate, Arguments: [_, { Name: "X" or "x" or "D" or "R" or "G" }] } format && RealFunction.All[(int)format.Literal].Name == "Dotnet.literal"))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
+        ModelValue?[] parts = t.Read(state, t.PlaceIn(call, 0), layout, ref at);
+        if (at is null || parts[^1] is not { } numbers) return;
+        if (t.Require(t._values.Or(t.IsNull(numbers), t._values.Not(t._values.Equal(t.LengthOf(state, numbers), t._values.Literal(32, 0)))), ref at, Lost, state)) t.PushText(state);
+    }
+
     /// <summary>The text of a message. It is made of the texts of some objects, and those of .NET itself do nothing else when they are asked for one.</summary>
     private static void TextOfMessage(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         foreach (MemorySlot part in call.Given)
         {
-            if (part.Kind == StackKind.Known || (part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && IsWholeNumber(CodeTypes.Underlying(known.Type)))))) continue;
-            t.CallMethod(call.Method, call.Given, call.Instruction, state, ref at);
+            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && (known.Type.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(known.Type))))))) continue;
+            t.CallAsItIs(call, state, ref at);
             return;
         }
         t.PushText(state);
     }
 
+    /// <summary>Such a text for the call that is looked at. It depends on what the call is given.</summary>
     private void PushText(MemoryState state)
     {
+        TellCall(state);
         ModelValue number = Of("givenText", state.Memory);
         state.Memory = Of("giveText", state.Memory);
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String), number));
@@ -619,18 +710,18 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     private static Meaning? MeaningOfHandler(CilMethod called, int count, CilType? first) => called.Name switch
     {
-        ".ctor" when count == 2 => Nothing,
-        "AppendLiteral" => Nothing,
-        "AppendFormatted" when called.TypeArguments.Count == 0 && first!.Is(PrimitiveTypeCode.String) => Nothing,
+        ".ctor" when count == 2 => PartOfText,
+        "AppendLiteral" => PartOfText,
+        "AppendFormatted" when called.TypeArguments.Count == 0 && first!.Is(PrimitiveTypeCode.String) => PartOfText,
         // To write an object can run a method of the program. To write a number does not.
-        "AppendFormatted" when called.TypeArguments is [var only] && (only.Is(PrimitiveTypeCode.String) || IsNumber(only)) => Nothing,
+        "AppendFormatted" when called.TypeArguments is [var only] && (only.Is(PrimitiveTypeCode.String) || IsNumber(only)) => PartOfText,
         "ToStringAndClear" or "ToString" when count == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushText(s),
         _ => null,
     };
 
     /// <summary>Whether a struct has <c>IEquatable</c> for itself, and is none of those of which .NET knows that their bytes decide.</summary>
     private static bool SaysWhatIsEqual(CilType type, CodeAssembly core)
-        => type.Kind != CilTypeKind.Primitive && CodeTypes.IsStruct(type) && type.Text is not "System.Text.Rune" && MemoryCode.UsualComparerOf(type, core, isForOrder: false).Element?.Text == "System.Collections.Generic.GenericEqualityComparer`1";
+        => type.Kind != CilTypeKind.Primitive && CodeTypes.IsStruct(type) && type.Text is not "System.Text.Rune" && MemoryCode.UsualComparersOf(type, core, isForOrder: false) is [{ Class.Element.Text: "System.Collections.Generic.GenericEqualityComparer`1" }];
 
     /// <summary>Whether two values of a type are equal when their bytes are, and the runtime says so.</summary>
     private static bool IsWholeNumber(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is PrimitiveTypeCode.Char or (>= PrimitiveTypeCode.SByte and <= PrimitiveTypeCode.UInt64) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
@@ -639,6 +730,9 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>What <c>Type.IsPrimitive</c> says.</summary>
     private static bool IsPrimitive(CilType type) => type.Kind == CilTypeKind.Primitive && type.Primitive is (>= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.Double) or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
+
+    /// <summary>What a text is made of. It is written into a buffer that the model does not have.</summary>
+    private static readonly Meaning PartOfText = static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.TellCall(s);
 
     private static readonly Meaning Nothing = static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { };
 
@@ -665,6 +759,8 @@ internal static class KnownIntrinsics
     {
         if (method.Assembly.Name != "System.Private.CoreLib") return false;
         string type = method.Assembly.NameOf(method.DeclaringType);
+        // Instructions of another processor. Whether this one has them is written in the code as `false`.
+        if (type.StartsWith("System.Runtime.Intrinsics.", StringComparison.Ordinal) && method.Name == "get_IsSupported") return method.Address != 0 && method.Assembly.BodyAt(method.Address).GetILBytes() is [(byte)ILOpCode.Ldc_i4_0, (byte)ILOpCode.Ret];
         // What a vector has for generic code only calls the method that everybody else calls.
         if (type.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal) && (method.Name.StartsWith("System.Runtime.Intrinsics.ISimdVector<", StringComparison.Ordinal))) return true;
         return type switch
@@ -673,7 +769,9 @@ internal static class KnownIntrinsics
             "System.Span`1" or "System.ReadOnlySpan`1" => true,
             // It knows the class of what stands in the field.
             "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1" => method.Name == "get_Default",
-            "System.MemoryExtensions" => method.Name is "SequenceEqual" or "AsSpan",
+            "System.MemoryExtensions" => method.Name is "SequenceEqual" or "AsSpan" or "StartsWith" or "EndsWith" or "Equals",
+            // With a text of the code, the runtime compares many characters at once.
+            "System.String" => method.Name is "StartsWith" or "EndsWith",
             // What an array has for the interfaces of collections. The runtime knows that it is an array.
             "System.SZArrayHelper" => true,
             "System.ArgumentNullException" => method.Name == "ThrowIfNull",

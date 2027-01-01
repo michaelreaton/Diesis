@@ -57,9 +57,9 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
     public string Write()
     {
         string body = Body.Write(2);
-        // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more.
+        // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more. With what is written in a choice, fewer than a hundred can be too deep.
         int depth = body.Split('\n').Max(static line => line.Length - line.AsSpan().TrimStart(' ').Length) / 2;
-        string deep = depth < 100 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
+        string deep = depth < 50 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
         return $"{deep}/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {body}\n";
     }
 
@@ -209,7 +209,9 @@ internal sealed class ModelWriter
         if (method.KnownTypes.Count > 0)
             text += " where " + string.Join(" and ", method.KnownTypes.Select(t => $"{method.ParameterNames()[t.Parameter] ?? $"argument {t.Parameter + 1}"} is `typeof({t.Type.Display})`"));
         if (method.On is { } below) text += $" on an object of `{below.Text}`";
-        return model.IsInMemory ? text + " in a memory" : text;
+        if (!model.IsInMemory) return text;
+        string[] types = [.. AnyClass.ParametersOf(method).Select(static p => $"`{AnyClass.NameOf(p)}`")];
+        return AnyClass.Shown(text) + (types.Length == 0 ? " in a memory" : $" in a memory, for any {(types.Length == 1 ? "class" : "classes")} {string.Join(" and ", types)}");
     }
 
     /// <summary>What <c>none</c> stands for in a parameter that is an <c>object</c> in the code.</summary>
@@ -286,7 +288,7 @@ internal sealed class ModelWriter
     private bool CallsSelf(StepPlace root) => MethodTranslator.EveryPlace(root).Any(p => p.Step switch
     {
         CallStep => _itself is not null && MethodTranslator.IsOfItself(p.Step, _itself),
-        MemoryCallStep call => call.Method.Equals(_itself) || _group?.FieldOf(call.Method) is not null,
+        MemoryCallStep { Unknown: null } call => call.Method.Equals(_itself) || _group?.FieldOf(call.Method) is not null,
         GoStep { Join.IsForRounds: true } go => _rests.TryGetValue(go.Join, out var rest) && rest.TakesSelf,
         _ => false,
     });
@@ -374,15 +376,20 @@ internal sealed class ModelWriter
 
     // ---- which values get a name, and where -----------------------------------------------
 
+    /// <summary>So many changes of a memory stand in one another at most. Lean reads what stands in brackets by calls, and gives up after some hundred of them.</summary>
+    private const int MostChanges = 64;
+
     private void PlaceNames()
     {
         // Every use of a value: by a step, at its place, or by another value.
         var uses = new Dictionary<ModelValue, int>();
         var places = new Dictionary<ModelValue, StepPlace>();
+        // In how many others a value stands, up to one with a name.
+        var around = new Dictionary<ModelValue, int>();
         var open = new Stack<StepPlace>([_root]);
         while (open.TryPop(out StepPlace? place))
         {
-            foreach (ModelValue value in place.Step.Values) Use(value, place);
+            foreach (ModelValue value in place.Step.Values) Use(value, place, 0);
             // What rounds go to is written as a definition of its own.
             foreach (StepPlace next in place.Step is JoinStep { IsForRounds: true } join ? [join.Rest] : place.Step.Places) open.Push(next);
         }
@@ -394,21 +401,23 @@ internal sealed class ModelWriter
             waiting.Remove(value);
             StepPlace place = places[value];
             // A field is as short as a name, and so is a number.
-            if (uses[value] > 1 && value.Arguments.Count > 0 && value.Operation is not (ModelOperation.Part or ModelOperation.Real))
+            bool isNamed = value.Arguments.Count > 0 && value.Operation is not (ModelOperation.Part or ModelOperation.Real) && (uses[value] > 1 || (value.Type == ModelType.Memory && around[value] >= MostChanges));
+            if (isNamed)
             {
                 if (!_named.TryGetValue(place, out List<ModelValue>? here)) _named.Add(place, here = []);
                 here.Add(value);
             }
             foreach (ModelValue argument in value.Arguments)
             {
-                Use(argument, place);
+                Use(argument, place, isNamed ? 1 : around[value] + 1);
                 waiting.Add(argument);
             }
         }
 
-        void Use(ModelValue value, StepPlace place)
+        void Use(ModelValue value, StepPlace place, int within)
         {
             _used.Add(value);
+            around[value] = Math.Max(around.GetValueOrDefault(value), within);
             uses[value] = uses.GetValueOrDefault(value) + 1;
             places[value] = places.TryGetValue(value, out StepPlace? known) ? StepPlace.Common(known, place) : place;
         }
@@ -476,9 +485,12 @@ internal sealed class ModelWriter
             case MemoryCallStep call:
             {
                 LeanTerm[] types = [.. call.Arguments.Select(static a => LeanSyntax.TypeOf(a.Type))], given = [.. call.Arguments.Select(Write)];
-                LeanTerm called = call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
+                LeanTerm called = call.Unknown is { } unknown ? LeanSyntax.Unknown(LeanSyntax.TypeOf(call.Result.Type), unknown, types[1..], given, call.Written is null ? null : [.. call.Written.Select(Write)])
+                    : call.Method.Equals(_itself) ? LeanTerm.Apply(Self(), LeanSyntax.All(types, given))
                     : _group?.FieldOf(call.Method) is { } field ? LeanSyntax.CallOf(_group.Record, field, Self(), given)
                     : LeanTerm.Apply(LeanTerm.Const(LeanNames.Of(call.Method) + LeanNames.InMemory), given);
+                if (call.KeepsAll) called = LeanSyntax.KeepingAll(LeanSyntax.TypeOf(call.Result.Type), called, given[0], LeanNames.Fresh("m", true, _names));
+                if (call.Untouched.Count > 0) called = LeanSyntax.Keeping(LeanSyntax.TypeOf(call.Result.Type), called, given[0], call.Untouched.Select(u => (Write(u.Object), u.First, u.Count)), LeanNames.Fresh("m", true, _names));
                 // The last call of a method is its end.
                 bool isLeft = call.LeavesException && _root.Root.Loop is null;
                 if (isLeft && call.Next.Step is ReturnStep { Result: { Operation: ModelOperation.EndValue } end } && end.Arguments[^1] == call.Memory && end.Type.Element == call.Result.Type

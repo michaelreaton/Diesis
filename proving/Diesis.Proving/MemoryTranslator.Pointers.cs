@@ -25,14 +25,51 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>A value for a variable, a parameter or a field of a type. With a number, a pointer becomes one.</summary>
     /// <returns>Null when the way ends here.</returns>
-    private MemorySlot? For(MemoryLayout layout, MemorySlot value, MemoryState state, ref StepPlace? at) => value.Kind == StackKind.Place && KindOf(layout) == StackKind.Native ? AsNumber(value, state, ref at) : Sure(value, state, ref at);
+    private MemorySlot? For(MemoryLayout layout, MemorySlot value, MemoryState state, ref StepPlace? at)
+        => value.Kind == StackKind.Place && KindOf(layout) == StackKind.Native ? AsNumber(value, state, ref at)
+            : value.Kind is StackKind.Native or StackKind.Int64 && IsPointer(layout.Type) ? PointerTo(value.Single, state) with { Layout = layout }
+            : value.Known is CilMethod && KindOf(layout) == StackKind.Native ? AddressOfCode(value, state)
+            : value.Known is FieldToken field && layout.Type.Text == "System.RuntimeFieldHandle" ? HandleOf(layout.Type.Text, NameIn(field, _now), state)
+            : Sure(value, state, ref at);
+
+    private MemorySlot AddressOfCode(MemorySlot method, MemoryState state)
+    {
+        Tell(method, _now, state);
+        return new MemorySlot(StackKind.Native, [Answer("the address of the code of a method", state)]);
+    }
+
+    /// <summary>A number as a pointer. Where an address leads nobody knows, so an access asks for everything that has to be there. As a number again, it is the one that it was.</summary>
+    private MemorySlot PointerTo(ModelValue address, MemoryState state)
+    {
+        if (address.IsLiteral && address.Literal == 0) return NullPlace();
+        ModelValue place = Of("placeAt", state.Memory, address);
+        return PlaceAt(_values.Part(place, 0), _values.Part(place, 1), _values.Part(place, 2), null) with { IsPinned = true };
+    }
+
+    /// <summary>The number that a pointer was made from, with what was added to it since then. Null for one that was not made from a number.</summary>
+    private ModelValue? NumberOf(MemorySlot pointer)
+    {
+        if (pointer.Leaves is not [{ Operation: ModelOperation.Part } on, { Operation: ModelOperation.Part } cell, { } offset] || on.Arguments[0] is not { Operation: ModelOperation.Calculate } place
+            || RealFunction.All[(int)place.Literal].Name != "Dotnet.Memory.placeAt" || cell != _values.Part(place, 1)) return null;
+        return After(offset);
+
+        ModelValue? After(ModelValue there) => there == _values.Part(place, 2) ? place.Arguments[1]
+            : there.Operation == ModelOperation.Add && After(there.Arguments[0]) is { } more ? Plus(more, there.Arguments[1])
+            : there.Operation == ModelOperation.Subtract && After(there.Arguments[0]) is { } less ? _values.Binary(ModelOperation.Subtract, less, there.Arguments[1]) : null;
+    }
+
+    /// <summary>Whether an object is the variables of the method, or one of them. The collector does not move these.</summary>
+    private static bool IsOfMethod(ModelValue number, MemoryState state) => number == state.Frame || state.Rows.Contains(number);
 
     /// <summary>The address of a place, as a number. There is no way back from it to the place.</summary>
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? AddressOf(MemorySlot place, MemoryState state, ref StepPlace? at)
     {
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
+        if (NumberOf(place) is { } number) return number;
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
+        // As a number, nobody would see that it is compared with the address of a field.
+        if (place.Safe is not { IsStruct: false } && IsInStruct(place, state)) throw Refuse("the address of a struct in a variable as a number", _now);
         ModelValue address = AddressIn(state, place);
         state.Memory = Of("ask", state.Memory);
         return address;
@@ -41,18 +78,20 @@ internal sealed partial class MemoryTranslator
     /// <summary>The address that a place has now. Who uses it has to ask the memory afterwards, since the collector may move it until the next time.</summary>
     private ModelValue AddressIn(MemoryState state, MemorySlot place)
     {
+        if (NumberOf(place) is { } number) return number;
         // Of what stays where it is, the address is the same one each time. It is asked as if at the beginning, where all addresses that anybody asked for before have other numbers.
-        bool stays = place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!);
-        if (stays && state.Begin is null) throw new NeedsBegin();
+        bool stays = IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!);
+        if (stays && state.Begin is null) throw new NeedsBegin(Beginning.IsKept);
         return Plus(Of("addressOf", stays ? state.Begin! : state.Memory, place.Leaves[0]!, place.Leaves[1]!), place.Leaves[2]!);
     }
 
     /// <summary>A reference and a number of bytes, as pointers are moved.</summary>
     private MemorySlot? MovedPlace(ILOpCode operation, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        if (operation == ILOpCode.Sub && a.Kind == StackKind.Place && b.Kind == StackKind.Place) return Distance(b, a, state, ref at) is { } bytes ? new MemorySlot(StackKind.Native, [bytes]) : null;
-        if (operation is ILOpCode.Add or ILOpCode.And && a.Kind != StackKind.Place) (a, b) = (b, a);
-        if (operation is not (ILOpCode.Add or ILOpCode.Sub or ILOpCode.And) || a.Kind != StackKind.Place || b.Kind is not (StackKind.Int32 or StackKind.Native))
+        bool isOfNumber = (a.Kind == StackKind.Place && NumberOf(a) is not null) || (b.Kind == StackKind.Place && NumberOf(b) is not null);
+        if (operation == ILOpCode.Sub && a.Kind == StackKind.Place && b.Kind == StackKind.Place && !isOfNumber) return Distance(b, a, state, ref at) is { } bytes ? new MemorySlot(StackKind.Native, [bytes]) : null;
+        if (operation is ILOpCode.Add or ILOpCode.And or ILOpCode.Add_ovf_un && a.Kind != StackKind.Place) (a, b) = (b, a);
+        if (operation is not (ILOpCode.Add or ILOpCode.Sub or ILOpCode.And or ILOpCode.Add_ovf_un or ILOpCode.Sub_ovf_un) || a.Kind != StackKind.Place || b.Kind is not (StackKind.Int32 or StackKind.Native))
         {
             // Any other calculation is one with the address.
             if ((a.Kind == StackKind.Place && !IsPointer(a)) || (b.Kind == StackKind.Place && !IsPointer(b))) throw Refuse("arithmetic with references", instruction);
@@ -63,6 +102,14 @@ internal sealed partial class MemoryTranslator
             return at is null ? null : Pop(state, instruction);
         }
         ModelValue number = _values.Resize(b.Single, 64, signed: true);
+        if (operation is ILOpCode.Add_ovf_un or ILOpCode.Sub_ovf_un)
+        {
+            // `checked` in C#. Whether the address goes over an end of all memory, nobody knows.
+            if (b.Kind == StackKind.Int32 && !(b.Single.IsLiteral && b.Single.Literal <= int.MaxValue)) throw Refuse("a checked calculation with an address and an int", instruction);
+            if (AddressOf(a, state, ref at) is not { } address) return null;
+            bool isBack = operation == ILOpCode.Sub_ovf_un;
+            return Fails(_values.Compare(isBack ? ModelOperation.UnsignedSubtractOverflows : ModelOperation.UnsignedAddOverflows, address, number), "System.OverflowException", state, ref at) ? Moved(a, number, isBack, state, ref at) : null;
+        }
         return operation == ILOpCode.And ? Masked(a, number, state, ref at) : Moved(a, number, operation == ILOpCode.Sub, state, ref at);
     }
 
@@ -91,9 +138,14 @@ internal sealed partial class MemoryTranslator
     /// <summary>A pointer is a reference that the collector does not follow. So the object has to stay where it is: a variable of a method does, and what <c>fixed</c> holds.</summary>
     private MemorySlot AsPointer(MemorySlot place, CilInstruction instruction, MemoryState state)
     {
-        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || place.Leaves[0] == state.Frame || _fixed.Contains(place.Leaves[0]!) || IsNull(place)
+        bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!) || IsNull(place)
             || state.Variables.Where((v, i) => v is { Kind: StackKind.Place or StackKind.Object, Variable: null } && IsHeld(i) && v.Leaves[0] == place.Leaves[0]).Any();
-        return stays ? place with { IsPinned = true } : throw Refuse("the address of something that can move", instruction);
+        if (stays) return place with { IsPinned = true };
+        if (place.Moved is not null) throw Refuse("the address of something that can move", instruction);
+        // It is the address of now. The collector may move the object at any time, so nobody knows where the pointer leads afterwards.
+        ModelValue address = Plus(Of("addressOf", state.Memory, place.Leaves[0]!, place.Leaves[1]!), place.Leaves[2]!);
+        state.Memory = Of("ask", state.Memory);
+        return PointerTo(address, state);
     }
 
     /// <summary>Whether what a variable leads to stays where it is, as long as the variable has it.</summary>

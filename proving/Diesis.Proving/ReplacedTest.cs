@@ -33,7 +33,7 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     public bool IsOpen { get; init; }
 
     /// <summary>Whether this is what a model was made of. Two names in the code can be one in Lean, so the name of the model is not enough.</summary>
-    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Text == modeled.Text);
+    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Text == modeled.Text || (Token == modeled.Token && modeled.Method is { } many && Method is { } one && AnyClass.Covers(many, one)));
 }
 
 /// <summary>

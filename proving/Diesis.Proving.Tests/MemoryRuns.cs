@@ -9,15 +9,23 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving.Tests;
 
-/// <summary>What a method gets for a <c>ref</c>, and a method of a struct for <c>this</c>: an element of an array.</summary>
+/// <summary>What a method gets for a <c>ref</c>, and a method of a struct for <c>this</c>: an element of an array. For a pointer as well, and then the array stays where it is.</summary>
 internal sealed record RealPlace(Array Array, int Index);
 
 /// <summary>What a method gets for a span. Without an array it is the empty one.</summary>
 internal sealed record RealSpan(Array? Array, int Start, int Length);
+
+/// <summary>What a method gets for a <c>ref</c> or a span when it leads into an object that is there already.</summary>
+/// <param name="Object">The object.</param>
+/// <param name="Distance">So many bytes behind the beginning of the object.</param>
+/// <param name="Length">How many elements a span has.</param>
+internal sealed record RealSpot(object Object, nint Distance, int Length);
 
 /// <summary>A place that a method returns, or the first one of a span: how far it is from the beginning of an object.</summary>
 /// <param name="Distance">So many bytes. Null when no object was given, or when it is no place at all.</param>
@@ -36,13 +44,16 @@ internal sealed class RealCall
 
     private static readonly Dictionary<string, MethodInfo> s_helpers = typeof(RealCall).GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Where(static m => m.IsGenericMethodDefinition).ToDictionary(static m => m.Name);
 
-    public RealCall(MethodBase method)
+    /// <param name="method">The method.</param>
+    /// <param name="isNew">Whether it is a constructor that makes its object itself.</param>
+    /// <param name="isOfAnyClass">Whether the class of the object decides which method runs.</param>
+    public RealCall(MethodBase method, bool isNew = false, bool isOfAnyClass = false)
     {
         if (method.ContainsGenericParameters || method.DeclaringType!.ContainsGenericParameters) throw new NotSupportedException("a type parameter stands for no type");
-        Returns = method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
+        Returns = isNew ? method.DeclaringType! : method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
-        Given = method.IsStatic ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
-        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType()!.IsByRefLike) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
+        Given = method.IsStatic || isNew ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
+        if (Given.Append(Returns).FirstOrDefault(static t => t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
         for (int i = 0; i < Given.Length; i++)
@@ -53,16 +64,22 @@ internal sealed class RealCall
             Type type = Given[i];
             if (type.IsByRef) code.Emit(OpCodes.Call, Helper(nameof(PlaceOf), type.GetElementType()!));
             else if (IsSpan(type)) code.Emit(OpCodes.Call, Helper(type.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanOf) : nameof(ReadOnlySpanOf), type.GetGenericArguments()[0]));
+            else if (type.IsPointer) code.Emit(OpCodes.Call, Helper(nameof(AddressOf), BehindPointer(type)));
             else code.Emit(OpCodes.Unbox_Any, type);
         }
         // A place is measured at once, since the objects may move.
-        if (method is ConstructorInfo constructor) code.Emit(OpCodes.Call, constructor);
-        else code.Emit(OpCodes.Call, (MethodInfo)method);
+        if (method is ConstructorInfo constructor) code.Emit(isNew ? OpCodes.Newobj : OpCodes.Call, constructor);
+        else code.Emit(isOfAnyClass ? OpCodes.Callvirt : OpCodes.Call, (MethodInfo)method);
         if (Returns == typeof(void)) code.Emit(OpCodes.Ldnull);
         else if (Returns.IsByRef || IsSpan(Returns))
         {
             code.Emit(OpCodes.Ldarg_1);
             code.Emit(OpCodes.Call, Returns.IsByRef ? Helper(nameof(Measured), Returns.GetElementType()!) : Helper(Returns.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanMeasured) : nameof(ReadOnlySpanMeasured), Returns.GetGenericArguments()[0]));
+        }
+        else if (Returns.IsPointer)
+        {
+            code.Emit(OpCodes.Ldarg_1);
+            code.Emit(OpCodes.Call, Helper(nameof(AddressMeasured), BehindPointer(Returns)));
         }
         else code.Emit(OpCodes.Box, Returns);
         code.Emit(OpCodes.Ret);
@@ -73,11 +90,25 @@ internal sealed class RealCall
 
     public static bool IsSpan(Type type) => type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Span<>) || type.GetGenericTypeDefinition() == typeof(ReadOnlySpan<>));
 
-    private static ref T PlaceOf<T>(object place) => ref ((T[])((RealPlace)place).Array)[((RealPlace)place).Index];
+    /// <summary>The type of what a pointer leads to. Behind a <c>void*</c> there are bytes.</summary>
+    public static Type BehindPointer(Type pointer) => pointer.GetElementType()! is var to && to == typeof(void) ? typeof(byte) : to;
 
-    private static Span<T> SpanOf<T>(object span) => span is RealSpan { Array: T[] array } of ? new Span<T>(array, of.Start, of.Length) : default;
+    private static unsafe void* AddressOf<T>(object? place) => place is null ? null : Unsafe.AsPointer(ref PlaceOf<T>(place));
 
-    private static ReadOnlySpan<T> ReadOnlySpanOf<T>(object span) => span is RealSpan { Array: T[] array } of ? new ReadOnlySpan<T>(array, of.Start, of.Length) : default;
+    private static unsafe RealResult AddressMeasured<T>(void* address, object? from) => Measured(ref Unsafe.AsRef<byte>(address), from);
+
+    private static ref T PlaceOf<T>(object place)
+    {
+        if (place is RealSpot spot) return ref Unsafe.As<byte, T>(ref RealMemory.At(spot.Object, spot.Distance));
+        if (place is RealSpan { Array: { } variables }) return ref ((T[])variables)[0];
+        return ref ((T[])((RealPlace)place).Array)[((RealPlace)place).Index];
+    }
+
+    private static Span<T> SpanOf<T>(object span)
+        => span is RealSpot spot ? MemoryMarshal.CreateSpan(ref PlaceOf<T>(spot), spot.Length) : span is RealSpan { Array: T[] array } of ? new Span<T>(array, of.Start, of.Length) : default;
+
+    private static ReadOnlySpan<T> ReadOnlySpanOf<T>(object span)
+        => span is RealSpot spot ? MemoryMarshal.CreateReadOnlySpan(ref PlaceOf<T>(spot), spot.Length) : span is RealSpan { Array: T[] array } of ? new ReadOnlySpan<T>(array, of.Start, of.Length) : default;
 
     private static RealResult Measured<T>(ref T place, object? from)
         => new RealResult(from is null || Unsafe.IsNullRef(ref place) ? null : RealMemory.DistanceTo(from, ref Unsafe.As<T, byte>(ref place)), 1);
@@ -135,6 +166,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     /// <summary>Is told what the model says before the method runs. That shows with what a method has ended the process.</summary>
     public Action<string>? Tells { get; init; }
+
+    /// <summary>Which methods may run where the model says that nobody knows what they do.</summary>
+    public Func<MethodBase, bool>? MayRun { get; init; }
+
+    /// <summary>Is told the names of the calls of which the model does not know what they do, after a run in which they ran.</summary>
+    public Action<IReadOnlyList<string>>? Asked { get; init; }
 
     /// <summary>The places of the models that a run has come to which ended as the method did.</summary>
     public HashSet<StepPlace> Reached { get; } = [];
@@ -211,24 +248,73 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <param name="given">What both are given: values, objects, <see cref="RealPlace"/> and <see cref="RealSpan"/>.</param>
     public (MemoryRunOutcome Outcome, string About) Compare(MethodModel model, RealCall call, object?[] given)
     {
+        if (RunsOf(model, call, () => given, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
+        return CompareWith(runs, lost, null, call, given);
+    }
+
+    /// <summary>
+    /// The same for a model with calls of which nobody knows what they do. In a run of the model .NET itself runs these, and so the run changes the objects that it is given: each one has its own, and the method too. All have to look the same.
+    /// </summary>
+    /// <param name="model">The model of the method.</param>
+    /// <param name="call">The method.</param>
+    /// <param name="make">Makes what both are given, and each time the same.</param>
+    public (MemoryRunOutcome Outcome, string About) CompareInPieces(MethodModel model, RealCall call, Func<object?[]> make)
+    {
+        // No code runs before a model has said that it is not lost: with an impossible object the real method could write anywhere. What the first run puts into static fields is new to it, and the second one finds it there.
+        (MemoryRunOutcome Outcome, string About) found = Once();
+        if (found.Outcome == MemoryRunOutcome.Different) found = Once();
+        if (found.Outcome != MemoryRunOutcome.Different) return found;
+        // A method that itself does something else the next time says nothing about its model.
+        var other = new RealMemory(library, loaded);
+        object[] values = PartsOf(other, call, make());
+        var memory = new RunMemory(other);
+        LookAt(memory, values);
+        RunEnd end = other.Do(call, memory, NumbersOf(other, values));
+        (MemoryRunOutcome outcome, string changed) = CompareWithReal([new ModelRun(other, memory, end)], 0);
+        return outcome == MemoryRunOutcome.Same ? found : (MemoryRunOutcome.NotRun, $"the method does not do the same each time: {changed}");
+
+        (MemoryRunOutcome, string) Once()
+        {
+            if (RunsOf(model, call, make, out int lost, out (MemoryRunOutcome, string) without) is not { } runs) return without;
+            (MemoryRunOutcome Outcome, string) one = CompareWithReal(runs, lost);
+            return one.Outcome == MemoryRunOutcome.Different && runs.Any(static r => r.World.HasGivenUnknown) ? (MemoryRunOutcome.NotRun, "a call was given what the model does not know") : one;
+        }
+
+        (MemoryRunOutcome Outcome, string About) CompareWithReal(List<ModelRun> runs, int lost)
+        {
+            object?[] given = make();
+            var world = new RealMemory(library, loaded);
+            LookAt(new RunMemory(world), PartsOf(world, call, given));
+            return CompareWith(runs, lost, world, call, given);
+        }
+    }
+
+    private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
+    {
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
-        if (WhyNotStarted(model.Method) is { } failed) return (MemoryRunOutcome.NotRun, failed);
+        if (WhyNotStarted(model.Method) is { } failed)
+        {
+            (lost, without) = (0, (MemoryRunOutcome.NotRun, failed));
+            return null;
+        }
         var runs = new List<ModelRun>();
         var open = new Queue<bool[]>([[]]);
         string why = "";
-        int lost = 0;
+        lost = 0;
         while (runs.Count + lost < MostAnswers && open.TryDequeue(out bool[]? answers))
         {
             ModelRun? run;
             try
             {
-                run = Follow(model, call, given, answers, 0, out why);
+                run = Follow(model, call, make(), answers, 0, out why);
             }
             catch (NotSupportedException problem)
             {
-                return (MemoryRunOutcome.NotRun, problem.Message);
+                without = (MemoryRunOutcome.NotRun, problem.Message);
+                return null;
             }
-            if (run is null) return (MemoryRunOutcome.NotRun, why);
+            without = (MemoryRunOutcome.NotRun, why);
+            if (run is null) return null;
             for (int i = answers.Length; i < run.World.Said.Count; i++) open.Enqueue([.. run.World.Said.Take(i), !run.World.Said[i]]);
             if (run.End.Memory is null)
             {
@@ -242,21 +328,39 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 var others = new ModelRun[3];
                 for (int i = 0; i < others.Length; i++)
                 {
-                    ModelRun? other = Follow(model, call, given, answers, i + 1, out _);
-                    if (other?.End.Memory is null || other.End.IsThrown != run.End.IsThrown) return (MemoryRunOutcome.NotRun, "it depends on memory that nobody has written");
+                    ModelRun? other = Follow(model, call, make(), answers, i + 1, out _);
+                    without = (MemoryRunOutcome.NotRun, "it depends on memory that nobody has written");
+                    if (other?.End.Memory is null || other.End.IsThrown != run.End.IsThrown) return null;
                     others[i] = other;
                 }
                 run = run with { Others = others };
+                if (run.World.HasGivenNumbers)
+                {
+                    ModelRun[] ended = [.. s_otherSeeds.Select(seed => Follow(model, call, make(), answers, seed, out _)).OfType<ModelRun>().Where(static r => r.End.Memory is not null)];
+                    run = run with { WithOtherNumbers = ended, IsDecidedByNumbers = ended.Length < s_otherSeeds.Length || ended.Any(o => !o.Reached.SetEquals(run.Reached)) };
+                }
             }
             runs.Add(run);
         }
-        if (runs.Count == 0) return (MemoryRunOutcome.Lost, "");
+        without = (MemoryRunOutcome.Lost, "");
+        return runs.Count == 0 ? null : runs;
+    }
+
+    /// <summary>Runs the method, and looks whether one of the runs of the model has done the same.</summary>
+    /// <param name="runs">The runs.</param>
+    /// <param name="lost">With how many other answers of the system the model says nothing.</param>
+    /// <param name="own">The objects of the method, when it is not given the same ones as the model.</param>
+    /// <param name="call">The method.</param>
+    /// <param name="given">What it is given.</param>
+    private (MemoryRunOutcome Outcome, string About) CompareWith(List<ModelRun> runs, int lost, RealMemory? own, RealCall call, object?[] given)
+    {
         Tells?.Invoke(runs[0].End.IsThrown ? "throws" : "returns");
-        bool isPlace = call.Returns.IsByRef || RealCall.IsSpan(call.Returns);
+        if (runs[0].World.Ran.Count > 0) Asked?.Invoke(runs[0].World.Ran);
+        bool isPlace = call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns);
         object? within = null;
         if (isPlace)
         {
-            object?[] places = [.. runs.Where(static r => !r.End.IsThrown).Select(static r => r.World.TryFind((ulong)(UInt128)((object[])r.End.Result!)[0], out object? one) ? one : null).Distinct()];
+            object?[] places = [.. runs.Where(static r => !r.End.IsThrown).Select(r => (own ?? r.World).TryFind((ulong)(UInt128)((object[])r.End.Result!)[0], out object? one) ? one : null).Distinct(ReferenceEqualityComparer.Instance)];
             if (places.Length > 1) return (MemoryRunOutcome.NotRun, "it depends on what the system says in which object the place is");
             within = places.FirstOrDefault();
         }
@@ -265,7 +369,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         string? first = null;
         foreach (ModelRun run in runs)
         {
-            if (Different(run, call, result, thrown, within is not null, out bool isOpen) is { } different) first ??= different;
+            if (Different(run, own ?? run.World, call, result, thrown, within is not null, out bool isOpen) is { } different) first ??= different;
             else
             {
                 if (isOpen) return (MemoryRunOutcome.NotRun, "where it writes depends on memory that nobody has written");
@@ -279,8 +383,25 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             Tells?.Invoke($"lost, and otherwise {first}");
             return (MemoryRunOutcome.Lost, "");
         }
+        // A number that only the system knows can decide on the way. .NET had one of its own, perhaps the time.
+        if (runs.Exists(static r => r.IsDecidedByNumbers))
+        {
+            ModelRun[] others = [.. runs.SelectMany(static r => r.WithOtherNumbers.Append(r))];
+            foreach (ModelRun run in others)
+            {
+                // What differs between two runs that go the same way hangs on the number.
+                ModelRun[] alike = [.. others.Where(o => o != run && o.End.IsThrown == run.End.IsThrown && o.Reached.SetEquals(run.Reached))];
+                if (alike.Length == 0 || Different(run with { Others = alike }, own ?? run.World, call, result, thrown, within is not null, out bool isOpen) is not null || isOpen) continue;
+                Reached.UnionWith(run.Reached);
+                return (MemoryRunOutcome.Same, run.End.IsThrown ? "throws" : "returns");
+            }
+            return (MemoryRunOutcome.NotRun, "a number that only the system knows decides on the way");
+        }
         return (MemoryRunOutcome.Different, runs.Count == 1 ? first! : $"{first} (also with {runs.Count - 1} other answers of the system)");
     }
+
+    /// <summary>For a model that is for any class, what the classes are called that it runs for.</summary>
+    public IReadOnlyList<string> Types { get; init; } = [];
 
     /// <summary>Runs the static constructors of which the model says that they have to have ended.</summary>
     /// <returns>Which one does not. Then the model says nothing.</returns>
@@ -289,7 +410,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         if (_notStarted.TryGetValue(method, out string? known)) return known;
         var world = new RealMemory(library, loaded, 0);
         // .NET runs a static constructor before anybody else can call it.
-        foreach (string type in method.IsStaticConstructor ? CodeModels.StartedTypesOf(method).Append(MemoryCode.TypeOf(method).Text) : CodeModels.StartedTypesOf(method))
+        foreach (string type in StartedFor(method))
         {
             try
             {
@@ -305,10 +426,39 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         return known;
     }
 
+    /// <summary>The types whose static constructors have to have run, with the types of this run in the place of the type parameters. Those of a method that it calls can stand for something else, and they are left out.</summary>
+    private IEnumerable<string> StartedFor(CilMethod method)
+    {
+        IEnumerable<string> all = CodeModels.StartedTypesOf(method);
+        if (method.IsStaticConstructor) all = all.Append(AnyClass.ForAll(MemoryCode.TypeOf(method).Text));
+        string[] names = [.. AnyClass.ParametersOf(method).Select(AnyClass.NameOf)];
+        return all.Select(t => Regex.Replace(t, @"\bany (\w+)", m => Array.IndexOf(names, m.Groups[1].Value) is >= 0 and var i ? Types[i] : m.Value)).Where(static t => !t.Contains("any ", StringComparison.Ordinal));
+    }
+
     private readonly Dictionary<CilMethod, string?> _notStarted = [];
+
+    /// <summary>
+    /// The types whose static fields a method or one that it calls reads, when one of them calls something that no model knows. A run looks at them before it begins. Who first looks behind such a call finds what it has left there, and not what the model asks for.
+    /// </summary>
+    private string[] StaticsIn(CilMethod method)
+    {
+        if (_statics.TryGetValue(method, out string[]? known)) return known;
+        MethodModel[] all = [.. CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).Select(CodeModels.InMemoryOf)];
+        known = all.Any(static m => CodeModels.InMemoryCallsOf(m).Any(static c => c.Unknown is not null)) ? [.. all.SelectMany(static m => ClaimSearch.ValuesIn(m.Root)).Select(TypeOfStatics).OfType<string>().Distinct(StringComparer.Ordinal)] : [];
+        _statics.Add(method, known);
+        return known;
+    }
+
+    private static string? TypeOfStatics(ModelValue value)
+        => value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal].Name is "Dotnet.staticsOf" or "Dotnet.onceSet" && value.Arguments[0] is { Operation: ModelOperation.Text, Name: { } name } ? name : null;
+
+    private readonly Dictionary<CilMethod, string[]> _statics = [];
 
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;
+
+    /// <summary>With which other numbers of the system a model runs: those at the limits, the time that it is, and some more.</summary>
+    private static readonly int[] s_otherSeeds = [-1, -2, -3, -4, -5, -6, 4, 5, 6];
 
     /// <summary>One run of a model.</summary>
     /// <param name="World">What the run began with.</param>
@@ -321,54 +471,55 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
         /// <summary>The same run with other bytes where nobody has written.</summary>
         public ModelRun[] Others { get; init; } = [];
+
+        /// <summary>Runs with other numbers where the model has asked the system for one.</summary>
+        public ModelRun[] WithOtherNumbers { get; init; } = [];
+
+        /// <summary>Whether the model goes another way with some of them, or says nothing.</summary>
+        public bool IsDecidedByNumbers { get; init; }
     }
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
     {
-        var world = new RealMemory(library, loaded, seed) { Answers = answers };
-        object[] values = [.. given.SelectMany((g, i) => ValuesOf(world, g, call.Given[i]))];
+        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun };
+        object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
+        // First what the method is given: the same objects have the same numbers in each run then.
         LookAt(memory, values);
-        object[] all = [memory, .. values.Select(v => v is RealReference to ? (UInt128)world.NumberOf(to.Object) : v)];
+        // Without such a call only the method itself can change them, and .NET keeps there what it has made for the program of this run.
+        if (MayRun is not null) LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
+        object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
-        why = ended.Ended ? "" : "the model does not end within the steps";
+        why = ended.Ended ? "" : ended.Why ?? "the model does not end within the steps";
         return ended.Ended ? new ModelRun(world, memory, (RunEnd)ended.Result!) { Reached = reached } : null;
     }
+
+    private static object[] PartsOf(RealMemory world, RealCall call, object?[] given) => [.. given.SelectMany((g, i) => ValuesOf(world, g, call.Given[i]))];
+
+    private static object[] NumbersOf(RealMemory world, object[] values) => [.. values.Select(v => v is RealReference to ? (UInt128)world.NumberOf(to.Object) : v)];
 
     private void LookAt(RunMemory memory, object[] roots)
     {
         var of = (RealMemory)memory.World;
         // The number of an object, or that of the object in which a place is.
-        var open = new Queue<ulong>(roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0).Where(static n => n != 0).Distinct());
-        var seen = new HashSet<ulong>(open);
-        for (int i = 0; i < MostObjects && open.TryDequeue(out ulong next); i++)
-        {
-            RunObject? found;
-            try
-            {
-                found = memory.Find(next);
-            }
-            catch (NotSupportedException)
-            {
-                // The model may not need it.
-                continue;
-            }
-            foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
-        }
+        IEnumerable<ulong> seen = RealMemory.LookAt(memory, roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0), MostObjects);
+        // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
+        foreach (ulong number in seen)
+            if (of.TryFind(number, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);
     }
 
     /// <summary>What a run of the model leaves behind that the method does not, or null.</summary>
-    private static string? Different(ModelRun run, RealCall call, object? result, Exception? thrown, bool isKnown, out bool isOpen)
+    private static string? Different(ModelRun run, RealMemory world, RealCall call, object? result, Exception? thrown, bool isKnown, out bool isOpen)
     {
         isOpen = false;
-        (RealMemory world, RunEnd end, RunMemory after) = (run.World, run.End, run.End.Memory!);
-        var comparison = new Comparison(world, run.Before, after, [.. run.Others.Select(static o => o.End.Memory!)]);
+        (RunEnd end, RunMemory after) = (run.End, run.End.Memory!);
+        var comparison = new Comparison(run.World, world, run.Before, after, [.. run.Others.Select(static o => o.End.Memory!)]);
         if (thrown is not null != end.IsThrown)
             return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
         if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
         string? different = thrown is not null ? comparison.Find([end.Result!], [new RealReference(thrown)], [], "the exception")
-            : call.Returns.IsByRef || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
+            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
             : call.Returns == typeof(void) ? null
             : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
         different ??= comparison.FindInOld();
@@ -383,6 +534,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             case RealPlace place: return PlaceIn(world, place.Array, place.Index);
             case RealSpan { Array: { } array } span: return [.. PlaceIn(world, array, span.Start), (UInt128)(uint)span.Length];
             case RealSpan: return [(UInt128)0, (UInt128)0, (UInt128)0, (UInt128)0];
+            case null when type.IsPointer: return [(UInt128)0, (UInt128)0, (UInt128)0];
             default: return world.PartsOf(given, type);
         }
     }
@@ -409,7 +561,12 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     }
 
     /// <summary>Goes through the objects of the model and of .NET together. Two that belong together stay so.</summary>
-    private sealed class Comparison(RealMemory world, RunMemory before, RunMemory after, RunMemory[] others)
+    /// <param name="ran">The objects that the run of the model began with, or that a call has left behind in it.</param>
+    /// <param name="world">Those that the method was given. Often they are the same.</param>
+    /// <param name="before">The memory with which the model began.</param>
+    /// <param name="after">The one with which it ended.</param>
+    /// <param name="others">That of the runs with other bytes where nobody has written.</param>
+    private sealed class Comparison(RealMemory ran, RealMemory world, RunMemory before, RunMemory after, RunMemory[] others)
     {
         /// <summary>Whether the model writes to other places when other bytes stand where nobody has written. Then .NET can have written to one that no run has found.</summary>
         public bool IsOpen { get; private set; }
@@ -427,17 +584,25 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 {
                     if (Match((ulong)(UInt128)model[i], to.Object, path) is { } wrong) return wrong;
                 }
-                else if (!real[i].Equals(model[i])) return $"{path}: the model gives {model[i]:x}, the method {real[i]:x} (part {i})";
+                else if (!real[i].Equals(model[i])) return $"{path}: the model gives {Shown(model[i])}, the method {Shown(real[i])} (part {i})";
             }
             return Rest();
         }
+
+        /// <summary>A real number with its bits. Before .NET 11 none of them has the format <c>x</c>.</summary>
+        private static string Shown(object part) => part switch
+        {
+            double number => $"{number:R} ({BitConverter.DoubleToUInt64Bits(number):x})",
+            float number => $"{number:R} ({BitConverter.SingleToUInt32Bits(number):x})",
+            _ => $"{part:x}",
+        };
 
         /// <summary>The objects that were there before, and the static fields.</summary>
         public string? FindInOld()
         {
             foreach (ulong number in after.Known.Where(static n => n < RunMemory.FirstNew))
                 // Who waits for something counts in its handle, and that is another thread.
-                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, $"object {number}") is { } wrong) return wrong;
+                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, RealMemory.NameOf(number, one!)) is { } wrong) return wrong;
             return Rest();
         }
 
@@ -452,6 +617,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             if (number == 0 || real is null) return number == 0 && real is null ? null : $"{path}: the model has {(number == 0 ? "null" : "an object")}, the method {(real is null ? "null" : "an object")}";
             if (after.Find(number) is not { } found) return $"{path}: the model has an object that is not there";
+            // What hangs on a static field is one object for all runs.
+            if (ran != world && ran.TryFind(number, out object? shared) && ReferenceEquals(shared, real)) return null;
             // Of a text that .NET makes nobody knows what it says, nor whether it is a new one.
             if (found.Type == RunMemory.UnknownText) return real is string ? null : $"{path}: the model has a text, the method {real.GetType()}";
             if (world.TryFind(number, out object? old)) return ReferenceEquals(old, real) ? null : $"{path}: the model has the object {number} that was there before, the method another one";
@@ -468,10 +635,11 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             RunObject model = after.Find(number)!;
             (string type, uint length, object?[] cells) = world.Read(real);
             if (model.Type != type || model.Length != length) return $"{path}: the model has {model.Type} with {model.Length} elements, the method {type} with {length}";
+            if (!model.Dimensions.AsSpan().SequenceEqual(RealMemory.DimensionsOf(real))) return $"{path}: the model has an array of {string.Join(", ", model.Dimensions)}, the method one of {string.Join(", ", RealMemory.DimensionsOf(real))}";
             if (model.Cells.Length < cells.Length) return $"{path}: the model has {model.Cells.Length} cells for a {type}, the method {cells.Length}";
             RunObject?[] second = [.. others.Select(o => o.Find(number))];
             for (int i = 0; i < cells.Length; i++)
-                if (Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong && !WritesElsewhere(number, i, model.Cells[i], second)) return wrong;
+                if (!world.IsWrittenByRuntime(real, i) && Cell(model.Cells[i], cells[i], [.. second.Select(s => s is not null && i < s.Cells.Length ? s.Cells[i] : null)], $"{path}, cell {i} of a {type}") is { } wrong && !WritesElsewhere(number, i, model.Cells[i], second)) return wrong;
             return null;
         }
 

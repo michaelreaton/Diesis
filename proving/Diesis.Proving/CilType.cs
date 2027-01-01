@@ -24,6 +24,9 @@ internal enum CilTypeKind
 
     /// <summary>Anything else: a reference, a pointer, a type parameter, an array with several dimensions, a function pointer.</summary>
     Other,
+
+    /// <summary>What stands for a type parameter in a model for all classes at once: a class, an interface, an array or a delegate, and nobody says which. See <see cref="AnyClass"/>.</summary>
+    AnyClass,
 }
 
 /// <summary>A type as a signature names it.</summary>
@@ -48,7 +51,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>Whether a variable of the type has a reference to an array or an object, or is a span, which stands for its array. Only the type in a signature says so, and not one that an instruction names.</summary>
     public bool IsReference => Kind switch
     {
-        CilTypeKind.Array => true,
+        CilTypeKind.Array or CilTypeKind.AnyClass => true,
         CilTypeKind.Named => !IsValueType,
         CilTypeKind.Generic => !Element!.IsValueType || CodeTypes.ElementOfSpan(this) is not null || CodeTypes.ElementOfMemory(this) is not null,
         _ => false,
@@ -109,8 +112,10 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     public CilType GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
         => Named(handle, assembly.NameOf(handle), rawTypeKind);
 
+    /// <summary>A name in a file can begin with the mark of an open type parameter, though no compiler writes one. Then nobody could tell the two apart by their texts.</summary>
     private CilType Named(EntityHandle handle, string name, byte rawTypeKind)
-        => new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
+        => name.StartsWith(AnyClass.Mark) ? throw new NotModeledException("a type whose name begins with an exclamation mark")
+            : new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
 
     /// <summary>
     /// A type that a signature names by the place of another signature in the file, as a mark with type arguments would do. C# has no word for such a mark, and a damaged file can have a circle of them.

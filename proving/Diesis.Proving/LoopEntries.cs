@@ -79,13 +79,17 @@ internal sealed class LoopEntries(List<CilInstruction> code, Dictionary<int, int
         for (var open = new Stack<int>([0]); open.TryPop(out int block);)
             foreach (int next in _next[block].Concat(_caught[block]))
                 if (reached.Add(next)) open.Push(next);
+        // Who leads to a block. A method can have thousands of loops, so nobody looks at all blocks for each of them.
+        var from = reached.ToDictionary(static b => b, static _ => new List<int>());
+        foreach (int block in reached)
+            foreach (int next in _next[block].Concat(_caught[block])) from[next].Add(block);
         var within = new Stack<HashSet<int>>([reached]);
         // Without the block where its rounds begin, a loop falls into the loops in it.
         while (within.TryPop(out HashSet<int>? blocks))
         {
             foreach (HashSet<int> loop in LoopsIn(blocks))
             {
-                List<int> entries = [.. loop.Where(b => b == 0 || reached.Any(from => !loop.Contains(from) && (_next[from].Contains(b) || _caught[from].Contains(b)))).Order()];
+                List<int> entries = [.. loop.Where(b => b == 0 || from[b].Exists(f => !loop.Contains(f))).Order()];
                 if (entries.Count > 1) return (loop, entries);
                 loop.Remove(entries[0]);
                 within.Push(loop);

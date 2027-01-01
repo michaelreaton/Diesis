@@ -10,13 +10,13 @@ know who else has an object. The price is that a statement speaks about a memory
 diesis --model Shop.dll Shop.Cart.Add.inMemory --out Shop.Tests/Proofs
 ```
 
-The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters gets one model for each choice of types with which its own assembly uses it.
+The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters always gets one, [for every class at once](generic-methods.md), or for the types that you name: `Shop.Box<int>.Has.inMemory`.
 
 ```lean
 def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (item : BitVec 64) : Dotnet.Outcome (Dotnet.End Unit) := …
 ```
 
-**So far Diesis writes these models, and Lean can prove something about them.** A test cannot name one yet: `Verify` and `diesis --prove` know the usual kind only, and refuse a claim about the other.
+`diesis --prove` and the claims of a test know both kinds. A theorem about a model with one memory names the memory before the call, and says with `gives` or `ifGives` what holds of the result and of the memory after it.
 
 ## The memory
 
@@ -31,7 +31,9 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a text | one cell with two bytes for each character, and a zero behind the last |
 | a number, an enum or a `bool` in a field | a cell with its bytes |
 | a delegate | the object that it calls the method on, and the method |
+| a row of objects on the stack, such as `ReadOnlySpan<object> all = [a, b, c]` | an array of its own, which goes when the method ends |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
+| a `readonly` static field | the number or the text that the code gives it, or else `Dotnet.onceSet "Shop.Cart" cell`: always the same object, of which the model knows the class when the static constructor makes it |
 | `ref`, a span, a pointer | an object, one of its cells, and how many bytes behind the beginning of that |
 
 Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnaligned` and a struct laid over others need no rule of their own.
@@ -47,8 +49,33 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 
 ## What nobody knows
 
-Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved
-about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers.
+Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after
+it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved about the answer but that it is one, so a claim has to hold for each. Each question is
+another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the characters, and the model does not say that they are one text. For this it writes the question
+into the memory first, as in `(m.tellNumber n).giveText`.
+
+## Where a model stops
+
+Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, a type in an assembly that is not there. The model follows the method up to such an instruction, and says of the
+rest only that nobody knows it:
+
+```lean
+let v1 : BitVec 32 := m.length all
+if v1.slt 100#32 then .value (.value v1 m)
+else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because of a vector that is as long as the processor has it" all none
+```
+
+Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
+object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
+
+A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
+happen, or that the operands do nothing but calculate, the model has the maximum.
+
+And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Row, int>(ref row)`, or gets a pointer. .NET orders the fields of such a struct itself, and the objects come before the numbers, so the first one in the
+code is often not the first one in memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other, and so does `Unsafe.As<Row, string>(ref row)` when the first field of `Row`
+in the code is a `string`.
+
+A model does not say whether a struct and one of its fields stand at the same place. It also stops where the address of a struct in a variable becomes a number.
 
 ## What the model assumes
 
@@ -72,9 +99,8 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 
 - The order in which the collector moves objects. Which of two references into different objects is the lower one, and how far apart they are, is an answer that nobody knows. Whether they are the same is known where both lead to a value.
 - How long anything takes, and what other programs see.
-- What the name of a type hides: two types with one full name in two assemblies are refused.
-
-What has no exact meaning is refused, as with the other kind, and the message says what it was and where.
+- How .NET searches for the text of one of its own messages, and what it notes meanwhile in the static fields of `System.SR`.
+- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.
 
 ## How it is tested
 

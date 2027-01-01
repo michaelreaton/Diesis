@@ -25,11 +25,18 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     /// <summary>Objects and structs that a program has made, by their types. Half of the inputs are taken from here where there are some.</summary>
     public Dictionary<Type, List<object>> Found { get; } = [];
 
+    /// <summary>The types of which there can be objects behind an interface or an abstract class, and whose lambdas a delegate can have.</summary>
+    public IReadOnlyList<Type> Types { get; init; } = loaded.GetTypes();
+
     /// <summary>Half of the numbers lie below this one. With objects of a program it is about as much as their arrays are long, so that a number leads to something.</summary>
     public int Below { get; init; } = 6;
 
     /// <summary>No object from before is given to the next call. Those of a program stay.</summary>
-    public void Forget() => _there.Clear();
+    public void Forget()
+    {
+        _there.Clear();
+        _pinned.Clear();
+    }
 
     /// <summary>Something for a parameter of a type.</summary>
     public object? For(Type type)
@@ -37,25 +44,54 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsByRef)
         {
             Type of = type.GetElementType()!;
-            // Two parameters may lead to one place.
-            Array places = random.Next(3) == 0 && _there.TryGetValue(of.MakeArrayType(), out List<object>? known) && known.Find(static a => ((Array)a).Length > 0) is Array old ? old : Elements(of, random.Next(1, 4));
-            if (places is var made && !(_there.TryGetValue(made.GetType(), out List<object>? all) ? all : _there[made.GetType()] = []).Contains(made)) _there[made.GetType()].Add(made);
+            // Two parameters may lead to one place. No reference leads into an array of a derived class.
+            Type exact = of.MakeArrayType();
+            Array places = random.Next(3) == 0 && _there.TryGetValue(exact, out List<object>? known) && known.Find(a => a.GetType() == exact && ((Array)a).Length > 0) is Array old ? old : Elements(of, random.Next(1, 4), isExactly: true);
+            List<object> all = _there.TryGetValue(exact, out List<object>? before) ? before : _there[exact] = [];
+            if (!all.Contains(places)) all.Add(places);
             return new RealPlace(places, random.Next(places.Length));
         }
+        if (type.IsPointer) return random.Next(8) == 0 ? null : Pinned(RealCall.BehindPointer(type));
         if (RealCall.IsSpan(type))
         {
             if (random.Next(10) == 0) return new RealSpan(null, 0, 0);
-            Array all = (Array)Object(type.GetGenericArguments()[0].MakeArrayType(), 0)!;
+            Type exact = type.GetGenericArguments()[0].MakeArrayType();
+            Array all = (Array)Object(exact, 0)!;
+            // .NET makes no span of an array of a derived class.
+            if (all.GetType() != exact) all = Elements(exact.GetElementType()!, random.Next(6), isExactly: true);
             int start = random.Next(all.Length + 1);
             return new RealSpan(all, start, random.Next(3) == 0 ? all.Length - start : random.Next(all.Length - start + 1));
         }
         return Value(type, 0);
     }
 
+    /// <summary>A place in an array that stays where it is. There are more numbers than elsewhere, since who takes a pointer often goes through them in steps.</summary>
+    private RealPlace Pinned(Type of)
+    {
+        if (_pinned.TryGetValue(of, out Array? known) && random.Next(3) == 0) return new RealPlace(known, random.Next(known.Length));
+        int count = random.Next(2) == 0 ? random.Next(1, 4) : random.Next(1, 40);
+        Array places;
+        try
+        {
+            places = (Array)s_allocate.MakeGenericMethod(of).Invoke(null, [count, true])!;
+        }
+        catch (TypeLoadException)
+        {
+            throw new NotSupportedException($"{of}, which is too large for an array");
+        }
+        for (int i = 0; i < places.Length; i++) places.SetValue(Value(of, 1), i);
+        _pinned[of] = places;
+        return new RealPlace(places, random.Next(3) == 0 ? random.Next(places.Length) : 0);
+    }
+
+    private static readonly MethodInfo s_allocate = typeof(GC).GetMethod(nameof(GC.AllocateArray))!;
+
+    private readonly Dictionary<Type, Array> _pinned = [];
+
     /// <summary>An object of which no constructor has run. If its class has a finalizer, that one never runs: it would be the first to find out.</summary>
     public static object Unfinished(Type type)
     {
-        object made = RuntimeHelpers.GetUninitializedObject(type);
+        object made = Unwritten(type);
         if (type.GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic, [])?.DeclaringType is { } own && own != typeof(object)) lock (s_kept) s_kept.Add(made);
         return made;
     }
@@ -81,16 +117,42 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
-        object made = RuntimeHelpers.GetUninitializedObject(type);
+        object made = Unwritten(type);
         Fill(made, depth);
         return made;
+    }
+
+    /// <summary>An object before its constructor has run. .NET runs the static constructor of the type first, and that can fail outside of the program that it was written for.</summary>
+    private static object Unwritten(Type type)
+    {
+        try
+        {
+            return RuntimeHelpers.GetUninitializedObject(type);
+        }
+        catch (TypeInitializationException)
+        {
+            throw new NotSupportedException($"{type}, whose static constructor does not come to its end");
+        }
     }
 
     private void Fill(object made, int depth)
     {
         for (Type? type = made.GetType(); type is not null; type = type.BaseType)
             foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) field.SetValue(made, Value(field.FieldType, depth + 1));
+                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) Set(field, made, Value(field.FieldType, depth + 1));
+    }
+
+    /// <summary>The first field that is written lets .NET run the static constructor of its type.</summary>
+    private static void Set(FieldInfo field, object of, object? to)
+    {
+        try
+        {
+            field.SetValue(of, to);
+        }
+        catch (TargetInvocationException problem) when (problem.InnerException is TypeInitializationException)
+        {
+            throw new NotSupportedException($"{field.DeclaringType}, whose static constructor does not come to its end");
+        }
     }
 
     private object? Object(Type type, int depth)
@@ -102,13 +164,13 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // Once more what is there already.
         if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];
         if (type == typeof(string)) return Keep(new string([.. Enumerable.Range(0, random.Next(5)).Select(_ => (char)(random.Next(6) == 0 ? random.Next(0x10000) : 'a' + random.Next(3)))]));
-        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : null;
+        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : type.GetArrayRank() > 1 ? OfDimensions(type, depth) : null;
         if (depth > 5) return null;
         if (type == typeof(object)) return random.Next(3) switch { 0 => Number(typeof(int)), 1 => Object(typeof(string), depth + 1), _ => Object(typeof(int[]), depth + 1) };
         if (type.IsAbstract || type.IsInterface)
         {
             if (!_below.TryGetValue(type, out Type[]? below))
-                _below.Add(type, below = [.. loaded.GetTypes().Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type))]);
+                _below.Add(type, below = [.. Types.Where(t => t is { IsAbstract: false, IsValueType: false, ContainsGenericParameters: false } && t.IsAssignableTo(type)), .. GenericBelow(type)]);
             return below.Length == 0 ? null : Object(below[random.Next(below.Length)], depth);
         }
         object made = Unfinished(type);
@@ -123,6 +185,27 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         }
     }
 
+    /// <summary>The generic classes of the assembly with the type arguments of a generic interface or class, and the usual ones of .NET, where they are below it.</summary>
+    private IEnumerable<Type> GenericBelow(Type type)
+    {
+        if (!type.IsGenericType) yield break;
+        Type[] arguments = type.GetGenericArguments();
+        if (arguments is [var element] && element.MakeArrayType() is var array && array.IsAssignableTo(type)) yield return array;
+        foreach (Type one in Types.Append(typeof(List<>)).Where(t => t is { IsAbstract: false, IsValueType: false, IsGenericTypeDefinition: true } && t.GetGenericArguments().Length == arguments.Length))
+        {
+            Type? made = null;
+            try
+            {
+                made = one.MakeGenericType(arguments);
+            }
+            catch (ArgumentException)
+            {
+                // Its type parameters ask for something else.
+            }
+            if (made is not null && made.IsAssignableTo(type)) yield return made;
+        }
+    }
+
     private readonly Dictionary<Type, MethodInfo[]> _calls = [];
 
     /// <summary>A delegate of one of the lambdas of the assembly.</summary>
@@ -132,7 +215,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         {
             MethodInfo invoke = type.GetMethod("Invoke")!;
             Type[] wanted = [invoke.ReturnType, .. invoke.GetParameters().Select(static p => p.ParameterType)];
-            all = [.. loaded.GetTypes().Where(static t => t is { IsValueType: false, ContainsGenericParameters: false } && t.Name.StartsWith('<'))
+            all = [.. Types.Where(static t => t is { IsValueType: false, ContainsGenericParameters: false } && t.Name.StartsWith('<'))
                 .SelectMany(static t => t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 .Where(m => !m.ContainsGenericParameters && m.Name.Contains("b__", StringComparison.Ordinal) && wanted.SequenceEqual([m.ReturnType, .. m.GetParameters().Select(static p => p.ParameterType)]))];
             _calls.Add(type, all);
@@ -143,14 +226,40 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         return on is null && !method.IsStatic ? null : method.CreateDelegate(type, on);
     }
 
-    private Array Elements(Type element, int length, int depth = 0)
+    private Array Elements(Type element, int length, int depth = 0, bool isExactly = false)
     {
-        Array made = Array.CreateInstance(element, length);
-        for (int i = 0; i < length; i++) made.SetValue(Value(element, depth + 1), i);
-        Type type = made.GetType();
+        // An array of a derived class can stand where one of its base class is asked for.
+        Type of = !isExactly && !element.IsValueType && random.Next(6) == 0 ? BelowIn(element) : element;
+        Array made = Array.CreateInstance(of, length);
+        for (int i = 0; i < length; i++) made.SetValue(Value(of, depth + 1), i);
+        Type type = element.MakeArrayType();
         if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
         there.Add(made);
         return made;
+    }
+
+    /// <summary>An array with several dimensions. Some do not begin at 0.</summary>
+    private Array OfDimensions(Type type, int depth)
+    {
+        int rank = type.GetArrayRank();
+        int[] counts = [.. Enumerable.Range(0, rank).Select(_ => depth > 5 ? 0 : random.Next(4))], first = [.. Enumerable.Range(0, rank).Select(_ => random.Next(4) == 0 ? random.Next(-2, 3) : 0)];
+        Array made = Array.CreateInstance(type.GetElementType()!, counts, first);
+        for (int i = 0; i < made.Length; i++)
+        {
+            var at = new int[rank];
+            for (int d = rank - 1, rest = i; d >= 0; rest /= counts[d--]) at[d] = first[d] + (rest % counts[d]);
+            made.SetValue(Value(type.GetElementType()!, depth + 1), at);
+        }
+        if (!_there.TryGetValue(type, out List<object>? there)) _there.Add(type, there = []);
+        there.Add(made);
+        return made;
+    }
+
+    private Type BelowIn(Type element)
+    {
+        if (element == typeof(object)) return random.Next(2) == 0 ? typeof(string) : typeof(int[]);
+        Type[] below = [.. Types.Where(t => t is { IsValueType: false, ContainsGenericParameters: false } && t != element && t.IsAssignableTo(element))];
+        return below.Length == 0 ? element : below[random.Next(below.Length)];
     }
 
     private object Number(Type type)

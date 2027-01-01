@@ -61,10 +61,10 @@ internal sealed class ModelRunner(CodeModels models)
         {
             return new ModelEnd(null, null, false);
         }
-        catch (NotSupportedException) when (World is not null)
+        catch (NotSupportedException problem) when (World is not null)
         {
             // An array that is too long, or a text of which nobody knows what it says.
-            return new ModelEnd(null, null, false);
+            return new ModelEnd(null, null, false) { Why = problem.Message };
         }
         finally
         {
@@ -170,8 +170,11 @@ internal sealed class ModelRunner(CodeModels models)
                 {
                     object[] given = [.. call.Arguments.Select(values.Of)];
                     if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new OutOfSteps();
-                    var end = (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)!;
+                    RunEnd end = call.Unknown is null ? (RunEnd)Run(CodeModels.InMemoryOf(call.Method), given)! : (World ?? throw new NotSupportedException($"Nobody knows what {call.Unknown} does.")).Unknown(call, (RunMemory)given[0], given[1..], call.Written?.Select(o => (ulong)(UInt128)values.Of(o)).ToArray());
                     if (end.Memory is not { } memory) return new Left(end);
+                    if (call.KeepsAll && !memory.HasKeptAll((RunMemory)given[0])) throw new InvalidOperationException($"{call.Method.Display} has changed an object, and should only calculate.");
+                    foreach (UntouchedCells kept in call.Untouched)
+                        if (!memory.HasKept((RunMemory)given[0], (ulong)(UInt128)values.Of(kept.Object), kept.First, kept.Count)) throw new InvalidOperationException($"{call.Method.Display} has changed an object that nobody has given to it.");
                     values.Set(end.IsThrown ? call.Exception : call.Result, end.Result ?? Array.Empty<object>());
                     values.Set(end.IsThrown ? call.MemoryOfFailed : call.Memory, memory);
                     place = end.IsThrown ? call.Failed : call.Next;
@@ -270,6 +273,7 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.Double.cbrt" => Math.Cbrt((double)a[0]),
         "Dotnet.Double.log2" => Math.Log2((double)a[0]),
         "Dotnet.Double.atan2" => Math.Atan2((double)a[0], (double)a[1]),
+        "Dotnet.Double.fma" => Math.FusedMultiplyAdd((double)a[0], (double)a[1], (double)a[2]),
         "Dotnet.Double.sort" => Sorted<double>((object[])a[0]),
         "Dotnet.Double.roundTo" => Math.Round((double)a[0], (int)(uint)Low(a[1])),
         "Dotnet.Double.ofInt64" => (double)(long)Low(a[0]),
@@ -312,6 +316,7 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.Single.cbrt" => MathF.Cbrt((float)a[0]),
         "Dotnet.Single.log2" => MathF.Log2((float)a[0]),
         "Dotnet.Single.atan2" => MathF.Atan2((float)a[0], (float)a[1]),
+        "Dotnet.Single.fma" => MathF.FusedMultiplyAdd((float)a[0], (float)a[1], (float)a[2]),
         "Dotnet.Single.sort" => Sorted<float>((object[])a[0]),
         "Dotnet.Single.roundTo" => MathF.Round((float)a[0], (int)(uint)Low(a[1])),
         "Dotnet.Single.ofInt64" => (float)(long)Low(a[0]),
@@ -553,11 +558,16 @@ internal sealed class ModelRunner(CodeModels models)
         private object? Told(IRunWorld world, string name, ModelValue value) => name switch
         {
             "Dotnet.identityHash" => (UInt128)(uint)world.IdentityHash((ulong)(UInt128)Of(value.Arguments[0])),
-            "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf(value.Arguments[0].Name!),
-            "Dotnet.staticsOf" => (UInt128)world.StaticsOf(value.Arguments[0].Name!),
+            "Dotnet.bytesOf" => (UInt128)(uint)world.BytesOf((string)Of(value.Arguments[0])),
+            "Dotnet.staticsOf" => (UInt128)world.StaticsOf((string)Of(value.Arguments[0])),
+            "Dotnet.onceSet" => (UInt128)world.OnceSet((string)Of(value.Arguments[0]), (ulong)(UInt128)Of(value.Arguments[1])),
             "Dotnet.dataOf" => (UInt128)world.DataOf(value.Arguments[0].Name!),
             "Dotnet.literal" => (UInt128)world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!),
             "Dotnet.Processor.has" => world.HasInstructions(value.Arguments[0].Name!),
+            "Dotnet.typeOf" => (UInt128)world.TypeOf((string)Of(value.Arguments[0])),
+            "Dotnet.Memory.isBelow" => world.IsBelow((string)Of(value.Arguments[0]), (string)Of(value.Arguments[1])),
+            "Dotnet.typeSays" => world.TypeSays((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!, (ulong)(UInt128)Of(value.Arguments[2])),
+            "Dotnet.typeGives" => (UInt128)world.TypeGives((ulong)(UInt128)Of(value.Arguments[0]), value.Arguments[1].Name!),
             _ => null,
         };
 
@@ -586,6 +596,7 @@ internal sealed class ModelRunner(CodeModels models)
             {
                 case ModelOperation.Literal: return value.Literal;
                 case ModelOperation.Text: return value.Name ?? NoText;
+                case ModelOperation.JoinedText: return (string)a[0] + (string)a[1];
                 case ModelOperation.IsNull: return a[0] == NoText;
                 case ModelOperation.Units: return a[0] is string letters ? letters.Select(static c => (object)(UInt128)c).ToArray() : [];
                 case ModelOperation.TextOf: return new string([.. ((object[])a[0]).Select(static c => (char)(UInt128)c)]);
@@ -713,4 +724,8 @@ internal sealed class ModelRunner(CodeModels models)
 /// <param name="Result">What it gave, if it gave something.</param>
 /// <param name="Exception">The full name of the exception's type, if it threw one.</param>
 /// <param name="Ended">Whether it ended within the steps that it had.</param>
-internal sealed record ModelEnd(object? Result, string? Exception, bool Ended);
+internal sealed record ModelEnd(object? Result, string? Exception, bool Ended)
+{
+    /// <summary>What a run cannot know, when it did not end because of that.</summary>
+    public string? Why { get; init; }
+}

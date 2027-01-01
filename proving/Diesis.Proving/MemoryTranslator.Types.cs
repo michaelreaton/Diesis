@@ -26,11 +26,17 @@ internal sealed partial class MemoryTranslator
         return core.TryFindType(name, out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, 0)) : throw new NotModeledException($"the type {name}", _method.Display);
     }
 
+    /// <summary>The class of what a value stands for on every way: the object of a type, or the result of one call. What <c>new</c> makes is not among them, see <see cref="MemoryState.Classes"/>.</summary>
+    private readonly Dictionary<ModelValue, CilType> _classesOfValues = [];
+
+    /// <summary>The class of an object, when it is known on this way.</summary>
+    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
+
     /// <summary>Whether an object is exactly of a class.</summary>
     private ModelValue IsExactly(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
-        string name = NameOf(type, instruction);
-        return state.Classes.TryGetValue(number, out KnownClass? known) ? _values.Bool(known.Type.Text == type.Text) : Of("isOf", WithoutWrites(state.Memory), number, _values.Text(ModelType.Text, name));
+        ModelValue name = NameIn(type, instruction);
+        return ExactOf(number, state) is { } exact ? AreOne(exact, type, instruction) : IsUsualComparer(number, type) ?? Of("isOf", WithoutWrites(state.Memory), number, name);
     }
 
     /// <summary>From here on it is known that a number is that of an object of a class.</summary>
@@ -43,22 +49,33 @@ internal sealed partial class MemoryTranslator
     /// <summary>Notes the class of an object that was made on this way, and for a delegate what it calls.</summary>
     private static void IsOfClass(ModelValue number, CilType type, MemoryState state, CilMethod? runs = null) => state.Classes = state.Classes.SetItem(number, new KnownClass(type, runs));
 
-    /// <summary>The class of the object in the static field behind <c>EqualityComparer&lt;T&gt;.Default</c>, <c>Comparer&lt;T&gt;.Default</c> or <c>ArrayPool&lt;T&gt;.Shared</c>. Null for any other field.</summary>
-    private static CilType? ClassIn(CilType owner, CodeAssembly assembly, FieldDefinitionHandle field)
-        => assembly.Name == "System.Private.CoreLib" && owner is { Kind: CilTypeKind.Generic, Element.Text: "System.Buffers.ArrayPool`1" } && assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(field).Name, "s_shared")
-            ? MemoryCode.SharedPoolOf(owner.Arguments[0], assembly)
-            : assembly.Name == "System.Private.CoreLib" && owner is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1" }
-            && assembly.Metadata.StringComparer.Equals(assembly.Metadata.GetFieldDefinition(field).Name, "<Default>k__BackingField")
-            ? MemoryCode.UsualComparerOf(owner.Arguments[0], assembly, owner.Element.Text == "System.Collections.Generic.Comparer`1") : null;
+    /// <summary>
+    /// Notes what class the object in the static field behind <c>EqualityComparer&lt;T&gt;.Default</c>, <c>Comparer&lt;T&gt;.Default</c> or <c>ArrayPool&lt;T&gt;.Shared</c> has. .NET has made it before anybody can ask, and nothing writes there
+    /// later. Of any other field nothing is known.
+    /// </summary>
+    private void NoteChoice(CilType owner, CodeAssembly assembly, FieldDefinitionHandle field, MemorySlot value, MemoryState state)
+    {
+        if (assembly.Name != "System.Private.CoreLib" || owner is not { Kind: CilTypeKind.Generic, Element.Text: var name, Arguments: [var type] }) return;
+        string its = assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(field).Name);
+        if (name == "System.Buffers.ArrayPool`1" && its == "s_shared") IsExactlyNow(value.Single, MemoryCode.SharedPoolOf(type, assembly), state);
+        if (name is not ("System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1") || its != "<Default>k__BackingField") return;
+        bool isForOrder = name == "System.Collections.Generic.Comparer`1";
+        if (MemoryCode.UsualComparersOf(type, assembly, isForOrder) is [var only]) IsExactlyNow(value.Single, only.Class, state);
+        else
+        {
+            _usualComparers.TryAdd(value.Single, (type, isForOrder));
+            _new.Add(value.Single);
+        }
+    }
 
     /// <summary>Whether an object is of a type or of one below it. It is not null.</summary>
     private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         if (type.Is(PrimitiveTypeCode.Object)) return _values.True;
-        if (state.Classes.TryGetValue(number, out KnownClass? known) && known.Type.Kind == CilTypeKind.Named && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(known.Type, type));
+        if (ExactOf(number, state) is { Kind: CilTypeKind.Named } exact && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(exact, type));
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
-        ModelValue name = _values.Text(ModelType.Text, NameOf(type, instruction));
+        ModelValue name = NameIn(type, instruction);
         if (CodeTypes.IsStruct(type) || IsSealed(type)) return Of("isOf", memory, number, name);
         CilType exception = CoreType("System.Exception");
         bool isException = type.Kind == CilTypeKind.Named && IsBelow(type, exception);
@@ -68,9 +85,9 @@ internal sealed partial class MemoryTranslator
         var no = new SortedSet<string>(StringComparer.Ordinal);
         foreach (CilType one in Candidates(isException ? exception : null))
         {
-            if (one.Text == type.Text || !_method.Assembly.Library.HasOneName(one)) continue;
-            if (IsBelow(one, type)) yes.Add(one.Text);
-            else if (isException) no.Add(one.Text);
+            if (_method.Assembly.Library.NameOf(one) is not { } known || known == name.Name) continue;
+            if (IsBelow(one, type)) yes.Add(known);
+            else if (isException) no.Add(known);
         }
         return Of("isKind", memory, number, name, _values.Names(yes), _values.Names(no));
     }
@@ -101,25 +118,66 @@ internal sealed partial class MemoryTranslator
         return known;
     }
 
-    /// <summary>Whether a class is another one, or derived from it, or has it as an interface.</summary>
+    /// <summary>
+    /// Whether a class is another one, or derived from it, or has it as an interface. When it is not, that says nothing yet: the two can still be so because of what stands for a type parameter, or because one type argument may stand for
+    /// another. See <see cref="MayBeBelow"/>.
+    /// </summary>
     public static bool IsBelow(CilType type, CilType above)
+        => IsNamed(type, above) ? SameAbove(type, above).Any(t => CodeLibrary.AreOne(t.Type.Arguments, above.Arguments)) : above.Is(PrimitiveTypeCode.Object) || CodeLibrary.IsOne(type, above);
+
+    /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. Only when it cannot is it known that an object of the one is none of the other.</summary>
+    public static bool MayBeBelow(CilType type, CilType above)
+        // What .NET says of an array is more than what the code has.
+        => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || (IsNamed(type, above) && ThatFit(type, above).Any());
+
+    /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>
+    public static IEnumerable<CilType> ThatFit(CilType type, CilType above)
     {
-        if (above.Is(PrimitiveTypeCode.Object)) return true;
-        if (type.Kind == CilTypeKind.Array) return type.Text == above.Text;
-        if (above.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return type.Text == above.Text;
-        (CodeAssembly wantedAssembly, TypeDefinitionHandle wanted) = CilMethod.DefinitionOf(above, above.Assembly ?? above.Element!.Assembly!);
+        foreach ((CilType one, GenericParameterAttributes[] variance) in SameAbove(type, above))
+            if (CanStandFor(one, variance, above)) yield return one;
+    }
+
+    /// <summary>Whether a type can be another one of the same declaration, or can stand for it.</summary>
+    /// <param name="one">The type.</param>
+    /// <param name="variance">Whether <c>in</c> or <c>out</c> stands at each type parameter.</param>
+    /// <param name="above">The other one.</param>
+    public static bool CanStandFor(CilType one, GenericParameterAttributes[] variance, CilType above)
+        => Enumerable.Range(0, variance.Length).All(i => AnyClass.MayBeOne(one.Arguments[i], above.Arguments[i]) || (variance[i] != 0 && !CodeTypes.IsStruct(one.Arguments[i]) && !CodeTypes.IsStruct(above.Arguments[i])));
+
+    /// <summary>All types of the declaration of another one that a class is derived from or has as interfaces.</summary>
+    public static IEnumerable<CilType> OfDeclaration(CilType type, CilType above) => IsNamed(type, above) ? SameAbove(type, above).Select(static t => t.Type) : [];
+
+    private static bool IsNamed(CilType type, CilType above) => type.Kind is not (CilTypeKind.Array or CilTypeKind.AnyClass) && above.Kind is CilTypeKind.Named or CilTypeKind.Generic;
+
+    /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, or that it is itself, with whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
+    private static IEnumerable<(CilType Type, GenericParameterAttributes[] Variance)> SameAbove(CilType type, CilType above)
+    {
+        (CodeAssembly, TypeDefinitionHandle) wanted = CilMethod.DefinitionOf(above, above.Assembly ?? above.Element!.Assembly!);
+        return AllAbove(type, wanted.Item1).Where(a => a.Home == wanted).Select(static a => (a.Type, a.Variance));
+    }
+
+    private const int MostAbove = 5000;
+
+    /// <summary>A type and all that it is derived from or has as interfaces, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
+    /// <param name="type">The type.</param>
+    /// <param name="assembly">Any assembly of the program.</param>
+    public static IEnumerable<(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance)> AllAbove(CilType type, CodeAssembly assembly)
+    {
         var open = new Stack<CilType>([type]);
-        for (int steps = 0; steps < 1000 && open.TryPop(out CilType? next); steps++)
+        // The numbers of .NET have some interfaces on hundreds of ways.
+        var seen = new HashSet<CilType>(CodeLibrary.ByHome);
+        while (open.TryPop(out CilType? next))
         {
-            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive)) continue;
-            (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? wantedAssembly);
-            if (assembly == wantedAssembly && handle == wanted && CilContext.TextOf(next.Arguments) == CilContext.TextOf(above.Arguments)) return true;
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive) || !seen.Add(next)) continue;
+            // `interface I<T> : I<I<T>>` has no end, and .NET does not load it. Who stopped here without a word would say of a class that it is not below another one.
+            if (seen.Count > MostAbove) throw new NotModeledException("a type that is derived from more than are followed", type.Text);
+            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? assembly);
+            TypeDefinition definition = home.Metadata.GetTypeDefinition(handle);
+            yield return (next, (home, handle), next.Arguments.Length == 0 ? [] : [.. definition.GetGenericParameters().Select(p => home.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
             var context = new CilContext(next.Arguments, []);
-            if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(assembly, definition.BaseType, context));
-            foreach (InterfaceImplementationHandle one in definition.GetInterfaceImplementations()) open.Push(CilMethod.TypeAt(assembly, assembly.Metadata.GetInterfaceImplementation(one).Interface, context));
+            if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(home, definition.BaseType, context));
+            foreach (InterfaceImplementationHandle one in definition.GetInterfaceImplementations()) open.Push(CilMethod.TypeAt(home, home.Metadata.GetInterfaceImplementation(one).Interface, context));
         }
-        return false;
     }
 
     // ---- casts ----------------------------------------------------------------------------
@@ -144,7 +202,7 @@ internal sealed partial class MemoryTranslator
         PassOn(value, layout);
         ModelValue made = New(state);
         IsOfClass(made, type, state);
-        state.Memory = Of("addObject", state.Memory, _values.Text(ModelType.Text, NameOf(type, instruction)), _values.Cells(MemoryLayout.TextOf(layout.Cells)));
+        state.Memory = Of("addObject", state.Memory, NameIn(type, instruction), _values.Cells(MemoryLayout.TextOf(layout.Cells)));
         Write(state, PlaceAt(made, Number(0), Number(0), layout), layout, leaves, ValueSource.Own, instruction, ref at);
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), made));
     }
@@ -162,7 +220,7 @@ internal sealed partial class MemoryTranslator
         ModelValue number = PopObject(state, instruction);
         if (!AskForObject(number, state, ref at)) return;
         // .NET takes an enum for its number and the other way round, and throws for anything else.
-        ModelValue isOne = Of("isOf", WithoutWrites(state.Memory), number, _values.Text(ModelType.Text, NameOf(type, instruction)));
+        ModelValue isOne = Of("isOf", WithoutWrites(state.Memory), number, NameIn(type, instruction));
         if (!Require(isOne, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
         MemorySlot place = PlaceAt(number, Number(0), Number(0), layout) with { IsInObject = true };
         if (instruction.Operation == ILOpCode.Unbox) Push(state, place);

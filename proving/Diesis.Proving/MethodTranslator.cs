@@ -30,6 +30,9 @@ internal sealed record MethodModel(
     /// <summary>Whether it is a model of the second kind, which is given all objects there are and says how they are at the end.</summary>
     public bool IsInMemory { get; init; }
 
+    /// <summary>For a model with one memory, the arrays that it gives back to an <c>ArrayPool</c>.</summary>
+    public IReadOnlyCollection<ModelValue> GivenBackToPool { get; init; } = [];
+
     /// <summary>Whether the code says that other threads may work with the same objects, by <c>volatile</c>, <c>Interlocked</c> or a lock. A model has only the one that runs the method.</summary>
     public bool IsForOneThread { get; init; }
 

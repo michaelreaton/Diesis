@@ -1708,7 +1708,7 @@ def isCode (m : Memory) (delegate : BitVec 64) (method : String) : Bool :=
 
 /-- The memory with the bytes that stand in the file of an assembly. Nobody can write to them, so they are the same each time. -/
 def withData (m : Memory) (name : String) (cells : List Cell) : Memory :=
-  { m with objects := fun o => if o = dataOf name then ⟨"data", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o }
+  { m with objects := fun o => if o = dataOf name then ⟨"a table in a file", 0#32, fun c => cells.getD c.toNat .nothing⟩ else m.objects o }
 
 /-- The memory after this thread has entered the lock of an object. -/
 def enter (m : Memory) (object : BitVec 64) : Memory := { m with locks := fun o => if o = object then m.locks o + 1 else m.locks o }
@@ -1947,9 +1947,215 @@ def pick8 (low high numbers : BitVec 64) : BitVec 64 :=
 
 end Vector
 
+/-! ### Code that nobody knows
+
+A model comes to a call of which nobody can say what it does: the class of an object is known only when the program runs, or the call asks the system, or it is a method of .NET that has no model. It is written as `m.unknown`,
+and nothing more is known of it than what is so of every call.
+-/
+
+/-- What code gives back that nobody knows. -/
+inductive Answer (α : Type) where
+  | value (result : α) (after : Memory)
+  | throws (exception : BitVec 64) (after : Memory)
+  /-- It never ends. -/
+  | never
+
+instance {α : Type} : Inhabited (Answer α) := ⟨.never⟩
+
+/-- A cell when nobody knows any more what stands in it. What it is for stays: a number has as many bytes as before, and where an object was, there is an object or null. -/
+def Cell.like (new : Cell) : (old : Cell) → Cell
+  | bytes size _ => match new with
+    | bytes _ bits => bytes size bits
+    | _ => bytes size 0
+  | object _ => object new.number
+  | place _ _ _ => place new.placeOf.1 new.placeOf.2.1 new.placeOf.2.2
+  | nothing => nothing
+  | code method => code method
+
+/-- Whether nobody can change an object: a text, a delegate, or a table in the file of an assembly. (Of a text that a call may write to, `Memory.afterUnknown` says so.) -/
+def Object.isFixed (o : Object) : Bool :=
+  decide (o.type = "string") || decide (o.type = "a table in a file") || match o.cells 1#64 with
+    | .code _ => true
+    | _ => false
+
+namespace Memory
+
+/-- The memory after code has run that nobody knows. Whatever it did, an object keeps its type, its length and its cells, a text says what it said unless it is one of `written`, and a new object gets a number that none had. All else is as in
+`after`. -/
+def afterUnknown (m after : Memory) (written : Option (List (BitVec 64))) : Memory where
+  objects o :=
+    if (m.objects o).type = "" then after.objects o
+    else if (m.objects o).isFixed && !(decide ((m.objects o).type = "string") && written.all (·.contains o)) then m.objects o
+    else ⟨(m.objects o).type, (m.objects o).length, fun c => ((after.objects o).cells c).like ((m.objects o).cells c)⟩
+  next := if m.next.toNat ≤ after.next.toNat then after.next else m.next
+  top := m.top
+  asked := m.asked + 1 + after.asked
+  locks := after.locks
+  handles := after.handles
+
+/-- What a call does that nobody knows. It depends on all that it is given and on the whole memory, and with that on how often something was asked before: the same call at another time can do something else. -/
+opaque answers {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) : Answer β
+
+/-- A call of which nobody knows what it does. It may give any result, throw any exception or never end, and it may change every object that is there. A text it changes only when it is given a reference with which one can write to it: `written`
+has the objects that such references lead to, and `none` stands for any. -/
+def unknown {α : Type} (m : Memory) (β : Type) (call : String) (arguments : α) (written : Option (List (BitVec 64)) := some []) : Outcome (End β) :=
+  match m.answers β call arguments with
+  | .value result after => .value (.value result (m.afterUnknown after written))
+  | .throws exception after => .value (.throws exception (m.afterUnknown after written))
+  | .never => .unfinished
+
+/-- The memory `m`, but with one object as it was before. A method has made it and given it to nobody, so no call can have changed it. -/
+def keep (m before : Memory) (object : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = object then before.objects o else m.objects o }
+
+/-- The same for some cells of an object, when a call has only had references to the others. -/
+def keepCells (m before : Memory) (object first count : BitVec 64) : Memory :=
+  { m with objects := fun o =>
+      if o = object then
+        ⟨(before.objects o).type, (before.objects o).length, fun c =>
+          if first.toNat ≤ c.toNat ∧ c.toNat < first.toNat + count.toNat then (before.objects o).cells c else (m.objects o).cells c⟩
+      else m.objects o }
+
+/-- The memory `m`, but with everything that was there as it was. A call that only calculates has changed nothing, and can only have made something new, as the exception that it throws. -/
+def keepAll (m before : Memory) : Memory :=
+  { m with objects := (fun o => if (before.objects o).type = "" then m.objects o else before.objects o), locks := before.locks, handles := before.handles }
+
+end Memory
+
+/-- A call, and behind it a memory in which some things are as they were. -/
+def Outcome.keeping {α : Type} (call : Outcome (End α)) (kept : Memory → Memory) : Outcome (End α) :=
+  call.bind fun ending =>
+    match ending with
+    | .value result m => .value (.value result (kept m))
+    | .throws exception m => .value (.throws exception (kept m))
+    | .lost => .value .lost
+
+/-! Types as values. -/
+
+/-- The object that .NET has for a type: what `typeof` gives, and `GetType` for an object of the type. It is always the same one. -/
+opaque typeOf (type : String) : BitVec 64
+
+/-- What .NET says of a type, such as `IsEnum`. The first number is the object of the type. The second one is that of another type, when the question is about two, and 0 when not. The answer is always the same one. -/
+opaque typeSays (type : BitVec 64) (question : String) (other : BitVec 64) : Bool
+
+/-- What belongs to a type, such as its `BaseType` or its `Assembly`: an object, null, or a number. It is always the same one. -/
+opaque typeGives (type : BitVec 64) (question : String) : BitVec 64
+
+/-- What `GetType` gives for an object. -/
+def Memory.typeOf (m : Memory) (object : BitVec 64) : BitVec 64 := Dotnet.typeOf (m.objects object).type
+
+/-- Whether two objects have the same type. -/
+def Memory.isSameType (m : Memory) (first second : BitVec 64) : Bool := decide ((m.objects first).type = (m.objects second).type)
+
+/-! Numbers with a rounding of their own, as bits. -/
+
+/-- The bits of a `double` that is no number. There are many such patterns. Which one it is depends on the processor and on the code that .NET makes, so nobody knows it, and at another time it can be another one. -/
+opaque Memory.noNumber64 (m : Memory) (a : Double) : { n : BitVec 64 // 0x7ff0000000000000#64 < n &&& 0x7fffffffffffffff#64 } := ⟨0xfff8000000000000#64, by decide⟩
+
+/-- The same for a `float`. -/
+opaque Memory.noNumber32 (m : Memory) (a : Single) : { n : BitVec 32 // 0x7f800000#32 < n &&& 0x7fffffff#32 } := ⟨0xffc00000#32, by decide⟩
+
+/-- The bits of a `double`, as `BitConverter.DoubleToInt64Bits` gives them. -/
+def Memory.bitsOfDouble (m : Memory) (a : Double) : BitVec 64 := if 0x7ff0000000000000#64 < a.bits &&& 0x7fffffffffffffff#64 then (m.noNumber64 a).val else a.bits
+
+/-- The bits of a `float`. -/
+def Memory.bitsOfSingle (m : Memory) (a : Single) : BitVec 32 := if 0x7f800000#32 < a.bits &&& 0x7fffffff#32 then (m.noNumber32 a).val else a.bits
+
+/-- The memory with a `double` there. -/
+def Memory.writeDouble (m : Memory) (object cell offset : BitVec 64) (value : Double) : Memory :=
+  if 0x7ff0000000000000#64 < value.bits &&& 0x7fffffffffffffff#64 then m.ask.write64 object cell offset (m.noNumber64 value).val else m.write64 object cell offset value.bits
+
+/-- The memory with a `float` there. -/
+def Memory.writeSingle (m : Memory) (object cell offset : BitVec 64) (value : Single) : Memory :=
+  if 0x7f800000#32 < value.bits &&& 0x7fffffff#32 then m.ask.write32 object cell offset (m.noNumber32 value).val else m.write32 object cell offset value.bits
+
+/-! Arrays from a pool. -/
+
+/-- The object that an array from a pool still has in a cell, from whoever had it before. -/
+opaque Memory.leftObject (m : Memory) (object cell : BitVec 64) : BitVec 64
+
+/-- The memory when nobody knows what an array from a pool has in it. Each cell still has something of its kind. -/
+def Memory.forgetKept (m : Memory) (object : BitVec 64) : Memory :=
+  { m.ask with objects := fun o => if o = object then { m.objects o with cells := fun c =>
+      match ((m.objects o).cells c) with
+      | .bytes size _ => .bytes size (BitVec.ofNat (8 * size) (m.leftover o c 0#64)).toNat
+      | .object _ => .object (m.leftObject o c)
+      | other => other } else m.objects o }
+
+/-! Numbers as addresses. -/
+
+/-- Where an address leads: an object, a cell and an offset. The collector may move an object, and a program can have memory that .NET knows nothing of, so nobody knows it from one time to the next. -/
+opaque Memory.leadsTo (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64
+
+/-- A number as a pointer. -/
+def Memory.placeAt (m : Memory) (address : BitVec 64) : BitVec 64 × BitVec 64 × BitVec 64 := if address = 0#64 then (0#64, 0#64, 0#64) else m.leadsTo address
+
+/-! Arrays with several dimensions. The elements stand one after the other, as in any other array, and behind all that an array can have stands one cell for each dimension: how many elements it has, and its first index. -/
+
+/-- The cell of a dimension. -/
+def Memory.cellOfDimension (dimension : BitVec 64) : BitVec 64 := 0x8000000000000000#64 + dimension
+
+/-- The memory with the number of elements in one dimension of a new array. Its first index is 0. -/
+def Memory.setDimension (m : Memory) (object dimension : BitVec 64) (count : BitVec 32) : Memory :=
+  { m with objects := fun o =>
+      if o = object then { m.objects o with cells := fun c => if c = Memory.cellOfDimension dimension then .bytes 8 count.toNat else (m.objects o).cells c } else m.objects o }
+
+/-- How many elements an array has in one dimension. -/
+def Memory.dimension (m : Memory) (object dimension : BitVec 64) : BitVec 32 := m.read32 object (Memory.cellOfDimension dimension) 0#64
+
+/-- The first index in one dimension. It is 0 for all that C# makes. -/
+def Memory.firstIndex (m : Memory) (object dimension : BitVec 64) : BitVec 32 := m.read32 object (Memory.cellOfDimension dimension) 4#64
+
+/-! Delegates of virtual methods. -/
+
+/-- The method that a class has for a virtual one. A program can have classes that a model does not know, so nobody says which one it is. -/
+opaque codeFor (type method : String) : String
+
+/-- The method that runs when a virtual one is called on an object. -/
+def Memory.virtualCode (m : Memory) (object : BitVec 64) (method : String) : String := codeFor (m.objects object).type method
 /-- The static constructor of a type has ended before each call that a theorem speaks about, and without an exception. .NET runs it at the first use of the type, and when it fails, so does every use. A model has this in its name
 `.when` where the code does not tell that the constructor always ends and that nobody else sees what it does. Nothing can prove it. -/
 opaque StartedType (type : String) : Prop
+
+/-! What an answer depends on. -/
+
+/-- How the count of the questions goes on, when the next answer depends on `what`. -/
+opaque Memory.mark {α : Type} (asked : Nat) (what : α) : Nat
+
+/-- The memory before a question whose answer depends on more than what is in the memory: on the text that is written as a number, say, or on the method of which somebody wants the address. An answer is a function of the memory, so without this
+two questions about two things would have one answer when nothing was written in between. All else in the memory stays. -/
+def Memory.tell {α : Type} (m : Memory) (what : α) : Memory := { m with asked := m.asked + 1 + Memory.mark m.asked what }
+
+def Memory.tellNumber (m : Memory) (what : BitVec 64) : Memory := m.tell what
+def Memory.tellWide (m : Memory) (what : BitVec 128) : Memory := m.tell what
+def Memory.tellDouble (m : Memory) (what : Double) : Memory := m.tell what
+def Memory.tellSingle (m : Memory) (what : Single) : Memory := m.tell what
+def Memory.tellName (m : Memory) (what : String) : Memory := m.tell what
+
+/-- The same for all that was in another memory. A method begins with it when an answer depends on what was there before something was written. -/
+def Memory.tellMemory (m what : Memory) : Memory := m.tell what
+
+/-! Rows of objects on the stack. -/
+
+/-- A variable of a method that .NET sees as a row of elements, since a reference to it is moved from one to the next or a span leads over it. It is an array of its own, so nothing else follows behind the last element. It has the
+number `m.top`, and goes with the other variables when the method ends. -/
+def Memory.pushArray (m : Memory) (type : String) (cells : List Cell) (length : BitVec 32) : Memory :=
+  { m with
+    objects := fun o => if o = m.top
+      then ⟨type, length, fun c => if c.toNat < length.toNat * cells.length then cells.getD (c.toNat % cells.length) .nothing else .nothing⟩
+      else m.objects o
+    top := m.top - 1#64 }
+
+/-! A product and a sum that are rounded once. -/
+
+opaque Double.fma (a b c : Double) : Double
+opaque Single.fma (a b c : Single) : Single
+
+/-- The number of the thread that runs. Before .NET 11 it stands beside the thread and in no field, and no code writes to it. -/
+def Memory.threadNumber (m : Memory) : BitVec 32 := m.read32 (staticsOf "the runtime (of a thread)") 0#64 0#64
+
+/-- The object that a static constructor has made for a `readonly` field of its type, by the cell of the field. Nobody writes there later, so it is always the same one. -/
+opaque onceSet (type : String) (cell : BitVec 64) : BitVec 64
 
 /-- .NET copies a struct in pieces. Between its two places it can leave out the variables that the code names, the parameters and the results of small methods. So where a struct was read from one place, went through one of these, and is written to
 a place that lies partly over the first one, the copy is not what was read. This says that no struct does that. Only code with `Unsafe`, `MemoryMarshal` or pointers can do it, and where a method copies directly the model knows it itself. A model

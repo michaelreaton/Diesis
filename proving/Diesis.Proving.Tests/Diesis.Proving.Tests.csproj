@@ -3,6 +3,8 @@
   <PropertyGroup>
     <RootNamespace>Diesis.Proving.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
+    <!-- For the samples of methods with pointers. Nothing that is given out is built from here. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,6 +26,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Diesis.Proving\Diesis.Proving.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Kernel\Diesis.Kernel.csproj" />
+    <ProjectReference Include="..\samples\Diesis.Samples.Calls\Diesis.Samples.Calls.csproj" />
     <!-- Only restored here. The target below compiles them, once in each way. -->
     <ProjectReference Include="..\samples\Diesis.Samples\Diesis.Samples.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\samples\Diesis.Samples.OldTests\Diesis.Samples.OldTests.csproj" ReferenceOutputAssembly="false" />

@@ -37,6 +37,22 @@ internal sealed partial class MemoryTranslator
                 ModelValue low = t._values.Unary(ModelOperation.Complement, t._values.Shift(ModelOperation.ShiftLeft, all, from));
                 Push(s, c.Given[0].Kind, t._values.Select(t.UnsignedLess(from, t._values.Literal(32, (ulong)width)), t._values.Binary(ModelOperation.And, number, low), number));
             },
+            // The lowest bit that is set: without it, alone, or with all those below.
+            ("Bmi1" or "Bmi1.X64", "ResetLowestSetBit" or "ExtractLowestSetBit" or "GetMaskUpToLowestSetBit") => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+            {
+                if (!t.AskForInstructions(c, s, ref at)) return;
+                ModelValue number = c.Given[0].Single, before = t.Plus(number, t._values.Literal(number.Type.Width, UInt128.MaxValue));
+                Push(s, c.Given[0].Kind, c.Method.Name switch
+                {
+                    "ResetLowestSetBit" => t._values.Binary(ModelOperation.And, number, before),
+                    "ExtractLowestSetBit" => t._values.Binary(ModelOperation.And, number, t._values.Unary(ModelOperation.Negate, number)),
+                    _ => t._values.Binary(ModelOperation.Xor, number, before),
+                });
+            },
+            ("Bmi1" or "Bmi1.X64", "AndNot") when count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+            {
+                if (t.AskForInstructions(c, s, ref at)) Push(s, c.Given[0].Kind, t._values.Binary(ModelOperation.And, t._values.Unary(ModelOperation.Complement, c.Given[0].Single), c.Given[1].Single));
+            },
             ("Bmi2" or "Bmi2.X64", "ParallelBitExtract" or "ParallelBitDeposit") => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
             {
                 if (!t.AskForInstructions(c, s, ref at)) return;

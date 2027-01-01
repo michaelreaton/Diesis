@@ -5,6 +5,7 @@ code of this method and what it calls. The translation from compiled code to Lea
 
 - [Your first proof](docs/first-proof.md): from a test that was green to a value that breaks it, and then to a proof.
 - [Compiled C#](docs/compiled-code.md): how it works, what has a model, what it costs, and what you trust.
+- [One proof for every class](docs/generic-methods.md): a generic method has one model for all classes, and one for each struct that you name.
 - [The calendar of .NET](docs/calendar.md): a larger proof, about code that is not ours.
 - [Only the tests that a change can reach](docs/changed-tests.md): for a suite that is slow because it calculates, with or without proofs.
 - [example](example/README.md): both as test projects to run.
