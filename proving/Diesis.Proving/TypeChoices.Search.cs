@@ -62,6 +62,34 @@ internal static partial class TypeChoices
             }).Select(TypesIn).OfType<CilType?[]>();
         }
 
+        /// <summary>The same with a struct that nobody has written for each parameter for which only a struct can stand and of which something is asked.</summary>
+        public IEnumerable<CilType?[]> WithStandIns(CilType?[] known, CilType[] usual)
+        {
+            CilType?[] all = [.. known, .. new CilType?[_open.Length - known.Length]];
+            bool[] isLeft = [.. _canBeClass.Select((c, i) => !c && all[i] is null)], isStandIn = [.. isLeft.Select((l, i) => l && !AskedOf(_method.Assembly, _parameters[i], _context).IsEmpty)];
+            foreach (CilType one in isLeft.SequenceEqual(isStandIn) ? usual[..1] : usual)
+                if (WithStandIns([.. all.Select((t, i) => isLeft[i] && !isStandIn[i] ? one : t)], isStandIn) is { } types) yield return types;
+        }
+
+        /// <summary>The types when such a struct stands for some parameters. Null when .NET lets it not stand there, or when two of them ask for each other.</summary>
+        public CilType?[]? WithStandIns(CilType?[] chosen, bool[] isStandIn)
+        {
+            ImmutableDictionary<string, CilType> found = chosen.Zip(_open).Where(static p => p.First is not null).ToImmutableDictionary(static p => p.Second.Text, static p => p.First!);
+            var left = new List<int>(Enumerable.Range(0, _open.Length).Where(i => isStandIn[i]));
+            while (left.Count > 0)
+            {
+                // One that names another one comes after that.
+                int next = left.FindIndex(i => !AnyClass.ParametersOf(Asked(i)).Exists(o => left.Exists(l => l != i && _open[l].Text == o.Text)));
+                if (next < 0) return null;
+                int at = left[next];
+                left.RemoveAt(next);
+                found = found.Add(_open[at].Text, _method.Assembly.Library.StandIns.With([.. Asked(at)], _open[at]));
+            }
+            return TypesIn(found);
+
+            IEnumerable<CilType> Asked(int i) => AskedOf(_method.Assembly, _parameters[i], _context).Select(a => Put(a, found));
+        }
+
         private bool IsOnlyForStructs(CilType open) => _parameterOf.TryGetValue(open.Text, out (CodeAssembly Assembly, GenericParameter Parameter) of) && !AnyClass.CanBeClass(of.Assembly, of.Parameter);
 
         /// <summary>The types in the order of the parameters, with usual names for what is still open. Null when .NET lets one of them not stand there.</summary>
