@@ -35,9 +35,7 @@ public sealed class OnceSetTests : IDisposable
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
         string[] unknown = [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Select(static c => c.Unknown).OfType<string>().Distinct()];
         Assert.Equal(parameters is [var only] && only == typeof(Action) ? ["virtual void System.Action.Invoke()"] : [], unknown);
-        var models = new CodeModels();
-        models.AddInMemory(CompiledOf(method));
-        Assert.DoesNotContain("staticsOf", models.Write(), StringComparison.Ordinal);
+        Assert.DoesNotContain("staticsOf", TextOf(CompiledOf(method)), StringComparison.Ordinal);
         var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true };
         foreach (Func<object?>[] input in Inputs(parameters))
         {
@@ -88,14 +86,26 @@ public sealed class OnceSetTests : IDisposable
         Assert.DoesNotContain(ModelOf(typeof(OnceSetSamples).GetMethod(nameof(OnceSetSamples.IsStillTheSame))!).Conditions(), static c => c.Kind == ConditionKind.StartedType);
     }
 
-    /// <summary>While it runs, the field may still be empty.</summary>
+    /// <summary>While it runs, the field may still be empty. So the model asks the memory whether there is an object, and does not say that there is one.</summary>
     [Fact]
     public void The_static_constructor_itself_reads_the_field_from_the_memory()
     {
         CodeAssembly assembly = _library.Open(_loaded.Location);
+        string text = TextOf(CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(typeof(TooEarlySamples).MetadataToken), ".cctor").Single());
+        Assert.DoesNotContain("onceSet", text, StringComparison.Ordinal);
+        Assert.Contains("readObject", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>The static constructor says how long the table is that it makes, so the model has the number and does not ask the memory.</summary>
+    [Fact]
+    public void The_length_of_a_table_is_a_number()
+        => Assert.DoesNotContain(".length", TextOf(CompiledOf(typeof(OnceSetSamples).GetMethod(nameof(OnceSetSamples.OfTables))!)), StringComparison.Ordinal);
+
+    private static string TextOf(CilMethod method)
+    {
         var models = new CodeModels();
-        models.AddInMemory(CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(typeof(TooEarlySamples).MetadataToken), ".cctor").Single());
-        Assert.DoesNotContain("onceSet", models.Write(), StringComparison.Ordinal);
+        models.AddInMemory(method);
+        return models.Write();
     }
 
     private OnceSet? Once(Type type, string field)
