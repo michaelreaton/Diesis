@@ -395,6 +395,8 @@ internal sealed class LoadedTypes
         if (!MayBeDerived(assembly, definition, ofObjects.Length) || IsAboveItself(assembly, type) || NarrowsFinalizer(assembly, definition)) throw Refusal();
         // A span only stands in variables and in structs that do so, too.
         bool mayHaveSpans = CodeTypes.IsRefStruct(assembly, type);
+        // The compiler puts a constant into the code that reads it, and there is no field to write to. So it is not `readonly`, and no object has one.
+        if (fields.Any(static f => (f.Attributes & FieldAttributes.Literal) != 0 && (f.Attributes & (FieldAttributes.Static | FieldAttributes.InitOnly)) != FieldAttributes.Static)) throw Refusal();
         foreach (FieldDefinition field in fields)
             if (Unmarked(field.DecodeSignature(assembly.Types, CilContext.None)) is var content
                 && (content.Is(PrimitiveTypeCode.Void) || ((!mayHaveSpans || (field.Attributes & FieldAttributes.Static) != 0) && IsOnlyForVariables(content)))) throw Refusal();

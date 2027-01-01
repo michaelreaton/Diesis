@@ -8,7 +8,16 @@ using Xunit;
 
 namespace Diesis.Proving.Tests;
 
-/// <summary>Methods that carry a number in an object through loops. They are read in their compiled form.</summary>
+[Flags]
+internal enum SignedMarks : sbyte { None = 0, First = 1, Second = 2, Sign = -128 }
+
+[Flags]
+internal enum SmallMarks : byte { None = 0, First = 1, Second = 2, Sign = 0x80 }
+
+[Flags]
+internal enum WideMarks : ushort { None = 0, First = 1, Second = 2, Sign = 0x8000 }
+
+/// <summary>Methods that carry a number in an object, most of them through loops. They are read in their compiled form.</summary>
 internal static class BoxedNumbers
 {
     public static int AfterALoop(int x, int n) { object box = x; int sum = 0; for (int i = 0; i < (n & 7); i++) sum += i; return sum + (int)box; }
@@ -17,6 +26,18 @@ internal static class BoxedNumbers
     public static int OfAConstant(int x, int n) { object box = 7; int sum = x; for (int i = 0; i < (n & 7); i++) sum += (int)box; return sum; }
     public static long OfAStruct(int x, int n) { object box = new DateTime(x & 0xffff); long sum = 0; for (int i = 0; i < (n & 7); i++) sum += ((DateTime)box).Ticks; return sum + ((DateTime)box).Ticks; }
     public static int LeftFromTheInside(int x, int n) { object box = x; for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) if (i * k == (n & 15)) goto Found; return -(int)box; Found: return (int)box; }
+    public static int ByteAsShort(byte x, int n) { object box = (short)x; return (short)box + n; }
+    public static int ByteAsUShort(byte x, int n) { object box = (ushort)x; return box is ushort number ? number - n : n; }
+    public static int ByteAsChar(byte x, int n) { object box = (char)x; return (char)box ^ n; }
+    public static int SByteAsShort(sbyte x, int n) { object box = (short)x; return (short)box * n; }
+    public static int SByteAsByte(sbyte x, int n) { object box = (byte)x; return (byte)box + n; }
+    public static int ShortAsUShort(short x, int n) { object box = (ushort)x; return (ushort)box + n; }
+    public static int OfTwoMarks(SignedMarks x, int n) { object box = ~x ^ (SignedMarks)n; return (int)(SignedMarks)box; }
+    public static int OfThreeMarks(WideMarks x, int n) { object box = x & ~(WideMarks)n | WideMarks.Sign; return (int)(WideMarks)box; }
+    public static bool OnTwoWays(SmallMarks[] marks, int i, SmallMarks asked) => (i >= 0 && i < marks.Length ? marks[i] : SmallMarks.None).HasFlag(asked);
+    public static bool OnThreeWays(SmallMarks[] marks, int i, SmallMarks asked) => (i >= 0 && i < marks.Length ? marks[i] & ~asked : i == -7 ? SmallMarks.Sign : asked | SmallMarks.Second).HasFlag(asked | SmallMarks.First);
+    public static int OrThrows(byte x, int n) { object box = n > 3 ? x : n < -3 ? throw new ArgumentException("no") : (byte)200; return (byte)box + n; }
+    public static char OfAText(string x, int n) { object box = n >= 0 && n < x.Length ? x[n] : '!'; return (char)box; }
     public static int OfAMadeOne(int x, int n) { object box = x; for (int i = 0; i < (n & 7); i++) box = i; return (int)box; }
 }
 
@@ -32,6 +53,18 @@ public class BoxedNumberTests
     [InlineData(nameof(BoxedNumbers.OfAConstant))]
     [InlineData(nameof(BoxedNumbers.OfAStruct))]
     [InlineData(nameof(BoxedNumbers.LeftFromTheInside))]
+    [InlineData(nameof(BoxedNumbers.ByteAsShort))]
+    [InlineData(nameof(BoxedNumbers.ByteAsUShort))]
+    [InlineData(nameof(BoxedNumbers.ByteAsChar))]
+    [InlineData(nameof(BoxedNumbers.SByteAsShort))]
+    [InlineData(nameof(BoxedNumbers.SByteAsByte))]
+    [InlineData(nameof(BoxedNumbers.ShortAsUShort))]
+    [InlineData(nameof(BoxedNumbers.OfTwoMarks))]
+    [InlineData(nameof(BoxedNumbers.OfThreeMarks))]
+    [InlineData(nameof(BoxedNumbers.OnTwoWays))]
+    [InlineData(nameof(BoxedNumbers.OnThreeWays))]
+    [InlineData(nameof(BoxedNumbers.OrThrows))]
+    [InlineData(nameof(BoxedNumbers.OfAText))]
     public void Each_round_has_the_number_in_the_object(string method)
     {
         CodeModels models = CompiledCodeTests.ModelsOf(Here, $"{typeof(BoxedNumbers).FullName}.{method}");

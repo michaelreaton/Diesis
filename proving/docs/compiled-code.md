@@ -582,7 +582,7 @@ Also assumed:
 - The table of .NET for the kinds of characters does not change while the program runs. It does from one version of .NET to the next, so a model says nothing about what is in it above the first 128 or 256 characters, whichever the method keeps in its own small table.
 - The processor always gives the same answer to `Bmi2.X64.IsSupported`. A model does not say which: it is `Dotnet.Processor.bmi2X64`, and nothing is known about that. So a theorem
   holds on a processor that has these instructions and on one that has not. Begin its proof with `cases Dotnet.Processor.bmi2X64`. Every other question of this kind is refused.
-- A `bool` that comes from outside is 0 or 1. Code with pointers can make others.
+- A `bool` that comes from outside is 0 or 1. Code with pointers, `Unsafe`, `MemoryMarshal` or `Buffer` can make others, and so can a type with `LayoutKind.Explicit` that has a `bool` and a `byte` in one place.
 - A stack overflow, an end of the memory, or a thread that is stopped can end any call. No model has them.
 - An update of .NET may bring other code for a method that yours calls. The test notices, since it reads the code that is loaded.
   It does not notice what is compiled into the runtime itself.

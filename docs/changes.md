@@ -18,8 +18,11 @@ The newest come first. Lines about speed are explained in [performance](performa
   other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
 - **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
-- **A `bool` that is 2** ([285](https://github.com/michaelreaton/Diesis/issues/285)). In CIL a static constructor can write 2 into a `static readonly bool` or into an array of `bool`. .NET keeps the 2, and the model said
-  `true`, which is 1 as a number. Such a field is refused now. The C# compiler writes no such code.
+- **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a
+  `bool` and a `byte` are one place, without `unsafe`, and so give a `static readonly bool` the number 2. The models of 2.2.0 and 2.3.0 had the field as if each of the two had a place of its own. Such a constructor is refused now, as one that uses such a
+  struct already was. The rest is code that the C# compiler does not write: in CIL a constructor can also write the 2 itself, and a method can hand over 256 for a `byte`. Where .NET takes the lower bits of a number, the model now takes them too, also for the
+  methods of `BigInteger`, `decimal`, `Int128`, `UInt128` and `Math`. A number that does not fit and is put into an `object`, a `bool` with a byte that is neither 0 nor 1, a `long` that is
+  given for a smaller number, and a constant that is used as a field have no model.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.

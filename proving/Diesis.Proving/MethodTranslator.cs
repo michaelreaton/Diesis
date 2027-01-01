@@ -1341,6 +1341,7 @@ internal sealed partial class MethodTranslator
             ModelValue parameter = VariableFor(isBool ? ModelType.Bool : type, name, ways);
             join.Parameters.Add(parameter);
             _standsFor.Add(parameter, [.. ways]);
+            _meet.Add(parameter, ways);
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
             return isBool ? _values.Resize(_values.FromBool(parameter), type.Width, signed: false) : parameter;
         }
@@ -2670,6 +2671,7 @@ internal sealed partial class MethodTranslator
     {
         CilMethod constructor = Resolve(instruction);
         if (!constructor.IsConstructor) throw Refuse("a new object without a constructor", instruction);
+        FitArguments(constructor, state, instruction);
         if (CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType)) return NewDelegate(constructor, instruction, state, ref place);
         // The runtime calls it while this method goes on, or later, and it can write to anything that the object has.
         if (!CodeTypes.IsStruct(constructor.Assembly, constructor.DeclaringType) && constructor.Assembly.HasFinalizer(constructor.DeclaringType)) throw Refuse("an object with a finalizer", instruction);
@@ -2718,6 +2720,8 @@ internal sealed partial class MethodTranslator
             throw Refuse(problem.Construct, instruction);
         }
         bool isOfValue = constrained is not null;
+        // .NET looks at the types of all that is given before anything runs, so this comes before the question about null.
+        FitArguments(callee, state, instruction);
         if (instruction.Operation == ILOpCode.Callvirt && !isOfValue && !callee.IsStatic && IsNullAt(callee.Signature.ParameterTypes.Length, state))
         {
             if (place is null) return false;
@@ -3126,6 +3130,70 @@ internal sealed partial class MethodTranslator
 
     private static bool IsSigned(CilType type) => type.Kind == CilTypeKind.Primitive
         && type.Primitive is PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64;
+
+    /// <summary>Whether a number on the evaluation stack is one that its type has. The compiler takes care of that, and CIL can have <c>ldc.i4 256</c> for a <c>byte</c>.</summary>
+    private bool IsFitted(ModelValue value, CilType type)
+    {
+        if (value.Type != ModelType.Bits32) return true;
+        type = CodeTypes.Underlying(type);
+        if (type.Kind != CilTypeKind.Primitive || type.Primitive is not (>= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.UInt16)) return true;
+        if (_fitted.TryGetValue((value, type.Primitive), out bool known)) return known;
+        bool isSigned = IsSigned(type), isBool = type.Primitive == PrimitiveTypeCode.Boolean;
+        int width = isBool ? 1 : CodeTypes.Of(type).Width;
+        return _fitted[(value, type.Primitive)] = value.Operation switch
+        {
+            ModelOperation.Literal => isBool ? value.Literal <= 1 : _values.Resize(_values.Resize(value, width, signed: false), 32, isSigned) == value,
+            ModelOperation.Select => IsFitted(value.Arguments[1], type) && IsFitted(value.Arguments[2], type),
+            // Of a bool that is no constant, the one who takes it asks whether it is the answer to a question.
+            _ when isBool => true,
+            ModelOperation.Variable => _meet.TryGetValue(value, out ModelValue[]? ways) && ways.All(w => IsFitted(w, type)),
+            // A number that had fewer bits. Without a sign it needs one bit more in a type that has a sign.
+            ModelOperation.ZeroExtend => value.Arguments[0].Type.Width <= (isSigned ? width - 1 : width),
+            ModelOperation.SignExtend => isSigned && value.Arguments[0].Type.Width <= width,
+            // The upper bits are all the same in a number that fits, and these instructions leave them so. The compiler makes no number smaller behind them.
+            ModelOperation.Or or ModelOperation.Xor => IsFitted(value.Arguments[0], type) && IsFitted(value.Arguments[1], type),
+            ModelOperation.And => isSigned ? IsFitted(value.Arguments[0], type) && IsFitted(value.Arguments[1], type) : IsFitted(value.Arguments[0], type) || IsFitted(value.Arguments[1], type),
+            ModelOperation.Complement => isSigned && IsFitted(value.Arguments[0], type),
+            _ => false,
+        };
+    }
+
+    /// <summary>What <see cref="IsFitted"/> has found, since one value can be a part of many.</summary>
+    private readonly Dictionary<(ModelValue Value, PrimitiveTypeCode Type), bool> _fitted = [];
+
+    /// <summary>What a variable has on each of the ways that meet before it.</summary>
+    private readonly Dictionary<ModelValue, ModelValue[]> _meet = [];
+
+    /// <summary>Whether a number is of the kind that its type has on the evaluation stack. In CIL a <c>long</c> can be given for a <c>byte</c>, and a number of 32 bits for an <c>Int128</c>.</summary>
+    private static bool IsOfKind(ModelValue value, CilType type)
+    {
+        if (!value.Type.IsBits && value.Type.Kind != ModelTypeKind.Real) return true;
+        ModelType known;
+        try
+        {
+            known = CodeTypes.Of(type);
+        }
+        catch (NotModeledException)
+        {
+            // Who takes it asks.
+            return true;
+        }
+        return known == ModelType.Bool ? value.Type == ModelType.Bits32 : known.IsBits ? value.Type == ModelType.Bits(Math.Max(known.Width, 32)) : known.Kind != ModelTypeKind.Real || value.Type == known;
+    }
+
+    /// <summary>A method that is called finds only the bits for which the types of its parameters have a place. Those of .NET that have a model of their own are given them here, and not each in its own way.</summary>
+    private void FitArguments(CilMethod callee, CodeState state, CilInstruction instruction)
+    {
+        ImmutableArray<CilType> types = callee.Signature.ParameterTypes;
+        for (int i = 0, at = state.Stack.Count - types.Length; i < types.Length && at >= 0; i++, at++)
+        {
+            if (!IsOfKind(state.Stack[at], types[i])) throw Refuse("a value of another type than its place", instruction);
+            if (IsFitted(state.Stack[at], types[i])) continue;
+            CilType type = CodeTypes.Underlying(types[i]);
+            if (type.Is(PrimitiveTypeCode.Boolean)) throw Refuse("a number that is used as a bool", instruction);
+            state.Stack[at] = _values.Resize(_values.Resize(state.Stack[at], CodeTypes.Of(type).Width, signed: false), 32, IsSigned(type));
+        }
+    }
 
     /// <summary>A variable's value as it is on the evaluation stack, where every number has 32 or 64 bits.</summary>
     private ModelValue Widen(ModelValue value, CilType type, CilInstruction instruction)
