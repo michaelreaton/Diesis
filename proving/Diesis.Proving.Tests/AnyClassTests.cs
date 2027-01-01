@@ -104,6 +104,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData("CornersOf", "Triangle; Named<!T>")]
     [InlineData("Cache`3.KeyAgain", "!TKey, Box<!TKey>, Policy<!TKey>")]
     [InlineData("Cache`3.Other", "!TKey, Box<!TKey>, Policy<!TKey>, !TOther")]
+    [InlineData("Ring`1.Free", "Triangle")]
     [InlineData("TwiceBy", "Work, int; Work, long")]
     [InlineData("Join", "Sum, int; FirstText, string; FirstBox<!TJoins>, Box<!TJoins>; LastOfClass<!TJoins>, !TJoins; Twice<int, Sum>, int; Twice<string, FirstText>, string; Twice<Box<!TJoins>, FirstBox<!TJoins>>, Box<!TJoins>; Twice<!TJoins, LastOfClass<!TJoins>>, !TJoins")]
     [InlineData("OfNobody", "")]
@@ -288,6 +289,14 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         models.AddInMemory(ofNumber);
         Assert.Contains(".unknown ", models.Write(), StringComparison.Ordinal);
         Assert.Equal(Inputs, RunFor(model, typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Depth))!, [typeof(int)], []).Same);
+    }
+
+    /// <summary>Otherwise these would fill the list, and each name in it would be longer than the one before.</summary>
+    [Fact]
+    public void A_type_that_grows_with_each_call_is_followed_only_for_a_few_calls()
+    {
+        CilMethod depth = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Depth))!);
+        Assert.Equal(["Box<Box<string>>", "Box<string>", "string"], depth.Assembly.Uses.Generic[depth.Handle].Select(static m => Short(m.TypeArguments[0].Text)).Order(StringComparer.Ordinal));
     }
 
     /// <summary>Runs a model and its method for some types.</summary>

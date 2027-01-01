@@ -76,6 +76,17 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal([null, null], new RunMemory(world).Find(world.NumberOf(made.CreateDelegate<Func<int, int>>()))!.Cells);
     }
 
+    /// <summary>A model leaves out how .NET searches for the text of a message. What that search notes for itself is another thing behind each exception.</summary>
+    [Fact]
+    public void A_run_compares_nothing_that_the_search_for_the_texts_of_net_notes_for_itself()
+    {
+        var world = new RealMemory(_library, _loaded);
+        object?[] cells = new RunMemory(world).Find(world.StaticsOf("System.SR"))!.Cells;
+        string[] compared = [.. _library.MemoryLayouts.OfStatics(world.TypeOf(typeof(object).Assembly.GetType("System.SR")!)).Fields.Values.Where(f => cells[f.Cell] is not null).Select(static f => f.Name)];
+        Assert.Contains("s_usingResourceKeys", compared);
+        Assert.DoesNotContain("_currentlyLoading", compared);
+    }
+
     [Fact]
     public void Two_calls_that_nobody_knows_are_never_said_to_give_the_same()
     {

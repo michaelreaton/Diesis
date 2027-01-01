@@ -194,7 +194,7 @@ internal sealed class UntouchedObjects
         // These work on the object behind the memory, and give its number to nobody. All else is taken for a gift.
         int spared = name switch
         {
-            "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeObject" or "Dotnet.Memory.writePlace" => 1,
+            "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeObject" or "Dotnet.Memory.writePlace" or "Dotnet.Memory.writeDouble" or "Dotnet.Memory.writeSingle" => 1,
             "Dotnet.Memory.forget" or "Dotnet.Memory.forgetCells" or "Dotnet.Memory.clear" or "Dotnet.Memory.clearCells" or "Dotnet.Memory.fill" or "Dotnet.Memory.addCopy" => 1,
             "Dotnet.Memory.copy" or "Dotnet.Memory.copyCells" or "Dotnet.Memory.overlaid" => 1,
             _ => 0,

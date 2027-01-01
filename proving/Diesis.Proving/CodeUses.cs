@@ -14,7 +14,7 @@ namespace Diesis.Proving;
 /// </summary>
 internal sealed class CodeUses
 {
-    /// <summary>A generic method can call itself with a longer type each time.</summary>
+    /// <summary>A use can lead to several others, and each of these to more.</summary>
     private const int MostMethods = 50_000, LongestType = 400;
 
     private readonly CodeAssembly _assembly;
@@ -53,12 +53,10 @@ internal sealed class CodeUses
 
     private void Reach(CilMethod method)
     {
-        if (_isForAnyClass)
-        {
-            if (method.Assembly != _assembly || method.IsOpen || GrowingTypes.IsTooLong(method)) return;
-            method = AnyClass.Shared(method).Method;
-        }
-        if (method.Assembly == _assembly && !method.IsOpen && _seen.Count < MostMethods && _seen.Add(method) && method.Address != 0) _open.Push(method);
+        // No model follows a type that grows with each call. Without an end here, a few such methods would take the place of all others, each with a longer name.
+        if (method.Assembly != _assembly || method.IsOpen || GrowingTypes.IsTooLong(method)) return;
+        if (_isForAnyClass) method = AnyClass.Shared(method).Method;
+        if (_seen.Count < MostMethods && _seen.Add(method) && method.Address != 0) _open.Push(method);
     }
 
     /// <summary>Whether a type has a type parameter in it for which nothing stands.</summary>

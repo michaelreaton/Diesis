@@ -591,8 +591,8 @@ internal sealed partial class MemoryTranslator
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
         cell = back ? _values.Binary(ModelOperation.Subtract, cell, cells) : Plus(cell, cells);
         // An element of a variable is there, and nobody has to ask.
-        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = inRow is null });
-        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = inRow is null });
+        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = place.IsInObject });
+        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = place.IsInObject });
     }
 
     /// <summary>How many bytes lie between two places in one cell.</summary>

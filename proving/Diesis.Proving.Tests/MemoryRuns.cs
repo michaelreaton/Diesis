@@ -15,7 +15,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving.Tests;
 
-/// <summary>What a method gets for a <c>ref</c>, and a method of a struct for <c>this</c>: an element of an array.</summary>
+/// <summary>What a method gets for a <c>ref</c>, and a method of a struct for <c>this</c>: an element of an array. For a pointer as well, and then the array stays where it is.</summary>
 internal sealed record RealPlace(Array Array, int Index);
 
 /// <summary>What a method gets for a span. Without an array it is the empty one.</summary>
@@ -53,7 +53,7 @@ internal sealed class RealCall
         Returns = isNew ? method.DeclaringType! : method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
         Given = method.IsStatic || isNew ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
-        if (Given.Append(Returns).FirstOrDefault(static t => t.IsPointer || t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
+        if (Given.Append(Returns).FirstOrDefault(static t => t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
         for (int i = 0; i < Given.Length; i++)
@@ -64,6 +64,7 @@ internal sealed class RealCall
             Type type = Given[i];
             if (type.IsByRef) code.Emit(OpCodes.Call, Helper(nameof(PlaceOf), type.GetElementType()!));
             else if (IsSpan(type)) code.Emit(OpCodes.Call, Helper(type.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanOf) : nameof(ReadOnlySpanOf), type.GetGenericArguments()[0]));
+            else if (type.IsPointer) code.Emit(OpCodes.Call, Helper(nameof(AddressOf), BehindPointer(type)));
             else code.Emit(OpCodes.Unbox_Any, type);
         }
         // A place is measured at once, since the objects may move.
@@ -75,6 +76,11 @@ internal sealed class RealCall
             code.Emit(OpCodes.Ldarg_1);
             code.Emit(OpCodes.Call, Returns.IsByRef ? Helper(nameof(Measured), Returns.GetElementType()!) : Helper(Returns.GetGenericTypeDefinition() == typeof(Span<>) ? nameof(SpanMeasured) : nameof(ReadOnlySpanMeasured), Returns.GetGenericArguments()[0]));
         }
+        else if (Returns.IsPointer)
+        {
+            code.Emit(OpCodes.Ldarg_1);
+            code.Emit(OpCodes.Call, Helper(nameof(AddressMeasured), BehindPointer(Returns)));
+        }
         else code.Emit(OpCodes.Box, Returns);
         code.Emit(OpCodes.Ret);
         _call = made.CreateDelegate<Func<object?[], object?, object?>>();
@@ -83,6 +89,13 @@ internal sealed class RealCall
     private static MethodInfo Helper(string name, Type type) => s_helpers[name].MakeGenericMethod(type);
 
     public static bool IsSpan(Type type) => type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Span<>) || type.GetGenericTypeDefinition() == typeof(ReadOnlySpan<>));
+
+    /// <summary>The type of what a pointer leads to. Behind a <c>void*</c> there are bytes.</summary>
+    public static Type BehindPointer(Type pointer) => pointer.GetElementType()! is var to && to == typeof(void) ? typeof(byte) : to;
+
+    private static unsafe void* AddressOf<T>(object? place) => place is null ? null : Unsafe.AsPointer(ref PlaceOf<T>(place));
+
+    private static unsafe RealResult AddressMeasured<T>(void* address, object? from) => Measured(ref Unsafe.AsRef<byte>(address), from);
 
     private static ref T PlaceOf<T>(object place)
     {
@@ -343,7 +356,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         Tells?.Invoke(runs[0].End.IsThrown ? "throws" : "returns");
         if (runs[0].World.Ran.Count > 0) Asked?.Invoke(runs[0].World.Ran);
-        bool isPlace = call.Returns.IsByRef || RealCall.IsSpan(call.Returns);
+        bool isPlace = call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns);
         object? within = null;
         if (isPlace)
         {
@@ -473,7 +486,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.
         LookAt(memory, values);
-        LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
+        // Without such a call only the method itself can change them, and .NET keeps there what it has made for the program of this run.
+        if (MayRun is not null) LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
@@ -505,7 +519,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
         if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
         string? different = thrown is not null ? comparison.Find([end.Result!], [new RealReference(thrown)], [], "the exception")
-            : call.Returns.IsByRef || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
+            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
             : call.Returns == typeof(void) ? null
             : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
         different ??= comparison.FindInOld();
@@ -520,6 +534,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             case RealPlace place: return PlaceIn(world, place.Array, place.Index);
             case RealSpan { Array: { } array } span: return [.. PlaceIn(world, array, span.Start), (UInt128)(uint)span.Length];
             case RealSpan: return [(UInt128)0, (UInt128)0, (UInt128)0, (UInt128)0];
+            case null when type.IsPointer: return [(UInt128)0, (UInt128)0, (UInt128)0];
             default: return world.PartsOf(given, type);
         }
     }
@@ -587,7 +602,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             foreach (ulong number in after.Known.Where(static n => n < RunMemory.FirstNew))
                 // Who waits for something counts in its handle, and that is another thread.
-                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, $"object {number}") is { } wrong) return wrong;
+                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, RealMemory.NameOf(number, one!)) is { } wrong) return wrong;
             return Rest();
         }
 

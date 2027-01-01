@@ -75,6 +75,9 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return number;
     }
 
+    /// <summary>What to call an object that was there before, where a difference is told.</summary>
+    public static string NameOf(ulong number, object one) => one is Statics of ? $"the static fields of {of.Type}{(of.IsOfThread ? " (of a thread)" : "")}" : $"object {number}";
+
     /// <summary>The object with the static fields of a type, or null when this run cannot have it.</summary>
     public ulong? NumberOfStatics(string type)
     {
@@ -142,7 +145,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     {
         HasGivenNumbers = true;
         if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
-        // Methods calculate with what lies between two of them, so that has to be another number for each seed, too.
+        // Methods calculate with what lies between two of them, so that has to be another one, too.
         ulong any = Mixed(time, 1) >> 8;
         answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
         _answers.Add((question, time), answer);
@@ -431,6 +434,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                     FieldInfo own = FieldsOf(of.Type, isStatic: true)[handle];
                     // Each thread has some of them for itself, and those stand in another object.
                     if (own.IsDefined(typeof(ThreadStaticAttribute)) != of.IsOfThread) continue;
+                    // A model leaves out how .NET searches for its own texts, and so what that search notes here for itself.
+                    if (of.Type.FullName == "System.SR" && !own.IsInitOnly) continue;
                     Visit(own, (ref byte place) => Fill(cells, field.Cell, field.Layout, ref place, own.FieldType));
                 }
                 return ("static fields", 0, cells);

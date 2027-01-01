@@ -55,10 +55,11 @@ internal sealed partial class MemoryTranslator
     {
         MemoryLayout from = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction), to = t.LayoutOf(call.Method.TypeArguments[1], call.Instruction);
         ModelValue?[] leaves = t.Narrow(call.Given[0], from, call.Instruction);
+        // Of the other type nobody has kept a value there.
+        ValueSource? source = call.Given[0].Source is { } own && own != ValueSource.Own ? own with { Slot = null } : call.Given[0].Source;
         if (from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset))))
         {
-            // It is the same value under another name, and .NET copies it from where it was.
-            Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = call.Given[0].Source is { } source && source != ValueSource.Own ? source with { Slot = null } : call.Given[0].Source });
+            Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = source });
             return;
         }
         if (!from.IsBytes || !to.IsBytes || from.Size != to.Size || from.Size > 16 || !from.Gaps.IsEmpty || leaves.Contains(null)) throw t.Refuse("the bytes of a value as one of another type", call.Instruction);
@@ -77,7 +78,7 @@ internal sealed partial class MemoryTranslator
         {
             parts[i] = t.PartOf(all!, to.Leaves[i], to.Leaves[i].Offset);
         }
-        Push(state, t.OnStack(to, parts, call.Instruction));
+        Push(state, t.OnStack(to, parts, call.Instruction) with { Source = source });
     }
 
     /// <summary>Some bytes of a number as a part of a value.</summary>

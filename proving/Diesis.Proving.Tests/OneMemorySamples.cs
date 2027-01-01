@@ -892,6 +892,13 @@ internal static unsafe class OneMemorySamples
         return first.After(second.After(log[0]));
     }
 
+    /// <summary>What .NET gives here has no field, and nobody knows what the call does.</summary>
+    public static int AsksForNothing(int value)
+    {
+        System.Threading.Tasks.Task.Yield().GetAwaiter();
+        return value + 1;
+    }
+
     public static Nothing GivesNothing(int[] log) => log.Length > 1 ? Given(log) : new Nothing();
 
     // ---- rows of objects on the stack -------------------------------------------------------
@@ -932,6 +939,24 @@ internal static unsafe class OneMemorySamples
         ref Four<object?> at = ref isThere ? ref four : ref Unsafe.NullRef<Four<object?>>();
         ref object? one = ref at[1];
         return isThere && one is null ? 1 : 2;
+    }
+
+    /// <summary>The same for the first element. Nothing else in the code would notice.</summary>
+    public static int AsksForTheFirst(bool isThere)
+    {
+        var four = new Four<object?>();
+        ref Four<object?> at = ref isThere ? ref four : ref Unsafe.NullRef<Four<object?>>();
+        ref object? one = ref at[0];
+        return isThere && one is null ? 1 : 2;
+    }
+
+    /// <summary>Right behind a row is its end. Nobody says what stands further on.</summary>
+    public static bool IsBehindARow(object? a, bool isFar)
+    {
+        var four = new Four<object?>();
+        four[3] = a;
+        ref object? end = ref Unsafe.Add(ref four[0], 4);
+        return isFar ? Unsafe.AreSame(ref Unsafe.Add(ref four[0], 5), ref end) : Unsafe.AreSame(ref Unsafe.Add(ref four[3], 1), ref end);
     }
 
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
@@ -1023,6 +1048,26 @@ internal static unsafe class OneMemorySamples
             return Unsafe.AsPointer(ref all) == Unsafe.AsPointer(ref all.Struct);
         }
     }
+
+    public struct LeftAndRight
+    {
+        public long Left, Right;
+    }
+
+    public static bool IsWhereItsFirstIs(LeftAndRight all, bool isAsked) => isAsked ? Unsafe.AreSame(ref all.Left, ref Unsafe.As<LeftAndRight, long>(ref all)) : all.Left == all.Right;
+
+    public static bool HasAddressOfItsFirst(LeftAndRight all, bool isAsked)
+    {
+        if (!isAsked) return all.Left == all.Right;
+        unsafe
+        {
+            return (ulong)&all == (ulong)&all.Left;
+        }
+    }
+
+    public static bool IsWhereItsFirstIsInArray(LeftAndRight[] all, int i) => Unsafe.AreSame(ref all[0].Left, ref Unsafe.As<LeftAndRight, long>(ref all[i]));
+
+    public static bool IsWhereItsOtherIs(LeftAndRight all) => Unsafe.AreSame(ref all.Left, ref all.Right) || !Unsafe.AreSame(ref all.Right, ref all.Right);
 
     public static object? OnlyOne(Only one, object? other)
     {

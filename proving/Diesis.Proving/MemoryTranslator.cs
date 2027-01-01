@@ -465,19 +465,17 @@ internal sealed partial class MemoryTranslator
 
     private readonly Dictionary<int, MemoryLayout> _variableLayouts = [];
 
-    private bool HasLayout(int variable) => WhyWithoutLayout(variable) is null;
-
-    /// <summary>Why nobody knows how a variable stands in memory. Null when it is known.</summary>
-    private NotModeledException? WhyWithoutLayout(int variable)
+    /// <summary>Whether it is known how a variable stands in memory.</summary>
+    private bool HasLayout(int variable)
     {
         try
         {
             LayoutOf(variable);
-            return null;
+            return true;
         }
-        catch (NotModeledException problem)
+        catch (NotModeledException)
         {
-            return problem;
+            return false;
         }
     }
 
@@ -679,18 +677,19 @@ internal sealed partial class MemoryTranslator
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
             MemorySlot before = state.Variables[variable.Variable]!;
-            MemoryLayout whole = LayoutOf(variable.Variable);
+            // A part alone has made the variable a place of its own.
+            MemoryLayout all = LayoutOf(variable.Variable);
+            bool isAll = all.IsBytes && layout.IsBytes && all.Size == layout.Size;
+            ValueSource? from = !isAll || source == ValueSource.Own ? ValueSource.Own : source is { } whole ? whole with { Slot = whole.Slot == layout ? all : null } : null;
             if (before.Kind == StackKind.Known || before.Variable is not null)
             {
-                if (leaves.Length != whole.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
-                state.Variables[variable.Variable] = InVariable(whole, leaves);
+                if (leaves.Length != all.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
+                state.Variables[variable.Variable] = InVariable(all, leaves) with { Source = from };
                 return true;
             }
             ModelValue?[] after = [.. before.Leaves];
             leaves.CopyTo(after, variable.First);
-            // A part alone has made the variable a place of its own.
-            bool isAll = whole.IsBytes && layout.IsBytes && whole.Size == layout.Size;
-            state.Variables[variable.Variable] = before with { Leaves = after, Source = isAll && source != ValueSource.Own ? source is { } origin ? origin with { Slot = origin.Slot == layout ? whole : null } : null : ValueSource.Own };
+            state.Variables[variable.Variable] = before with { Leaves = after, Source = from };
             return true;
         }
         if (!Ask(state, place, layout, ref at)) return false;
