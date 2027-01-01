@@ -49,12 +49,6 @@ internal sealed partial class MemoryTranslator
                 EndUnknown(offset, problem, 0, before, here);
                 return false;
             }
-            catch (NeedsPlace need) when (WhyWithoutLayout(need.Variable) is not null)
-            {
-                // Nobody knows how much place it needs.
-                EndUnknown(offset, WhyWithoutLayout(need.Variable)!, 0, before, here);
-                return false;
-            }
         }
     }
 

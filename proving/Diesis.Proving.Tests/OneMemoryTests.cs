@@ -31,6 +31,8 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.PutObjectInGrid)] = "an array of a more exact type",
         // The model does not say which exception comes from a reference to nowhere.
         [nameof(OneMemorySamples.AsksForARow)] = "a reference to nowhere",
+        [nameof(OneMemorySamples.AsksForTheFirst)] = "a reference to nowhere",
+        [nameof(OneMemorySamples.IsBehindARow)] = "a reference that leaves its row",
         // Where an address leads nobody knows once it was a number in memory.
         [nameof(OneMemorySamples.ThroughTwoPointers)] = "a pointer that was in memory",
     };
