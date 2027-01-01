@@ -47,7 +47,7 @@ This makes the model of the compiled machine again, compares it with [Compiled.l
 
 ## Numbers
 
-Measured on 31 December 2026 with the checker of commit d34bf5c3, and Mathlib with that of 64fabe85, which [does the same work](DETAILS.md#what-it-accepts). The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it, with the Arena's own limits of time and 16 GiB of memory. The checker ran with one thread, on a computer that was overloaded with other work:
+Measured on 31 December 2026. The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it. The checker ran with one thread, on a computer that was overloaded with other work. The 557 small tests had the Arena's limits as seconds of processor time, and 14.5 GiB for the objects of .NET. Six of them first took longer than that by the clock, and not when they ran alone. The 7 large files had 16 GiB for the whole process, and we compared their times with the Arena's limits afterwards. The small ones ran with the checker of commit cc086c30, the last one that changed it, and the large ones with earlier ones of the same day: Mathlib with 64fabe85, the others with d34bf5c3. [What changed after them](DETAILS.md#what-it-accepts)
 
 | | |
 |---|---|
@@ -55,6 +55,6 @@ Measured on 31 December 2026 with the checker of commit d34bf5c3, and Mathlib wi
 | wrong | 0 |
 | declined | 13 |
 | out of time | 0 |
-| Mathlib, 820,355 declarations | accepted in 1,923 s, 1,898 s of them processor time, with 12.1 GiB; limit 4,120 s |
+| Mathlib, 820,355 declarations | accepted in 1,923 s by the clock and 1,898 s of processor time, with 12.1 GiB; limit 4,120 s |
 
 The 13 declined files are `cedar` and 12 tests with a changed basic library. con-leche declines them as well. [All numbers, and why files are declined](DETAILS.md#what-it-accepts)
