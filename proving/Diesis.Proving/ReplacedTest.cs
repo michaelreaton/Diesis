@@ -87,11 +87,10 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
 /// about these. Nothing is run.
 /// </summary>
 /// <remarks>
-/// It follows the test through the methods, lambdas and local types of its own assembly. Where a call goes to a method that others may override, those of the
-/// types that the test names are meant, and of those that the methods and fields it uses are declared with. A call that only .NET or a package makes, such as that of <c>Equals</c> while two lists are compared, cannot be seen here:
-/// <see cref="WatchedTest"/> sees it.
+/// It follows the test through the methods, lambdas and local types of its own assembly. Where a call goes to a method that others may override, those of the objects that there can be are meant. A call that only .NET or a
+/// package makes, such as that of <c>Equals</c> while two lists are compared, cannot be seen here: <see cref="WatchedTest"/> sees it.
 /// </remarks>
-internal sealed class ReplacedTest
+internal sealed partial class ReplacedTest
 {
     private readonly CodeAssembly _own;
     private readonly Func<string, bool> _isProject;
@@ -100,10 +99,8 @@ internal sealed class ReplacedTest
     private readonly Stack<MethodDefinitionHandle> _open = new();
     private readonly HashSet<TypeDefinitionHandle> _ownTypes = [];
     private readonly HashSet<TypeDefinitionHandle> _made = [];
-    private readonly HashSet<(CodeAssembly Assembly, TypeDefinitionHandle Type)> _types = [];
     private readonly HashSet<(string Name, int Parameters)> _calledByName = [];
-    private readonly Dictionary<string, (string Name, int Parameters, string Owner, string? With)> _abstract = [];
-    private readonly Dictionary<(CodeAssembly Assembly, TypeDefinitionHandle Type, string? With), NamedType> _named = [];
+    private readonly Dictionary<string, (string Name, int Parameters, NamedType Of)> _abstract = [];
     private readonly Dictionary<string, CodeUse> _uses = [];
     private readonly HashSet<string> _madeByCompiler = [];
 
@@ -122,10 +119,15 @@ internal sealed class ReplacedTest
     public static IReadOnlyCollection<CodeUse> Read(CodeAssembly own, IEnumerable<MethodDefinitionHandle> tests, IEnumerable<TypeDefinitionHandle> objects, Func<string, bool> isProject, IEnumerable<CilMethod> claimed)
     {
         var read = new ReplacedTest(own, isProject, claimed);
-        foreach (MethodDefinitionHandle test in tests) read.Reach(test);
+        foreach (MethodDefinitionHandle test in tests) read.ReachFromOutside(test);
         foreach (TypeDefinitionHandle type in objects) read.Make(type);
-        while (read._open.TryPop(out MethodDefinitionHandle method)) read.Follow(method);
-        read.FindOverriding();
+        // What is found can call more.
+        do
+        {
+            while (read._open.TryPop(out MethodDefinitionHandle method)) read.Follow(method);
+        }
+        while (read.FindOverriding());
+        read.TakeAwayWhatIsFilled();
         return read._uses.Values;
     }
 
@@ -143,12 +145,20 @@ internal sealed class ReplacedTest
         Mention(method.GetDeclaringType());
         // Where there is an object, one of its constructors has run. That of a test class is called by the test framework.
         if ((method.Attributes & MethodAttributes.Static) == 0) ReachConstructors(method.GetDeclaringType());
-        // A test framework can hand objects to a test.
-        Mention(Whole(method.DecodeSignature(NamedTypes.Provider, null)), () => Whole(method.DecodeSignature(_own.Types, CilContext.None)));
+        ImmutableArray<ImmutableArray<EntityHandle>> names = Whole(method.DecodeSignature(NamedTypes.Provider, null));
+        Mention(names, () => Whole(method.DecodeSignature(_own.Types, CilContext.None)));
+        // A test framework can hand objects to a test, and the project to a method that it calls by way of its own base class or interface.
+        if (_calledFromOutside.Contains(handle) || (method.Attributes & MethodAttributes.Virtual) != 0) Receive(_own, names, () => method.DecodeSignature(_own.Types, CilContext.None).ParameterTypes, true);
         if (method.RelativeVirtualAddress == 0) return;
         MethodBodyBlock body = _own.BodyAt(method.RelativeVirtualAddress);
         // The state of an async method is only a local variable.
         if (!body.LocalSignature.IsNil && Metadata.GetStandaloneSignature(body.LocalSignature) is var locals) Mention(locals.DecodeLocalSignature(NamedTypes.Provider, null), () => locals.DecodeLocalSignature(_own.Types, CilContext.None));
+        foreach (ExceptionRegion region in body.ExceptionRegions)
+        {
+            if (region.CatchType.IsNil) continue;
+            Mention(region.CatchType);
+            ReceiveAt(region.CatchType);
+        }
         foreach (CilInstruction instruction in CilCode.Read(body.GetILReader(), Metadata.GetString(method.Name)))
         {
             if (!HasToken(instruction.Operation)) continue;
@@ -158,6 +168,7 @@ internal sealed class ReplacedTest
                 case HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification:
                     Mention(token);
                     if (instruction.Operation == ILOpCode.Ldtoken) UseType(token);
+                    if (instruction.Operation is ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Unbox_any) ReceiveAt(token);
                     break;
                 case HandleKind.MethodDefinition or HandleKind.MemberReference or HandleKind.MethodSpecification or HandleKind.FieldDefinition:
                     Member(token);
@@ -172,16 +183,18 @@ internal sealed class ReplacedTest
 
     private void ReachConstructors(TypeDefinitionHandle type)
     {
-        foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition(type).GetMethods())
-            if (Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(method).Name, ".ctor")) Reach(method);
+        foreach (MethodDefinitionHandle method in ConstructorsOf(type)) Reach(method);
     }
+
+    private IEnumerable<MethodDefinitionHandle> ConstructorsOf(TypeDefinitionHandle type)
+        => Metadata.GetTypeDefinition(type).GetMethods().Where(m => Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(m).Name, ".ctor"));
 
     /// <summary>Notes a class of which a test framework makes an object, and the classes whose objects it hands to that: xUnit finds them in <c>IClassFixture&lt;T&gt;</c>.</summary>
     private void Make(TypeDefinitionHandle type)
     {
         if (!_made.Add(type)) return;
         Mention(type);
-        ReachConstructors(type);
+        foreach (MethodDefinitionHandle method in ConstructorsOf(type)) ReachFromOutside(method);
         for (EntityHandle at = type; at is { IsNil: false, Kind: HandleKind.TypeDefinition };)
         {
             TypeDefinition definition = Metadata.GetTypeDefinition((TypeDefinitionHandle)at);
@@ -228,51 +241,10 @@ internal sealed class ReplacedTest
     private void Note(CilType type)
     {
         if (type.Text == CilTypeReader.FunctionPointer) throw new NotModeledException("a function pointer");
-        if (type.Kind == CilTypeKind.Named) Note(_own, type.Handle, []);
-        else if (type.Kind == CilTypeKind.Generic) Note(_own, type.Element!.Handle, type.Arguments);
+        if (type.Kind == CilTypeKind.Named) Note(type.Assembly!, type.Handle, []);
+        else if (type.Kind == CilTypeKind.Generic) Note(type.Element!.Assembly!, type.Element.Handle, type.Arguments);
         else if (type.Element is not null) Note(type.Element);
         foreach (CilType argument in type.Arguments) Note(argument);
-    }
-
-    /// <summary>A type of the test or the project as it is named somewhere, with the types above it.</summary>
-    /// <param name="Owner">The name with which <see cref="CodeUse.Owner"/> is compared.</param>
-    /// <param name="With">A text for the types that stand for its type parameters. Null when nobody can tell which these are.</param>
-    /// <param name="Arguments">These types. Null when nobody can tell.</param>
-    private sealed record NamedType(string Owner, string? With, IReadOnlyList<CilType>? Arguments)
-    {
-        /// <summary>The base class and the interfaces, and those above them. The type itself is the first one.</summary>
-        public List<NamedType> Whole { get; } = [];
-    }
-
-    /// <param name="from">Where the name stands.</param>
-    /// <param name="name">The name of the type, without type arguments.</param>
-    /// <param name="arguments">What stands for the type parameters. Null when nobody can tell.</param>
-    private NamedType? Note(CodeAssembly from, EntityHandle name, IReadOnlyList<CilType>? arguments)
-    {
-        if (name.IsNil || ((from != _own || name.Kind != HandleKind.TypeDefinition) && !_isProject(AssemblyOf(from, name)))) return null;
-        (CodeAssembly assembly, TypeDefinitionHandle type) = from.Resolve(name);
-        TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
-        // In code for every type the type parameters stand for themselves.
-        string? with = arguments?.Count == definition.GetGenericParameters().Count && !arguments.Any(static a => a.Text.Contains('!')) ? KeyOf(arguments) : null;
-        if (with is null) arguments = null;
-        if (_named.TryGetValue((assembly, type, with), out NamedType? known)) return known;
-        _named.Add((assembly, type, with), known = new NamedType(OwnerOf(assembly, type), with, arguments));
-        known.Whole.Add(known);
-        foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => assembly.Metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
-            if (!above.IsNil && Note(assembly, GenericOf(assembly, above), ArgumentsOf(above)) is { } noted) known.Whole.AddRange(noted.Whole.Except(known.Whole));
-        return known;
-
-        IReadOnlyList<CilType>? ArgumentsOf(EntityHandle above)
-        {
-            try
-            {
-                return CilMethod.TypeAt(assembly, above, new CilContext(arguments ?? [], [])).Arguments;
-            }
-            catch (NotModeledException)
-            {
-                return null;
-            }
-        }
     }
 
     /// <summary>
@@ -294,37 +266,16 @@ internal sealed class ReplacedTest
     /// <summary>The same without what stands for its type parameters, which a signature says elsewhere.</summary>
     private void MentionByName(EntityHandle type)
     {
-        switch (type.Kind)
+        if (type.Kind != HandleKind.TypeDefinition || !_ownTypes.Add((TypeDefinitionHandle)type)) return;
+        TypeDefinition definition = Metadata.GetTypeDefinition((TypeDefinitionHandle)type);
+        foreach (MethodDefinitionHandle method in definition.GetMethods())
         {
-            case HandleKind.TypeDefinition when _ownTypes.Add((TypeDefinitionHandle)type):
-            {
-                TypeDefinition definition = Metadata.GetTypeDefinition((TypeDefinitionHandle)type);
-                foreach (MethodDefinitionHandle method in definition.GetMethods())
-                {
-                    MethodDefinition declared = Metadata.GetMethodDefinition(method);
-                    if ((declared.Attributes & MethodAttributes.Virtual) != 0 || Metadata.StringComparer.Equals(declared.Name, ".cctor")) Reach(method);
-                }
-                foreach ((EntityHandle method, _) in FillersOf(_own, (TypeDefinitionHandle)type)) Member(method);
-                if (!definition.BaseType.IsNil) Mention(definition.BaseType);
-                foreach (InterfaceImplementationHandle filled in definition.GetInterfaceImplementations()) Mention(Metadata.GetInterfaceImplementation(filled).Interface);
-                break;
-            }
-            case HandleKind.TypeReference when IsOfProject(type):
-                MentionOfProject(_own.Resolve(type));
-                break;
-            default:
-                break;
+            MethodDefinition declared = Metadata.GetMethodDefinition(method);
+            if ((declared.Attributes & MethodAttributes.Virtual) != 0 || Metadata.StringComparer.Equals(declared.Name, ".cctor")) Reach(method);
         }
-    }
-
-    /// <summary>Notes a type of the project. A base class can have what the type itself does not override, and an interface can have code for a method of another one that it asks for.</summary>
-    private void MentionOfProject((CodeAssembly Assembly, TypeDefinitionHandle Type) found)
-    {
-        if (!_types.Add(found)) return;
-        MetadataReader metadata = found.Assembly.Metadata;
-        TypeDefinition definition = metadata.GetTypeDefinition(found.Type);
-        foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
-            if (!above.IsNil && GenericOf(found.Assembly, above) is { IsNil: false } named && _isProject(AssemblyOf(found.Assembly, named))) MentionOfProject(found.Assembly.Resolve(named));
+        foreach ((EntityHandle method, _) in FillersOf(_own, (TypeDefinitionHandle)type)) Member(method);
+        if (!definition.BaseType.IsNil) Mention(definition.BaseType);
+        foreach (InterfaceImplementationHandle filled in definition.GetInterfaceImplementations()) Mention(Metadata.GetInterfaceImplementation(filled).Interface);
     }
 
     private bool IsOfProject(EntityHandle type) => _isProject(AssemblyOf(_own, type));
@@ -341,7 +292,7 @@ internal sealed class ReplacedTest
     }
 
     /// <summary>The declaration behind a type: for <c>List&lt;int&gt;</c> it is <c>List&lt;T&gt;</c>. None for an array and a type parameter.</summary>
-    private static EntityHandle GenericOf(CodeAssembly from, EntityHandle type)
+    public static EntityHandle GenericOf(CodeAssembly from, EntityHandle type)
     {
         if (type.Kind != HandleKind.TypeSpecification) return type;
         TypeSpecification built = from.Metadata.GetTypeSpecification((TypeSpecificationHandle)type);
@@ -356,11 +307,12 @@ internal sealed class ReplacedTest
         switch (token.Kind)
         {
             case HandleKind.MethodDefinition:
-                Reach((MethodDefinitionHandle)token);
+                ReachByCall((MethodDefinitionHandle)token);
                 Mention(Metadata.GetMethodDefinition((MethodDefinitionHandle)token).GetDeclaringType());
                 break;
             case HandleKind.FieldDefinition:
                 Mention(Metadata.GetFieldDefinition((FieldDefinitionHandle)token).GetDeclaringType());
+                UseField((FieldDefinitionHandle)token, token);
                 break;
             case HandleKind.MethodSpecification:
                 MethodSpecification generic = Metadata.GetMethodSpecification((MethodSpecificationHandle)token);
@@ -392,29 +344,32 @@ internal sealed class ReplacedTest
         Mention(reference.Parent);
         EntityHandle type = GenericOf(_own, reference.Parent);
         if (type.IsNil) return;
+        bool isMethod = reference.GetKind() == MemberReferenceKind.Method;
         if (type.Kind == HandleKind.TypeDefinition)
         {
-            foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition((TypeDefinitionHandle)type).GetMethods())
-                if (Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(method).Name, name)) Reach(method);
+            TypeDefinition own = Metadata.GetTypeDefinition((TypeDefinitionHandle)type);
+            if (isMethod)
+            {
+                foreach (MethodDefinitionHandle method in own.GetMethods().Where(m => Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(m).Name, name))) ReachByCall(method);
+                return;
+            }
+            foreach (FieldDefinitionHandle field in own.GetFields().Where(f => Metadata.StringComparer.Equals(Metadata.GetFieldDefinition(f).Name, name))) UseField(field, token);
             return;
         }
-        bool isMethod = reference.GetKind() == MemberReferenceKind.Method;
-        int parameters = isMethod ? reference.DecodeMethodSignature(NamedTypes.Provider, null).ParameterTypes.Length : 0;
+        MethodSignature<ImmutableArray<EntityHandle>> names = isMethod ? reference.DecodeMethodSignature(NamedTypes.Provider, null) : default;
+        int parameters = isMethod ? names.ParameterTypes.Length : 0;
         if (!IsOfProject(type))
         {
+            if (!isMethod) return;
             // It may run what a type of the project has in its place.
-            if (isMethod) _calledByName.Add((name, parameters));
+            NoteName(name, parameters, hasCode: MayRunAnother(type, names.Header.IsInstance));
+            if (whole.Kind == HandleKind.MethodSpecification) ReceiveChosen(reference, (MethodSpecificationHandle)whole);
             return;
         }
-        // `Shop.Newest().ToString()` calls a method of .NET, and no other place says what the object is.
-        Mention([isMethod ? reference.DecodeMethodSignature(NamedTypes.Provider, null).ReturnType : reference.DecodeFieldSignature(NamedTypes.Provider, null)], () =>
-        {
-            var context = new CilContext(CodeTypes.ArgumentsAround(_own, token), whole.Kind == HandleKind.MethodSpecification ? Metadata.GetMethodSpecification((MethodSpecificationHandle)whole).DecodeSignature(_own.Types, CilContext.None) : []);
-            return [isMethod ? reference.DecodeMethodSignature(_own.Types, context).ReturnType : reference.DecodeFieldSignature(_own.Types, context)];
-        });
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
         if (!isMethod)
         {
+            Receive(_own, [reference.DecodeFieldSignature(NamedTypes.Provider, null)], () => [reference.DecodeFieldSignature(_own.Types, new CilContext(CodeTypes.ArgumentsAround(_own, token), []))], false);
             FieldDefinitionHandle field = default;
             IReadOnlyList<CilType>? arguments = null;
             try
@@ -440,9 +395,10 @@ internal sealed class ReplacedTest
             string text = $"{assembly.NameOf(owner)}.{(name == ".ctor" ? "new" : name)}";
             var use = new CodeUse(text, null, OwnerOf(assembly, owner)) { Refusal = problem.Construct };
             Add(use);
-            _calledByName.Add((name, parameters));
-            if (assembly.Metadata.GetTypeDefinition(owner).GetMethods().Select(assembly.Metadata.GetMethodDefinition)
-                .Any(m => m.RelativeVirtualAddress == 0 && assembly.Metadata.StringComparer.Equals(m.Name, name))) _abstract[use.Key] = (name, parameters, use.Owner, null);
+            MethodDefinition[] all = [.. assembly.Metadata.GetTypeDefinition(owner).GetMethods().Select(assembly.Metadata.GetMethodDefinition).Where(m => assembly.Metadata.StringComparer.Equals(m.Name, name))];
+            NoteName(name, parameters, hasCode: !all.All(static m => m.RelativeVirtualAddress == 0));
+            if (all.Any(static m => m.RelativeVirtualAddress == 0) && Note(assembly, owner, null, isNamed: false) is { } of) _abstract[use.Key] = (name, parameters, of);
+            ReceiveByName(_own, Whole(names), false);
             return;
         }
         NoteCall(called);
@@ -560,6 +516,7 @@ internal sealed class ReplacedTest
     private CodeUse Use(CilMethod method)
     {
         CodeUse use = UseOf(method);
+        ReceiveFrom(method);
         // The methods of a property without a body, for example, follow from the declaration.
         if (!(method.IsMadeByCompiler && method.FollowsFromOtherCode))
         {
@@ -597,12 +554,10 @@ internal sealed class ReplacedTest
 
     private void NoteCall(CilMethod called)
     {
-        (string, int) key = (called.Name, called.Signature.ParameterTypes.Length);
-        if (called.IsOverridable) _calledByName.Add(key);
-        if (called.Address == 0 && called.IsOverridable) _abstract[Use(called).Key] = (called.Name, called.Signature.ParameterTypes.Length, OwnerOf(called.Assembly, called.DeclaringType), WithOf(called));
-        else Use(called);
-
-        static string? WithOf(CilMethod method) => method.Context.OfType.Any(static a => a.Text.Contains('!')) ? null : KeyOf(method.Context.OfType);
+        CodeUse use = Use(called);
+        if (!called.IsOverridable) return;
+        NoteName(called.Name, called.Signature.ParameterTypes.Length, hasCode: called.Address != 0);
+        if (called.Address == 0 && Note(called.Assembly, called.DeclaringType, called.Context.OfType, isNamed: false) is { } of) _abstract[use.Key] = (called.Name, called.Signature.ParameterTypes.Length, of);
     }
 
     /// <summary>Whether a method is one of the project, and neither one of .NET nor of a package.</summary>
@@ -636,52 +591,6 @@ internal sealed class ReplacedTest
     public static string OwnerOf(CodeAssembly assembly, TypeDefinitionHandle type) => $"{assembly.Name}, {assembly.NameOf(type)}";
 
     public static string OwnerOf(Type type) => $"{type.Assembly.GetName().Name}, {LoadedCode.NameInCode(type)}";
-
-    /// <summary>A call that names a method of a base type or an interface runs the one of the object. All that the named types have in its place count.</summary>
-    private void FindOverriding()
-    {
-        var filled = new HashSet<(string Name, int Parameters, string Owner, string? With)>();
-        foreach (TypeDefinitionHandle type in _ownTypes)
-        {
-            NamedType own = Note(_own, type, [])!;
-            foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition(type).GetMethods())
-                if ((Metadata.GetMethodDefinition(method).Attributes & MethodAttributes.Virtual) != 0) Fill(own, method, Metadata.GetString(Metadata.GetMethodDefinition(method).Name));
-            foreach ((EntityHandle method, string name) in FillersOf(_own, type))
-                if (method.Kind == HandleKind.MethodDefinition) Fill(own, (MethodDefinitionHandle)method, name);
-        }
-        // What is found can call more by name.
-        for (int before = -1; before != _calledByName.Count;)
-        {
-            before = _calledByName.Count;
-            foreach ((CodeAssembly assembly, TypeDefinitionHandle type) in _types)
-            {
-                NamedType[] each = [.. _named.Where(n => n.Key.Assembly == assembly && n.Key.Type == type).Select(static n => n.Value)];
-                IEnumerable<(EntityHandle, string)> written = assembly.Metadata.GetTypeDefinition(type).GetMethods().Select(m => (Method: m, Definition: assembly.Metadata.GetMethodDefinition(m)))
-                    .Where(static m => (m.Definition.Attributes & MethodAttributes.Virtual) != 0).Select(m => ((EntityHandle)m.Method, assembly.Metadata.GetString(m.Definition.Name)));
-                foreach ((EntityHandle body, string name) in written.Concat(FillersOf(assembly, type).Where(f => IsOfProject(assembly, f.Body))))
-                {
-                    // A type that is named in a way in which nobody can follow it has one of every kind.
-                    foreach (NamedType? named in each.Length > 0 ? each : (NamedType?[])[null])
-                    {
-                        var context = new CilContext(named?.Arguments ?? [], []);
-                        CilMethod method = body.Kind == HandleKind.MethodDefinition ? new CilMethod(assembly, (MethodDefinitionHandle)body, context) : CilMethod.Resolve(assembly, body, context);
-                        (string Name, int Parameters) key = (LastPart(name), method.Signature.ParameterTypes.Length);
-                        if (method.Address == 0 || !_calledByName.Contains(key)) continue;
-                        filled.Add((key.Name, key.Parameters, OwnerOf(assembly, type), named?.With));
-                        Use(method);
-                    }
-                }
-            }
-        }
-        // A method without a body stands for those that were just found, when they belong to a type below its own one.
-        foreach ((string text, (string Name, int Parameters, string Owner, string? With) called) in _abstract)
-            if (_named.Values.Any(n => n.Whole.Exists(w => w.Owner == called.Owner && (w.With is null || called.With is null || w.With == called.With)) && n.Whole.Exists(w => filled.Contains((called.Name, called.Parameters, w.Owner, w.With))))) _uses.Remove(text);
-
-        void Fill(NamedType own, MethodDefinitionHandle method, string name)
-        {
-            if (Metadata.GetMethodDefinition(method) is { RelativeVirtualAddress: not 0 } declared) filled.Add((LastPart(name), declared.DecodeSignature(NamedTypes.Provider, null).ParameterTypes.Length, own.Owner, own.With));
-        }
-    }
 
     /// <summary>
     /// The methods that a type names for a place of an interface or of a base class, each with the name that the place has there. A static one is not virtual, and nothing else tells what it is there for.
