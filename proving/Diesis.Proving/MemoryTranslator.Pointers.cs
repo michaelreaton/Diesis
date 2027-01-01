@@ -78,6 +78,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The address that a place has now. Who uses it has to ask the memory afterwards, since the collector may move it until the next time.</summary>
     private ModelValue AddressIn(MemoryState state, MemorySlot place)
     {
+        if (NumberOf(place) is { } number) return number;
         // Of what stays where it is, the address is the same one each time. It is asked as if at the beginning, where all addresses that anybody asked for before have other numbers.
         bool stays = IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!);
         if (stays && state.Begin is null) throw new NeedsBegin(Beginning.IsKept);
