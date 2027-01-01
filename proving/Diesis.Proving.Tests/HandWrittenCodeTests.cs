@@ -11,6 +11,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Diesis.Cli;
 using Xunit;
 
@@ -732,8 +733,13 @@ public sealed class HandWrittenCodeTests
         {
             foreach (string name in (string[])["Wide", "Text", "Exact", "Root", "OnNull"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
             foreach (string name in (string[])["OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("arithmetic with objects", Reason(path, "User." + name));
+            // On x64 .NET refuses the three numbers that are made of an Int128 as well. On Arm64 it runs them, so what they give depends on the processor.
             foreach (string name in (string[])["OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"])
-                Assert.IsType<InvalidProgramException>(Assert.Throws<TargetInvocationException>(() => loaded.GetType("User")!.GetMethod(name)!.Invoke(null, null)).InnerException);
+            {
+                Exception? thrown = Record.Exception(() => loaded.GetType("User")!.GetMethod(name)!.Invoke(null, null));
+                if (name != "OnNull" && RuntimeInformation.ProcessArchitecture == Architecture.Arm64) Assert.Null(thrown);
+                else Assert.IsType<InvalidProgramException>(Assert.IsType<TargetInvocationException>(thrown).InnerException);
+            }
             Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.InParts"));
         });
 
