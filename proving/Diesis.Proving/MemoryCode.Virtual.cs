@@ -123,7 +123,7 @@ internal sealed partial class MemoryCode
         {
             CodeAssembly core = origin.Method.Assembly.Library.Load("System.Private.CoreLib");
             CilType byReference = NamedOfNet(core, "System.Collections.Generic.ReferenceEqualityComparer");
-            if (RunBy(new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = [core.Types.GetPrimitiveType(PrimitiveTypeCode.Object)] }), byReference) is { } runs && seen.Add(byReference)) found.Add(new KnownClass(byReference, runs));
+            if (RunBy(new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = [core.Types.GetPrimitiveType(PrimitiveTypeCode.Object)] }), byReference) is { } runs && !IsUnknown(runs) && seen.Add(byReference)) found.Add(new KnownClass(byReference, runs));
         }
         var assemblies = new HashSet<CodeAssembly> { origin.Method.Assembly, called.Assembly };
         AddAssemblies(on, assemblies);

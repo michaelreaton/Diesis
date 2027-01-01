@@ -127,6 +127,29 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Null(Assert.Single(call.Untouched).Count);
     }
 
+    [Fact]
+    public void An_array_stays_with_the_struct_that_was_copied_into_it()
+    {
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))!);
+        Assert.Contains("overlaid", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
+        Assert.Null(Assert.Single(Assert.Single(UnknownIn(model)).Untouched).Count);
+    }
+
+    /// <summary>.NET copies a struct in pieces from where it was read, and that can lie partly over the place where it is written.</summary>
+    [Theory]
+    [InlineData(nameof(UnknownInsideSamples.PutsWhatItGets), true)]
+    [InlineData(nameof(UnknownInsideSamples.PutsWhatItMakes), false)]
+    public void A_struct_from_code_that_nobody_knows_is_whole_only_by_a_condition(string name, bool isAsked)
+        => Assert.Equal(isAsked, ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!).PassesStructs);
+
+    [Fact]
+    public void A_call_that_makes_a_text_of_a_number_does_more_than_calculate()
+    {
+        MemoryCallStep[] calls = UnknownIn(ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.LengthAsText))!));
+        Assert.NotEmpty(calls);
+        Assert.All(calls, static c => Assert.False(c.KeepsAll));
+    }
+
     [Theory]
     [InlineData(nameof(SystemSamples.KeepsAllBesideTheClock))]
     [InlineData(nameof(SystemSamples.KeepsAllBesideAStopwatch))]

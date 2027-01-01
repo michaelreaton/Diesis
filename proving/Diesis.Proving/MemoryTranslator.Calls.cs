@@ -139,7 +139,10 @@ internal sealed partial class MemoryTranslator
         state.Memory = memory;
         at = next;
         // A struct without a field is a value as well.
-        if (!returns.Type.Is(PrimitiveTypeCode.Void)) Push(state, OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction) with { Source = new ValueSource(null, returns), Slot = ReferredBy(returns.Type), IsSlotGiven = true });
+        if (returns.Type.Is(PrimitiveTypeCode.Void)) return result;
+        MemorySlot given = OnStack(returns, returns.Leaves.Length == 1 ? [result] : [.. Enumerable.Range(0, returns.Leaves.Length).Select(i => _values.Part(result, i))], instruction);
+        // A method with a model has the condition itself when it gives a struct, or a reference to one, that may lie partly over another one. Of any other method nobody knows that.
+        Push(state, unknown is null ? given with { Source = new ValueSource(null, returns), Slot = ReferredBy(returns.Type), IsSlotGiven = true } : given);
         return result;
     }
 

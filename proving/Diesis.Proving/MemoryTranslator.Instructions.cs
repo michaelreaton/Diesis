@@ -704,7 +704,7 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Arglist when _code.TypeAt(instruction) is { } type:
             {
                 MemoryLayout layout = LayoutOf(type, instruction);
-                if (instruction.Operand == MemoryCode.AnyValue) Push(state, OnStack(layout, [.. layout.Leaves.Select(l => AnyValue(l, instruction, state))], instruction) with { Source = ValueSource.Own });
+                if (instruction.Operand == MemoryCode.AnyValue) Push(state, OnStack(layout, [.. layout.Leaves.Select(l => AnyValue(l, instruction, state))], instruction));
                 else Push(state, InVariable(layout, instruction.Operand == 0 ? Zeros(layout) : Unwritten(layout)) with { Source = ValueSource.Own });
                 return;
             }
