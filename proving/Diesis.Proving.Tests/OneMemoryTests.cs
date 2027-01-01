@@ -344,6 +344,7 @@ public sealed class OneMemoryTests : IDisposable
         if (type == typeof(OneMemorySamples.LeftAndRight)) return [static () => default(OneMemorySamples.LeftAndRight), static () => new OneMemorySamples.LeftAndRight { Left = 3, Right = -4 }];
         if (type == typeof(OneMemorySamples.LeftAndRight[])) return [static () => null, static () => Array.Empty<OneMemorySamples.LeftAndRight>(), static () => new OneMemorySamples.LeftAndRight[3]];
         if (type == typeof(OneMemorySamples.HasObjectLast)) return [static () => null, static () => new OneMemorySamples.HasObjectLast { Before = 5, Last = { Number = 7, It = s_dog } }];
+        if (type == typeof(OneMemorySamples.TwoNumbers)) return [static () => null, static () => new OneMemorySamples.TwoNumbers { First = 3 }];
         if (type == typeof(OneMemorySamples.ObjectLast[])) return [static () => null, static () => new OneMemorySamples.ObjectLast[3]];
         if (type == typeof(Memory<char>)) return [static () => default(Memory<char>), static () => new Memory<char>(new char[5], 1, 3)];
         if (type == typeof(System.Threading.Tasks.Task)) return [static () => null, static () => System.Threading.Tasks.Task.CompletedTask, static () => System.Threading.Tasks.Task.FromCanceled(new System.Threading.CancellationToken(canceled: true))];

@@ -175,17 +175,21 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     /// <summary>
     /// The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Of other objects, and of the variables of a method, nobody knows it: in one run all of them are low, in another one
-    /// high and in the opposite order, so that whatever hangs on it is not the same in both.
+    /// high and in the opposite order, so that whatever hangs on it is not the same in both. In the first of these the parts of one object lie as far apart as they do in .NET: one can begin where another one ends.
     /// </summary>
     public ulong AddressOf(ulong number, ulong cell)
     {
-        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes)
+        object? one = _objects.GetValueOrDefault(number);
+        if (cell != 0 || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes)
         {
             ulong somewhere = Mix(number * 31 + cell) >> 32 & ~63UL;
+            if (seed == 1 && one is not null && HasDistance(one, cell)) return (1UL << 55) + (Mix(number) >> 32 << 20) + (ulong)DistanceOf(number, cell, 0, typeof(void))!.Value;
             return seed switch { 1 => (1UL << 55) + somewhere, 2 => (1UL << 33) - somewhere, _ => Mixed(number * 31 + cell, 3) >> 9 & ~63UL };
         }
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
+
+    private bool HasDistance(object one, ulong cell) => one is Array || (one is not (string or Statics or Delegate) && cell < (ulong)library.MemoryLayouts.OfObject(TypeOf(one.GetType())).Cells.Length);
 
     public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
 

@@ -1152,6 +1152,14 @@ internal static unsafe class OneMemorySamples
 
     public static bool HasADelegateOneMethod(int by) => ((Func<int, int>)new Adder(by).Add).HasSingleTarget;
 
+    public sealed class TwoNumbers
+    {
+        public int First, Second;
+    }
+
+    /// <summary>Nobody says where a field ends and the next one begins. In .NET these two are neighbours.</summary>
+    public static bool IsRightBehind(TwoNumbers all) => Unsafe.AreSame(ref Unsafe.Add(ref all.First, 1), ref all.Second);
+
     public static object? OnlyOne(Only one, object? other)
     {
         Unsafe.As<Only, object?>(ref one) ??= other;
