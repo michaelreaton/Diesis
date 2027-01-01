@@ -421,8 +421,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             }
             case Delegate called:
             {
-                // One that calls several methods, or has the first argument of its method, is none that a model knows.
-                bool isKnown = called.HasSingleTarget && called.Method.IsStatic == called.Target is null;
+                // One that calls several methods, has the first argument of its method, or calls one that was made while the program runs, is none that a model knows.
+                bool isKnown = called.HasSingleTarget && called.Method.DeclaringType is not null && called.Method.IsStatic == called.Target is null;
                 return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:

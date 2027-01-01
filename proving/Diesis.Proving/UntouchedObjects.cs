@@ -335,7 +335,8 @@ internal sealed class UntouchedObjects
     /// <summary>The places that a call gets that nobody knows: only with these, and only while it runs, it can reach the objects that they are in.</summary>
     private IEnumerable<(ModelValue Object, int First, int Count)> PlacesOf(MemoryCallStep call)
     {
-        if (call.IsRest) yield break;
+        // In both cases the method of the step is not the one that gets the arguments.
+        if (call.IsRest || call.IsByAddress) yield break;
         bool isNew = call.IsNew;
         CilType[] types = [.. MemoryCode.ParametersOf(call.Method).Skip(isNew ? 1 : 0).Select(static p => MemoryLayouts.Unmarked(p.Type))];
         MemoryLayout[] layouts = [.. types.Select(_layouts.Of)];

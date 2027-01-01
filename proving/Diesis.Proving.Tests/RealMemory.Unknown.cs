@@ -29,7 +29,8 @@ internal sealed partial class RealMemory
     public RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written)
     {
         string name = call.Unknown!;
-        if (MayRun is null || name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows what {name} does.");
+        if (name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows {name}.");
+        if (MayRun is null) throw new NotSupportedException($"Nobody knows what {name} does.");
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
         MethodBase method = name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
@@ -107,7 +108,7 @@ internal sealed partial class RealMemory
     /// <param name="roots">The numbers of the objects. A zero is none.</param>
     /// <param name="most">How many objects are read at most.</param>
     /// <returns>The objects that were found.</returns>
-    public IReadOnlyCollection<ulong> LookAt(RunMemory memory, IEnumerable<ulong> roots, int most)
+    public static IReadOnlyCollection<ulong> LookAt(RunMemory memory, IEnumerable<ulong> roots, int most)
     {
         var open = new Queue<ulong>(roots.Where(static n => n != 0).Distinct());
         var seen = new HashSet<ulong>(open);
@@ -118,7 +119,7 @@ internal sealed partial class RealMemory
             {
                 found = memory.Find(next);
             }
-            catch (NotSupportedException)
+            catch (Exception problem) when (problem is NotSupportedException or NotModeledException)
             {
                 // The model may not need it.
                 continue;

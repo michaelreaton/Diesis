@@ -16,7 +16,7 @@ diesis --model Shop.dll "Shop.Box<T>.Has" --out Shop.Tests/Proofs --start BoxPro
 | `Shop.Sorter.Sort` | every class, as `Sort<T>` |
 | `Shop.Box<int>.Has.inMemory` | `int` alone, with [one memory](one-memory.md) as the models for every class have it |
 
-A type is written as in C#, with its namespace: `int?`, `(int, string)`, `System.Collections.Generic.List<int>`, `Shop.Order[]`. Where `where T : struct` leaves no class, the command says so and asks for a struct.
+A type is written as in C#, with its namespace: `int?`, `(int, string)`, `System.Collections.Generic.List<int>`, `Shop.Order[]`. Where `where T : struct` leaves no class, the command says so and names types that fit, such as `<Shop.Sum, int>` for `where TJoins : struct, IJoins<T>`.
 
 ## What `T` is in the model
 
@@ -38,6 +38,7 @@ def Compiled.Samples.Generic.OrElse_of_any_T.inMemory (m : Dotnet.Memory) (T : S
 - `typeof(T) == typeof(string)` is `T = "string"`.
 - `x is T`, a cast to `T` and `catch (T)` ask the memory whether the class of the object is below `T`.
 - `new T[n]`, `new Box<T>()` and the static fields of `Box<T>` have `T` in the name of what they make or read: `"Shop.Box<" ++ T ++ ">"`.
+- A `readonly` static field of `Box<T>` is a constant for each class: `Dotnet.onceSet ("Shop.Box<" ++ T ++ ">") cell`. Nobody knows whether two of them, for two classes, are the same object.
 - `EqualityComparer<T>.Default` is the one that .NET chooses: another one for `string`, for a class with `IEquatable<T>`, and for the rest.
 - A method of `T` itself, such as `Equals`, `CompareTo` or one of an interface behind `where`, is `m.unknown`. It may give another answer each time, throw, or change what it can reach. Nothing is known of it, and no proof can rest on more.
 

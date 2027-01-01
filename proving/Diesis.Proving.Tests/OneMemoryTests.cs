@@ -172,6 +172,19 @@ public sealed class OneMemoryTests : IDisposable
         }
     }
 
+    /// <summary>The method with the call has other parameters than the code at the address, so what it can reach says nothing of what that code can.</summary>
+    [Theory]
+    [InlineData(nameof(ByAddressSamples.GivesMore))]
+    [InlineData(nameof(ByAddressSamples.GivesLess))]
+    public void Nothing_is_said_of_what_code_at_an_address_leaves_as_it_is(string name)
+    {
+        CilMethod method = CompiledOf(typeof(ByAddressSamples).GetMethod(name)!);
+        CodeModels.InMemoryWithCallees(method);
+        MemoryCallStep call = Assert.Single(CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)));
+        Assert.StartsWith("the code at an address, as void(", call.Unknown, StringComparison.Ordinal);
+        Assert.Empty(call.Untouched);
+    }
+
     /// <summary>An answer that nobody knows is a function of the memory. Two methods begin with the same one, so what they ask has to be in it.</summary>
     [Theory]
     [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsToo), true)]

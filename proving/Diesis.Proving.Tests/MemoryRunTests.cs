@@ -19,17 +19,17 @@ public class MemoryRunTests
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
         // .NET throws in the constructor when there is no list or an empty place in it.
-        ["Ends.OfMany(System.Exception[])"] = "new System.AggregateException, whose constructor does more than to keep what it gets",
+        ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
-        ["Pointers.Pinned(int[])"] = "the model does not end within the steps",
+        ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
     };
 
-    /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the copy is an unknown call.</summary>
-    private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "the model does not end within the steps" };
+    /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
+    private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
 
     public static TheoryData<bool, string> Types()
     {
@@ -58,7 +58,7 @@ public class MemoryRunTests
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
                     if (check.Difference is { } difference) wrong.Add($"{name}: {difference}");
-                    else if (check.Same == 0 ? check.Why != reason || reason is null : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                    else if (check.Same == 0 ? reason is null || check.Why?.Contains(reason, StringComparison.Ordinal) != true : reason is not null) wrong.Add($"{name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
                 }
                 catch (Exception problem) when (problem is NotModeledException or NotSupportedException)
                 {

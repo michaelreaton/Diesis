@@ -14,12 +14,12 @@ namespace Diesis.Proving;
 /// .NET itself makes this difference. It writes the code of a method once for all classes, and anew for each struct. A struct has a size, and its fields lie in the variables themselves, so a model for every struct at once would know neither
 /// what a write to an array changes nor how many cells it has.
 /// </remarks>
-internal static class TypeChoices
+internal static partial class TypeChoices
 {
     /// <summary>Structs that a type parameter gets when it can have no class and the assembly itself puts nothing there: the usual numbers, one with several fields, one of an enum, and one that is generic.</summary>
     private static readonly string[] Usual = ["bool", "byte", "char", "int", "long", "double", "System.Guid", "System.DateTime", "System.DayOfWeek", "System.ValueTuple`2"];
 
-    /// <summary>For how many structs is asked in all whether they can stand for a type parameter, before nothing is found.</summary>
+    /// <summary>How many structs are looked at for a method before nothing is found.</summary>
     private const int MostTries = 20_000;
 
     /// <summary>The method for every choice of types that a count asks for.</summary>
@@ -44,7 +44,7 @@ internal static class TypeChoices
             if (all.Count == 0)
             {
                 CilType?[][] ofType = [.. OfItsType(assembly.Uses).Concat(OfItsType(assembly.OpenUses)).Select(types => (CilType?[])[.. types.Select((t, i) => canBeClass[i] && !belongTogether ? null : t)])];
-                foreach (CilType?[] types in ofType.DefaultIfEmpty([]).SelectMany(known => TriedOut(method, parameters, canBeClass, known).Take(Usual.Length))) all.Add(AnyClass.Of(method, types));
+                foreach (CilType?[] types in ofType.DefaultIfEmpty([]).SelectMany(known => TriedOut(method, parameters, canBeClass, belongTogether, known).Take(Usual.Length))) all.Add(AnyClass.Of(method, types));
             }
         }
         if (withOwnStructs) all.AddRange(used.Select(types => AnyClass.Of(method, [.. types.Select(static t => CodeTypes.IsStruct(t) ? t : null)])));
@@ -67,12 +67,16 @@ internal static class TypeChoices
         }
     }
 
-    /// <summary>Choices of types for the parameters of a method that .NET lets stand there. Where a class can stand it is always any class. For the others the usual structs are tried, then those of the assembly.</summary>
+    /// <summary>
+    /// Choices of types for the parameters of a method that .NET lets stand there. First one struct is tried for all parameters for which only a struct can stand, and any class for the others. If none fits, the interfaces that are asked say which
+    /// structs there are.
+    /// </summary>
     /// <param name="method">The method as the file has it.</param>
     /// <param name="parameters">Its type parameters, those of its type first.</param>
     /// <param name="canBeClass">Whether a class can stand for each.</param>
+    /// <param name="belongTogether">Whether what is asked of a struct names another parameter. Then one of them says what the other one is.</param>
     /// <param name="known">What stands for the first ones.</param>
-    private static IEnumerable<CilType?[]> TriedOut(CilMethod method, GenericParameter[] parameters, bool[] canBeClass, CilType?[] known)
+    private static IEnumerable<CilType?[]> TriedOut(CilMethod method, GenericParameter[] parameters, bool[] canBeClass, bool belongTogether, CilType?[] known)
     {
         if (known.Length == parameters.Length)
         {
@@ -83,7 +87,7 @@ internal static class TypeChoices
         CilType[] structs = [.. Usual.Select(name => Named(assembly, name)), .. OwnStructs(assembly)];
         // The same one for all, as `Swap<int, int>`.
         bool isOneForAll = false;
-        foreach (CilType one in structs)
+        foreach (CilType one in belongTogether ? [] : structs)
         {
             CilType?[] types = [.. known, .. canBeClass[known.Length..].Select(c => c ? null : one)];
             if (!Fit(method, parameters, types)) continue;
@@ -91,28 +95,7 @@ internal static class TypeChoices
             yield return types;
         }
         if (isOneForAll) yield break;
-        // What is asked of one can name a later one, as in `where A : struct, IWork<B>`. So it is asked when both are there.
-        int[] complete = [.. parameters.Select((p, i) => NamedBy(assembly, p).Append(i).Max())];
-        int left = MostTries;
-        foreach (CilType?[] types in Next(known)) yield return types;
-
-        IEnumerable<CilType?[]> Next(CilType?[] types)
-        {
-            int at = types.Length;
-            if (at == parameters.Length)
-            {
-                yield return types;
-                yield break;
-            }
-            foreach (CilType? one in canBeClass[at] ? (IEnumerable<CilType?>)[null] : structs)
-            {
-                if (--left < 0) yield break;
-                CilType?[] more = [.. types, one];
-                CilContext context = AnyClass.Of(method, [.. more, .. Enumerable.Repeat(structs[0], parameters.Length - more.Length)]).Context;
-                if (Enumerable.Range(0, more.Length).Any(i => complete[i] == at && more[i] is { } type && !Fits(assembly, parameters[i], type, context))) continue;
-                foreach (CilType?[] whole in Next(more)) yield return whole;
-            }
-        }
+        foreach (CilType?[] types in new Search(method, parameters, canBeClass).Find(known, structs)) yield return types;
     }
 
     private static bool NamesOther(CodeAssembly assembly, GenericParameter parameter) => NamedBy(assembly, parameter).Any(i => i != PlaceOf(assembly, parameter));
@@ -156,14 +139,18 @@ internal static class TypeChoices
         return count == 0 ? found : core.Types.GetGenericInstantiation(found, [.. Enumerable.Repeat(core.Types.GetPrimitiveType(PrimitiveTypeCode.Int32), count)]);
     }
 
-    private static IEnumerable<CilType> OwnStructs(CodeAssembly assembly)
+    private static IEnumerable<CilType> OwnStructs(CodeAssembly assembly) => StructsIn(assembly).Where(static t => t.Kind != CilTypeKind.Generic);
+
+    /// <summary>The structs of an assembly, without those that a compiler has made. What stands for the parameters of a generic one is open.</summary>
+    internal static IEnumerable<CilType> StructsIn(CodeAssembly assembly)
     {
-        foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
+        if (assembly.Name == "System.Private.CoreLib") return Usual.Select(name => Named(assembly, name));
+        return assembly.Metadata.TypeDefinitions.Where(handle => !assembly.Metadata.GetTypeDefinition(handle).BaseType.IsNil && !assembly.IsMadeByCompiler(handle)).Select(handle =>
         {
-            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
-            CilType one = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, 0));
-            if (definition.GetGenericParameters().Count == 0 && !definition.BaseType.IsNil && CodeTypes.IsStruct(one) && !assembly.IsMadeByCompiler(handle)) yield return one;
-        }
+            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, 0));
+            int count = assembly.Metadata.GetTypeDefinition(handle).GetGenericParameters().Count;
+            return count == 0 ? declared : assembly.Types.GetGenericInstantiation(declared, [.. Enumerable.Range(0, count).Select(static i => new CilType(CilTypeKind.AnyClass, $"{AnyClass.Mark}?T{i}"))]);
+        }).Where(CodeTypes.IsStruct);
     }
 
     // ---- what a declaration asks for ------------------------------------------------------

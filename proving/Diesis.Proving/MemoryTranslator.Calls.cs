@@ -133,7 +133,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -226,7 +226,7 @@ internal sealed partial class MemoryTranslator
                 "System.Object" => called.Name == ".ctor",
                 "System.Exception" when called.Name == "set_HResult" => true,
                 // It asks the runtime for the text.
-                "System.OutOfMemoryException" when called.Name == "GetDefaultMessage" => true,
+                "System.OutOfMemoryException" or "System.InsufficientMemoryException" when called.Name == "GetDefaultMessage" => true,
                 _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
             },
             _ => i.IsBranch && i.Operand > i.Offset,

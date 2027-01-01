@@ -105,11 +105,21 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
             string name = declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name);
             bool isAny = texts[i].Length == 0 || texts[i] == name;
             if (isAny && !AnyClass.CanBeClass(declared.Assembly, parameters[i].Parameter))
-                throw new NotModeledException($"the type parameter {name}, for which only a struct can stand (name one in its place, as in <int>),", declared.Display);
+                throw new NotModeledException($"the type parameter {name}, for which only a struct can stand (name one in its place{Example(declared, parameters)}),", declared.Display);
             if (!isAny) chosen[i] = TypeNamed(declared.Assembly, texts[i]) ?? throw new NotModeledException($"the type {texts[i]}, which is not there (its name needs the namespace),", declared.Display);
         }
         if (!TypeChoices.Fit(declared, chosen)) throw new NotModeledException($"<{string.Join(", ", texts)}>, which .NET does not let stand", declared.Display);
         return AnyClass.Of(declared, chosen);
+    }
+
+    /// <summary>Types that fit a method, written as a name has them. Nothing when none are found, or none that a name can say.</summary>
+    private static string Example(CilMethod declared, (GenericParameter Parameter, bool IsOfType)[] parameters)
+    {
+        string[][] all = [.. TypeChoices.Of(declared).Select(c => c.Context.OfType.Concat(c.TypeArguments).Select((t, i) => t.Kind == CilTypeKind.AnyClass ? declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name) : t.Text).ToArray())
+            .Where(static types => !Array.Exists(types, static t => t.Contains(AnyClass.Mark, StringComparison.Ordinal)))];
+        if ((Array.Find(all, static types => Array.Exists(types, static t => t == "int")) ?? all.FirstOrDefault()) is not { } types) return "";
+        string ofType = string.Join(", ", types.Where((_, i) => parameters[i].IsOfType)), ofMethod = string.Join(", ", types.Where((_, i) => !parameters[i].IsOfType));
+        return ofType.Length == 0 ? $", as in <{ofMethod}>" : ofMethod.Length == 0 ? $", as in <{ofType}>.{declared.Name}" : $", as in <{ofType}>.{declared.Name}<{ofMethod}>";
     }
 
     /// <summary>Those of some methods that have the types and the parameters that the name says.</summary>
@@ -194,7 +204,7 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
     }
 
     /// <summary>An assembly, the core of .NET, and then all that these refer to, the near ones first.</summary>
-    private static IEnumerable<CodeAssembly> WithReferences(CodeAssembly assembly, CodeAssembly core)
+    internal static IEnumerable<CodeAssembly> WithReferences(CodeAssembly assembly, CodeAssembly core)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal) { assembly.Name };
         var open = new Queue<CodeAssembly>([assembly]);
