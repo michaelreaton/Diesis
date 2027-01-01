@@ -58,10 +58,10 @@ one it is: a test with such a helper stays, too. If the test calls a method that
 into a lambda or an iterator that uses the variable, through the arguments and the result of a helper, and through a field that is private or `readonly`. What goes into a list, or reaches a lambda as its argument, is lost on the way. Of such an object, and of every other one, `Check` knows only the
 type that the code names.
 
-A field has what the code puts there, in whatever test that is. Where a method writes its argument into the field, as the setter of a property does, or a constructor, or `With(item)` of a builder, nobody asks who calls it, and the object is unknown. It is unknown, too, when something else could
-write to the field: an attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection. When the test project or the project allows `unsafe` code, or uses `Unsafe` or
-`MemoryMarshal.CreateSpan` with the type of an object, a field is unknown, too. There are two exceptions, as long as no field beside it is handed on with `ref` and no code asks for `Delegate.Target`: a `static` field, and one that the compiler makes for a variable of a lambda. The attributes of
-xUnit, NUnit and MSTest on a class with tests do no harm.
+A field has what the code puts there, in whatever test that is. Where a method writes its argument into the field, as the setter of a property does, or a constructor, or `With(item)` of a builder, nobody asks who calls it, and the object is unknown. It is unknown, too, when
+something else could write to the field: an attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection. The fields of a `struct`, and of a class with
+`[StructLayout]`, are unknown, because .NET can fill them from native memory. When the test project or the project allows `unsafe` code, or uses `Unsafe` or `MemoryMarshal.CreateSpan` with the type of an object, a field is unknown, too. There are two exceptions, as long as no
+field beside it is handed on with `ref` and no code asks for `Delegate.Target`: a `static` field, and one that the compiler makes for a variable of a lambda. The attributes of xUnit, NUnit and MSTest on a class with tests do no harm.
 
 | The test has | and a theorem is asked for about |
 |---|---|

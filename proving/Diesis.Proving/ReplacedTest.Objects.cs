@@ -215,7 +215,7 @@ internal sealed partial class ReplacedTest
     [
         "System.Activator.CreateInstance", "System.Activator.CreateInstanceFrom", "System.AppDomain.ExecuteAssembly", "System.AppDomain.ExecuteAssemblyByName", "System.Delegate.DynamicInvoke", "System.Diagnostics.Process.Start",
         "System.Reflection.Assembly.CreateInstance", "System.Reflection.ConstructorInfo.Invoke", "System.Reflection.ConstructorInvoker.Invoke", "System.Reflection.MethodBase.Invoke", "System.Reflection.MethodInvoker.Invoke",
-        "System.Reflection.PropertyInfo.GetValue", "System.Reflection.PropertyInfo.SetValue", "System.Type.InvokeMember",
+        "System.Reflection.IReflect.InvokeMember", "System.Reflection.PropertyInfo.GetValue", "System.Reflection.PropertyInfo.SetValue", "System.Reflection.TypeDelegator.InvokeMember", "System.Type.InvokeMember",
         // C# writes these for `dynamic`.
         "Microsoft.CSharp.RuntimeBinder.Binder.BinaryOperation", "Microsoft.CSharp.RuntimeBinder.Binder.Convert", "Microsoft.CSharp.RuntimeBinder.Binder.GetIndex", "Microsoft.CSharp.RuntimeBinder.Binder.GetMember",
         "Microsoft.CSharp.RuntimeBinder.Binder.Invoke", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeConstructor", "Microsoft.CSharp.RuntimeBinder.Binder.InvokeMember", "Microsoft.CSharp.RuntimeBinder.Binder.IsEvent",

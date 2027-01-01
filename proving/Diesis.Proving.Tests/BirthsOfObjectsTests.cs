@@ -231,6 +231,9 @@ public class BirthsOfObjectsTests
     [InlineData("an attribute", false)]
     [InlineData("an attribute on the class", false)]
     [InlineData("a class for a serializer", false)]
+    // .NET copies such an object from native memory, with all its fields. A static one is not a part of it.
+    [InlineData("a layout for native code", false)]
+    [InlineData("a layout for native code, and the field is static", true)]
     // Reflection needs the name of a field, or looks through all of them.
     [InlineData("a text with its name", false)]
     [InlineData("a text with its name in capital letters", false)]
@@ -264,7 +267,7 @@ public class BirthsOfObjectsTests
             }));
             SaveProgram(folder, "Written", module =>
             {
-                TypeBuilder type = module.DefineType("Tests", TypeAttributes.Public | TypeAttributes.Sealed | (who == "a class for a serializer" ? (TypeAttributes)0x2000 : 0));
+                TypeBuilder type = module.DefineType("Tests", TypeAttributes.Public | TypeAttributes.Sealed | (who == "a class for a serializer" ? (TypeAttributes)0x2000 : who == "a layout for native code" ? TypeAttributes.SequentialLayout : 0));
                 FieldBuilder kept = type.DefineField("_item", item, (who == "public" || isReadOnly ? FieldAttributes.Public : FieldAttributes.Private) | (isStatic ? FieldAttributes.Static : 0) | (isReadOnly ? FieldAttributes.InitOnly : 0));
                 ILGenerator begin = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator();
                 begin.Emit(OpCodes.Ldarg_0);
@@ -420,7 +423,45 @@ public class BirthsOfObjectsTests
             }
         });
 
-    private static readonly string[] Libraries = ["System.Private.CoreLib", "System.Linq.Expressions", "Microsoft.CSharp", "System.Runtime.Serialization.Formatters"];
+    /// <summary>Somebody has looked at each method of .NET that takes a field or gives one back: it is in a list, or it neither finds a field of an object nor writes to one. A new version of .NET can bring more.</summary>
+    [Fact]
+    public void Each_method_of_NET_that_takes_or_gives_a_field_is_known()
+    {
+        string[] harmless =
+        [
+            "System.Attribute.GetCustomAttribute", "System.Attribute.GetCustomAttributes", "System.Attribute.IsDefined", "System.ComponentModel.Design.Serialization.InstanceDescriptor..ctor",
+            "System.ComponentModel.Design.Serialization.InstanceDescriptor.get_MemberInfo", "System.Linq.Expressions.Expression.ListBind", "System.Linq.Expressions.Expression.MemberBind", "System.Linq.Expressions.Expression.New",
+            "System.Linq.Expressions.MemberBinding.get_Member", "System.Linq.Expressions.MemberExpression.get_Member", "System.Linq.Expressions.NewExpression.get_Members", "System.Reflection.Binder.BindToField",
+            "System.Reflection.CustomAttributeData.GetCustomAttributes", "System.Reflection.CustomAttributeExtensions.GetCustomAttribute", "System.Reflection.CustomAttributeExtensions.GetCustomAttributes",
+            "System.Reflection.CustomAttributeExtensions.IsDefined", "System.Reflection.CustomAttributeNamedArgument..ctor", "System.Reflection.CustomAttributeNamedArgument.get_MemberInfo",
+            "System.Reflection.Emit.CustomAttributeBuilder..ctor", "System.Reflection.Emit.DynamicILInfo.GetTokenFor", "System.Reflection.Emit.ILGenerator.EmitWriteLine", "System.Reflection.Emit.ModuleBuilder.GetFieldMetadataToken",
+            "System.Reflection.Emit.TypeBuilder.GetField", "System.Reflection.FieldInfo.GetFieldFromHandle", "System.Reflection.FieldInfo.get_FieldHandle", "System.Reflection.FieldInfo.op_Equality",
+            "System.Reflection.FieldInfo.op_Inequality", "System.Reflection.MemberFilter.BeginInvoke", "System.Reflection.MemberFilter.Invoke", "System.Reflection.MemberInfo.HasSameMetadataDefinitionAs",
+            "System.Reflection.MemberInfo.op_Equality", "System.Reflection.MemberInfo.op_Inequality", "System.Reflection.MemberInfoExtensions.GetMetadataToken", "System.Reflection.MemberInfoExtensions.HasMetadataToken",
+            "System.Reflection.NullabilityInfoContext.Create", "System.Reflection.ParameterInfo.get_Member", "System.Reflection.TypeDelegator.GetMemberWithSameMetadataDefinitionAs",
+            "System.Runtime.CompilerServices.RuntimeHelpers.CreateSpan", "System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray", "System.Runtime.Serialization.FormatterServices.GetObjectData",
+            "System.Runtime.Serialization.ISerializationSurrogateProvider2.GetCustomDataToExport", "System.Runtime.Serialization.ObjectManager.RegisterObject",
+            "System.Runtime.Serialization.XPathQueryGenerator.CreateFromDataContractSerializer", "System.RuntimeFieldHandle.Equals", "System.RuntimeFieldHandle.FromIntPtr", "System.RuntimeFieldHandle.ToIntPtr",
+            "System.RuntimeFieldHandle.op_Equality", "System.RuntimeFieldHandle.op_Inequality", "System.Type.GetMemberWithSameMetadataDefinitionAs",
+        ];
+        // These take the name of the field, or an expression with it, or they can run any code.
+        string[] withoutAField =
+        [
+            "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "System.Linq.Expressions.Expression.Assign", "System.Linq.Expressions.Expression.MakeBinary", "System.Linq.Expressions.Expression.PropertyOrField",
+            "System.Reflection.Emit.DynamicMethod..ctor", "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect", "System.Reflection.IReflect.InvokeMember", "System.Reflection.TypeDelegator.InvokeMember",
+            "System.Type.InvokeMember",
+        ];
+        string folder = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        IEnumerable<string> withAField = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(f => Path.GetDirectoryName(f) == folder)
+            .SelectMany(static f => Assembly.Load(Path.GetFileNameWithoutExtension(f)).GetExportedTypes()).SelectMany(static t => t.GetMembers(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly)).OfType<MethodBase>()
+            .Where(static m => m.GetParameters().Any(static p => IsField(p.ParameterType)) || (m is MethodInfo method && IsField(method.ReturnType))).Select(static m => $"{m.DeclaringType!.FullName}.{m.Name}");
+        string[] inLists = [.. CodeAssembly.SettersOfFields, .. CodeAssembly.FindersOfFields, .. CodeAssembly.FieldsInExpressions];
+        Assert.Equal(withAField.Except(harmless).Union(withoutAField).Order(StringComparer.Ordinal), inLists.Distinct().Order(StringComparer.Ordinal));
+
+        static bool IsField(Type type) => type.HasElementType ? IsField(type.GetElementType()!) : type.IsGenericType ? type.GetGenericArguments().Any(IsField) : type == typeof(FieldInfo) || type == typeof(MemberInfo) || type == typeof(RuntimeFieldHandle) || type == typeof(MemberFilter);
+    }
+
+    private static readonly string[] Libraries = ["System.Private.CoreLib", "System.Linq.Expressions", "Microsoft.CSharp", "System.Runtime.InteropServices", "System.Reflection.TypeExtensions", "System.Runtime.Serialization.Formatters"];
 
     /// <summary>A method of .NET by its full name.</summary>
     private static MethodBase OfDotnet(string name)
@@ -431,7 +472,7 @@ public class BirthsOfObjectsTests
         return found.GetMember(name[(type.Length + 1)..], BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance).Cast<MethodBase>().First(static m => m.GetParameters().All(static p => p.ParameterType != typeof(string)) || m.Name != "Field");
     }
 
-    /// <summary>The field of an inline array is its first element, and the code writes to all elements without naming it.</summary>
+    /// <summary>The field of an inline array is its first element, and the code writes to all elements without naming it. The layout is one that native code cannot have.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -441,7 +482,7 @@ public class BirthsOfObjectsTests
             (Type item, Type gift, _) = SaveProject(folder);
             SaveProgram(folder, "Written", module =>
             {
-                TypeBuilder type = module.DefineType("Row", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+                TypeBuilder type = module.DefineType("Row", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.AutoLayout, typeof(ValueType));
                 if (isArray) type.SetCustomAttribute(new CustomAttributeBuilder(typeof(InlineArrayAttribute).GetConstructor([typeof(int)])!, [2]));
                 FieldBuilder first = type.DefineField("_first", item, FieldAttributes.Private);
                 MethodBuilder fill = Method(type, "Fill", MethodAttributes.Public, typeof(void), [], (OpCodes.Ldarg_0, null), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Stfld, first));

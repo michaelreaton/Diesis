@@ -80,15 +80,21 @@ internal sealed partial class CodeAssembly
 
     public static readonly HashSet<string> SettersOfFields =
     [
-        "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "System.Linq.Expressions.Expression.Assign", "System.Linq.Expressions.Expression.MakeBinary", "System.Reflection.Emit.DynamicMethod..ctor", "System.Reflection.Emit.ILGenerator.Emit",
-        "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect", "System.Runtime.Serialization.FormatterServices.PopulateObjectMembers", "System.Type.InvokeMember",
+        "Microsoft.CSharp.RuntimeBinder.Binder.SetMember", "System.Linq.Expressions.Expression.Assign", "System.Linq.Expressions.Expression.MakeBinary", "System.Reflection.Emit.DynamicMethod..ctor",
+        "System.Reflection.Emit.ILGenerator.Emit", "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect", "System.Reflection.IReflect.InvokeMember", "System.Reflection.TypeDelegator.InvokeMember",
+        "System.Runtime.Serialization.FormatterServices.PopulateObjectMembers", "System.Runtime.Serialization.ObjectManager.RecordFixup", "System.Type.InvokeMember", "System.TypedReference.MakeTypedReference",
     ];
 
     public static readonly HashSet<string> FindersOfFields =
     [
-        "System.Linq.Expressions.Expression.PropertyOrField", "System.Reflection.Module.GetField", "System.Reflection.Module.GetFields", "System.Reflection.Module.ResolveField", "System.Reflection.Module.ResolveMember",
-        "System.Reflection.RuntimeReflectionExtensions.GetRuntimeField", "System.Reflection.RuntimeReflectionExtensions.GetRuntimeFields", "System.Reflection.TypeInfo.GetDeclaredField", "System.Reflection.TypeInfo.get_DeclaredFields",
-        "System.Reflection.TypeInfo.get_DeclaredMembers", "System.Type.FindMembers", "System.Type.GetDefaultMembers", "System.Type.GetField", "System.Type.GetFields", "System.Type.GetMember", "System.Type.GetMembers",
+        "System.Linq.Expressions.Expression.PropertyOrField", "System.ModuleHandle.GetRuntimeFieldHandleFromMetadataToken", "System.ModuleHandle.ResolveFieldHandle", "System.Reflection.IReflect.GetField",
+        "System.Reflection.IReflect.GetFields", "System.Reflection.IReflect.GetMember", "System.Reflection.IReflect.GetMembers", "System.Reflection.Module.GetField", "System.Reflection.Module.GetFields",
+        "System.Reflection.Module.ResolveField", "System.Reflection.Module.ResolveMember", "System.Reflection.RuntimeReflectionExtensions.GetRuntimeField", "System.Reflection.RuntimeReflectionExtensions.GetRuntimeFields",
+        "System.Reflection.TypeDelegator.GetField", "System.Reflection.TypeDelegator.GetFields", "System.Reflection.TypeDelegator.GetMember", "System.Reflection.TypeDelegator.GetMembers",
+        "System.Reflection.TypeExtensions.GetDefaultMembers", "System.Reflection.TypeExtensions.GetField", "System.Reflection.TypeExtensions.GetFields", "System.Reflection.TypeExtensions.GetMember",
+        "System.Reflection.TypeExtensions.GetMembers", "System.Reflection.TypeInfo.GetDeclaredField", "System.Reflection.TypeInfo.get_DeclaredFields", "System.Reflection.TypeInfo.get_DeclaredMembers",
+        "System.Runtime.Serialization.FormatterServices.GetSerializableMembers", "System.Type.FindMembers", "System.Type.GetDefaultMembers", "System.Type.GetField", "System.Type.GetFields", "System.Type.GetMember",
+        "System.Type.GetMembers",
     ];
 
     public static readonly HashSet<string> FieldsInExpressions =

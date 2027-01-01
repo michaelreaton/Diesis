@@ -71,6 +71,8 @@ internal sealed partial class ObjectsInCode
         if ((!isPrivate && !isReadOnly) || assembly.NamesItself || assembly.ReferredFields.Contains(field) || assembly.ShownFields.Contains(field)) return false;
         if (CanHaveAnotherName(declared)) return false;
         TypeDefinition around = assembly.Metadata.GetTypeDefinition(owner);
+        // Such a type can have the layout of one in native code, and then .NET fills its fields from there.
+        if ((declared.Attributes & FieldAttributes.Static) == 0 && (around.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.AutoLayout) return false;
         // The field of an array in a struct stands for all its elements, and code writes to these without its name.
         if (OwnFields.TellsOthers(assembly, declared.GetCustomAttributes()) || OwnFields.TellsOthers(assembly, around.GetCustomAttributes(), ForTestFrameworks) || (around.Attributes & OwnFields.Serializable) != 0
             || assembly.HasAttributeOfDotnet(around.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return false;
