@@ -27,20 +27,22 @@ public class MemoryRunTests
         // Inputs for a struct with pointers in it are not made.
         ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
         ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
-        // Where the array of a text stands that is not finished, and how much room is left in it, nobody knows. What a provider of the program does is a call of an unknown class.
-        ["Written.Room()"] = IsLost,
-        ["Written.RoomBehindALiteral()"] = IsLost,
-        ["Written.RoomBehindANumber(int)"] = IsLost,
-        ["Written.RoomBehindAText(string)"] = IsLost,
-        ["Written.IsSameRoom(int)"] = IsLost,
-        ["Written.InNoFormat(int)"] = IsLost,
-        ["Written.NumberByAFormatter(int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
-        ["Written.TextByAFormatter(string)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
-        ["Written.NumberByAProvider(int)"] = "Nobody knows what virtual bool System.ISpanFormattable.TryFormat(System.Span<char>, int&, System.ReadOnlySpan<char>, System.IFormatProvider) does.",
-        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
+        // What a part does that writes itself, and what a provider of the program does, is a call that nobody knows.
+        ["Written.Room()"] = ByAFormat,
+        ["Written.RoomBehindALiteral()"] = ByAFormat,
+        ["Written.RoomBehindANumber(int)"] = ByAFormat,
+        ["Written.RoomBehindAText(string)"] = ByAFormat,
+        ["Written.IsSameRoom(int)"] = ByAFormat,
+        // .NET looks for the letters of the format at an address.
+        ["Written.InNoFormat(int)"] = "where an address leads",
+        ["Written.InAnyFormat(int, string)"] = "a part of a text in a format that the code does not say",
+        ["Written.NumberByAFormatter(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.TextByAFormatter(string)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
     };
 
-    private const string IsLost = "the model is lost";
+    private const string IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };

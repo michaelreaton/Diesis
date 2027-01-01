@@ -139,21 +139,44 @@ internal sealed partial class MemoryTranslator
             if (!t.Require(t._values.Or(isNull, t.IsRuntimeType(number, s)), ref at, Lost, s)) return;
             Push(s, StackKind.Int32, t._values.Select(isNull, t._values.Literal(32, 0), t._values.Resize(t.GivesOf(number, "GetTypeCode"), 32, signed: false)));
         },
-        ("get_Name" or "ToString", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        ("get_Name" or "get_FullName" or "get_Namespace" or "get_AssemblyQualifiedName" or "ToString", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            if (t.TypeIn(c, 0, s, ref at) is not null) t.PushText(s);
-        },
-        // A type parameter has none, and a type in no namespace has no name for that.
-        ("get_FullName" or "get_AssemblyQualifiedName" or "get_Namespace", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-        {
-            if (t.TypeIn(c, 0, s, ref at) is not { } type) return;
-            bool isThere = c.Method.Name != "get_Namespace" && (TypeOfWhat(type) is not null || t.NamedType(type) is { Kind: CilTypeKind.Primitive or CilTypeKind.Named });
-            ModelValue without = isThere ? t._values.False : t.Says("whether a type has no such name", s);
-            t.PushText(s);
-            if (!isThere) Push(s, s.Stack[^1] with { Leaves = [t._values.Select(without, t.Number(0), t.Pop(s, c.Instruction).Single)] });
+            if (t.TypeIn(c, 0, s, ref at) is { } type) t.PushTextOfType(type, QuestionOf(c.Method), s);
         },
         _ => null,
     };
+
+    /// <summary>What .NET says of a type as a text. It keeps the text for the next time, but the collector can take it.</summary>
+    private void PushTextOfType(ModelValue type, string question, MemoryState state)
+    {
+        ModelValue before = state.Memory, asked = _values.Text(ModelType.Text, question), isNull = _values.False, units;
+        if (NamedType(type) is { } named && ReflectedNames.TryGet(named, question, out string? text))
+        {
+            if (text is null)
+            {
+                Push(state, OnObject(TypeOfText, Number(0)));
+                return;
+            }
+            units = UnitsOf(text);
+        }
+        else
+        {
+            units = _values.Calculate(RealFunction.Named("Dotnet.typeText"), type, asked);
+            // A type parameter has no full name, and a type can be in no namespace. An object is of a type that has one.
+            if (question is not ("Name" or "ToString") && (question == "Namespace" || (TypeOfWhat(type) is null && NamedType(type) is null))) isNull = SaysOf(type, "HasNo" + question);
+        }
+        ModelValue number = Of("keptTypeText", before, type, asked);
+        ModelValue with = Of("withText", Of("ask", before), number, units);
+        if (isNull == _values.False) PushText(number, units, with, state);
+        else PushText(_values.Select(isNull, Number(0), number), _values.Select(isNull, NoCharacters, units), _values.Select(isNull, before, with), state, canBeNull: true);
+    }
+
+    /// <summary>What <c>GetClassName</c> of an exception gives: the text of its type.</summary>
+    private static void NameOfClass(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue number = call.Given[0].Single;
+        if (t.AskForObject(number, state, ref at)) t.PushTextOfType(t.ExactOf(number, state) is { } exact ? t.ObjectOfType(exact, call.Instruction) : t.IsType(t.Of("typeOf", WithoutWrites(state.Memory), number)), "ToString", state);
+    }
 
     /// <summary>The name of a property without the <c>get_</c> of its method.</summary>
     private static string QuestionOf(CilMethod called) => called.Name.StartsWith("get_", StringComparison.Ordinal) ? called.Name["get_".Length..] : called.Name;

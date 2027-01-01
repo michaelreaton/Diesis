@@ -197,7 +197,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
 
     public bool TypeSays(ulong type, string question, ulong other)
-        => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+        => question.StartsWith("HasNo", StringComparison.Ordinal) ? TypeText(type, question["HasNo".Length..]) is null
+            : (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
 
     public string CodeFor(string type, string method)
     {

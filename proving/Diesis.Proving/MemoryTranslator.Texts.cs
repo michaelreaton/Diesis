@@ -71,9 +71,10 @@ internal sealed partial class MemoryTranslator
     /// <param name="units">Its characters.</param>
     /// <param name="memory">The memory with it.</param>
     /// <param name="state">What there is.</param>
-    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state)
+    /// <param name="canBeNull">Whether the object is null on some way. Then it has no characters there.</param>
+    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state, bool canBeNull = false)
     {
-        _new.Add(text);
+        if (!canBeNull) _new.Add(text);
         _unitsOf.TryAdd(text, units);
         _lengths.TryAdd(text, KnownUnits(units) is { } known ? _values.Literal(32, (UInt128)known.Length) : _values.Length(units));
         IsOfClass(text, TypeOfText, state);
@@ -89,10 +90,12 @@ internal sealed partial class MemoryTranslator
         else PushText(Of("madeText", state.Memory, units), units, Of("makeText", state.Memory, units), state);
     }
 
-    /// <summary>Characters of which nobody says what they are. They depend on all that the call is given.</summary>
-    private ModelValue SomeUnits(MemoryState state)
+    /// <summary>Characters of which nobody says what they are. They depend on the value, on its format and on who says how a number is written.</summary>
+    private ModelValue SomeUnits(IEnumerable<ModelValue> value, string? format, ModelValue provider, MemoryState state)
     {
-        TellCall(state);
+        foreach (ModelValue one in value) Tell(one, state);
+        Tell(provider, state);
+        Tell(_values.Text(ModelType.Text, format ?? ""), state);
         ModelValue units = _values.Units(Of("unknownText", state.Memory));
         state.Memory = Of("ask", state.Memory);
         return units;
@@ -220,6 +223,18 @@ internal sealed partial class MemoryTranslator
             'b' => ('B', Math.Max(least, 1)),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether .NET writes a number in a format without an exception and without any code of the program, though the model does not say which characters these are. It is so for the formats with one letter, which ask a culture for its signs.
+    /// </summary>
+    private static bool IsSurelyWritten(CilType type, string? format)
+    {
+        if (type.Kind != CilTypeKind.Primitive) return false;
+        bool isReal = type.Primitive is PrimitiveTypeCode.Single or PrimitiveTypeCode.Double;
+        if (!isReal && !IsWholeNumber(type)) return false;
+        if (string.IsNullOrEmpty(format)) return true;
+        return format.Length <= 3 && (isReal ? "CEFGNPRcefgnpr" : "CDEFGNPXcdefgnpx").Contains(format[0], StringComparison.Ordinal) && format.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
     /// <summary>Whether the characters for a value can be said without a call: a text, a character, a <c>bool</c>, a whole number or an enum.</summary>
@@ -467,7 +482,8 @@ internal sealed partial class MemoryTranslator
         }
         // The code of the compiler gives it a text that is there.
         if (call.Method.Name == "AppendLiteral" && !t.AskForObject(call.Given[1].Single, state, ref at)) return;
-        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state) : !isKnown ? t.SomeUnits(state) : t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, state, ref at);
+        if (!isKnown) throw t.Refuse("a part of a text in a format that the code does not say", call.Instruction);
+        ModelValue? part = call.Method.Name == "AppendLiteral" ? t.UnitsOf(call.Given[1].Single, state) : t.UnitsOfPart(call.Given[1], type, format, has.Provider, call, state, ref at);
         if (part is null || at is null) return;
         t.WriteHandler(handler, t.LayoutOfHandler, t.Joined(has.Units, t.Aligned(part, width)), has.Provider, call.Instruction, state, ref at);
     }
@@ -494,6 +510,8 @@ internal sealed partial class MemoryTranslator
             ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), state, call.Instruction);
             return _values.Select(_values.Equal(leaves[FieldOf(layout, "hasValue").First], _values.Literal(8, 0)), NoCharacters, UnitsFor(leaves[FieldOf(layout, "value").First], some, format, provider, state));
         }
+        if (isOfMachine && IsSurelyWritten(type, format))
+            return SomeUnits(Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), state, call.Instruction), format, provider, state);
         if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var inside] })
         {
             MemoryLayout layout = LayoutOf(type, call.Instruction);
@@ -520,16 +538,24 @@ internal sealed partial class MemoryTranslator
         if (IsWrittenHere(exact, format)) return UnitsFor(ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction))[0]!, exact, format, provider, state);
         if (DateKindOf(exact) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
             return UnitsOfDate(date, [.. ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction)).Select(static l => l!)], plan, provider, state, ref at);
+        if (IsSurelyWritten(exact, format)) return SomeUnits([number], format, provider, state);
         if (AskedForText(exact) is { } asked && _code.MethodFor(asked, exact) is { } runs)
         {
-            MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
-                ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
-            MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
-                : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
-            CallKnown(runs, given, call.Instruction, state, ref at);
-            return at is null ? null : UnitsOf(PopObject(state, call.Instruction), state);
+            return AskForText(number, exact, asked, runs, format, provider, call, state, ref at) is { } text ? UnitsOf(text, state) : null;
         }
         return UnitsByCall(number, exact, format, provider, call, state, ref at);
+    }
+
+    /// <summary>The text that an object gives when it is asked for one.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue? AskForText(ModelValue number, CilType exact, CilMethod asked, CilMethod runs, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
+            ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
+        MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
+            : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
+        CallKnown(runs, given, call.Instruction, state, ref at);
+        return at is null ? null : PopObject(state, call.Instruction);
     }
 
     /// <summary>The method by which .NET asks an object of this class for its text. Null for a class that writes into a span in a way of its own.</summary>

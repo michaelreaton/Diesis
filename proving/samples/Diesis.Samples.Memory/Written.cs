@@ -3,6 +3,7 @@
 
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Samples.Memory;
 
@@ -48,6 +49,21 @@ public static class Written
     public static int NumberByItsSigns(int n) => string.Create(new NumberFormatInfo(), $"{n}") is null ? 1 : 2;
     public static int NumberBySomebody(IFormatProvider? by, int n) => string.Create(by, $"{n}") is null ? 1 : 2;
 
+    // On one way nothing is written yet, and the other one has some characters.
+    public static int BehindAChoice(bool isFirst, int n)
+    {
+        DefaultInterpolatedStringHandler made = default;
+        if (isFirst) made.AppendLiteral("ab");
+        made.AppendFormatted(n);
+        return made.ToStringAndClear().Length;
+    }
+
     // A number has no such format, and .NET throws.
     public static int InNoFormat(int n) => $"{n:Q}" is null ? 1 : 2;
+    public static int InAnyFormat(int n, string? format)
+    {
+        var made = new DefaultInterpolatedStringHandler(0, 1);
+        made.AppendFormatted(n, format);
+        return made.ToStringAndClear() is null ? 1 : 2;
+    }
 }

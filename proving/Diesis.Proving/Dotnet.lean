@@ -2872,4 +2872,12 @@ opaque Memory.localZone (m : Memory) (time : BitVec 64) : BitVec 64
 when the time has none of its own. -/
 opaque Memory.dateInCulture (m : Memory) (dates : BitVec 64) (format : Array (BitVec 16)) (time zone : BitVec 64) : BitVec 32 × Array (BitVec 16)
 
+/-! Types as texts. -/
+
+/-- What .NET says of a type as a text: `Name`, `FullName`, `Namespace`, `AssemblyQualifiedName` or `ToString`. It is always the same. Of a type that the code names a model mostly says the characters. -/
+opaque typeText (type : BitVec 64) (question : String) : Array (BitVec 16)
+
+/-- The object of such a text. .NET keeps it, but the collector can take it, and then the next call makes another one. So nothing says that two calls give the same object. -/
+opaque Memory.keptTypeText (m : Memory) (type : BitVec 64) (question : String) : BitVec 64
+
 end Dotnet

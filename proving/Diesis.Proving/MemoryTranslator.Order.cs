@@ -35,6 +35,9 @@ internal sealed partial class MemoryTranslator
 
     private readonly Dictionary<int, Before> _before = [];
 
+    /// <summary>The places at which the model asks whether an object is null and fails with a <c>NullReferenceException</c> then, each with what there is.</summary>
+    private readonly Dictionary<StepPlace, (ModelValue Object, ModelValue Memory, MemoryVariables Variables)> _askedForNull = [];
+
     /// <summary>Asks whether anybody can see that .NET runs a part of a call before the operands to its left, or leaves one of its operands out.</summary>
     /// <param name="call">The call.</param>
     /// <param name="state">What there is right before it.</param>
@@ -47,8 +50,6 @@ internal sealed partial class MemoryTranslator
             if (HasActed(call, Known(call.Statement), Known(call.Operands[0])) && !IsInAnyOrder(call, state)) Stop(call, call.Statement);
             return;
         }
-        // Of all that the runtime replaces, it leaves an operand out only where it looks for the larger or the smaller one.
-        if (!IsOfTheLarger(call)) return;
         int[] operands = call.Operands;
         int first = Array.FindIndex(operands, static o => o != -1);
         MemorySlot[] given = [.. state.Stack.Skip(state.Stack.Count - operands.Length)];
@@ -93,29 +94,35 @@ internal sealed partial class MemoryTranslator
         {
             if (state is null || Known(call.Statement) is not { } before) return false;
             ModelValue text = state.Stack[^call.Operands.Length].Single;
-            return IsNew(text) || (text.IsLiteral ? text.Literal != 0 : Known(_values.Equal(text, Number(0)), before.At) == _values.False);
+            if (IsNew(text) || (text.IsLiteral ? text.Literal != 0 : Known(_values.Equal(text, Number(0)), before.At) == _values.False)) return true;
+            // When the first operand begins with the same question, it fails as the comparison does, and nothing was done before.
+            return before.Variables is { } variables && _askedForNull.TryGetValue(before.At, out (ModelValue Object, ModelValue Memory, MemoryVariables Variables) asked) && asked.Object == text && asked.Memory == before.Memory
+                && Enumerable.Range(0, variables.Length).All(i => AreSame(variables[i], asked.Variables[i]));
         }
     }
-
-    private static bool IsOfTheLarger(OrderedCall call) => call.Called.Name.StartsWith("Max", StringComparison.Ordinal) || call.Called.Name.StartsWith("Min", StringComparison.Ordinal);
 
     private void Stop(OrderedCall call, int offset)
         => throw new NeedsStop(offset, Refuse(call.Kind switch
         {
             OrderKind.Texts => MethodTranslator.OutOfOrder(call.Called),
             OrderKind.Zeros => $"{call.Called.Name} beside a variable that another operand may change",
-            _ when IsOfTheLarger(call) => "Math.Min or Math.Max with NaN and an operand that has an effect",
-            _ => "a method that the runtime replaces",
+            _ => "Math.Min or Math.Max with NaN and an operand that has an effect",
         }, _blocks.Code.First(i => i.Offset == call.Call)));
 
     private Before? Known(int offset) => _before.TryGetValue(offset, out Before known) ? known : null;
 
     /// <summary>Whether something was written, asked or called between two instructions, or a variable was set that somebody can read later. What nobody has followed counts as well.</summary>
-    private static bool HasActed(OrderedCall call, Before? from, Before? to)
+    private bool HasActed(OrderedCall call, Before? from, Before? to)
     {
         if (from is not { Variables: { } before } a || to is not { Variables: { } after } b || a.At != b.At || a.Memory != b.Memory) return true;
         for (int i = 0; i < call.Variables; i++)
-            if (before[i] is { } one ? after[i] is not { } other || !one.Same(other) : after[i] is not null) return true;
+            if (!AreSame(before[i], after[i]) && !IsStored(i)) return true;
         return false;
+
+        // What the method sets itself is done before .NET looks at the operands. Only what a call changes through a reference can come too late.
+        bool IsStored(int variable)
+            => call.Kind != OrderKind.Reals && call.Stored.Any(s => s.Variable == variable && Known(s.Behind) is { Variables: { } stored } && AreSame(stored[variable], after[variable]));
     }
+
+    private static bool AreSame(MemorySlot? one, MemorySlot? other) => one is null ? other is null : other is not null && one.Same(other);
 }
