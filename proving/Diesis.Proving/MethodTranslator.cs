@@ -54,6 +54,9 @@ internal sealed record MethodModel(
     /// <summary>Whether the method or a callee may make a <c>BigInteger</c> of more than 2,147,483,584 bits from bytes or by a shift.</summary>
     public bool NeedsBigIntegerLimit { get; init; }
 
+    /// <summary>Whether the method itself uses an object that is null on some way, and ends there.</summary>
+    public bool UsesNull { get; init; }
+
     /// <summary>Whether the method or a callee looks for a key in a dictionary that somebody else may have made, with a comparer of its own.</summary>
     public bool NeedsUsualKeys => AsksKeysOfOthers || AsksKeysOf.Count > 0;
 
@@ -498,6 +501,7 @@ internal sealed partial class MethodTranslator
             ResultThere = resultThere,
             ResultWhole = resultWhole,
             NeedsBigIntegerLimit = needsBigIntegerLimit,
+            UsesNull = _usesNull,
             AsksKeysOf = _asksKeysOf,
             AsksKeysOfOthers = _asksKeysOfOthers,
             GivesUsualKeys = _givesUsualKeys == true,
@@ -2775,6 +2779,8 @@ internal sealed partial class MethodTranslator
         {
             if (place is null) return false;
             RequireNoOrderWithNull(callee, instruction, state);
+            RequireNullFirst(callee.Signature.ParameterTypes.Length + 1, instruction, state, null);
+            _usesNull = true;
             return Fails(_values.True, "System.NullReferenceException", ref place);
         }
         if (CallOfTest(callee, instruction, state, ref place) is { } asked) return asked;
@@ -2908,8 +2914,12 @@ internal sealed partial class MethodTranslator
     /// <param name="instruction">The call.</param>
     /// <param name="state">What the variables and the stack hold. It is changed.</param>
     /// <param name="place">Where steps are written, null to write none.</param>
-    private bool Call(CilMethod callee, bool isNew, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    /// <param name="isInstead">Whether the method stands for the one that .NET runs, and is another one.</param>
+    private bool Call(CilMethod callee, bool isNew, CilInstruction instruction, CodeState state, ref StepPlace? place, bool isInstead = false)
     {
+        CilMethod? reached = isInstead ? null : callee;
+        if (place is not null) RequireNullFirst(callee.Signature.ParameterTypes.Length + (callee.IsStatic || isNew ? 0 : 1), instruction, state, reached);
+        bool?[] before = place is null ? [] : [.. state.Stack.Select(v => IsNull(v, state))];
         ModelValue?[] given = TakeArguments(ref callee, isNew, instruction, state);
         IReadOnlyList<CodeParameter> parameters = callee.Parameters;
         bool isAccessor = callee.Name.StartsWith("get_", StringComparison.Ordinal) || callee.Name.StartsWith("set_", StringComparison.Ordinal);
@@ -2917,6 +2927,7 @@ internal sealed partial class MethodTranslator
         if (IsItself(callee, instruction))
         {
             if (place is null) return false;
+            RequireNullFirst(instruction, before, state, true, reached);
             CallItself(given, instruction, state, ref place);
             return true;
         }
@@ -2995,6 +3006,7 @@ internal sealed partial class MethodTranslator
         if (result is null)
         {
             if (place is null) return false;
+            if (WithCallees(model).Any(static m => m.UsesNull)) RequireNullFirst(instruction, before, state, true, reached);
             if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
             if (_handled.Count > 0) RequireRoom(model, instruction);
             result = _values.Variable(model.Result, null);

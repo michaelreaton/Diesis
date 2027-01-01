@@ -157,7 +157,7 @@ internal sealed partial class MethodTranslator
             // The models of these are given the characters of the text.
             if (ChangedTextModel(method) is not null && CallOfText(method, instruction, state, ref place) is { } changed) return changed;
         }
-        return Call(method, false, instruction, state, ref place);
+        return Call(method, false, instruction, state, ref place, isInstead: true);
     }
 }
 

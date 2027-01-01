@@ -563,6 +563,12 @@ internal sealed partial class CodeAssembly : IDisposable
         return method;
     }
 
+    /// <summary>The methods in all types of this assembly that fill the place of a method of this name, or that a class can fill in its own way. One for an interface may have the name of that in front of its own.</summary>
+    public IEnumerable<MethodDefinitionHandle> VirtualMethodsNamed(string name) => OverridableByName[name];
+
+    private ILookup<string, MethodDefinitionHandle> OverridableByName => field ??= Metadata.MethodDefinitions.Where(h => (Metadata.GetMethodDefinition(h).Attributes & MethodAttributes.Virtual) != 0)
+        .ToLookup(h => Metadata.GetString(Metadata.GetMethodDefinition(h).Name) is var name ? name[(name.LastIndexOf('.') + 1)..] : "");
+
     public bool HasAttribute(CustomAttributeHandleCollection attributes, string name)
         => attributes.Any(a => AttributeName(a) == name);
 

@@ -188,8 +188,46 @@ internal sealed partial class MethodTranslator
         // An instruction for the fields of an object may name a static field, too. .NET does not look at the object then.
         if (instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld && CodeTypes.FieldOf(_assembly, Token(instruction)) is var (home, field)
             && (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0) throw Refuse("a static field that is used as one of an object", instruction);
+        if (place is not null && instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda)
+        {
+            RequireNullFirst(1, instruction, state, null);
+            _usesNull = true;
+        }
         return Fails(_values.True, "System.NullReferenceException", ref place);
     }
+
+    /// <summary>Refuses a use of null when something behind it can fail, too, and it is not certain which of the two exceptions comes. See <see cref="NullBesideOthers"/>.</summary>
+    /// <param name="takes">How many values the instruction takes from the stack.</param>
+    /// <param name="instruction">The one that uses null or hands it over.</param>
+    /// <param name="state">What is on the stack before it.</param>
+    /// <param name="callee">The method that runs, when it is a call and that is known.</param>
+    private void RequireNullFirst(int takes, CilInstruction instruction, CodeState state, CilMethod? callee)
+    {
+        bool?[] stack = [.. state.Stack.Select(v => IsNull(v, state))];
+        if (stack.TakeLast(takes).Any(static v => v is not null)) RequireNullFirst(instruction, stack, state, false, callee);
+    }
+
+    /// <param name="instruction">The use of null, or the call of a method that finds it.</param>
+    /// <param name="stack">Whether each value on the stack before it is null. See <see cref="IsNull"/>.</param>
+    /// <param name="state">What the variables hold.</param>
+    /// <param name="isFromWithin">Whether the method that is called finds the null itself.</param>
+    /// <param name="callee">The method that runs, when it is a call and that is known.</param>
+    private void RequireNullFirst(CilInstruction instruction, bool?[] stack, CodeState state, bool isFromWithin, CilMethod? callee)
+    {
+        bool?[] variables = [.. state.Arguments.Concat(state.Locals).Select(v => IsNull(v, state))];
+        string key = $"{instruction.Offset} {isFromWithin} {callee?.Display} {string.Concat(stack.Concat(variables).Select(static v => v switch { true => 'n', false => 'p', null => '-' }))}";
+        if (!_nullIsFirst.TryGetValue(key, out bool isFirst)) _nullIsFirst.Add(key, isFirst = NullBesideOthers.IsCertain(_method, _blocks.Code, instruction.Offset, stack, variables, isFromWithin, callee));
+        if (!isFirst) throw Refuse("an object that is null where something else can fail, too", instruction);
+    }
+
+    /// <summary>Whether a value is null (true), may be null (false), or is something else (null).</summary>
+    private bool? IsNull(ModelValue? value, CodeState state)
+        => value is null ? null : value == _null ? true : value.Type.IsOptional || (value.Place is { } at && state.Variable(at.Variable) is { } whole && _values.At(whole, at.Path.AsSpan()).Type.IsOptional) ? false : null;
+
+    private readonly Dictionary<string, bool> _nullIsFirst = [];
+
+    /// <summary>Whether the method uses an object that is null, and ends there.</summary>
+    private bool _usesNull;
 
     /// <summary>Whether null stands on the stack below so many other values.</summary>
     private bool IsNullAt(int above, CodeState state) => state.Stack.Count > above && state.Stack[^(above + 1)] == _null;

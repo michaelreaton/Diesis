@@ -65,6 +65,12 @@ The newest come first. Lines about speed are explained in [performance](performa
   Four forms of CIL that the C# compiler does not write are still open, such as an object of an `abstract` class: .NET throws another exception there than the model says.
 - **A message of .NET with one of your values in it** ([310](https://github.com/michaelreaton/Diesis/issues/310)). `ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)` and its relatives write both values into the message before they throw. For a type of your own that is its `ToString`, which can
   throw something else or change something, and the model did not say so. Such a call is refused now, and so is one with a `DateTime`, which the calendar of the culture may not have. With numbers, `bool`, `char`, enums and texts it has a model as before.
+- **An object that is null, and something else that fails.** `shelf.Books.Count += values[i]` can fail in two ways at once: `Books` is null, and `i` is outside. C# reads the left side first, and so the model said that
+  `NullReferenceException` comes. But on x64, .NET may throw the exception of the right side first (reported as [dotnet/runtime#140140](https://github.com/dotnet/runtime/issues/140140)). So it is, too, when the read and
+  the write are two statements, `int count = shelf.Books.Count; shelf.Books.Count = count + values[i];`, and then the same method can throw another exception once it is optimized. .NET 10 also does it with
+  `shelf.Books.Position.X = values[i]` and with a `ref` to a field ([dotnet/runtime#125124](https://github.com/dotnet/runtime/issues/125124) and [125343](https://github.com/dotnet/runtime/issues/125343), repaired in
+  .NET 11). Such a method is refused now when the object may be null, on every machine and version, and also when its methods, properties or lambdas do the same. [The guide](../proving/docs/compiled-code.md) says how to
+  write it so that it has a model. Without null, or when nothing else can fail, nothing changes.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.

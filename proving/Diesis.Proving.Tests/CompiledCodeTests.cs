@@ -110,11 +110,14 @@ public class CompiledCodeTests
     /// <summary>Calculations with a <c>long</c> that is 1 or 0 because of a condition.</summary>
     private const string WideBools = "Diesis.Samples.WideBools";
 
+    /// <summary>Uses of an object that is null, where it is certain which exception comes. The models of two of them have a condition.</summary>
+    private const string OneFailure = "Diesis.Samples.OneFailure";
+
     /// <summary>Structs that are filled field by field. The model of a method that reads one such struct and fills another has a condition.</summary>
     private const string Filled = "Diesis.Samples.FieldByField";
     private const string FilledWithReals = "Diesis.Samples.FieldByFieldOfReals";
 
-    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or Filled or FilledWithReals;
+    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or OneFailure or Filled or FilledWithReals;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
     private const string Bits = "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits";
@@ -152,6 +155,8 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 40, 450)]
     [InlineData(WideBools, true, 40, 550)]
     [InlineData(WideBools, false, 40, 550)]
+    [InlineData(OneFailure, true, 40, 900)]
+    [InlineData(OneFailure, false, 40, 900)]
     [InlineData(Filled, true, 24, 450)]
     [InlineData(Filled, false, 24, 450)]
     [InlineData(ArrayMethods, true, 24, 350)]
@@ -259,6 +264,8 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 400, 2900)]
     [InlineData(WideBools, true, 400, 4200)]
     [InlineData(WideBools, false, 400, 4200)]
+    [InlineData(OneFailure, true, 400, 5000)]
+    [InlineData(OneFailure, false, 400, 5000)]
     [InlineData(Filled, true, 400, 7000)]
     [InlineData(Filled, false, 400, 7000)]
     [InlineData(FilledWithReals, true, 1000, 1500)]

@@ -148,7 +148,7 @@ internal sealed partial class MethodTranslator
         Push(state, query.Source);
         foreach (int i in order)
             if (query.Steps[i].Argument is { } given) Push(state, given);
-        return Call(walk, false, instruction, state, ref place);
+        return Call(walk, false, instruction, state, ref place, isInstead: true);
     }
 
     /// <summary>A call of a method of LINQ over an array, a list or a pipeline. Null when it is of anything else.</summary>

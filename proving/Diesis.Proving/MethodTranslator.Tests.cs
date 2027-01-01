@@ -92,12 +92,15 @@ internal sealed partial class MethodTranslator
 
     private static string LastName(string type) => type[(type.LastIndexOf('.') + 1)..];
 
+    /// <summary>Whether a method is a question of a test framework. It fails or does nothing.</summary>
+    public static bool IsQuestionOfTest(CilMethod callee) => LastName(callee.TypeName) is "Assert" or "ClassicAssert" && callee.IsStatic;
+
     /// <summary>A question to a test framework, or a number that is drawn. Null for any other call.</summary>
     private bool? CallOfTest(CilMethod callee, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         if (_open is null) return null;
         if (callee.TypeName == "System.Random" && callee.Assembly.Name == "System.Private.CoreLib") return Draw(callee, instruction, state, ref place);
-        if (LastName(callee.TypeName) is not ("Assert" or "ClassicAssert") || !callee.IsStatic) return null;
+        if (!IsQuestionOfTest(callee)) return null;
         ModelValue[] given = new ModelValue[callee.Signature.ParameterTypes.Length];
         for (int i = given.Length - 1; i >= 0; i--) given[i] = Pop(state, instruction);
         ModelValue? holds = callee.Name switch
