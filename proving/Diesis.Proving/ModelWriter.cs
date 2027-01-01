@@ -193,7 +193,7 @@ internal sealed class ModelWriter
         CilMethod method = model.Method;
         var written = new List<LeanDefinition>();
         new ModelWriter(model.Root, model.Name, "", About(model), LeanSyntax.TypeOf(model.Result), written) { _itself = group is null && CodeModels.CalledBy(model.Root).Contains(method) ? method : null, _group = group, _end = model.Result }.Run(model.Parameters);
-        string[] tested = [.. Tested(model), .. model.SilentAbout.Count > 0 ? [$"It says nothing where it comes to {string.Join(", or to ", model.SilentAbout)}"] : Array.Empty<string>()];
+        string[] tested = [.. Tested(model)];
         if (tested.Length > 0) written[^1] = written[^1] with { Remark = string.Join(". ", tested) };
         return written;
     }

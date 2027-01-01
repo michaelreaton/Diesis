@@ -980,6 +980,21 @@ internal static unsafe class OneMemorySamples
         return isFar ? Unsafe.AreSame(ref Unsafe.Add(ref four[0], 5), ref end) : Unsafe.AreSame(ref Unsafe.Add(ref four[3], 1), ref end);
     }
 
+    private static object? LastOfARow(object? a)
+    {
+        var four = new Four<object?>();
+        four[3] = a;
+        return Unsafe.Add(ref four[0], 3);
+    }
+
+    /// <summary>No run has this method: in .NET it takes whatever stands on the stack for an object.</summary>
+    private static object? BehindARow(object? a)
+    {
+        var four = new Four<object?>();
+        four[3] = a;
+        return Unsafe.Add(ref four[0], 4);
+    }
+
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
 
     public static string? GivesOne(string? a) => LongestOf(new ReadOnlySpan<string?>(in a));

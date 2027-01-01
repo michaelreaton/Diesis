@@ -149,6 +149,16 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("LastOfARow", false)]
+    [InlineData("BehindARow", true)]
+    public void A_model_says_nothing_of_what_stands_behind_a_row(string name, bool isLost)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(typeof(OneMemorySamples).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!));
+        Assert.Equal(isLost, models.Write().Contains(".lost", StringComparison.Ordinal));
+    }
+
     /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
     [Fact]
     public void Structs_over_each_other_whose_fields_stand_in_another_order_have_no_model()

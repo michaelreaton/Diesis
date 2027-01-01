@@ -111,15 +111,11 @@ public class MemoryRunTests
             Assert.Contains("System.OutOfMemoryException", new CodeModelsOfOne(full).Text, StringComparison.Ordinal);
         });
 
-    /// <summary>Where a virtual call meets a class whose method has no model, the model is silent, and its comment says about what.</summary>
+    /// <summary>A virtual call can meet a class whose method does something that nobody knows. The model goes on, and its text says what that is.</summary>
     [Fact]
-    public void A_model_says_what_it_is_silent_about()
-        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
-        {
-            CilMethod[] silent = [.. MethodsOf(assembly, "Diesis.Samples.Memory.Calls").Where(static m => CodeModels.WhyNotInMemory(m) is null && new CodeModelsOfOne(m).IsSilent)];
-            Assert.NotEmpty(silent);
-            foreach (CilMethod method in silent) Assert.Contains($"It says nothing where it comes to {CodeModels.InMemoryOf(method).SilentAbout.First()}", new CodeModelsOfOne(method).Text, StringComparison.Ordinal);
-        });
+    public void A_model_names_what_nobody_knows_in_the_classes_that_a_call_can_meet()
+        => WithSamples("Diesis.Samples.Memory", true, static (_, assembly, _) =>
+            Assert.Contains("unknown Unit \"void System.Threading.Thread.Sleep(int)\"", new CodeModelsOfOne(MethodsOf(assembly, "Diesis.Samples.Memory.Calls").Single(static m => m.Name == "Rest")).Text, StringComparison.Ordinal));
 
     private sealed class CodeModelsOfOne
     {
@@ -128,12 +124,9 @@ public class MemoryRunTests
             var models = new CodeModels();
             models.AddInMemory(method);
             Text = models.Write();
-            IsSilent = CodeModels.InMemoryOf(method).SilentAbout.Count > 0;
         }
 
         public string Text { get; }
-
-        public bool IsSilent { get; }
     }
 
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)

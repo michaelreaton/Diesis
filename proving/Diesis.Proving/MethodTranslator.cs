@@ -47,9 +47,6 @@ internal sealed record MethodModel(
     /// </summary>
     public IReadOnlyCollection<string> StartedTypes { get; init; } = [];
 
-    /// <summary>For a model with one memory, the methods without a model that calls of a virtual method or through an interface can run. For objects of their classes it is lost.</summary>
-    public SortedSet<string> SilentAbout { get; } = new(StringComparer.Ordinal);
-
     /// <summary>The name of the model in Lean.</summary>
     public string Name => LeanNames.Of(Method) + (IsInMemory ? LeanNames.InMemory : "");
 
