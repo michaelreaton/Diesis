@@ -414,6 +414,31 @@ public class MemoryRunTests
         return models.Write();
     }
 
+    /// <summary>Of a text with characters in it that nobody knows, a run is compared with what stands before them and behind them.</summary>
+    [Fact]
+    public void A_text_with_unknown_characters_is_compared_at_both_ends()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, loaded) =>
+        {
+            CilMethod[] all = MethodsOf(assembly, "Diesis.Samples.Memory.Written");
+            MethodModel model = CodeModels.InMemoryOf(all.Single(static m => m.Name == "Between"));
+            Type written = loaded.GetType("Diesis.Samples.Memory.Written")!;
+            foreach (int n in new[] { 0, 7, -1_234_567 })
+            {
+                Assert.Equal((MemoryRunOutcome.Same, "returns"), With("Between", n));
+                IsAnother("BetweenOthers", n);
+                IsAnother("BeforeAnother", n);
+            }
+
+            void IsAnother(string method, int n)
+            {
+                (MemoryRunOutcome outcome, string about) = With(method, n);
+                Assert.Equal(MemoryRunOutcome.Different, outcome);
+                Assert.Contains("the model has a text that begins with 'from ' and ends with ' on', the method '", about, StringComparison.Ordinal);
+            }
+
+            (MemoryRunOutcome, string) With(string name, int n) => new MemoryRuns(library, loaded).Compare(model, new RealCall(written.GetMethod(name)!), [n]);
+        });
+
     /// <summary>A test can load an assembly with a type of its own that has the name <c>int</c>, and it stays there for the tests behind it. What a model calls so is the number.</summary>
     [Fact]
     public void A_word_of_CSharp_is_the_type_of_CSharp()
