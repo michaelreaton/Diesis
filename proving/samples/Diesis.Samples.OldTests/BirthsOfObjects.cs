@@ -127,6 +127,29 @@ public static class BirthsOfObjects
         return items[0].Cost();
     }
 
+    public static string? OfAPlaceForAnything()
+    {
+        object item = new Births.Price();
+        ref object same = ref item;
+        return Same(ref same).ToString();
+    }
+
+    private static ref object Same(ref object item) => ref item;
+
+    public static string? OfAPlaceBehindAReference()
+    {
+        object item = "";
+        Same(ref item) = new Births.Price();
+        return item.ToString();
+    }
+
+    public static string? OfAFieldOfNet()
+    {
+        var box = new StrongBox<object>();
+        box.Value = new Births.Price();
+        return box.Value.ToString();
+    }
+
     // ---- objects whose class can be one below ---------------------------------------------------
 
     public static int OfAListOfItself() => new Births.Node()[0].Size();
@@ -464,6 +487,10 @@ public static class BirthsOfObjects
 
     internal static object OfAnyNew<T>() where T : new() => new T()!;
 
+    internal static object OfANewObjectOfNet() => OfAnyNew<Container>();
+
+    internal static void OfADelegateForLater() => Births.Rule().BeginInvoke(null, null);
+
     /// <summary>The project writes to a variable of the test.</summary>
     public static int OfASwappedVariable()
     {
@@ -537,6 +564,14 @@ public static class BirthsOfObjects
     internal class Repeats
     {
         public virtual string Text(object item) => $"{item}";
+
+        public virtual string? TextOfAReference(object item) => Same(ref item).ToString();
+
+        public virtual string? TextOfAPair(KeyValuePair<int, object> pair)
+        {
+            object item = pair;
+            return item.ToString();
+        }
     }
 
     /// <summary>The framework makes an object of a class with tests, and can hand it what it likes.</summary>

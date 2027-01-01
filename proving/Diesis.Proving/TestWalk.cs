@@ -296,7 +296,7 @@ internal sealed class TestWalk(MethodsOfObjects program, CilMethod method, bool 
             case ILOpCode.Ldsfld or ILOpCode.Ldsflda:
                 CilType shared = FieldAt(instruction, null, out CodeAssembly holds);
                 // The compiler looks for a delegate there first, and makes it right after when there is none. So what follows says all that it can be.
-                stack.Add(operation == ILOpCode.Ldsfld && _isOfTest && CodeTypes.OwnFieldOf(_from, CilStack.TokenOf(instruction)) is { } own && _from.KeptDelegates.Contains(own) ? []
+                stack.Add(operation == ILOpCode.Ldsfld && CodeTypes.OwnFieldOf(_from, CilStack.TokenOf(instruction)) is { } own && _from.KeptDelegates.Contains(own) ? []
                     : FieldOf(operation == ILOpCode.Ldsflda, shared, holds.IsPartOfDotnet && program.CanBeKnown(shared)));
                 return;
             case ILOpCode.Stfld or ILOpCode.Stsfld:
@@ -371,7 +371,7 @@ internal sealed class TestWalk(MethodsOfObjects program, CilMethod method, bool 
     /// <summary>The object that stands for a value of some type where an object has to be. What has a class already stays as it is.</summary>
     private Births InABox(Births value, CilType type)
     {
-        if (!MethodsOfObjects.IsValue(type)) return type.Kind == CilTypeKind.Other ? [Birth.Elsewhere(type)] : value;
+        if (!MethodsOfObjects.IsValue(type)) return value;
         // .NET puts the value of an `int?` into a box of its own, or gives null.
         if (program.IsNullable(type)) type = CodeTypes.AsInSignature(type.Arguments[0]);
         return program.IsOfProgram(type) ? [Birth.Made(type)] : program.HoldsNothing(type) || IsAllKnown(value) ? [Birth.Known(type)] : [Birth.Elsewhere(type)];

@@ -64,6 +64,10 @@ public class BirthsOfObjectsTests
     [InlineData("OfAListOfAnything", "Put(System.Collections.IList)", AnObject + "object")]
     [InlineData("OfASwappedVariable", AnyItem, NewGift, "Swap(System.Func<int>)")]
     [InlineData("OfAFieldSetByReflection", AnyItem, NewGift)]
+    // The place says nothing of what is in it. So the object is asked for everything when it gets there.
+    [InlineData("OfAPlaceForAnything", "Price.ToString()", NewPrice)]
+    [InlineData("OfAPlaceBehindAReference", "Price.ToString()", NewPrice)]
+    [InlineData("OfAFieldOfNet", "Price.ToString()", NewPrice)]
     // The type says something about the object, and it can be of a class below.
     [InlineData("OfAListOfItself", "Leaf.Size()", "Node.Size()", "Node.new()")]
     [InlineData("OfAListOfItselfForAnotherType", "Branch.Size()", "Root()", "Tree<IItem>.Size()")]
@@ -142,6 +146,9 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnUncheckedCast", NewGift, OfAPrice, OfASale, "System.Runtime.CompilerServices.Unsafe.As<Price>" + Anything, AnObject + "object")]
     // The code is for every type.
     [InlineData("OfAnyNew", "System.Activator.CreateInstance<!!0>" + Anything, AnObject + "!!0", "new !!0" + Anything)]
+    [InlineData("OfANewObjectOfNet", "System.Activator.CreateInstance<System.ComponentModel.Container>" + Anything, AnObject + "System.ComponentModel.Container", "new System.ComponentModel.Container" + Anything)]
+    // .NET does not do this any more. But the code says it.
+    [InlineData("OfADelegateForLater", "Rule()", "System.Func<int>.BeginInvoke" + Anything)]
     public void A_list_has_what_the_code_of_an_old_test_says(string name, params string[] used)
     {
         foreach (bool optimized in new[] { true, false }) Assert.Equal(InFull(used), ListOf(optimized, [name], null));
@@ -171,10 +178,13 @@ public class BirthsOfObjectsTests
     }
 
     /// <summary>A framework calls a test with what it wants, also when nothing but the code of the test can call the method.</summary>
-    [Fact]
-    public void Nobody_knows_what_a_framework_hands_to_a_test()
+    [Theory]
+    [InlineData("Text", "object")]
+    [InlineData("TextOfAReference", "object")]
+    [InlineData("TextOfAPair", "System.Collections.Generic.KeyValuePair<int, object>")]
+    public void Nobody_knows_what_a_framework_hands_to_a_test(string name, string type)
     {
-        foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + "object", ListOf(optimized, ["Repeats.Text"], ["Repeats"]));
+        foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + type, ListOf(optimized, [$"Repeats.{name}"], ["Repeats"]));
     }
 
     /// <summary>A test can stand in a class above the one whose object runs it. What another class below has in place of a method counts, too, though it does not run then: the code of the test does not say which class it is.</summary>
@@ -284,6 +294,11 @@ public class BirthsOfObjectsTests
     [InlineData("a reference written through a pointer", "an address as a number")]
     [InlineData("a struct written through a pointer", "an address as a number")]
     [InlineData("an object read through a pointer", "an address as a number")]
+    [InlineData("a struct written to the place of another one", "what is at the address in a pointer")]
+    [InlineData("a field of another struct", "a field of OfGift in an object of another type")]
+    [InlineData("a price called as a gift", "an object of another type in place of Gift")]
+    [InlineData("a delegate of a number", "a delegate for an unknown address")]
+    [InlineData("memory of its own for another method", "an address as a number")]
     [InlineData("a jump to another method", "the instruction Jmp")]
     public void Code_that_no_compiler_writes_cannot_be_followed(string what, string reason)
         => TwinTypesTests.InAFolder(folder =>
@@ -305,10 +320,10 @@ public class BirthsOfObjectsTests
                         writer.Emit(OpCodes.Stind_Ref);
                         writer.Emit(OpCodes.Ldloc, one);
                         break;
-                    case "a struct written through a pointer":
+                    case "a struct written through a pointer" or "a struct written to the place of another one":
                         LocalBuilder of = writer.DeclareLocal(ofGifts.DeclaringType!), from = writer.DeclareLocal(ofPrices.DeclaringType!);
                         writer.Emit(OpCodes.Ldloca, of);
-                        writer.Emit(OpCodes.Conv_U);
+                        if (what == "a struct written through a pointer") writer.Emit(OpCodes.Conv_U);
                         writer.Emit(OpCodes.Ldloc, from);
                         writer.Emit(OpCodes.Stobj, ofPrices.DeclaringType!);
                         writer.Emit(OpCodes.Ldloc, of);
@@ -318,6 +333,28 @@ public class BirthsOfObjectsTests
                         writer.Emit(OpCodes.Ldloca, writer.DeclareLocal(price));
                         writer.Emit(OpCodes.Conv_U);
                         writer.Emit(OpCodes.Ldind_Ref);
+                        break;
+                    case "a field of another struct":
+                        writer.Emit(OpCodes.Ldloca, writer.DeclareLocal(ofPrices.DeclaringType!));
+                        writer.Emit(OpCodes.Ldfld, ofGifts);
+                        break;
+                    case "a price called as a gift":
+                        writer.Emit(OpCodes.Newobj, price.GetConstructor([])!);
+                        break;
+                    case "memory of its own for another method":
+                        writer.Emit(OpCodes.Ldc_I4_8);
+                        writer.Emit(OpCodes.Conv_U);
+                        writer.Emit(OpCodes.Localloc);
+                        writer.Emit(OpCodes.Call, typeof(Marshal).GetMethod("ReadIntPtr", [typeof(nint)])!);
+                        writer.Emit(OpCodes.Pop);
+                        writer.Emit(OpCodes.Ldnull);
+                        break;
+                    case "a delegate of a number":
+                        writer.Emit(OpCodes.Ldnull);
+                        writer.Emit(OpCodes.Ldc_I4_0);
+                        writer.Emit(OpCodes.Conv_I);
+                        writer.Emit(OpCodes.Newobj, typeof(Func<>).MakeGenericType(gift).GetConstructors()[0]);
+                        writer.Emit(OpCodes.Callvirt, typeof(Func<>).MakeGenericType(gift).GetMethod("Invoke")!);
                         break;
                     default:
                         writer.Emit(OpCodes.Jmp, other);
@@ -336,6 +373,28 @@ public class BirthsOfObjectsTests
                 }
             });
             Assert.Contains($"Tests.Use(), which cannot be followed, since it has {reason}", UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>No call hands the list over. But the project can put something into it as soon as it has it in a field.</summary>
+    [Fact]
+    public void What_gets_into_a_field_of_the_project_is_handed_to_it()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            FieldInfo things = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Shop", OnlyShared);
+                type.DefineField("Things", typeof(List<object>), FieldAttributes.Public | FieldAttributes.Static);
+                things = type.CreateType().GetField("Things")!;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(string), [], (OpCodes.Newobj, typeof(List<object>).GetConstructor([])), (OpCodes.Dup, null), (OpCodes.Stsfld, things), (OpCodes.Ldc_I4_0, null),
+                    (OpCodes.Callvirt, typeof(List<object>).GetMethod("get_Item")), (OpCodes.Callvirt, typeof(object).GetMethod("ToString")));
+                type.CreateType();
+            });
+            Assert.Equal([AnObject + "object", "the field Shop.Things"], UsesOf(folder, "Tests.Use", "Project"));
         });
 
     /// <summary>No method names what an object of such a class runs, since a cast asks the object itself. So it can be in the place of every object.</summary>
