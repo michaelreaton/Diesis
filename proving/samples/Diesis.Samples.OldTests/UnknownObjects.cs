@@ -92,6 +92,9 @@ internal static class UnknownObjects
     /// <summary>The class that the test has for one type argument only, and another one for each.</summary>
     public static int BesideOneForEveryType() => Given.Packed(17).Content + new Empty<string>().Count(static held => held.Content is null);
 
+    /// <summary>The words fit for a source of objects. But nothing here was made for one, and another source may have come in unseen.</summary>
+    public static string OfAnotherTypeArgumentThatFits() => new Given.ISource<object>[] { new Given.Words() }[0].Next().ToString()!;
+
     public static int ThroughAHelperForEveryType(Given.IHolds<int> held) => ContentOf(held) + new Empty<string>().Count(static other => other.Content is null);
 
     private static T ContentOf<T>(Given.IHolds<T> held) => held.Content;
@@ -139,7 +142,8 @@ internal static class UnknownObjects
         public static readonly Given.IItem Item = Environment.ProcessorCount > 1 ? new Given.Price(17) : new Given.Gift();
     }
 
-    public static string OfAnotherTypeArgumentThatFits() => new Given.ISource<object>[] { new Given.Words() }[0].Next().ToString()!;
+    /// <summary>The <c>Equals</c> of the pair belongs to .NET, and it asks the coins.</summary>
+    public static bool OfAPair() => (new Given.Coin(1), 2).Equals((new Given.Coin(1), 2));
 
     public static int OfACallWithItsOwnObject() => Given.Show(0, new Ignores());
 

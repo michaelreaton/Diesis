@@ -28,6 +28,15 @@ internal static class Given
         public int Cost() => 0;
     }
 
+    public sealed class Coin(int cents)
+    {
+        private readonly int _cents = cents;
+
+        public override bool Equals(object? obj) => obj is Coin other && other._cents == _cents;
+
+        public override int GetHashCode() => _cents;
+    }
+
     /// <summary>It is no <see cref="IItem"/>, and has the same method.</summary>
     public class Fee
     {

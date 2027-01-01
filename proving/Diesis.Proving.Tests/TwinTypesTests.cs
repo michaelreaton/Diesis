@@ -992,7 +992,8 @@ public sealed class TwinTypesTests
     [InlineData("OfBoth", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
     [InlineData("OfAFieldThatTheTestFills", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
     [InlineData("OfAFieldThatOthersRead", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
-    [InlineData("OfAnotherTypeArgumentThatFits", "Words.Next()", "Words.new()")]
+    [InlineData("OfAnotherTypeArgumentThatFits", "ISource<object>.Next()", "Words.Next()", "Words.new()")]
+    [InlineData("OfAPair", "Coin.Equals(object)", "Coin.new(int)")]
     [InlineData("OfACallWithItsOwnObject", "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
     public void An_old_test_uses_what_every_object_can_have_that_comes_from_elsewhere(string name, params string[] used)
     {

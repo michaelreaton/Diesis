@@ -362,7 +362,7 @@ internal sealed partial class ReplacedTest
         {
             if (!isMethod) return;
             // It may run what a type of the project has in its place.
-            if (MayRunAnother(type, names.Header.IsInstance)) NoteName(name, parameters, hasCode: true);
+            NoteName(name, parameters, hasCode: MayRunAnother(type, names.Header.IsInstance));
             if (whole.Kind == HandleKind.MethodSpecification) ReceiveChosen(reference, (MethodSpecificationHandle)whole);
             return;
         }

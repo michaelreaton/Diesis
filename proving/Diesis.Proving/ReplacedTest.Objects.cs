@@ -67,7 +67,12 @@ internal sealed partial class ReplacedTest
         public bool IsVariant => assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Any(p => (assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0);
 
         /// <summary>Whether an object of this type may be one of another type. It is not only when that is certain.</summary>
-        public bool MayBe(NamedType other) => Whole.Exists(w => w.Assembly == other.Assembly && w.Type == other.Type && (w.With is null || other.With is null || w.With == other.With || other.IsVariant));
+        public bool MayBe(NamedType other) => Is(other, other.IsVariant);
+
+        /// <summary>The same when only equal type arguments count, and not those that fit as well.</summary>
+        public bool IsWithTheSame(NamedType other) => Is(other, false);
+
+        private bool Is(NamedType other, bool withAny) => Whole.Exists(w => w.Assembly == other.Assembly && w.Type == other.Type && (w.With is null || other.With is null || w.With == other.With || withAny));
     }
 
     /// <summary>Whether a type belongs to the test or the project.</summary>
@@ -375,14 +380,17 @@ internal sealed partial class ReplacedTest
 
     /// <param name="name">The name of the method that is called.</param>
     /// <param name="parameters">How many parameters it has.</param>
-    /// <param name="hasCode">Whether no abstract method of the project is called, which would stay in the list for the objects that nobody knows.</param>
+    /// <param name="hasCode">Whether the call can run the method of an object that nobody knows, and no abstract method of the project is called, which would stay in the list for it.</param>
     private void NoteName(string name, int parameters, bool hasCode)
     {
         _calledByName.Add((name, parameters));
         if (hasCode) _calledWithCode.Add((name, parameters));
     }
 
-    /// <summary>Whether a call of a method of .NET or a package can run one that a type of the project has in its place.</summary>
+    /// <summary>
+    /// Whether a call of a method of .NET or a package can run one that a type of the project has in its place. A static one, or one of a sealed type, cannot. It can still call one with the same name, as the
+    /// <c>Equals</c> of a pair calls that of its two parts, and so the types that the test names count all the same.
+    /// </summary>
     private bool MayRunAnother(EntityHandle type, bool isOfObject)
     {
         try
@@ -437,13 +445,16 @@ internal sealed partial class ReplacedTest
         int Count() => _named.Count + _named.Values.Count(static n => n.IsNamed) + _calledByName.Count + _calledWithCode.Count + _ran.Count + _received.Count + (_receivesAny ? 1 : 0);
     }
 
-    /// <summary>A method without a body stands for those that the objects have in its place. It can go when the test names the type of every object that there can be, and each has one.</summary>
+    /// <summary>
+    /// A method without a body stands for those that the objects have in its place. It can go when the test names the type of every object that there can be, and each has one. A type that only fits, as an
+    /// <c>ISource&lt;string&gt;</c> for an <c>ISource&lt;object&gt;</c>, is not enough: then the test names none that was made for the place, and an object of such a one may have come in by a way that is not seen.
+    /// </summary>
     private void TakeAwayWhatIsFilled()
     {
         foreach ((string text, (string name, int parameters, NamedType of)) in _abstract)
         {
             NamedType[] objects = [.. _named.Values.Where(n => n.HasObjects && n.MayBe(of))];
-            if (objects.Length > 0 && objects.All(o => o.IsNamed && o.Whole.Exists(w => _filled.Contains((name, parameters, w))))) _uses.Remove(text);
+            if (objects.Any(o => o.IsWithTheSame(of)) && objects.All(o => o.IsNamed && o.Whole.Exists(w => _filled.Contains((name, parameters, w))))) _uses.Remove(text);
         }
     }
 }
