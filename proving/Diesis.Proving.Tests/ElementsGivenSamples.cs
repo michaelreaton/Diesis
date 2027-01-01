@@ -266,9 +266,9 @@ internal static class ElementsGivenSamples
     public static int NumberOfKeptPlace() => OfKeptPlace().Number;
 
     /// <summary>What is in an element hangs on what is in the array itself.</summary>
-    private static Link OfMoved()
+    private static ClassesGivenSamples.Link OfMoved()
     {
-        Link[] all = [new One(), new Two()];
+        ClassesGivenSamples.Link[] all = [new One(), new Two()];
         all[0] = all[1];
         return all[0];
     }
@@ -289,18 +289,18 @@ internal static class ElementsGivenSamples
     public static int NumberOfUnwritten(int number) => Unwritten(number).Number;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Link Unwritten(int number)
+    private static ClassesGivenSamples.Link Unwritten(int number)
     {
-        Link found;
+        ClassesGivenSamples.Link found;
         if (number > 0) found = new Two();
         else Unsafe.SkipInit(out found);
         return found;
     }
 
-    public static bool IsNothingFound(int number) => Tries(number, out Link found) == (found is null);
+    public static bool IsNothingFound(int number) => Tries(number, out ClassesGivenSamples.Link found) == (found is null);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool Tries(int number, out Link found)
+    private static bool Tries(int number, out ClassesGivenSamples.Link found)
     {
         Unsafe.SkipInit(out found);
         if (number > 0) return false;
