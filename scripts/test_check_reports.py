@@ -107,7 +107,7 @@ class ReportTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false", *command], check=True, capture_output=True)
 
     def test_a_release_has_the_sources_that_were_counted(self):
-        count = runpy.run_path(str(ROOT / "proving/scripts/count-models.py"))
+        count = runpy.run_path(str(ROOT / reports["COUNTS"]))
         said = lambda: [w for w in self.wrong(release=True) if w.startswith(reports["COUNT"])]
         self.assertIn("nobody can say", said()[0])
         for name in (*count["INPUTS"], "scripts/check-lean-profiles.sh"):

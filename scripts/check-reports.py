@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 README, PROGRESS, BUGS, DRAW = "README.md", "proving/docs/progress.md", "proving/docs/bugs-found.md", "docs/images/draw.py"
-COUNT = "proving/docs/progress.json"
+COUNT, COUNTS = "proving/docs/progress.json", "proving/scripts/count-models.py"
 PROJECTS = ("src/Diesis.Cli/Diesis.Cli.csproj", "src/Diesis.Tool/Diesis.Tool.csproj", "src/Diesis.Kernel/Diesis.Kernel.csproj", "proving/Diesis.Proving/Diesis.Proving.csproj")
 WORDS = ("no one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty").split()
 STATES = ("open", "confirmed", "repaired", "released", "declined")
@@ -102,18 +102,18 @@ def check_progress(progress, readme, draw):
 
 def check_count(root):
     """The pages with the count of models say what proving/docs/progress.json has, in the words of count-models.py, and no sentence beside them has a number that it does not have."""
-    count = runpy.run_path(str(ROOT / "proving/scripts/count-models.py"))
+    count = runpy.run_path(str(ROOT / COUNTS))
     try:
         for name, text in count["pages"](root, json.loads((root / COUNT).read_text(encoding="utf-8"))):
             if (root / name).read_text(encoding="utf-8") != text:
-                yield f"{name}: does not say what {COUNT} has. Run python3 proving/scripts/count-models.py --offline"
+                yield f"{name}: does not say what {COUNT} has. Run python3 {COUNTS} --offline"
     except count["Unfit"] as fault:
         yield str(fault)
 
 
 def check_counted(root):
     """The numbers are those of the sources that are here, and not of an earlier state of them."""
-    count = runpy.run_path(str(ROOT / "proving/scripts/count-models.py"))
+    count = runpy.run_path(str(ROOT / COUNTS))
     try:
         for other in count["due"](root, json.loads((root / COUNT).read_text(encoding="utf-8"))):
             yield f"{COUNT}: {other}. The workflow publish-count.yml counts again"
