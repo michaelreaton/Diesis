@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Diesis.Samples.Calls;
 
@@ -178,6 +179,16 @@ internal static class UnknownCallSamples
         int[] own = [1, n, 3];
         act();
         return own[1] + own.Length;
+    }
+
+    [NobodyKnows(Action, Keeps = 2)]
+    public static double KeepsRealNumbers(Action act, int n)
+    {
+        double[] own = [1.5, n];
+        float[] small = [n, 0.25f];
+        double sum = small[0] + small[1];
+        act();
+        return own[0] + own[1] + sum;
     }
 
     [NobodyKnows(Action, Keeps = 2)]
@@ -679,6 +690,12 @@ internal static class UnknownInsideSamples
     /// <summary>It is given a number and gives a text, which depends on the culture. That can be a class of the program.</summary>
     public static int LengthAsText(Half number) => number.ToString().Length;
 
+    /// <summary>With null, nobody is called.</summary>
+    public static void Ends(IDisposable one) => one.Dispose();
+
+    /// <summary>The same for a method that no class can replace.</summary>
+    public static void Stops(CancellationTokenSource one) => one.Cancel();
+
     public struct Two
     {
         public long First;
@@ -692,6 +709,16 @@ internal static class UnknownInsideSamples
         own[0] = given;
         act();
         return own[0].First + own[0].Second;
+    }
+
+    /// <summary>The same for the array from which one is copied.</summary>
+    public static long KeepsWhatItCopiesFrom(ref Two given, Action act, long number)
+    {
+        var own = new Two[1];
+        own[0].First = number;
+        given = own[0];
+        act();
+        return own[0].First;
     }
 
     /// <summary>Nobody knows where the code outside has read the struct.</summary>

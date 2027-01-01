@@ -45,13 +45,14 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 - `.value r m'`: the call returns `r`.
 - `.throws e m'`: it throws the exception with the number `e`. What was written before the exception is in `m'`, and `catch` and `finally` see it.
 - `.lost`: the call reads or writes outside of an object, through a pointer or by `Unsafe`. .NET does not look there, and may read anything or end the program. **Every claim about a result is false of it.** Whoever proves one has to prove that no way
-  leads there, and that is memory safety. The model also ends so where a virtual call meets a class whose method has no model: it says nothing there and names the method.
+  leads there, and that is memory safety.
 
 ## What nobody knows
 
-Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved
-about the answer but that it is one, so a claim has to hold for each. Each question is another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the
-characters, and the model does not say that they are one text. For this it writes the question into the memory first, as in `(m.tellNumber n).giveText`.
+Some answers are not in the code: how much stack is left, what time it is, what bytes stand in an array that .NET did not clear, how a number is written in the culture of the thread, what a struct has after
+it was copied to a place that lies partly over the first one, since .NET copies it in pieces. The model asks an opaque function for them. Nothing can be proved about the answer but that it is one, so a claim has to hold for each. Each question is
+another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the characters, and the model does not say that they are one text. For this it writes the question
+into the memory first, as in `(m.tellNumber n).giveText`.
 
 ## Where a model stops
 
@@ -70,8 +71,11 @@ object that the method can reach, throw, or not end. A method of .NET is never f
 A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
 happen, or that the operands do nothing but calculate, the model has the maximum.
 
-And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Pair, object>(ref pair)`, or gets a pointer. .NET orders the fields of such a struct itself, so the first one in the code is often not the first one in
-memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other.
+And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Row, int>(ref row)`, or gets a pointer. .NET orders the fields of such a struct itself, and the objects come before the numbers, so the first one in the
+code is often not the first one in memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other, and so does `Unsafe.As<Row, string>(ref row)` when the first field of `Row`
+in the code is a `string`.
+
+A model does not say whether a struct and one of its fields stand at the same place. It also stops where the address of a struct in a variable becomes a number.
 
 ## What the model assumes
 
@@ -93,8 +97,9 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 
 ## What it leaves out
 
-- The order in which the collector moves objects. A comparison of two references into different objects is lost, except whether they are the same.
+- The order in which the collector moves objects. Which of two references into different objects is the lower one, and how far apart they are, is an answer that nobody knows. Whether they are the same is known where both lead to a value.
 - How long anything takes, and what other programs see.
+- How .NET searches for the text of one of its own messages, and what it notes meanwhile in the static fields of `System.SR`.
 - Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.
 
 ## How it is tested

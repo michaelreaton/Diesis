@@ -186,6 +186,9 @@ internal sealed partial class MemoryTranslator
         public Beginning What => what;
     }
 
+    /// <summary>A method of .NET that frees a handle stands in the place of its call, and the handle was not made here. The method is followed again then, with the call.</summary>
+    private sealed class NeedsOwnHandle : Exception;
+
     /// <summary>What a method does with the memory that it gets, before its first instruction.</summary>
     [Flags]
     private enum Beginning
@@ -287,7 +290,11 @@ internal sealed partial class MemoryTranslator
     {
         try
         {
-            return Followed(method);
+            return Followed(method, freesHandles: method.Assembly.Library.IsOfProgram(method.Assembly));
+        }
+        catch (NeedsOwnHandle)
+        {
+            return Followed(method, freesHandles: false);
         }
         catch (Exception fault) when (fault is ArgumentException or InvalidOperationException or IndexOutOfRangeException or NullReferenceException or InvalidCastException or KeyNotFoundException)
         {
@@ -296,16 +303,16 @@ internal sealed partial class MemoryTranslator
         }
     }
 
-    private static MethodModel Followed(CilMethod method)
+    private static MethodModel Followed(CilMethod method, bool freesHandles)
     {
-        MemoryCode code = MemoryCode.Read(method, HasMeaning);
+        MemoryCode code = MemoryCode.Read(method, HasMeaning, freesHandles);
         CodeBlocks blocks = Read();
         if (blocks.JumpIntoLoop is not null)
         {
             var copiedFrom = new Dictionary<int, int>();
             // When there are too many ways into it, a model ends where they meet.
             if (new LoopEntries(code.Instructions, copiedFrom, Handlers).MakeSingle()) code.Copied(copiedFrom);
-            else code = MemoryCode.Read(method, HasMeaning);
+            else code = MemoryCode.Read(method, HasMeaning, freesHandles);
             var ended = new HashSet<int>();
             for (blocks = Read(); blocks.JumpIntoLoop is { } entry; blocks = Read())
             {
@@ -678,18 +685,19 @@ internal sealed partial class MemoryTranslator
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
             MemorySlot before = state.Variables[variable.Variable]!;
-            MemoryLayout whole = LayoutOf(variable.Variable);
+            // A part alone has made the variable a place of its own.
+            MemoryLayout all = LayoutOf(variable.Variable);
+            bool isAll = all.IsBytes && layout.IsBytes && all.Size == layout.Size;
+            ValueSource? from = !isAll || source == ValueSource.Own ? ValueSource.Own : source is { } whole ? whole with { Slot = whole.Slot == layout ? all : null } : null;
             if (before.Kind == StackKind.Known || before.Variable is not null)
             {
-                if (leaves.Length != whole.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
-                state.Variables[variable.Variable] = InVariable(whole, leaves);
+                if (leaves.Length != all.Leaves.Length) throw new NotModeledException("a part of a variable that has a reference", _method.Display);
+                state.Variables[variable.Variable] = InVariable(all, leaves) with { Source = from };
                 return true;
             }
             ModelValue?[] after = [.. before.Leaves];
             leaves.CopyTo(after, variable.First);
-            // A part alone has made the variable a place of its own.
-            bool isAll = whole.IsBytes && layout.IsBytes && whole.Size == layout.Size;
-            state.Variables[variable.Variable] = before with { Leaves = after, Source = isAll && source != ValueSource.Own ? source is { } origin ? origin with { Slot = origin.Slot == layout ? whole : null } : null : ValueSource.Own };
+            state.Variables[variable.Variable] = before with { Leaves = after, Source = from };
             return true;
         }
         if (!Ask(state, place, layout, ref at)) return false;
@@ -865,7 +873,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether a function only counts a question.</summary>
-    private static bool IsQuestion(string name) => name == "Dotnet.Memory.ask" || name.StartsWith("Dotnet.Memory.tell", StringComparison.Ordinal);
+    private static bool IsQuestion(string name) => name is "Dotnet.Memory.ask" or "Dotnet.Memory.askUnless" || name.StartsWith("Dotnet.Memory.tell", StringComparison.Ordinal);
 
     /// <summary>The memory before anything was written to its objects. No write changes the type or the length of one.</summary>
     private static ModelValue WithoutWrites(ModelValue memory)

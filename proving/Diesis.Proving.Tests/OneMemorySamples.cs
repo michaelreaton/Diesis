@@ -1049,6 +1049,26 @@ internal static unsafe class OneMemorySamples
         }
     }
 
+    public struct LeftAndRight
+    {
+        public long Left, Right;
+    }
+
+    public static bool IsWhereItsFirstIs(LeftAndRight all, bool isAsked) => isAsked ? Unsafe.AreSame(ref all.Left, ref Unsafe.As<LeftAndRight, long>(ref all)) : all.Left == all.Right;
+
+    public static bool HasAddressOfItsFirst(LeftAndRight all, bool isAsked)
+    {
+        if (!isAsked) return all.Left == all.Right;
+        unsafe
+        {
+            return (ulong)&all == (ulong)&all.Left;
+        }
+    }
+
+    public static bool IsWhereItsFirstIsInArray(LeftAndRight[] all, int i) => Unsafe.AreSame(ref all[0].Left, ref Unsafe.As<LeftAndRight, long>(ref all[i]));
+
+    public static bool IsWhereItsOtherIs(LeftAndRight all) => Unsafe.AreSame(ref all.Left, ref all.Right) || !Unsafe.AreSame(ref all.Right, ref all.Right);
+
     public static object? OnlyOne(Only one, object? other)
     {
         Unsafe.As<Only, object?>(ref one) ??= other;

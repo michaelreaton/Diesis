@@ -127,7 +127,7 @@ public sealed class OnceSetTests : IDisposable
     private static IEnumerable<Func<object?>[]> Inputs(Type[] parameters) => parameters switch
     {
         [] => [[]],
-        [var one] when one == typeof(int) => new[] { -3, 0, 1, 2, 3, 100 }.Select(static n => (Func<object?>[])[() => n]),
+        [var one] when one == typeof(int) => new[] { -3, -1, 0, 1, 2, 3, 100 }.Select(static n => (Func<object?>[])[() => n]),
         [var one] when one == typeof(OnceSetSamples.Pair) =>
             [[() => null], [() => new OnceSetSamples.Pair { First = "x", Second = 3 }], [() => new OnceSetSamples.Triple { First = new int[2], Second = 4, Third = 5 }]],
         _ => [[static () => (Action)(static () => { })], [OnceSetSamples.AddsToWhatChanges], [static () => (Action)(static () => throw new InvalidOperationException())]],

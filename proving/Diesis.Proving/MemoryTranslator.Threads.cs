@@ -182,9 +182,10 @@ internal sealed partial class MemoryTranslator
 
     // ---- structs for the system -----------------------------------------------------------
 
-    /// <summary>Whether the functions of the system see a struct as .NET has it: its fields stand in their order, and all of them are whole numbers.</summary>
+    /// <summary>Whether the functions of the system see a value as .NET has it: a whole number, or a struct whose fields stand in their order and are all whole numbers.</summary>
     private static bool IsSameForSystem(CilType type)
     {
+        if (type.Kind == CilTypeKind.Primitive) return IsWholeNumber(type) && !type.Is(PrimitiveTypeCode.Char);
         if (type.Kind != CilTypeKind.Named || !CodeTypes.IsStruct(type)) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
@@ -195,7 +196,7 @@ internal sealed partial class MemoryTranslator
             FieldDefinition field = assembly.Metadata.GetFieldDefinition(one);
             if ((field.Attributes & FieldAttributes.Static) != 0) continue;
             CilType of = CodeTypes.AsInSignature(field.DecodeSignature(assembly.Types, CilContext.None)), under = CodeTypes.Underlying(of);
-            if ((field.Attributes & FieldAttributes.HasFieldMarshal) != 0 || !((IsWholeNumber(under) && !under.Is(PrimitiveTypeCode.Char)) || IsSameForSystem(of))) return false;
+            if ((field.Attributes & FieldAttributes.HasFieldMarshal) != 0 || !IsSameForSystem(under)) return false;
             hasFields = true;
         }
         return hasFields;

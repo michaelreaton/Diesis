@@ -22,6 +22,10 @@ internal static unsafe class Pointers
     public static int Behind(int[] all, int by) => (uint)by < (uint)all.Length ? Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(all), by) : -1;
     public static int Unchecked(int[] all, int by) => Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(all), by);
     public static int Backwards(int[] all) { int sum = 0; ref int first = ref MemoryMarshal.GetArrayDataReference(all); for (ref int at = ref Unsafe.Add(ref first, all.Length); Unsafe.IsAddressGreaterThan(ref at, ref first);) { at = ref Unsafe.Subtract(ref at, 1); sum = sum * 3 + at; } return sum; }
+    public static bool IsOneBegin(int[] a, int[] b) => Unsafe.AreSame(ref MemoryMarshal.GetArrayDataReference(a), ref MemoryMarshal.GetArrayDataReference(b));
+    public static bool AreEqual(ReadOnlySpan<int> a, ReadOnlySpan<int> b) => a.SequenceEqual(b);
+    public static bool HaveSame(Square[] a, Square[] b) => a.AsSpan().SequenceEqual(b);
+    public static bool Meet(ReadOnlySpan<int> a, ReadOnlySpan<int> b) => a.Overlaps(b);
     public static bool IsBefore(int[] a, int[] b) => a.Length > 0 && b.Length > 0 && Unsafe.IsAddressLessThan(ref a[0], ref b[^1]);
     public static long Bytes(int[] all, int i) => i < 0 || i >= all.Length ? 0 : (long)Unsafe.ByteOffset(ref all[0], ref all[i]);
     public static int OnTheStack(int n) { int* few = stackalloc int[8]; for (int i = 0; i < 8; i++) few[i] = i * n; return few[3] + few[7]; }

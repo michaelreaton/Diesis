@@ -70,7 +70,8 @@ internal sealed partial class MemoryTranslator
     /// <summary>The number that a constant of the code is.</summary>
     private MemorySlot? NumberIn(CilInstruction value, CilInstruction? before) => value.Operation switch
     {
-        >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4_8 => new MemorySlot(StackKind.Int32, [_values.Literal(32, (uint)(value.Operation - ILOpCode.Ldc_i4_0))]),
+        // The difference of two of these has 16 bits in C#, and a -1 would be 65535.
+        >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4_8 => new MemorySlot(StackKind.Int32, [_values.Literal(32, (uint)((int)value.Operation - (int)ILOpCode.Ldc_i4_0))]),
         ILOpCode.Ldc_i4 or ILOpCode.Ldc_i4_s => new MemorySlot(StackKind.Int32, [_values.Literal(32, (uint)value.Operand)]),
         ILOpCode.Ldc_i8 => new MemorySlot(StackKind.Int64, [_values.Literal(64, (ulong)value.Operand)]),
         ILOpCode.Ldc_r8 => new MemorySlot(StackKind.Real, [_values.Real(ModelType.Double, (ulong)value.Operand)]),

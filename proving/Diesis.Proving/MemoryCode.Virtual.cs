@@ -139,7 +139,8 @@ internal sealed partial class MemoryCode
         }
         foreach (CilType one in UsualClassesOfNet(on, origin.Method)) Try(one);
         // It is for objects of any class, and an interface that only takes objects of a class can stand for one that takes any.
-        if (on is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1", Arguments: [{ } of] } && !CodeTypes.IsStruct(of) && of.Kind is CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Array)
+        if (on is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1", Arguments: [{ } of] } 
+            && !CodeTypes.IsStruct(of) && (of.Kind is CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Array || of.Is(PrimitiveTypeCode.Object) || of.Is(PrimitiveTypeCode.String)))
         {
             CodeAssembly core = origin.Method.Assembly.Library.Load("System.Private.CoreLib");
             CilType byReference = NamedOfNet(core, "System.Collections.Generic.ReferenceEqualityComparer");

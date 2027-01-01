@@ -75,6 +75,9 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return number;
     }
 
+    /// <summary>What to call an object that was there before, where a difference is told.</summary>
+    public static string NameOf(ulong number, object one) => one is Statics of ? $"the static fields of {of.Type}{(of.IsOfThread ? " (of a thread)" : "")}" : $"object {number}";
+
     /// <summary>The object with the static fields of a type, or null when this run cannot have it.</summary>
     public ulong? NumberOfStatics(string type)
     {
@@ -172,11 +175,15 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     /// <summary>
     /// The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Of other objects, and of the variables of a method, nobody knows it: in one run all of them are low, in another one
-    /// high, so that whatever hangs on it is not the same in both.
+    /// high and in the opposite order, so that whatever hangs on it is not the same in both.
     /// </summary>
     public ulong AddressOf(ulong number, ulong cell)
     {
-        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (seed == 1 ? 1UL << 55 : seed == 2 ? 1UL << 20 : Mixed(number, 3) >> 9) + (Mixed(number, 3) << 32 >> 32 & ~63UL) + (cell << 3);
+        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes)
+        {
+            ulong somewhere = Mix(number * 31 + cell) >> 32 & ~63UL;
+            return seed switch { 1 => (1UL << 55) + somewhere, 2 => (1UL << 33) - somewhere, _ => Mixed(number * 31 + cell, 3) >> 9 & ~63UL };
+        }
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
 
@@ -431,6 +438,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                     FieldInfo own = FieldsOf(of.Type, isStatic: true)[handle];
                     // Each thread has some of them for itself, and those stand in another object.
                     if (own.IsDefined(typeof(ThreadStaticAttribute)) != of.IsOfThread) continue;
+                    // A model leaves out how .NET searches for its own texts, and so what that search notes here for itself.
+                    if (of.Type.FullName == "System.SR" && !own.IsInitOnly) continue;
                     Visit(own, (ref byte place) => Fill(cells, field.Cell, field.Layout, ref place, own.FieldType));
                 }
                 return ("static fields", 0, cells);

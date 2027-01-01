@@ -402,6 +402,7 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.BitOperations.scatter32" => (UInt128)(uint)Scatter((uint)Low(a[0]), (uint)Low(a[1])),
         "Dotnet.BitOperations.scatter64" => (UInt128)Scatter(Low(a[0]), Low(a[1])),
         "Dotnet.Processor.pageSize" => (UInt128)(uint)Environment.SystemPageSize,
+        "Dotnet.oldestGeneration" => (UInt128)(uint)GC.MaxGeneration,
         _ when function.StartsWith(OfVectors, StringComparison.Ordinal) => (UInt128)WithLanes(function[OfVectors.Length..].TrimEnd('1', '2', '3', '6', '8'), int.Parse(function.AsSpan(function.AsSpan().IndexOfAny('1', '3', '8')), NumberStyles.None, CultureInfo.InvariantCulture), Low(a[0]), a.Length > 1 ? Low(a[1]) : 0, a.Length > 2 ? Low(a[2]) : 0),
         "Dotnet.Processor.bmi2X64" => System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported,
         _ => throw new InvalidOperationException($"No calculation {function}."),

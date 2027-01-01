@@ -76,6 +76,17 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal([null, null], new RunMemory(world).Find(world.NumberOf(made.CreateDelegate<Func<int, int>>()))!.Cells);
     }
 
+    /// <summary>A model leaves out how .NET searches for the text of a message. What that search notes for itself is another thing behind each exception.</summary>
+    [Fact]
+    public void A_run_compares_nothing_that_the_search_for_the_texts_of_net_notes_for_itself()
+    {
+        var world = new RealMemory(_library, _loaded);
+        object?[] cells = new RunMemory(world).Find(world.StaticsOf("System.SR"))!.Cells;
+        string[] compared = [.. _library.MemoryLayouts.OfStatics(world.TypeOf(typeof(object).Assembly.GetType("System.SR")!)).Fields.Values.Where(f => cells[f.Cell] is not null).Select(static f => f.Name)];
+        Assert.Contains("s_usingResourceKeys", compared);
+        Assert.DoesNotContain("_currentlyLoading", compared);
+    }
+
     [Fact]
     public void Two_calls_that_nobody_knows_are_never_said_to_give_the_same()
     {
@@ -116,10 +127,22 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Null(Assert.Single(call.Untouched).Count);
     }
 
-    [Fact]
-    public void An_array_stays_with_the_struct_that_was_copied_into_it()
+    [Theory]
+    [InlineData(nameof(UnknownInsideSamples.Ends))]
+    [InlineData(nameof(UnknownInsideSamples.Stops))]
+    public void A_call_on_null_throws_before_anybody_is_asked(string name)
     {
-        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))!);
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!);
+        Assert.Single(UnknownIn(model));
+        Assert.Contains("System.NullReferenceException", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))]
+    [InlineData(nameof(UnknownInsideSamples.KeepsWhatItCopiesFrom))]
+    public void An_array_stays_when_a_struct_is_copied_into_it_or_out_of_it(string name)
+    {
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!);
         Assert.Contains("overlaid", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
         Assert.Null(Assert.Single(Assert.Single(UnknownIn(model)).Untouched).Count);
     }

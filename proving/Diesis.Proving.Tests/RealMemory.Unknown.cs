@@ -55,6 +55,7 @@ internal sealed partial class RealMemory
     public RunEnd Do(RealCall call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written = null)
     {
         if (call.Returns.IsByRef || RealCall.IsSpan(call.Returns)) throw new NotSupportedException("a place that a call gives of which nobody knows what it does");
+        if (call.Given.Append(call.Returns).FirstOrDefault(static t => t.IsPointer) is { } pointer) throw new NotSupportedException($"a value of the type {pointer}");
         ulong[] known = [.. memory.Known];
         // Of another object the model may have the number alone, and ask only behind the call what stood in it before.
         LookAt(memory, [.. _objects.Keys], MostLookedAt);

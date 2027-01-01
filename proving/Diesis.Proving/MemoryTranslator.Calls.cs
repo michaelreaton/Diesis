@@ -349,7 +349,7 @@ internal sealed partial class MemoryTranslator
             {
                 // Two objects are one or not, and what their bytes are says nothing about them.
                 "IsBitwiseEquatable" when !CodeTypes.IsStruct(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
-                "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
+                "IsBitwiseEquatable" when IsWholeNumber(called.TypeArguments[0]) || called.TypeArguments[0].Text == "System.Text.Rune" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
                 // A type that says itself when two values are equal is asked.
                 "IsBitwiseEquatable" when SaysWhatIsEqual(called.TypeArguments[0], called.Assembly) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.False),
                 "EnumEquals" when called.TypeArguments.Count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
@@ -425,7 +425,7 @@ internal sealed partial class MemoryTranslator
             "System.Globalization.CultureData" when called.Name == "GetCultureData" => SaysNothing,
             "System.GC" => called.Name switch
             {
-                "GetMaxGeneration" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("the oldest generation of the collector", s), 32, signed: false)),
+                "GetMaxGeneration" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.oldestGeneration"))),
                 "GetMemoryInfo" when count == 2 => NumbersOfCollector,
                 "AllocateUninitializedArray" or "AllocateArray" when count == 2 => NewArrayOfCollector,
                 "GetAllocatedBytesForCurrentThread" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("how many bytes this thread has allocated", s)),
@@ -592,25 +592,31 @@ internal sealed partial class MemoryTranslator
         if (cell.Operation == ModelOperation.CellNumber) cell = Number((ulong)cell.Literal);
         cell = back ? _values.Binary(ModelOperation.Subtract, cell, cells) : Plus(cell, cells);
         // An element of a variable is there, and nobody has to ask.
-        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = inRow is null });
-        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = inRow is null });
+        if (cell.IsLiteral && cell.Literal < (ulong)(inRow ?? 0) && cell.Literal % (ulong)element.Cells.Length == 0 && place.Leaves[2]!.IsLiteral && place.Leaves[2]!.Literal == 0) Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, element) with { IsInObject = place.IsInObject });
+        else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = place.IsInObject });
     }
 
-    /// <summary>How many bytes lie between two places in one cell.</summary>
+    /// <summary>How many bytes lie between two places. Of two in different cells it is the difference of their addresses, which nobody knows.</summary>
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at, ModelValue? objects = null)
     {
         if ((from.Variable ?? to.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         if (Sure(from, state, ref at) is null || Sure(to, state, ref at) is null) return null;
+        ModelValue isOneCell = InOneCell(from, to, at), inOneCell = Between(to.Leaves[2]!, from.Leaves[2]!);
+        if (isOneCell == _values.True) return inOneCell;
+        ModelValue others = Between(AddressIn(state, to), AddressIn(state, from)), isKnown = isOneCell;
         if (objects is not null)
         {
-            if (!AskForOneArray(from, to, objects, state, ref at)) return null;
-            ModelValue cells = _values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!);
-            return Plus(Times(cells, 8), _values.Binary(ModelOperation.Subtract, to.Leaves[2]!, from.Leaves[2]!));
+            // The elements of one array stand one behind the other.
+            ModelValue isOneArray = InOneArray(from, to, objects, state);
+            others = _values.Select(isOneArray, Plus(Times(_values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!), 8), inOneCell), others);
+            isKnown = _values.Or(isOneCell, isOneArray);
         }
-        if (!AskForOneCell(from, to, state, ref at)) return null;
-        (ModelValue a, ModelValue b) = (to.Leaves[2]!, from.Leaves[2]!);
-        return a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
+        state.Memory = Of("askUnless", state.Memory, isKnown);
+        return _values.Select(isOneCell, inOneCell, others);
+
+        ModelValue Between(ModelValue a, ModelValue b)
+            => a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
     }
 
     private void PushPlacesCompared(ILOpCode question, MemoryCall call, MemoryState state, ref StepPlace? at, bool isNot = false)

@@ -63,6 +63,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. OfVectors(),
         new("Dotnet.Processor.has", [ModelType.Text], ModelType.Bool, false),
         new("Dotnet.Processor.pageSize", [], ModelType.Bits32, false),
+        new("Dotnet.oldestGeneration", [], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -84,6 +85,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("holdsObject", ModelType.Bool, number, number, number);
         yield return Make("holdsPlace", ModelType.Bool, number, number, number);
         yield return Make("ask", memory);
+        yield return Make("askUnless", memory, ModelType.Bool);
         yield return Make("says", ModelType.Bool, name);
         yield return Make("answer64", number, name);
         yield return Make("addressOf", number, number, number);

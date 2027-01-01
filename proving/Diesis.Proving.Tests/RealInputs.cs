@@ -38,7 +38,11 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     public CodeLibrary? Library { get; init; }
 
     /// <summary>No object from before is given to the next call. Those of a program stay.</summary>
-    public void Forget() => _there.Clear();
+    public void Forget()
+    {
+        _there.Clear();
+        _pinned.Clear();
+    }
 
     /// <summary>Something for a parameter of a type.</summary>
     public object? For(Type type)
@@ -53,6 +57,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             if (!all.Contains(places)) all.Add(places);
             return new RealPlace(places, random.Next(places.Length));
         }
+        if (type.IsPointer) return random.Next(8) == 0 ? null : Pinned(RealCall.BehindPointer(type));
         if (RealCall.IsSpan(type))
         {
             if (random.Next(10) == 0) return new RealSpan(null, 0, 0);
@@ -65,6 +70,29 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         }
         return Value(type, 0);
     }
+
+    /// <summary>A place in an array that stays where it is. There are more numbers than elsewhere, since who takes a pointer often goes through them in steps.</summary>
+    private RealPlace Pinned(Type of)
+    {
+        if (_pinned.TryGetValue(of, out Array? known) && random.Next(3) == 0) return new RealPlace(known, random.Next(known.Length));
+        int count = random.Next(2) == 0 ? random.Next(1, 4) : random.Next(1, 40);
+        Array places;
+        try
+        {
+            places = (Array)s_allocate.MakeGenericMethod(of).Invoke(null, [count, true])!;
+        }
+        catch (TypeLoadException)
+        {
+            throw new NotSupportedException($"{of}, which is too large for an array");
+        }
+        for (int i = 0; i < places.Length; i++) places.SetValue(Value(of, 1), i);
+        _pinned[of] = places;
+        return new RealPlace(places, random.Next(3) == 0 ? random.Next(places.Length) : 0);
+    }
+
+    private static readonly MethodInfo s_allocate = typeof(GC).GetMethod(nameof(GC.AllocateArray))!;
+
+    private readonly Dictionary<Type, Array> _pinned = [];
 
     /// <summary>An object of which no constructor has run. If its class has a finalizer, that one never runs: it would be the first to find out.</summary>
     public static object Unfinished(Type type)
