@@ -16,6 +16,9 @@ The newest come first. Lines about speed are explained in [performance](performa
   one only when they were of one type, when both had nothing but numbers, or when one type was inside the other. The same went for a number in a struct with a text that the method cannot name: a private field
   of another struct, the mark of a `Nullable<T>` that says whether it has a value, or a field that the model leaves out. Now two such places can be one unless one of them has nothing but objects in it and the
   other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
+- **A struct in an `object`** ([287](https://github.com/michaelreaton/Diesis/issues/287)). A struct that is called by way of an interface is called in its object, so `public int Follow(object? other) { N = 9; return other is Counter c ? c.N : 0; }`
+  of the struct `Counter` gives 9 when `other` is the object that it is called in. The models of 2.2.0 and 2.3.0 gave the old number and had no condition. The same went for a `ref`, an `out` or a span that `Unsafe.Unbox` gives. A theorem about a
+  method that changes one of these and tests an `object` for a struct or a number needs `DifferentPlaces` now.
 - **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
 - **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a

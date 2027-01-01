@@ -181,7 +181,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
     public string InWords(string quote = "") => Kind switch
     {
         ConditionKind.DifferentPlaces => $"{quote}{First}{quote} and {quote}{Second}{quote} are different places",
-        ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote} give the same each time, throw nothing and change nothing",
+        ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote}, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing",
         ConditionKind.ExactClass => $"every {quote}{First}{quote} is of exactly this class and not of one derived from it",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
@@ -657,7 +657,14 @@ internal sealed partial class MethodTranslator
     /// <param name="IsElement">Whether it is any object in an array, or in one of its elements. No method writes there.</param>
     /// <param name="Field">The field it is in, if it is not what the parameter itself refers to or an element.</param>
     /// <param name="Owner">The object with that field, when it is an object and not a struct.</param>
-    private sealed record Reached(int Parameter, ImmutableArray<int> Path, ModelType Type, CilType Code, bool IsWithin, bool IsElement = false, ModelField? Field = null, Reached? Owner = null);
+    /// <param name="IsInABox">Whether it is the struct in an <c>object</c>. Nothing is around it there.</param>
+    private sealed record Reached(int Parameter, ImmutableArray<int> Path, ModelType Type, CilType Code, bool IsWithin, bool IsElement = false, ModelField? Field = null, Reached? Owner = null, bool IsInABox = false);
+
+    /// <summary>
+    /// Whether a parameter is an <c>object</c> that may have a struct or a number in it. That one has a place, too, and there are references to it without <c>unsafe</c>: a method of the struct that is called by way of an interface
+    /// has one as its <c>this</c>.
+    /// </summary>
+    private static bool IsBox(CodeParameter parameter) => parameter.IsTested && !parameter.Type.IsReference;
 
     /// <summary>
     /// Everything that is reached through a reference has its own value in the model. That is right as long as no two of these are the same thing, or none of them is written.
@@ -671,7 +678,7 @@ internal sealed partial class MethodTranslator
         for (int i = 0; i < _parameters.Count; i++)
         {
             CodeParameter parameter = _parameters[i];
-            if (!parameter.IsPlace && (!(parameter.Type.Kind is CilTypeKind.Named or CilTypeKind.Generic) || IsExceptionType(parameter.Type))) continue;
+            if (!parameter.IsPlace && !IsBox(parameter) && (!(parameter.Type.Kind is CilTypeKind.Named or CilTypeKind.Generic) || IsExceptionType(parameter.Type))) continue;
             ModelType type = TypeOfPlace(parameter);
             // Nobody has a reference to an object that is being made. Its fields begin with null, and each is only given what nobody else has.
             if (parameter is { IsThis: true, IsOnlyWritten: true } && type.CanBeNull) continue;
@@ -680,6 +687,7 @@ internal sealed partial class MethodTranslator
             // Behind ref, in and out is a variable, a field or an element, whatever it has. No model has one for an object that can change.
             Reached? there = parameter.IsPlace ? new Reached(i, [], type, parameter.Type, !type.IsReference && !(parameter.IsThis && type.CanBeNull)) : null;
             if (there is not null) all.Add(there);
+            if (IsBox(parameter)) all.Add(new Reached(i, [], type, parameter.Type, IsWithin: true, IsInABox: true));
             Nested(new Reached(i, [], type, parameter.Type, false, Owner: there));
         }
 
@@ -750,6 +758,8 @@ internal sealed partial class MethodTranslator
     {
         LoadedTypes types = _method.Assembly.Library.LoadedTypes;
         if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
+        // Only a reference or a span leads into a box. It is no array and in no other object.
+        if (a.IsInABox || b.IsInABox) return false;
         return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
 
         static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
@@ -792,10 +802,13 @@ internal sealed partial class MethodTranslator
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
-    private void RequireApart(PlacesApart asked, ModelValue?[] given, CodeState state, CilInstruction instruction)
+    private void RequireApart(CilMethod? callee, PlacesApart asked, ModelValue?[] given, CodeState state, CilInstruction instruction)
     {
         // Nobody has a struct that is being made, and null is no place.
         if (given[asked.First] is not { } one || given[asked.Second] is not { } other || IsNoObjectOfType(one) || IsNoObjectOfType(other)) return;
+        // No reference leads to a struct that was put into an object here. When the object was given to this method, what the other one leads to was given, too, or nobody has both: `RequirePlacesApart` asks for each place that is
+        // written, also by a call, and each such object.
+        if (callee is not null && (IsBox(callee.Parameters[asked.First]) || IsBox(callee.Parameters[asked.Second]))) return;
         ModelPlace a = Below(one, PathOf(asked.First, asked.FirstPath)), b = Below(other, PathOf(asked.Second, asked.SecondPath));
         if (IsOutOfAContainer(a, state) is var isOutA && IsOutOfAContainer(b, state) is var isOutB && (isOutA || isOutB))
         {
@@ -2855,7 +2868,7 @@ internal sealed partial class MethodTranslator
         if (model.GivesOwn && (model.GivesBack is not { } own || (given[own.Parameter] is { } from && from != _null && from.Place is null))) throw Refuse("a result that the caller may have already", instruction);
         RequireNotGivenAwayUnfinished(callee, model, given, state, instruction);
         _callIsHarmless = !HasEffect(model, isNew);
-        foreach (PlacesApart asked in model.Apart) RequireApart(asked, given, state, instruction);
+        foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
         _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
         AskKeysOf(model, given);
         bool isObject = isNew && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType);

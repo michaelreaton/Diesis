@@ -402,7 +402,9 @@ theorem swap_is_right (a b : BitVec 32) (apart : DifferentPlaces "a" "b") : Comp
 Nothing can prove `DifferentPlaces`, so it stands in the statement, and in `States` of the test, where a reader sees it. It says that what the two parameters have when the call begins shares nothing: not one array, list, object or
 variable, neither in the other, no two spans that overlap, also not as numbers of other types, and no span over a field or an element of the other. A reference to a number of another type counts too: `ref MemoryMarshal.Cast<int, byte>(values)[0]` is a `ref byte` into an `int[]`, so `static bool TryRead(byte[] from, out int value)`, which writes to `value`, asks for it. And so does one to another struct:
 in a type with `[StructLayout(LayoutKind.Explicit)]`, which needs no `unsafe`, a `Seat` and a `Coupon` can lie over each other, also with a text in each. Two parameters that are `ref`, `in`, `out` or a span are asked for it unless one of them has nothing but objects
-in it and the other has none, as `ref string` and `ref int`: .NET loads no type in which an object lies over a number. A struct that says its size or where its fields are counts as one with numbers, since it can have room that is no field. Of an array or an object it is known what is in it, so `Seat[]` and `ref Coupon` need no condition, but `Seat[]` and `ref int` do. A field goes by its name, as in `"rows.Upper"`. A method that only gives a field another array, as in `rows.Upper = []`, writes into no array and needs no condition about the arrays. One that takes the old array out and hands it on, as in `int[] taken = rows.Upper; rows.Upper = []; return taken;`,
+in it and the other has none, as `ref string` and `ref int`: .NET loads no type in which an object lies over a number. A struct that says its size or where its fields are counts as one with numbers, since it can have room that is no field. Of an array or an object it is known what is in it, so `Seat[]` and `ref Coupon` need no condition, but `Seat[]` and `ref int` do. An `object` that the method tests for a struct or a number is a
+place of it, too: a struct that is called by way of an interface is called in its object, so the `this` of `((IFollows)boxed).Follow(boxed)` leads into `boxed`. With an array or a class beside it no condition is needed, and a `ref string` needs one only when the struct has a text or an object in it. Diesis does not look at what comes first: a
+`TryGet(object? input, out int value)` is asked for it, too, though it may take the number out of the object before it writes. A field goes by its name, as in `"rows.Upper"`. A method that only gives a field another array, as in `rows.Upper = []`, writes into no array and needs no condition about the arrays. One that takes the old array out and hands it on, as in `int[] taken = rows.Upper; rows.Upper = []; return taken;`,
 does need it: whoever gets the array can write to it, and `rows.Lower` may be the same one. `diesis --model`, `--start` and `--propose` write the condition by themselves. **A theorem with it says nothing about a call
 in which the two are one**, and Diesis does not look for such calls: a method that makes one has no model. Some methods are refused as before, since no condition helps: one that changes an object which may also stand in an array that it is given.
 
@@ -416,7 +418,7 @@ count, and neither do the fields of a class that has such an attribute or `[Seri
 ### An object behind an interface
 
 `static long Fee(IRules rules, long amount) => rules.IsSale ? 0 : Math.Min(amount, rules.Limit);` can do anything, because the class behind `IRules` can. What its model has for `rules` is a structure with
-what the properties give, and that is right as long as a property gives the same each time. So the model has a second name with a condition, as above:
+what the properties give, and that is right as long as a property gives the same whenever it is asked, from the beginning of the call on. So the model has a second name with a condition, as above:
 
 ```lean
 theorem fee_has_a_limit (rules : Compiled.Shop.IRules) (amount : BitVec 64) (steady : SteadyProperties "Shop.IRules") (positive : 0 ≤ rules.Limit.toInt) :
@@ -427,7 +429,7 @@ theorem fee_has_a_limit (rules : Compiled.Shop.IRules) (amount : BitVec 64) (ste
   · simp only [Outcome.returns]; split <;> numbers
 ```
 
-Nothing can prove `SteadyProperties`. It says of every object that the method is given behind this interface, and of those that its properties give: **each property gives the same whenever it is asked, throws nothing and
+Nothing can prove `SteadyProperties`. It says of every object that the method is given behind this interface, and of those that its properties give: **each property gives the same whenever it is asked, from the beginning of the call on, throws nothing and
 changes nothing.** A class with fields that are `readonly` is like that. One that reads a clock, counts its calls or can be changed by the same method is not, and a theorem says nothing about it.
 
 The structure has the properties with a getter, also those of the interfaces that the interface asks for, and those with a body. The class can fill them in its own way, so they can give anything: a theorem holds for every class.
