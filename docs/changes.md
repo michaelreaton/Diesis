@@ -13,6 +13,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   which class that is. [The guide](../proving/docs/compiled-code.md) has a table of what is asked for when.
   @@NUMBERS@@
 - **What `Check` still does not see** is what .NET or a package calls by itself: `CompareTo` while a list is sorted, `Equals` in `list.Contains(price)`, and the properties that a serializer reads. `CheckByRunning` names these.
+- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
+  while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
+  the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
+  end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
 
 ## Changes in 2.3.0
 
@@ -55,6 +59,13 @@ known. We and our reviewers found the others beside them, and no user has report
   went by the whole name, and took such a struct for a plain one. For these attributes, and for `InternalsVisibleTo`, it compares as the runtime does now. No C# compiler writes such an attribute by itself.
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
+
+**`diesis --propose` finds more examples with texts** ([263](https://github.com/michaelreaton/Diesis/issues/263)). It puts characters in front of the texts that the code names, and joins two of them. So it finds
+`"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`. It also tries two records
+that are equal, or differ in one part only.
+
+**A request when it finds a bug.** Beneath the first example against a claim about your code, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
+and others learn that their code can be checked, too. [It is a request and not a condition](../README.md#credit), and the licence is the same as before.
 
 **Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
 for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both

@@ -185,7 +185,7 @@ source can make a tactic choose another proof.
 ## How fast is it?
 
 **Diesis 2.1.0 placed 5th of 44** in the
-[31 December 2026 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/52930826364).
+[1 January 2027 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643).
 It accepted every valid proof and rejected every invalid one. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more

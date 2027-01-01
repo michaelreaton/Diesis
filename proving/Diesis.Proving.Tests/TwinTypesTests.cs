@@ -489,22 +489,15 @@ public sealed class TwinTypesTests
                 code.Emit(OpCodes.Ret);
                 integers.CreateType();
             });
-            var context = new AssemblyLoadContext("twins", isCollectible: true);
-            try
+            var context = LoadedCopies.New("twins");
+            (string states, string print) = CodeProofsTests.Agreed("Claims.sign_is_one_of_three");
+            Type right = context.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers")!, wrong = context.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("Diesis.Samples.Integers")!;
+            foreach ((Type about, ClaimStatus expected) in new[] { (right, ClaimStatus.Proved), (wrong, ClaimStatus.CodeChanged), (right, ClaimStatus.Proved) })
             {
-                (string states, string print) = CodeProofsTests.Agreed("Claims.sign_is_one_of_three");
-                Type right = context.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers")!, wrong = context.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("Diesis.Samples.Integers")!;
-                foreach ((Type about, ClaimStatus expected) in new[] { (right, ClaimStatus.Proved), (wrong, ClaimStatus.CodeChanged), (right, ClaimStatus.Proved) })
-                {
-                    ClaimResult result = CodeProofsTests.Proofs.Check(new CodeClaim { Theorem = "Claims.sign_is_one_of_three", States = states, Fingerprint = print, AboutTypes = [about] });
-                    Assert.True(result.Status == expected, result.Message);
-                }
-                Assert.Equal(9, wrong.GetMethod("Sign")!.Invoke(null, [1]));
+                ClaimResult result = CodeProofsTests.Proofs.Check(new CodeClaim { Theorem = "Claims.sign_is_one_of_three", States = states, Fingerprint = print, AboutTypes = [about] });
+                Assert.True(result.Status == expected, result.Message);
             }
-            finally
-            {
-                context.Unload();
-            }
+            Assert.Equal(9, wrong.GetMethod("Sign")!.Invoke(null, [1]));
         }, isLoadedFrom: true);
 
     private const string SignTheorem = "Claims.sign_is_one_of_three";
@@ -1037,7 +1030,7 @@ public sealed class TwinTypesTests
             string samples = Path.Combine(folder, "Diesis.Samples.dll");
             File.Copy(CompiledCodeSupport.Samples(true), samples);
             Type kept = CodeProofsTests.Sample("NullWays").GetNestedType("Kept`1", BindingFlags.NonPublic)!, wrap = CodeProofsTests.Sample("NullWays").GetNestedType("Wrap`1", BindingFlags.NonPublic)!;
-            var context = new AssemblyLoadContext("twins", isCollectible: true);
+            var context = LoadedCopies.New("twins");
             var levels = new List<Type>();
             foreach ((string name, Type number) in s_twins)
             {
@@ -1065,7 +1058,6 @@ public sealed class TwinTypesTests
                 }
                 user.CreateType();
             });
-            context.Unload();
             using CodeLibrary library = Open(folder, "Written");
             CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll")), read = library.Open(samples);
             foreach (string type in new List<string> { "Kept", "Wrap" })
@@ -1294,25 +1286,18 @@ public sealed class TwinTypesTests
                 }
                 user.CreateType();
             });
-            var context = new AssemblyLoadContext("twins", isCollectible: true);
-            try
+            var context = LoadedCopies.New("twins");
+            (string states, string print) = CodeProofsTests.Agreed("Claims.sign_is_one_of_three");
+            ClaimResult result = CodeProofsTests.Proofs.Check(new CodeClaim
             {
-                (string states, string print) = CodeProofsTests.Agreed("Claims.sign_is_one_of_three");
-                ClaimResult result = CodeProofsTests.Proofs.Check(new CodeClaim
-                {
-                    Theorem = "Claims.sign_is_one_of_three",
-                    States = states,
-                    Fingerprint = print,
-                    AboutNames = ["User.Next, Written"],
-                    AboutTypes = [context.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("User")!],
-                });
-                Assert.Equal(ClaimStatus.CodeChanged, result.Status);
-                Assert.Contains("an array with more than 32 dimensions", result.Message, StringComparison.Ordinal);
-            }
-            finally
-            {
-                context.Unload();
-            }
+                Theorem = "Claims.sign_is_one_of_three",
+                States = states,
+                Fingerprint = print,
+                AboutNames = ["User.Next, Written"],
+                AboutTypes = [context.LoadFromAssemblyPath(Path.Combine(folder, "Written.dll")).GetType("User")!],
+            });
+            Assert.Equal(ClaimStatus.CodeChanged, result.Status);
+            Assert.Contains("an array with more than 32 dimensions", result.Message, StringComparison.Ordinal);
         }, isLoadedFrom: true);
 
     /// <summary>
@@ -1509,10 +1494,9 @@ public sealed class TwinTypesTests
     /// <param name="isFromFile">Whether somebody asks the assemblies for their files.</param>
     internal static void InDotnet(string folder, string name, Action<Assembly> then, bool isFromFile = false)
     {
-        var context = new AssemblyLoadContext("twins", isCollectible: true);
+        var context = LoadedCopies.New("twins");
         context.Resolving += (own, wanted) => File.Exists(Path.Combine(folder, wanted.Name + ".dll")) ? Load(own, wanted.Name!) : null;
         then(Load(context, name));
-        context.Unload();
 
         Assembly Load(AssemblyLoadContext into, string file)
             => Path.Combine(folder, file + ".dll") is var path && isFromFile ? into.LoadFromAssemblyPath(path) : CompiledCodeSupport.LoadCopy(into, path);

@@ -191,16 +191,14 @@ public class BirthsOfObjectsTests
     /// <summary>Each run has both assemblies for itself. What one leaves in a static field does not meet the next one.</summary>
     private static string[] Run(bool optimized, string name)
     {
-        var context = new AssemblyLoadContext("births", isCollectible: true);
+        AssemblyLoadContext context = LoadedCopies.New("births");
         Assembly samples = CompiledCodeSupport.LoadCopy(context, CompiledCodeSupport.Samples(optimized));
         Type tests = CompiledCodeSupport.LoadCopy(context, CompiledCodeSupport.OldTests(optimized)).GetType(Samples, throwOnError: true)!;
         tests.GetMethod("Before" + name)?.Invoke(null, []);
         var ran = (List<string>)samples.GetType(Project, throwOnError: true)!.GetField("Ran")!.GetValue(null)!;
         ran.Clear();
         tests.GetMethod(name)!.Invoke(null, []);
-        string[] methods = [.. ran.Distinct().Select(static m => $"{Project}.{m}")];
-        context.Unload();
-        return methods;
+        return [.. ran.Distinct().Select(static m => $"{Project}.{m}")];
     }
 
     // ---- assemblies that are written here ---------------------------------------------------------

@@ -8,7 +8,6 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -123,7 +122,7 @@ public class InitializerTests
         owner.CreateType();
 
         string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "Written.dll");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("Written", isCollectible: true);
+        var context = LoadedCopies.New("Written");
         try
         {
             written.Save(path);
@@ -140,7 +139,6 @@ public class InitializerTests
         }
         finally
         {
-            context.Unload();
             Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
         }
     }
@@ -168,11 +166,10 @@ public class InitializerTests
 
         object? Read(string path, bool writes)
         {
-            var context = new System.Runtime.Loader.AssemblyLoadContext("objects", isCollectible: true);
+            var context = LoadedCopies.New("objects");
             Assembly loaded = context.LoadFromAssemblyPath(path);
             if (writes) loaded.GetType("Diesis.Samples.WholeConstructors+HasObjects")!.GetMethod("Write" + name)!.Invoke(null, null);
             object? read = loaded.GetType("Diesis.Samples.WholeConstructors+Refused" + name)!.GetMethod("Of")!.Invoke(null, null);
-            context.Unload();
             return read;
         }
     }
@@ -191,7 +188,7 @@ public class InitializerTests
     private static void Compare(string within, string[] expected, int leastFailing, bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("initializers", isCollectible: true);
+        var context = LoadedCopies.New("initializers");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -227,7 +224,6 @@ public class InitializerTests
                     if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception ?? "does not"}");
                 }
             }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong)}");
         string[] missing = [.. expected.Except(modeled).Order(StringComparer.Ordinal)], more = [.. modeled.Except(expected).Order(StringComparer.Ordinal)];
         Assert.True(missing.Length == 0 && more.Length == 0, $"no model any more: {string.Join(" ", missing)}\na model now: {string.Join(" ", more)}\n{string.Join("\n", refused.Where(r => missing.Any(m => r.StartsWith(m + ":", StringComparison.Ordinal))))}");
@@ -297,10 +293,9 @@ public class InitializerTests
             file[at + mark.Length - 1] = 0x73;
             File.WriteAllBytes(path, file);
             Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Use"));
-            var context = new AssemblyLoadContext("damaged", isCollectible: true);
+            var context = LoadedCopies.New("damaged");
             MethodInfo use = CompiledCodeSupport.LoadCopy(context, path).GetType("User")!.GetMethod("Use")!;
             Assert.IsType<TypeInitializationException>(Assert.Throws<TargetInvocationException>(() => use.Invoke(null, null)).InnerException);
-            context.Unload();
         });
 
     private const int Mark = 0x1E5D0CC5;

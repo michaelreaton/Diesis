@@ -12,7 +12,6 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
-using System.Runtime.Loader;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -184,7 +183,7 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
     private static Assembly Load(string path)
     {
         using var file = new MemoryStream(File.ReadAllBytes(path));
-        return new AssemblyLoadContext(null, isCollectible: true).LoadFromStream(file);
+        return LoadedCopies.New(null).LoadFromStream(file);
     }
 
     private static void OnLargeStack(Action work)

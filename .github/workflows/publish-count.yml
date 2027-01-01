@@ -1,0 +1,185 @@
+name: Publish the count of models
+
+# How many methods of public .NET libraries, and of Diesis's own kernel, have a model. It runs by hand, and for a release branch as soon as it has
+# another version than the one that was counted, or other sources. proving/scripts/count-models.py counts, and writes the progress report, the README
+# and the pictures. Nobody copies a number.
+#
+# The libraries are strangers' code. They are checked against the SHA-256 in proving/libraries.json and only read, never run, and the jobs that read
+# them have no right to write anything. The job that commits takes one file of numbers from them. It checks that the file has the right form, was
+# counted from this very state of the sources and changes nothing but the count. It writes the pages itself, and commits only the files that are
+# named below. No pull request starts this.
+
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-count-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  look:
+    name: Ask whether this was counted
+    if: github.repository == 'michaelreaton/Diesis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      count: ${{ steps.look.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the version and the sources with those that have numbers
+        id: look
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          said="$(python3 -B proving/scripts/count-models.py --due)"
+          echo "$said"
+          if [[ "$EVENT" == workflow_dispatch || "$said" != "This was counted." ]]; then echo "count=true" >> "$GITHUB_OUTPUT"; fi
+
+  count:
+    name: Count, part ${{ matrix.part }} of 4
+    needs: look
+    if: needs.look.outputs.count == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      # When the translator fails on a method, the other parts still say where else it does.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Whatever lies there is compared with the list again before it is read.
+      - name: Keep the downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/downloads
+          key: counted-libraries-${{ hashFiles('proving/libraries.json') }}
+
+      - name: Count
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir "$RUNNER_TEMP/sums"
+          python3 -B proving/scripts/count-models.py --part "$PART/4" --tally "$RUNNER_TEMP/sums/$PART.json" \
+            --reports "$RUNNER_TEMP/reports" --cache "$RUNNER_TEMP/downloads"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums-${{ matrix.part }}
+          path: ${{ runner.temp }}/sums
+          if-no-files-found: error
+          retention-days: 7
+
+      # A line for each method with its answer. Nothing here reads them again: they are for people.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: answers-${{ matrix.part }}
+          path: ${{ runner.temp }}/reports
+          retention-days: 30
+
+  sum:
+    name: Put the parts together
+    needs: count
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sums-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/sums
+
+      # A version can have numbers of an earlier state of its branch. They are replaced.
+      - name: Make the new file of numbers
+        run: |
+          mkdir "$RUNNER_TEMP/count"
+          python3 -B proving/scripts/count-models.py --again --tallies "$RUNNER_TEMP"/sums/*.json --data "$RUNNER_TEMP/count/progress.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: count
+          path: ${{ runner.temp }}/count
+          if-no-files-found: error
+          retention-days: 30
+
+  # A count for another branch stays an artifact.
+  write:
+    name: Commit the count
+    needs: sum
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: count
+          path: ${{ runner.temp }}/count
+
+      # The push is only for a branch that still stands at the commit that was counted. When somebody has pushed in the meantime it fails, and the run
+      # for that commit counts again. A branch that is gone is not made again.
+      - name: Write the pages, and commit those that are named here and no others
+        id: commit
+        env:
+          PAGES: README\.md|docs/images/(progress|kernel)-(dark|light)\.svg|proving/docs/progress\.(json|md)
+        run: |
+          set -euo pipefail
+          python3 -B proving/scripts/count-models.py --take "$RUNNER_TEMP/count/progress.json"
+          if [[ -z "$(git status --porcelain)" ]]; then echo "nothing changed"; exit 0; fi
+          other="$(git status --porcelain | grep -vxE " M ($PAGES)" || true)"
+          if [[ -n "$other" ]]; then echo "changed, and not ours to commit: $other"; exit 1; fi
+          python3 -B scripts/check-reports.py
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -a -m "Count the methods with a model for $(jq -r .version proving/docs/progress.json)"
+          git push --force-with-lease="$GITHUB_REF:$GITHUB_SHA" origin "HEAD:$GITHUB_REF"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  # A commit by a workflow starts no other one, and the pull request of the release needs its required check.
+  check:
+    name: Start CI for that commit
+    needs: write
+    if: needs.write.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run ci.yml --ref "$GITHUB_REF_NAME" -f platforms=linux

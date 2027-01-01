@@ -117,7 +117,7 @@ public class BitOperationsTests
     {
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits.Of Diesis.Samples.DoublesOfBits.OfSigned Diesis.Samples.DoublesOfBits.Short Diesis.Samples.DoublesOfBits.ShortOfSigned");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         int runs = 0;
@@ -145,7 +145,6 @@ public class BitOperationsTests
                 }
             }
         });
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > 12000, $"only {runs} runs");
     }

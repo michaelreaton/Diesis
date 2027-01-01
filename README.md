@@ -12,6 +12,7 @@
 [![AI and agents welcome](docs/images/badge-agents.svg)](#ai-is-welcome-here)
 [![Sponsor Diesis](docs/images/badge-sponsor.svg)](https://github.com/sponsors/michaelreaton)
 
+**[Proof Driven Development](#proof-driven-development)** ·
 **[Prove a C# method](#prove-a-c-method)** ·
 **[Bugs it found](#bugs-found-with-diesis)** ·
 **[Progress](#what-it-can-read)** ·
@@ -41,8 +42,40 @@ Diesis is two things in one tool: **a prover for C# methods**, and the **indepen
 [Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 13 seconds.
 
 > [!IMPORTANT]
-> Please update to 2.2.0. Versions 2.0.0 to 2.1.1 can accept a proof of `False` from a large file made for it, [when several workers check it](docs/changes.md#changes-in-220),
-> and some of their models of C# methods did not say what .NET does. Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
+> Please update to 2.3.0. Some models of C# methods in all versions before it [did not say what .NET does](docs/changes.md#changes-in-230). Versions 2.0.0 to 2.1.1 can also accept a proof of `False` from a
+> large file made for it, [when several workers check it](docs/changes.md#changes-in-220). Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
+
+<a id="proof-driven-development"></a>
+
+## Proof Driven Development, for the C# you already have
+
+**Red, green, QED.** In Test Driven Development you write an example, see it fail, and make it pass. In Proof Driven
+Development you write a rule, a machine looks for an input that breaks it, and you are done when there is a proof
+for every input that the rule allows.
+
+| | With tests | With proofs |
+|---|---|---|
+| **Say what is right** | An example: 12 cents become 10 | A rule, in C#: every amount goes to the nearest five cents |
+| **Red** | The example fails | Diesis names an amount that breaks the rule: `int.MinValue` |
+| **Green** | The examples pass | You repair the code, or say from which amount on the rule holds. Then there is a proof for all of them |
+| **Change it later** | Run the examples again | The proof counts only for the compiled code that it was made for, and `dotnet test` notices the change |
+
+The Diesis way of doing it has four rules:
+
+1. **Start with one method.** Your language, your project and `dotnet test` stay as they are. Nothing is rewritten.
+2. **Prove what runs.** Diesis reads the compiled method, not its source, and `dotnet test` compares the proof with the
+   method that it has loaded.
+3. **Take nobody's word.** You or an AI agent may write the code, the rule and the proof. A kernel checks the proof, and so does a
+   second one that shares no code with it, when it can finish in time. A person reads the rule.
+4. **A test leaves last.** Diesis reads which methods of yours an old test calls. The test stays until a proof speaks about each of
+   them, or you say that one is only a helper. [It cannot see every call](proving/docs/compiled-code.md#from-an-old-test-to-a-proof-with-one-command).
+
+A proof of the wrong rule proves the wrong thing, so read the rule as you would read a test. And Diesis cannot read
+most methods of a large program yet. It says which, and [we count how far we are](#what-it-can-read).
+
+<sub>The name is not ours. Ben Goodspeed [used it in 2015](https://arxiv.org/abs/1512.02102) for programs with dependent types, and
+Microsoft Research [described it for Rust](https://www.microsoft.com/en-us/research/blog/formally-verifying-agent-written-full-stack-web-apps-with-pdd-kit/)
+in November 2026. This is our way of doing it in C#.</sub>
 
 <a id="is-your-c-method-right-for-every-input"></a>
 
@@ -93,7 +126,7 @@ We want one for all C# code that has a definite meaning. This is how far we are,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/progress-dark.svg">
-  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %." src="docs/images/progress-light.svg" width="816">
+  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 48,030, 24 %." src="docs/images/progress-light.svg" width="816">
 </picture>
 
 **[The progress report](proving/docs/progress.md)** has the count for each library, what stops the other methods, and what comes next. We count again for
@@ -169,7 +202,7 @@ the proofs have to be written. This is how far we are:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/kernel-dark.svg">
-  <img alt="Of the 2,629 methods of Diesis's own kernel, 535 have a model in Lean, 20 %, and 7 have a proof about their answers." src="docs/images/kernel-light.svg" width="816">
+  <img alt="Of the 2,632 methods of Diesis's own kernel, 536 have a model in Lean, 20 %, and 7 have a proof about their answers." src="docs/images/kernel-light.svg" width="816">
 </picture>
 
 - **Proved so far:** [four small calculations](proving/kernel/README.md) in seven methods, for every input that the kernel can give them. Among them are the keys under which the kernel remembers answers. Every test run compares these
@@ -209,7 +242,7 @@ A wrong proof, a `sorry` or a new axiom fails the run and is marked at its line:
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
 ```
 
 <a id="give-it-to-an-ai-agent"></a>**From an AI agent** such as Claude Code, through a
@@ -243,18 +276,21 @@ CheckResult result = ProofChecker.Check("proof.ndjson",
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mathlib-dark.svg">
-  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 60 of processor time over eight threads, and 14 on the clock." src="docs/images/mathlib-light.svg" width="816">
+  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 59 of processor time over eight threads, and 13 on the clock." src="docs/images/mathlib-light.svg" width="816">
 </picture>
 
+<a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>
+
+<!-- the Arena: written by scripts/update-reports.py -->
 Both are official results of the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on
 Lean 4.38.0-rc1 and the same type of machine, from runs on different days:
-[Diesis 2.0.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575477) on 27 December 2026,
-[Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December.
+[Diesis 2.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103) on 28 December 2026,
+[Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December 2026.
 
-<a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>In that Arena,
-**Diesis 2.1.0 placed 5th of 44** on 31 December and gave the expected verdict on all 503 tests that have one. The first
-four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
+In that Arena, **Diesis 2.1.0 placed 5th of 44** on 1 January 2027 and gave the expected verdict on all 503 tests that have one.
+The first four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
 [The ranking and all figures](docs/arena.md)
+<!-- end of the Arena -->
 
 <a id="what-it-tells-you-and-what-it-does-not"></a>
 

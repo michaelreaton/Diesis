@@ -10,7 +10,6 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -262,7 +261,7 @@ public sealed class HandWrittenCodeTests
     public void An_old_test_reaches_a_method_whose_name_is_not_that_of_its_place()
     {
         string folder = Directory.CreateTempSubdirectory().FullName;
-        var context = new AssemblyLoadContext("old test", isCollectible: true);
+        var context = LoadedCopies.New("old test");
         try
         {
             var project = new PersistedAssemblyBuilder(new AssemblyName("Project"), typeof(object).Assembly);
@@ -307,7 +306,6 @@ public sealed class HandWrittenCodeTests
         }
         finally
         {
-            context.Unload();
             Directory.Delete(folder, recursive: true);
         }
     }
@@ -445,7 +443,7 @@ public sealed class HandWrittenCodeTests
         var written = new PersistedAssemblyBuilder(new AssemblyName("Written"), typeof(object).Assembly);
         write(written.DefineDynamicModule("Written"));
         string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "Written.dll");
-        var context = new AssemblyLoadContext("Written", isCollectible: true);
+        var context = LoadedCopies.New("Written");
         try
         {
             written.Save(path);
@@ -453,7 +451,6 @@ public sealed class HandWrittenCodeTests
         }
         finally
         {
-            context.Unload();
             Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
         }
     }

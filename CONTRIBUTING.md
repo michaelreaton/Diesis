@@ -178,20 +178,24 @@ more than it gains.
 
 ## Before a release or a new entry in the Arena: bring our reports up to date
 
-Three things that we say about ourselves grow old: how much C# Diesis reads, how far it is with its own kernel, and what became of the bugs that
-it found in other libraries. So each release, and each new entry in the Lean Kernel Arena, brings them up to date:
+Some things that we say about ourselves grow old: how much C# Diesis reads, how far it is with its own kernel, what became of the bugs that
+it found in other libraries, and its place in the Arena. So each release, and each new entry in the Lean Kernel Arena, brings them up to date:
 
-1. **How much C# it reads.** Ask `diesis --model` for each method of the 99 libraries, and for each method of `Diesis.Core.dll`. The numbers go into
-   [the progress report](proving/docs/progress.md), into `docs/images/draw.py`, which makes the pictures, and into the words for them in the README.
-   The report says *Last counted for version X, on DATE*.
-2. **The bugs.** `python3 proving/scripts/bug-reports.py` prints for each report what its page on GitHub says now, and the newest versions of the
-   library. Try a repair that is out with the example of its report before you write *released* into [the list](proving/docs/bugs-found.md).
-   The list says *Last looked at for version X, on DATE*. The table in the README and the sentences below it follow the list.
-3. **The Arena.** The place, the speed and the memory in the README, in [docs/arena.md](docs/arena.md) and in [docs/nuget.md](docs/nuget.md) come
-   from the newest published run, and name the version that ran in it.
+1. **How much C# it reads.** Push the new version to a branch `release/X`. The workflow [Publish the count of models](.github/workflows/publish-count.yml) counts, and commits
+   the numbers, the pages and the pictures to it. It counts again when the kernel or the translator changes there, so merge `main` into the branch first: no version goes out with
+   the count of other sources. On your own machine, `python3 proving/scripts/count-models.py --again` does the same. Write only what the numbers do not say, such as why a version has fewer.
+2. **The bugs.** The workflow [Publish our reports](.github/workflows/publish-reports.yml) asks GitHub twice a day and writes down by itself when a
+   repair is proposed or merged. What a maintainer wrote, and a new version that may have a repair, it puts into an issue, because somebody has to
+   read or try that: run the example of the report before you write *released* into [the list](proving/docs/bugs-found.md). `python3 proving/scripts/bug-reports.py`
+   prints all that GitHub says. The list says *Last looked at for version X, on DATE*.
+3. **The Arena.** The same workflow reads the newest published results, and writes when a figure has changed. The place, the speed and the memory in the README, in its picture, in
+   [docs/arena.md](docs/arena.md) and in [docs/nuget.md](docs/nuget.md) are written from them, and nobody changes them by hand. To do it now, run
+   `python3 scripts/update-reports.py`.
+4. **The version.** `python3 scripts/update-reports.py --version X` writes it into the project files and into every example that names a release.
 
-`python3 scripts/check-reports.py --release` fails if the first two are not for the version in the project files. The workflow that publishes the
-packages runs it before anything else. CI runs it without `--release` for each change, and asks only whether all places say the same.
+`python3 scripts/check-reports.py --release` fails if the first two are not for the version in the project files. Run it on the merged tree before the
+release goes into `main`. The workflow that publishes the packages runs it again before anything else. CI runs it without `--release` for each
+change, and asks whether all places say the same.
 
 ## Everything else
 
