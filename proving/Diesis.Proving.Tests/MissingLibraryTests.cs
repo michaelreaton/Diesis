@@ -40,7 +40,8 @@ public class MissingLibraryTests
             Assert.NotEmpty(methods);
             foreach (CilMethod method in methods)
             {
-                CodeModels.InMemoryWithCallees(method);
+                // What is compared is what stands in a file of Lean, too.
+                new CodeModels().AddInMemory(method);
                 MemoryCheck check = runs.CheckInPieces(method, 40, seed => new RealInputs(new Random((7919 * seed) + 1), loaded));
                 // A field of a struct that nobody knows is the one thing here without an answer.
                 bool isEnd = !isThere && method.Name == "OtherOf";

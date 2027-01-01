@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
@@ -56,6 +57,8 @@ internal static class Names
     public static int AsAnother(ref Node a) => Unsafe.As<Node, Leaf>(ref a).Row.Length;
     public static void PutAnother(ref string a, object it) => Unsafe.As<string, object>(ref a) = it;
     public static int OfTheFirst(ref Kept a) => Unsafe.As<Kept, string>(ref a).Length;
+    /// <summary>The library has a hidden class with the name of a hidden one of .NET, and here methods of both run that have one name.</summary>
+    public static int RoomFor(int count) { var set = new HashSet<int>(count & 31); return HashHelpers.GetPrime(set.EnsureCapacity(0) + 1); }
     public static int[] Shared(int[] row, Node a, Node b) { a.Row = row; b.Row = row; a.Row[0] = 1; b.Row[0]++; return a.Row; }
 }
 

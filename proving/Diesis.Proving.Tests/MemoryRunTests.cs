@@ -338,6 +338,23 @@ public class MemoryRunTests
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
 
+    /// <summary>A library can have a hidden class with the name of one of .NET, and then both can be in one file of Lean. Whoever asks for the method itself still finds it by its model.</summary>
+    [Fact]
+    public void A_hidden_class_with_a_name_of_dotnet_has_its_library_in_the_name_of_the_model()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            const string Name = "Compiled.System.Collections.HashHelpers.GetPrime";
+            string either = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Names.RoomFor")));
+            string[] models = [.. either.Split('\n').Where(static l => l.StartsWith("def " + Name, StringComparison.Ordinal)).Select(static l => l[4..(l.IndexOf(LeanNames.InMemory, StringComparison.Ordinal) + LeanNames.InMemory.Length)]).Distinct()];
+            Assert.Equal([Name + LeanNames.InMemory, Name + ".«in Diesis_Samples_Memory»" + LeanNames.InMemory], models.Order(StringComparer.Ordinal));
+            CilMethod own = Assert.Single(CodeModels.Find(assembly, "System.Collections.HashHelpers.GetPrime"));
+            Assert.Equal(Name, LeanNames.Of(own));
+            Assert.Equal(Name, LeanNames.WithoutMemory(LeanNames.OfInMemory(own)));
+            Assert.Equal(Name, LeanNames.WithoutMemory(LeanNames.OfInMemory(own) + LeanNames.When));
+            CilMethod usual = Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Names.Length"));
+            Assert.Equal(LeanNames.Of(usual) + LeanNames.InMemory, LeanNames.OfInMemory(usual));
+        });
+
     /// <summary>System.Private.CoreLib and System.Runtime.Numerics both have a type System.Number, and some of its methods have the same names.</summary>
     [Fact]
     public void Two_types_of_dotnet_with_one_name_have_two_names_in_Lean()
