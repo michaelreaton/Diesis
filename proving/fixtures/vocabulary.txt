@@ -256,6 +256,7 @@ Dotnet.Memory.keep
 Dotnet.Memory.keepAll
 Dotnet.Memory.keepCells
 Dotnet.Memory.keptName
+Dotnet.Memory.keptTypeText
 Dotnet.Memory.learnNumber
 Dotnet.Memory.learnObject
 Dotnet.Memory.length
@@ -486,6 +487,7 @@ Dotnet.together
 Dotnet.typeGives
 Dotnet.typeOf
 Dotnet.typeSays
+Dotnet.typeText
 Dotnet.unicodeLetter
 Eq
 HAdd.hAdd

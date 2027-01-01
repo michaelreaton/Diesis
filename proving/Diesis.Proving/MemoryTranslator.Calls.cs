@@ -394,7 +394,7 @@ internal sealed partial class MemoryTranslator
             },
             "System.Threading.Thread" => MeaningOfThread(called, count),
             "System.Runtime.DependentHandle" => MeaningOfDependentHandle(called, count),
-            "System.Exception" when called.Name == "GetClassName" => SomeText,
+            "System.Exception" when called.Name == "GetClassName" => NameOfClass,
             "System.Runtime.InteropServices.GCHandle" => called.Name switch
             {
                 "InternalAlloc" => MakeHandle,

@@ -25,6 +25,14 @@ internal sealed partial class RealMemory
         return NumberOf(Enum.GetNames(of).First(n => n == name));
     }
 
+    public string? TypeText(ulong type, string question) => question == "ToString" ? _objects[type].ToString() : (string?)typeof(Type).GetProperty(question)!.GetValue(_objects[type]);
+
+    public ulong KeptTypeText(ulong type, string question)
+    {
+        s_kept.GetOrAdd((Type)_objects[type], static t => t.GetType().GetProperty("Cache", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(t));
+        return TypeText(type, question) is { } text ? NumberOf(text) : 0;
+    }
+
     public ulong CurrentCulture => NumberOf(RealCultures.Asked(CultureInfo.CurrentCulture));
 
     public ulong PartOf(ulong culture, string property) => NumberOf(typeof(CultureInfo).GetProperty(property)!.GetValue((CultureInfo)_objects[culture])!);

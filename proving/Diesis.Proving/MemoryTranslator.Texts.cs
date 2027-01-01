@@ -71,9 +71,10 @@ internal sealed partial class MemoryTranslator
     /// <param name="units">Its characters.</param>
     /// <param name="memory">The memory with it.</param>
     /// <param name="state">What there is.</param>
-    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state)
+    /// <param name="canBeNull">Whether the object is null on some way. Then it has no characters there.</param>
+    private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state, bool canBeNull = false)
     {
-        _new.Add(text);
+        if (!canBeNull) _new.Add(text);
         _unitsOf.TryAdd(text, units);
         _lengths.TryAdd(text, KnownUnits(units) is { } known ? _values.Literal(32, (UInt128)known.Length) : _values.Length(units));
         IsOfClass(text, TypeOfText, state);
