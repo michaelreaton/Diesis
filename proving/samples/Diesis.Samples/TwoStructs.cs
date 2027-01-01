@@ -130,7 +130,7 @@ internal static class PlacesOfTwoTypes
     private struct Numbers { [FieldOffset(0)] public PerhapsARow Perhaps; [FieldOffset(0)] public long Long; }
 }
 
-/// <summary>Here no type of .NET lets both be one place: an object is never where a number is, and an array or an object has what its type says.</summary>
+/// <summary>Here no field of a class or a struct lets both be one place: an object is never where a number is, and an array or an object has what its type says. Only two references to other types in one place could, and the guide says that nobody does that.</summary>
 internal static class PlacesOfTwoTypesThatAreApart
 {
     public static int ATextAndANumber(ref string a, ref int b) { b = 9; return a.Length; }

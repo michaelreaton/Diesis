@@ -2549,13 +2549,14 @@ internal sealed partial class MethodTranslator
     private ModelValue? BitwiseOfBools(ILOpCode operation, ModelValue a, ModelValue b)
     {
         if (operation is ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul || (a.IsLiteral && b.IsLiteral)) return null;
-        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second) return null;
-        return _values.FromBool(operation switch
+        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second || a.Type != b.Type) return null;
+        // A `long` can be 1 or 0 because of a condition, too, and it stays as wide as it is.
+        return _values.Resize(_values.FromBool(operation switch
         {
             ILOpCode.And => _values.And(first, second),
             ILOpCode.Or => _values.Or(first, second),
             _ => _values.Not(_values.Equal(first, second)),
-        });
+        }), a.Type.Width, signed: false);
     }
 
     // ---- arithmetic that can fail ---------------------------------------------------------

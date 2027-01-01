@@ -196,6 +196,8 @@ internal sealed partial class ConstructorRun
         if (type.Kind != CilTypeKind.Primitive) return IsNumber(value) ? throw Refuse($"a number for {type.Text}") : value;
         return (type.Primitive, value) switch
         {
+            // In CIL a bool can have another number than 0 and 1, and .NET keeps it.
+            (PrimitiveTypeCode.Boolean, int n) when (byte)n > 1 => throw Refuse("a number that is used as a bool"),
             (PrimitiveTypeCode.Boolean or PrimitiveTypeCode.Byte, int n) => (int)(byte)n,
             (PrimitiveTypeCode.SByte, int n) => (int)(sbyte)n,
             (PrimitiveTypeCode.Int16, int n) => (int)(short)n,
