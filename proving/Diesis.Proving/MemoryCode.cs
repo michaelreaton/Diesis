@@ -95,6 +95,7 @@ internal sealed partial class MemoryCode
             if (_unknown.TryGetValue(from, out (bool, CilType?) unknown)) _unknown.Add(copy, unknown);
             if (_places.TryGetValue(from, out (Copy Copy, int Offset, int From) place)) _places.Add(copy, place);
         }
+        CopyOrder(copiedFrom);
     }
 
     /// <param name="method">The method.</param>
@@ -361,6 +362,7 @@ internal sealed partial class MemoryCode
             }
             else if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
             {
+                if (instruction.Operation != ILOpCode.Newobj) NoteOrder(body, k, copy, constrained);
                 Call(method, instruction, constrained, constrained is null && k > 0 ? LoadedBy(body, k - 1) : null, body.Around);
                 constrained = null;
             }

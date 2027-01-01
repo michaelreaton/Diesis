@@ -456,6 +456,7 @@ internal sealed partial class MemoryTranslator
                 }
             }
         }
+        AskOrderWhereNoWayCame();
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();

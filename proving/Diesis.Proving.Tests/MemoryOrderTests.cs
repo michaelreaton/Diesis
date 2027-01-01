@@ -1,0 +1,137 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata.Ecma335;
+using System.Runtime.CompilerServices;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>What only shows with a model that knows loops and calls with one memory.</summary>
+internal static class MemoryOrderSamples
+{
+    // The loop is entered at two places. What runs before its beginning is written once more in front of it.
+    public static int EqualsInALoopWithTwoBeginnings(bool isLate, string? s, int[] a)
+    {
+        int i = 0, sum = 0;
+        if (isLate) goto Late;
+    Again:
+        i++;
+    Late:
+        sum = unchecked(sum + Taken(a[i], s!.Equals("ab")));
+        if (i < 3) goto Again;
+        return sum;
+    }
+
+    public static int EqualsInTheMiddle(string? s, int[] a) => Taken(a[0], s!.Equals("ab")) + a[1];
+    public static int EndsWithAfterArray(string? s, int[] a) => Taken(a[0], s!.EndsWith("ab", StringComparison.Ordinal));
+    public static int StartsWithAfterArray(string? s, int[] a) => Taken(a[0], s!.StartsWith("ab", StringComparison.Ordinal));
+
+    // Nothing stands to the left of these when they run. .NET has finished with a choice before it goes on behind it.
+    public static int EqualsAfterAChoiceThatFails(bool isFirst, string? s, int n) => Taken(isFirst ? 5 / n : 7 % n, s!.Equals("ab"));
+    public static int EqualsBehindAStatement(string? s, int[] a) { int first = a[0]; return Taken(first, s!.Equals("ab")); }
+    public static int EqualsOfWhatTwoArraysHave(string?[] a, string?[] b, int n) => Taken(7 / n, string.Equals(a[0], b[0]));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Taken(int x, bool flag) => flag ? unchecked(x + 1) : x;
+}
+
+/// <summary>.NET does not keep to the order of the code around some calls. A model with one memory says nothing about a statement in which that shows.</summary>
+public sealed class MemoryOrderTests : IDisposable
+{
+    private const string Texts = "string.Equals with a constant text after an operand that has an effect", Larger = "Math.Min or Math.Max with NaN and an operand that has an effect";
+
+    private readonly Assembly _loaded = typeof(RuntimeOrderSamples).Assembly;
+    private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(RuntimeOrderSamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
+
+    public void Dispose() => _library.Dispose();
+
+    [Theory]
+    [InlineData(typeof(RuntimeOrderSamples), 90)]
+    [InlineData(typeof(MemoryOrderSamples), 2)]
+    public void No_model_says_something_else_than_dotnet(Type samples, int atLeast)
+    {
+        var wrong = new List<string>();
+        int compared = 0;
+        foreach (MethodInfo method in samples.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly).Where(static m => !m.IsGenericMethodDefinition))
+        {
+            MemoryCheck check;
+            try
+            {
+                CilMethod compiled = Compiled(method);
+                CodeModels.InMemoryWithCallees(compiled);
+                check = new MemoryRuns(_library, _loaded).Check(compiled, 60, new RealInputs(new Random(3), _loaded));
+            }
+            catch (NotModeledException)
+            {
+                // The next test has those of them that matter.
+                continue;
+            }
+            if (check.Difference is { } difference) wrong.Add($"{method.Name}: {difference}");
+            if (check.Same > 0) compared++;
+        }
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(compared, atLeast, int.MaxValue);
+    }
+
+    [Theory]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsAfterDivZero), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsAsSecondArg), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsHandedAfterArray), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfHandedText), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfHandedTextTurned), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsWhereItIsNull), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfNullAfterArray), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.StaticEqualsAfterItIsSet), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.StaticEqualsOfANameAfterADivision), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.MinMagnitudeAfterADivision), Larger)]
+    [InlineData(nameof(RuntimeOrderSamples.MaxMagnitudeBeforeADivision), Larger)]
+    [InlineData(nameof(RuntimeOrderSamples.MinOfFloatsAfterADivision), Larger)]
+    [InlineData(nameof(RuntimeOrderSamples.MinOfVectorsAfterADivision), Larger)]
+    [InlineData(nameof(MemoryOrderSamples.EqualsInALoopWithTwoBeginnings), Texts)]
+    [InlineData(nameof(MemoryOrderSamples.EqualsInTheMiddle), Texts)]
+    [InlineData(nameof(MemoryOrderSamples.EndsWithAfterArray), "string.EndsWith with a constant text after an operand that has an effect")]
+    [InlineData(nameof(MemoryOrderSamples.StartsWithAfterArray), "string.StartsWith with a constant text after an operand that has an effect")]
+    public void A_model_ends_before_a_statement_that_dotnet_runs_in_another_order(string name, string construct)
+        => Assert.Contains(RestsOf(name), c => c.Unknown!.EndsWith(construct, StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsPlain))]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsAfterSafeValue))]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsNonNullAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsAfterShortCircuit))]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsBeforeArray))]
+    [InlineData(nameof(RuntimeOrderSamples.TurnedEqualsAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.StaticEqualsAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.StaticOrdinalAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.OperatorEqualsAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.OperatorEqualsAfterItIsSet))]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfTwoNamesAfterArray))]
+    [InlineData(nameof(RuntimeOrderSamples.LeastAfterADivision))]
+    [InlineData(nameof(RuntimeOrderSamples.RootAfterADivision))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsBehindAStatement))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
+    public void A_model_goes_on_where_nobody_can_see_the_order(string name) => Assert.Empty(RestsOf(name));
+
+    /// <summary>.NET 10 and 11 do not always calculate it as its code says, and with a constant the whole method can be one that does not run.</summary>
+    [Theory]
+    [InlineData(nameof(RuntimeOrderSamples.Log2AfterADivision))]
+    [InlineData(nameof(RuntimeOrderSamples.Log2OfALongAfterADivision))]
+    [InlineData(nameof(RuntimeOrderSamples.Log2OfAConstantAfterADivision))]
+    [InlineData(nameof(RuntimeOrderSamples.Log2OfANativeNumberAfterADivision))]
+    public void A_method_with_a_logarithm_of_a_signed_number_has_no_model(string name)
+        => Assert.Equal(MethodTranslator.SignedLogarithm, Assert.Throws<NotModeledException>(() => CodeModels.InMemoryOf(Compiled(Named(name)))).Construct);
+
+    private static MethodInfo Named(string name) => (typeof(RuntimeOrderSamples).GetMethod(name) ?? typeof(MemoryOrderSamples).GetMethod(name))!;
+
+    private CilMethod Compiled(MethodInfo method)
+        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+
+    private MemoryCallStep[] RestsOf(string name)
+        => [.. MethodTranslator.EveryPlace(CodeModels.InMemoryOf(Compiled(Named(name))).Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.IsRest).Distinct()];
+}

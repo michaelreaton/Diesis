@@ -42,7 +42,6 @@ internal sealed partial class MemoryTranslator
     {
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
-        AskOperands(called, given, instruction, state, at!);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
             // Those of Unsafe work with the reference itself, and ask when they use what stands there.
