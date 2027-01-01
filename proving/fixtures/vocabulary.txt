@@ -25,6 +25,7 @@ BitVec.sdiv
 BitVec.sdivOverflow
 BitVec.setWidth
 BitVec.signExtend
+BitVec.sle
 BitVec.slt
 BitVec.smulOverflow
 BitVec.srem
@@ -32,6 +33,7 @@ BitVec.sshiftRight'
 BitVec.ssubOverflow
 BitVec.toNat
 BitVec.uaddOverflow
+BitVec.ule
 BitVec.ult
 BitVec.umulOverflow
 BitVec.usubOverflow
@@ -102,6 +104,7 @@ Dotnet.Decimal.ceiling
 Dotnet.Decimal.div
 Dotnet.Decimal.eq
 Dotnet.Decimal.floor
+Dotnet.Decimal.le
 Dotnet.Decimal.lt
 Dotnet.Decimal.mul
 Dotnet.Decimal.neg
@@ -155,6 +158,7 @@ Dotnet.Double.sin
 Dotnet.Double.sinh
 Dotnet.Double.sort
 Dotnet.Double.sort_perm
+Dotnet.Double.sortsBefore
 Dotnet.Double.sqrt
 Dotnet.Double.sub
 Dotnet.Double.tan
@@ -221,6 +225,7 @@ Dotnet.Single.sin
 Dotnet.Single.sinh
 Dotnet.Single.sort
 Dotnet.Single.sort_perm
+Dotnet.Single.sortsBefore
 Dotnet.Single.sqrt
 Dotnet.Single.sub
 Dotnet.Single.tan
@@ -241,11 +246,15 @@ Dotnet.Text.units
 Dotnet.Unicode.category
 Dotnet.Unicode.isWhiteSpace
 Dotnet.UsualKeys
+Dotnet.boolLe
 Dotnet.copy
+Dotnet.down
 Dotnet.instDecidableEqText
 Dotnet.lookup
 Dotnet.loop
 Dotnet.recursion
+Dotnet.sortBy
+Dotnet.sortBy_perm
 Eq
 HAdd.hAdd
 HAnd.hAnd

@@ -5,7 +5,7 @@ import DotnetBits
 open Dotnet
 
 /-!
-What `bit_by_bit`, `by_its_bits`, `by_its_numbers` and `by_its_quotients` prove, and what they have to refuse. Nothing is exported from this file.
+What `bit_by_bit`, `by_its_bits`, `by_its_numbers`, `by_its_order` and `by_its_quotients` prove, and what they have to refuse. Nothing is exported from this file.
 -/
 
 /-- Fails when a proof rests on more than Lean's own three axioms. -/
@@ -113,6 +113,25 @@ example (x : BitVec 32) (region : Text) : tax x region = .value (x + x) := by si
 /-- error: the claim is false for some values, or it needs more than its bits -/
 #guard_msgs (error, substring := true) in
 example (a : Text) : noneOrEmpty a = .value (a.isNull || decide (a = .of #[])) := by simp only [noneOrEmpty]; by_its_texts
+
+/-! ### Orders -/
+
+/-- `values.Reverse().First()`. -/
+def firstFromTheEnd (values : Array (BitVec 32)) : Outcome (BitVec 32) :=
+  if 0 < values.reverse.size then .value (values.reverse.getD 0 0#32) else .throws .invalidOperation
+/-- `values[^before]`. -/
+def oneBefore (values : Array (BitVec 32)) (before : BitVec 32) : Outcome (BitVec 32) :=
+  if (0#32).slt (BitVec.ofNat 32 values.size) then .value (values.getD (BitVec.ofNat 32 values.size - before).toNat 0#32) else .throws .invalidOperation
+
+theorem first_is_last (values : Array (BitVec 32)) (small : values.size < 2147483648) : firstFromTheEnd values = oneBefore values 1#32 := by simp only [firstFromTheEnd, oneBefore]; by_its_order
+theorem as_many (values : Array (BitVec 32)) : (sortBy BitVec.sle values values).size = (sortBy (down BitVec.ule) values values.reverse).size := by by_its_order
+#only_usual_axioms first_is_last as_many
+
+-- The last one but one.
+/-- error: omega could not prove the goal -/
+#guard_msgs (error, substring := true) in
+example (values : Array (BitVec 32)) (small : values.size < 2147483648) : firstFromTheEnd values = oneBefore values 2#32 := by
+  simp only [firstFromTheEnd, oneBefore]; by_its_order
 
 /-! ### Counts of bits -/
 

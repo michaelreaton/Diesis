@@ -313,9 +313,11 @@ status is 0 when each claim is proved and each assembly is the build that the te
 | `List<T>`; `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | the same `Array α`, with the elements in their order. Index, `Count`, `Add`, `Clear`, `ToArray`, and `foreach` have a model. An index outside is `.throws .argumentOutOfRange` |
 | `Dictionary<K, V>`: `d[key]`, `d[key] = value`, `Add`, `ContainsKey` and `TryGetValue`; `IDictionary<K, V>`, written to by `d[key] = value` only | `Array (K × V)`: the pairs that were written, in their order. The last pair with a key is the one that counts, and `Dotnet.lookup` finds it. The order in which .NET lists them is not in it. A method that looks for a key or writes one, in a dictionary that it is given, has [a condition](#what-a-dictionary-has-for-a-key) |
 | a lambda, a local function or a method handed to another method of your code | the called method has a model for each function that it is given |
-| LINQ over an array or a list: `Where`, `Select`, and at the end `Sum`, `Average`, `Max`, `Min`, `Count`, `Any`, `All`, `First`, `FirstOrDefault`, `ToArray` or `ToList` | one loop from the first element to the last, read when the end is called and not before. Each element goes through all steps before the next one is read, and an exception of a lambda comes where .NET throws it |
+| LINQ over an array, a list or the characters of a `string`: `Where`, `Select`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, and at the end `Sum`, `Average`, `Max`, `Min`, `Count`, `Any`, `All`, `First`, `Last`, `Single`, each of these three with `OrDefault`, `ToArray`, `ToList`, or `string.Concat` of a query that gives `char` | one loop from the first element to the last, read when the end is called and not before. Each element goes through all steps before the next one is read, and an exception of a lambda comes where .NET throws it. `Take` stops the loop when it has enough. `Distinct` keeps the first of the elements that are equal. A `string` that is null gives an `ArgumentNullException` at the first step |
+| `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `OrderDescending` and `Reverse` in such a query, by whole numbers of 8 to 128 bits, enums, `char`, `bool`, `double`, `float` or `decimal` | `Dotnet.sortBy`: the elements in the order of their keys, where those with equal keys stay as they stand. `values.Order().ToArray()` is `Dotnet.sortBy BitVec.sle values values`. See [below](#orders) |
 | a `static readonly` number, struct or text | its value. An array becomes a definition with its elements, up to 1,024: `Compiled.Shop.Prices.Rates`. When a number in the table changes, the proof no longer fits. A table can be chosen first, as in `(isLeap ? Leap : Usual)[month]` |
 | `Array.Fill`, `Clear`, `Copy`, `CopyTo`, `Reverse`, `List.AddRange`, `List.Reverse` | what they do, with the exceptions of .NET in their order. Into an array of a class that is not `sealed`, or of an interface, nothing is written, by these or in generic code, unless `ToArray` of the same method made it: it can really be an array of a derived class, and .NET throws for an object that is none of these. `Reverse` only moves what is there, so it has a model for each array of numbers, texts, structs, or objects that never change. That of objects that can change is refused, and so is `List.Reverse` of a part. Clearing an array of objects, or of structs with an object in them, leaves null there. It has a model for `string`, and where the type says that null can be there, as `Node?[]` does |
+| `Array.Sort`, `List.Sort` and `Sort` of a span, for whole numbers of 8 to 128 bits, enums, `char` and `bool`, without a comparer | the same `Dotnet.sortBy`. Equal numbers are the same number, so nobody can see which of them stands first. For `decimal` one can, since `1.0` and `1.00` are equal and print differently, and for structs and objects too, so these are refused. `double` and `float` have [an unknown order](#numbers-with-a-rounding-of-their-own) |
 | `Array.IndexOf`, `List.IndexOf` and `List.Contains`, also `LastIndexOf`, for whole numbers, `bool`, `char`, enums and `string` | one loop that compares each element, with -1 at its end. Other elements are refused, because their own `Equals` may say anything, and so are `nint`, `LastIndexOf` with a start, and `List.IndexOf` with one |
 | `foreach` | a loop with the number of the next element. A change of the list during it is refused |
 | `double`, `float` | `Dotnet.Double` and `Dotnet.Single`, `decimal` is `Dotnet.Decimal`: see [below](#numbers-with-a-rounding-of-their-own) |
@@ -348,7 +350,10 @@ without a model today: the bits of a `double` or `float` (`BitConverter.DoubleTo
 Of LINQ, these are refused:
 
 - `values.Sum()` over whole numbers in an array or a list, without a step before it, unless the array is made in the same method with fewer than 16 elements. From 16 elements on, .NET adds such numbers in several sums side by side, as many as the processor has room for. One of them can overflow where a sum from the first to the last does not, so what the method does depends on the machine. The same goes for `Average()` of `long`. `values.Sum(x => x)` goes from the first to the last, throws on every machine for the same inputs, and has a model.
-- `Max` and `Min` of `double`, all four of `float`, `Any()` after a `Select` without a `Where`, and every other method of LINQ, such as `OrderBy`, `GroupBy`, `Take` or `Last`.
+- `Max` and `Min` of `double`, and `Sum`, `Average`, `Max` and `Min` of `float`. `Max` and `Min` have a model for `decimal`, `char` and whole numbers up to 64 bits. Every other type is refused, and so is every other method of LINQ, such as `GroupBy`, `SelectMany` or `Contains`. A range or a default of your own, as in `Take(1..3)` and `LastOrDefault(-1)`, too.
+- a lambda that can fail or that changes something, where it depends on the build of .NET for which elements LINQ calls it: before `Last` and `LastOrDefault`, in a `Select` with `Any()` behind it and no filter, in a `Select` with a `Take` or `Skip` anywhere after it, and anywhere in a query with two `Take` or `Skip` in a row, with an order, or with `Reverse`. .NET has two builds of LINQ, one for speed and one for small programs, and only some of its ways ask the lambda for each element.
+- An order by a `string`, because each culture has another one, by a type of your own, or with a comparer.
+- `Distinct` of anything but whole numbers, enums, `bool`, `char` and `string`: other types can have an equality of their own. So has `decimal`, where `1.0` and `1.00` are equal and print differently.
 - a query that is given back, handed to another method, walked with `foreach`, or used in a loop outside of which it was made. End it with `ToArray()` or `ToList()` first.
 - a lambda that changes an array or list of its method, or the object with the list that is walked. One that only reads them has a model.
 
@@ -362,6 +367,31 @@ one stands in the caller's variable.
 
 Of a text, everything is refused that depends on a language or on more than its characters: `Compare`, `CompareTo`, `ToUpper`, `ToLower`, `StartsWith`, `EndsWith` and `IndexOf` with a text and without `StringComparison.Ordinal`, `Equals` and every search with another `StringComparison` than `Ordinal`, a text made from a number,
 `GetHashCode`, which differs from run to run, and whether two texts are the same object: `(object)a == b`, `ReferenceEquals` and `string.Intern`. So are `Equals` of a record class with an `object`, and `char.ToUpper`, `char.ToLower` and their relatives, which change a character as a language wants it. Only of `ToUpperInvariant` and `ToLowerInvariant`, and only for what is ASCII, there is a model: see the table above.
+
+### Orders
+
+`Dotnet.sortBy le keys a` has the elements of `a` in the order of their `keys`, one for each. `le` is `BitVec.sle` for numbers with a sign, `BitVec.ule` for those without one and for `char`, `Dotnet.boolLe` for `bool` and
+`Dotnet.Decimal.le` for `decimal`. `Dotnet.down le` begins with the largest. A `ThenBy` is an order inside of another one: the elements are put in the order of the last key first. These theorems say what it is to be sorted:
+
+| Theorem | It says |
+|---|---|
+| `sortBy_perm`, `size_sortBy`, `mem_sortBy` | the same elements are there, each as often as before |
+| `sortBy_sle_le`, `sortBy_ule_le` | in numbers that are sorted by themselves, none stands before a smaller one |
+| `sortBy_sle_first`, `sortBy_sle_last` | the first one is the smallest of all, and the last one the largest |
+| `sortBy_self_pairwise` | the same for every `le` that compares any two and that goes from one to the next |
+
+So this is proved in one line for `values.OrderBy(x => x).ToArray()`:
+
+```lean
+theorem smallest_come_first (values : Array (BitVec 32)) : (QueriesInOrder.Smallest values).returns fun r =>
+    r.toList.Perm values.toList ∧ ∀ i j (h : j < r.size) (g : i ≤ j), (r[i]'(Nat.lt_of_le_of_lt g h)).toInt ≤ r[j].toInt :=
+  ⟨sortBy_perm .., fun i j h g => sortBy_sle_le values i j h g⟩
+```
+
+With `double` and `float` for a key, what is not a number comes first and `0.0` and `-0.0` are equal, as in .NET. Of `<` nothing else is known there, so that no number stands before a smaller one cannot be proved for them.
+
+An order needs all elements before it gives the first one, and LINQ has shorter ways for `First`, `Last`, `Count`, `Take` and others, which ask the lambdas for other elements. So in a query with an order, a lambda that can fail or
+that changes something is refused.
 
 ### Spans
 
@@ -467,8 +497,8 @@ a dictionary in a static field.
 
 ### Numbers with a rounding of their own
 
-Of a `double`, a `float` or a `decimal` a model says **which calculations are made, and in which order**. The same goes for `Math.Sin`, `MathF.Log2` and other functions of `double` and `float`, and for sorting an array or list of
-them. What a calculation with a `double` or `float` gives is an unknown function: the same operands give the same result, and nothing else is known, not even that `a + b` is `b + a`. So you can prove:
+Of a `double`, a `float` or a `decimal` a model says **which calculations are made, and in which order**. The same goes for `Math.Sin`, `MathF.Log2` and other functions of `double` and `float`, and for `Array.Sort`, `List.Sort` and `Sort` of a span with
+them. (Of `Order` and `OrderBy` in LINQ [more is known](#orders).) What a calculation with a `double` or `float` gives is an unknown function: the same operands give the same result, and nothing else is known, not even that `a + b` is `b + a`. So you can prove:
 
 - A total that is kept up to date is the one that is calculated afresh, since both add the same numbers in the same order.
 - A new way to write a loop makes the same calculations as the old one, for every input.
@@ -525,7 +555,7 @@ something else than the code. Five tests stand against this:
 These are tests. They do not show that there is no mistake.
 
 A few methods of .NET are not read from their code. Their meaning is written into the translator, and the same tests compare it with the runtime: those of `List<T>`
-and of the interfaces to read from one, those of spans, `Memory<T>`, `ReadOnlyMemory<T>` and the search and comparison methods and `Reverse` of `MemoryExtensions`, `Fill`, `Clear`, `Copy`, `Reverse`, `IndexOf`, `LastIndexOf` and `Sort` of `Array`, the comparer that records use, the operators, conversions and rounding of `Int128`, `UInt128`, `decimal` and `BigInteger`, `BinaryPrimitives` for whole numbers, the methods of `string`, `Ascii` and `Path` in the table above (but not `Ascii.Trim`, `TrimStart` and `TrimEnd`, nor `Ascii.IsValid` of one byte or character, whose code is read), which characters are white space, the methods of `Math` and `MathF` for `double`, `float` and `decimal`, the methods of LINQ in the table above, `PopCount`, `LeadingZeroCount`, `TrailingZeroCount`, `Log2` and `RoundUpToPowerOf2` of `BitOperations`, `BitConverter.Int64BitsToDouble`, `UInt64BitsToDouble`, `Int32BitsToSingle` and `UInt32BitsToSingle`, `Math.BigMul`
+and of the interfaces to read from one, those of spans, `Memory<T>`, `ReadOnlyMemory<T>` and the search and comparison methods, `Reverse` and `Sort` of `MemoryExtensions`, `Fill`, `Clear`, `Copy`, `Reverse`, `IndexOf`, `LastIndexOf` and `Sort` of `Array`, the comparer that records use, the operators, conversions and rounding of `Int128`, `UInt128`, `decimal` and `BigInteger`, `BinaryPrimitives` for whole numbers, the methods of `string`, `Ascii` and `Path` in the table above (but not `Ascii.Trim`, `TrimStart` and `TrimEnd`, nor `Ascii.IsValid` of one byte or character, whose code is read), which characters are white space, the methods of `Math` and `MathF` for `double`, `float` and `decimal`, the methods of LINQ in the table above, `PopCount`, `LeadingZeroCount`, `TrailingZeroCount`, `Log2` and `RoundUpToPowerOf2` of `BitOperations`, `BitConverter.Int64BitsToDouble`, `UInt64BitsToDouble`, `Int32BitsToSingle` and `UInt32BitsToSingle`, `Math.BigMul`
 for numbers of 64 bits, `Bmi2.X64.MultiplyNoFlags`, and whole-number calls of `DateTime.AddDays` through `AddMicroseconds` and `TimeSpan.FromDays(double)` through `FromMicroseconds(double)`. For these you trust us and not the IL.
 
 **2. The runtime.** The model says what ECMA-335 says about the instructions. That the just-in-time compiler and the processor do this

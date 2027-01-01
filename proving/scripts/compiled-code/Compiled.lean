@@ -527,3 +527,7 @@ def Compiled.Diesis.Samples.NightTariff.Price (self : Compiled.Diesis.Samples.Ni
 def Compiled.Diesis.Samples.Overridden.OfSealed (tariff : Compiled.Diesis.Samples.NightTariff) (amount : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   (Compiled.Diesis.Samples.NightTariff.Price tariff amount).bind fun (r1 : BitVec 32) =>
     .value (r1 + tariff.Extra)
+
+/-- `int[] Diesis.Samples.QueriesInOrder.Smallest(int[] values)` -/
+def Compiled.Diesis.Samples.QueriesInOrder.Smallest (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value (Dotnet.sortBy BitVec.sle values values)

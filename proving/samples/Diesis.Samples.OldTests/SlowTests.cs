@@ -22,8 +22,8 @@ internal class SlowTests
 
     public static void Sorted()
     {
-        int[] values = [3, 1, 2];
-        RefusedArrayMethods.SortsIntegers(values);
+        decimal[] values = [3, 1, 2];
+        RefusedArrayMethods.SortsDecimals(values);
         Assert.True(values[0] == 1);
     }
 
@@ -38,7 +38,7 @@ internal class SlowTests
     /// <summary>The tests are those of the class above, and this happens before each of them.</summary>
     public sealed class Prepared : SlowTests
     {
-        public Prepared() => RefusedArrayMethods.SortsIntegers([2, 1]);
+        public Prepared() => RefusedArrayMethods.SortsDecimals([2, 1]);
     }
 
     /// <summary>Here it happens in the constructor of what the test framework hands to the class.</summary>
@@ -46,7 +46,7 @@ internal class SlowTests
     {
         public sealed class Numbers
         {
-            public Numbers() => RefusedArrayMethods.SortsIntegers([2, 1]);
+            public Numbers() => RefusedArrayMethods.SortsDecimals([2, 1]);
         }
     }
 

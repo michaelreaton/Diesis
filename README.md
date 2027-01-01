@@ -136,7 +136,7 @@ each release.
 |---|---|
 | **Numbers** | Integers of every size, `BigInteger`, `decimal` digit by digit, enums and flags, counts of bits. Of `double`, which calculations are made, not how near the result is |
 | **Texts and memory** | `string` and its characters, `Span<T>`, `Memory<T>`, `stackalloc`, `BinaryPrimitives` |
-| **Collections** | Arrays, `List<T>`, LINQ over both, a dictionary that is written to by key |
+| **Collections** | Arrays, `List<T>`, LINQ over both and over a `string`, a dictionary that is written to by key |
 | **Your own types** | Classes, structs, records, generic types, interfaces in generic code, and null where C# writes a `?` |
 | **The way through** | Loops, recursion, `try` with `catch` and `finally`, your own exceptions |
 
