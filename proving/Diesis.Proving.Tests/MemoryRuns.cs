@@ -47,12 +47,13 @@ internal sealed class RealCall
     /// <param name="method">The method.</param>
     /// <param name="isNew">Whether it is a constructor that makes its object itself.</param>
     /// <param name="isOfAnyClass">Whether the class of the object decides which method runs.</param>
-    public RealCall(MethodBase method, bool isNew = false, bool isOfAnyClass = false)
+    /// <param name="on">The struct whose method runs, when the method is one of an interface or of <c>object</c>.</param>
+    public RealCall(MethodBase method, bool isNew = false, bool isOfAnyClass = false, Type? on = null)
     {
         if (method.ContainsGenericParameters || method.DeclaringType!.ContainsGenericParameters) throw new NotSupportedException("a type parameter stands for no type");
         Returns = isNew ? method.DeclaringType! : method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
-        Given = method.IsStatic || isNew ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
+        Given = method.IsStatic || isNew ? parameters : [on is not null ? on.MakeByRefType() : method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
         if (Given.Append(Returns).FirstOrDefault(static t => t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
@@ -69,6 +70,11 @@ internal sealed class RealCall
         }
         // A place is measured at once, since the objects may move.
         if (method is ConstructorInfo constructor) code.Emit(isNew ? OpCodes.Newobj : OpCodes.Call, constructor);
+        else if (on is not null)
+        {
+            code.Emit(OpCodes.Constrained, on);
+            code.Emit(OpCodes.Callvirt, (MethodInfo)method);
+        }
         else code.Emit(isOfAnyClass ? OpCodes.Callvirt : OpCodes.Call, (MethodInfo)method);
         if (Returns == typeof(void)) code.Emit(OpCodes.Ldnull);
         else if (Returns.IsByRef || IsSpan(Returns))
@@ -170,6 +176,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>Which methods may run where the model says that nobody knows what they do.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Whether each run also shows that it is right who decides an unknown call.</summary>
+    public bool AsksWhoDecides { get; init; }
+
+    private (MethodModel Model, IReadOnlyDictionary<MemoryCallStep, Decider> Deciders)? _deciders;
+
+    private IReadOnlyDictionary<MemoryCallStep, Decider>? DecidersIn(MethodModel model)
+    {
+        if (!AsksWhoDecides) return null;
+        if (_deciders is not { } known || known.Model != model) _deciders = known = (model, WhoDecides.Of(model.Method).ToDictionary(static c => c.Call, static c => c.Who));
+        return known.Deciders;
+    }
+
     /// <summary>Is told the names of the calls of which the model does not know what they do, after a run in which they ran.</summary>
     public Action<IReadOnlyList<string>>? Asked { get; init; }
 
@@ -187,30 +205,36 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     public MemoryCheck Check(CilMethod method, int inputs, RealInputs make)
     {
         MethodBase compiled = CompiledOf(method);
+        RealCall call = CallOf(compiled);
         MethodModel model = CodeModels.InMemoryOf(method);
-        var call = new RealCall(compiled);
-        bool isNew = compiled is ConstructorInfo && !compiled.IsStatic && !compiled.DeclaringType!.IsValueType;
-        if (isNew && compiled.DeclaringType!.IsAbstract) throw new NotSupportedException("an abstract class");
+        return Check(inputs, _ =>
+        {
+            object?[]? given = GivenBy(make, compiled, call);
+            if (given is not null) Tells?.Invoke($"input: {string.Join(", ", given)}");
+            return given is null ? null : Compare(model, call, given);
+        });
+    }
+
+    /// <summary>The same for a method with calls of which nobody knows what they do. .NET runs these, and so each run has its own objects.</summary>
+    /// <param name="method">The method. It has a model, and so has all that it calls.</param>
+    /// <param name="inputs">How many.</param>
+    /// <param name="make">Makes an input out of its number, and each time the same.</param>
+    /// <exception cref="NotSupportedException">There is no input for the method, or no way to call it.</exception>
+    public MemoryCheck CheckInPieces(CilMethod method, int inputs, Func<int, RealInputs> make)
+    {
+        MethodBase compiled = CompiledOf(method);
+        RealCall call = CallOf(compiled);
+        MethodModel model = CodeModels.InMemoryOf(method);
+        return Check(inputs, i => GivenBy(make(i), compiled, call) is null ? null : CompareInPieces(model, call, () => GivenBy(make(i), compiled, call)!));
+    }
+
+    private static MemoryCheck Check(int inputs, Func<int, (MemoryRunOutcome, string)?> run)
+    {
         int same = 0, throws = 0, lost = 0, notRun = 0;
         string? why = null;
         for (int i = 0; i < inputs; i++)
         {
-            make.Forget();
-            object?[] given = new object?[call.Given.Length];
-            for (int p = 0; p < given.Length; p++)
-            {
-                given[p] = make.For(call.Given[p]);
-                if (p == 0 && !compiled.IsStatic && !isNew) for (int t = 0; given[0] is null && t < 20; t++) given[0] = make.For(call.Given[0]);
-            }
-            if (isNew) given[0] = RealInputs.Unfinished(compiled.DeclaringType!);
-            if (!compiled.IsStatic && given[0] is null)
-            {
-                notRun++;
-                why = "no object";
-                continue;
-            }
-            Tells?.Invoke($"input {i}: {string.Join(", ", given)}");
-            (MemoryRunOutcome outcome, string about) = Compare(model, call, given);
+            (MemoryRunOutcome outcome, string about) = run(i) ?? (MemoryRunOutcome.NotRun, "no object");
             switch (outcome)
             {
                 case MemoryRunOutcome.Same:
@@ -229,6 +253,25 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             }
         }
         return new MemoryCheck(same, throws, lost, notRun, null, why);
+    }
+
+    private static RealCall CallOf(MethodBase compiled) => IsNew(compiled) && compiled.DeclaringType!.IsAbstract ? throw new NotSupportedException("an abstract class") : new RealCall(compiled);
+
+    private static bool IsNew(MethodBase compiled) => compiled is ConstructorInfo && !compiled.IsStatic && !compiled.DeclaringType!.IsValueType;
+
+    /// <summary>What a method is given, or null when there is no object for it.</summary>
+    private static object?[]? GivenBy(RealInputs make, MethodBase compiled, RealCall call)
+    {
+        make.Forget();
+        bool isNew = IsNew(compiled);
+        object?[] given = new object?[call.Given.Length];
+        for (int p = 0; p < given.Length; p++)
+        {
+            given[p] = make.For(call.Given[p]);
+            if (p == 0 && !compiled.IsStatic && !isNew) for (int t = 0; given[0] is null && t < 20; t++) given[0] = make.For(call.Given[0]);
+        }
+        if (isNew) given[0] = RealInputs.Unfinished(compiled.DeclaringType!);
+        return compiled.IsStatic || given[0] is not null ? given : null;
     }
 
     /// <summary>The method that .NET has loaded, with the type arguments of the one in the file.</summary>
@@ -481,7 +524,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
     {
-        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun };
+        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun, Deciders = DecidersIn(model) };
         object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.
@@ -519,7 +562,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
         if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
         string? different = thrown is not null ? comparison.Find([end.Result!], [new RealReference(thrown)], [], "the exception")
-            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
+            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, call.Returns.GetElementType() ?? call.Returns.GetGenericArguments()[0], isKnown)
             : call.Returns == typeof(void) ? null
             : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
         different ??= comparison.FindInOld();
@@ -549,14 +592,14 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     private static object[] PartsOf(object? result) => result as object[] ?? [result!];
 
     /// <summary>What is wrong with a place or a span that the method returns. What stands there is compared with the object.</summary>
-    private static string? PlaceOf(RealMemory world, object[] model, RealResult real, bool isKnown)
+    private static string? PlaceOf(RealMemory world, object[] model, RealResult real, Type to, bool isKnown)
     {
         (ulong number, ulong cell, ulong offset) = ((ulong)(UInt128)model[0], (ulong)(UInt128)model[1], (ulong)(UInt128)model[2]);
         int length = model.Length == 3 ? 1 : (int)(uint)(UInt128)model[3];
         if (length != real.Length) return $"the span of the model has {length} elements, that of the method {real.Length}";
         // Of a new object nobody knows yet which one it is.
         if (!isKnown) return null;
-        nint? there = world.DistanceOf(number, cell, offset);
+        nint? there = world.DistanceOf(number, cell, offset, to);
         return there is null || there == real.Distance ? null : $"the place of the model is {there} bytes behind the beginning of its object, that of the method {real.Distance}";
     }
 

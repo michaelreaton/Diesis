@@ -12,6 +12,7 @@ diesis --model Shop.dll "Shop.Box<T>.Has" --out Shop.Tests/Proofs --start BoxPro
 | `Shop.Box<T>.Has`, or `Shop.Box<>.Has` | every class, interface, array and delegate that .NET lets stand for `T` |
 | `Shop.Box<int>.Has`, `Shop.Sorter.Sort<System.Guid>` | this type alone. A struct always needs its own model, because .NET makes other code for each |
 | `Shop.Pair<T, int>.Swap` | every class for the first, `int` for the second |
+| `Shop.Loops.For<struct>` | a struct that nobody has written, see [below](#a-struct-that-nobody-has-written) |
 | `Shop.Box<T>`, `Shop.Box<int>` | all methods of the type |
 | `Shop.Sorter.Sort` | every class, as `Sort<T>` |
 | `Shop.Box<int>.Has.inMemory` | `int` alone, with [one memory](one-memory.md) as the models for every class have it |
@@ -65,6 +66,23 @@ About = [Generic.OrElse<string>],
 ```
 
 Such a theorem takes the place of an old test that calls `OrElse<string>`. It does not take the place of one that calls it with a struct.
+
+## A struct that nobody has written
+
+A library often leaves a struct to whoever uses it:
+
+```csharp
+public static void For<TAction>(int from, int to, TAction action) where TAction : struct, IAction
+```
+
+Where no struct in the library fits, or when you write `struct` in the place of the type, the model is about `SomeStruct.Shop.IAction`. This is any struct that has the interfaces behind `where`, no others, and no field. What its methods do nobody
+knows, so each call of them is `m.unknown`, also of `ToString`, `Equals`, `GetHashCode` and of a method that the interface has code for. What you prove then holds whatever they do.
+
+```lean
+m.unknown Unit "void SomeStruct.Shop.IAction.Shop.IAction.Invoke(int)" (action.1, action.2.1, action.2.2, i)
+```
+
+It does not hold for a struct with a field: .NET copies fields, and the model has none. Nor does it for one with more interfaces, since a method can ask whether it has them. For these, name your own struct.
 
 ## What such a model does not say
 

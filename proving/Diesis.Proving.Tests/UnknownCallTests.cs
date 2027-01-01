@@ -33,7 +33,7 @@ public sealed class UnknownCallTests : IDisposable
         MethodModel model = ModelOf(method);
         var call = new RealCall(method);
         int asked = 0;
-        var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, Asked = names => asked += names.Count };
+        var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, AsksWhoDecides = true, Asked = names => asked += names.Count };
         foreach (Func<object?>[] input in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
         {
             object?[] Make()
@@ -205,6 +205,7 @@ public sealed class UnknownCallTests : IDisposable
         if (type == typeof(IFormattable)) return [static () => null, static () => 255, static () => 1.5, static () => new DateTime(2)];
         if (type == typeof(object)) return [static () => null, static () => Kept.Array, static () => new int[3], static () => "text"];
         if (type == typeof(Holder)) return [static () => null, static () => new Holder(), static () => Kept.One = new Holder()];
+        if (type == typeof(HasObjectLast)) return [static () => null, static () => new HasObjectLast { Before = 5, Last = { Number = 7, It = "text" } }];
         throw new NotSupportedException($"no inputs for {type}");
     }
 
@@ -319,6 +320,8 @@ public sealed class UnknownCallTests : IDisposable
         }
 
         public static void Add(ref int n) => n += 5;
+
+        public static void WriteBoth(ref ObjectLast one) => (one.Number, one.It) = (one.Number + 9, one.It is null ? "other" : null);
 
         public static void WriteAndThrow(ref int n)
         {

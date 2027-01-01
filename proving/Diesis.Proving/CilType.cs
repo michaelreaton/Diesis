@@ -62,6 +62,12 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
 
     public ImmutableArray<CilType> Arguments { get; init; } = [];
 
+    /// <summary>For a function pointer, what the code behind it takes, and then what it gives. For .NET two of them are one type when these are the same, whatever marks as <c>in</c> say.</summary>
+    public ImmutableArray<CilType> Called { get; init; } = [];
+
+    /// <summary>For a function pointer, whether it leads to code outside of .NET. In which way that is called makes no other type.</summary>
+    public bool IsUnmanaged { get; init; }
+
     /// <summary>The type that a signature marks this one with, as for <c>in</c>, and whether a caller has to know the mark.</summary>
     public (CilType Type, bool IsRequired)? Modifier { get; init; }
 
@@ -134,13 +140,12 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     private static NotModeledException TooLong() => new("a type with a name of more than a hundred thousand letters");
 
     public CilType GetGenericInstantiation(CilType genericType, ImmutableArray<CilType> typeArguments)
-        => typeArguments.Sum(static t => (long)t.Text.Length) > MostLetters
-            ? throw TooLong()
-            : new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments))
-            {
-                Element = genericType,
-                Arguments = typeArguments,
-            };
+    {
+        long letters = 0;
+        foreach (CilType argument in typeArguments) letters += argument.Text.Length;
+        if (letters > MostLetters) throw TooLong();
+        return new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments)) { Element = genericType, Arguments = typeArguments };
+    }
 
     /// <summary>.NET loads no array with more dimensions, or with none.</summary>
     private const int MostDimensions = 32;
@@ -154,10 +159,17 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
 
     public CilType GetPinnedType(CilType elementType) => Other("pinned " + elementType.Text, elementType);
 
-    /// <summary>The text of every type of a function pointer.</summary>
+    /// <summary>The text of every type of a function pointer. What it takes and gives is in <see cref="CilType.Called"/>.</summary>
     public const string FunctionPointer = "function pointer";
 
-    public CilType GetFunctionPointerType(MethodSignature<CilType> signature) => Other(FunctionPointer, null);
+    public CilType GetFunctionPointerType(MethodSignature<CilType> signature)
+        => Other(FunctionPointer, null) with { Called = [.. signature.ParameterTypes.Append(signature.ReturnType).Select(WithoutMark)], IsUnmanaged = signature.Header.CallingConvention != SignatureCallingConvention.Default };
+
+    private CilType WithoutMark(CilType type)
+    {
+        while (type.Modifier is not null) type = type.IsPlace ? GetByReferenceType(type.Element!) : type.Element ?? GetPrimitiveType(type.Primitive);
+        return type;
+    }
 
     public CilType GetGenericMethodParameter(CilContext genericContext, int index)
         => index < genericContext.OfMethod.Count ? genericContext.OfMethod[index] : Other($"!!{index}", null);

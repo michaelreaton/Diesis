@@ -21,10 +21,11 @@ public class MemoryRunTests
         // .NET throws in the constructor when there is no list or an empty place in it.
         ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
-        ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
         ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
+        // Inputs for a struct with pointers in it are not made.
+        ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
         ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
         // Where the array of a text stands that is not finished, and how much room is left in it, nobody knows. What a provider of the program does is a call of an unknown class.
         ["Written.Room()"] = IsLost,
@@ -48,7 +49,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Written" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 

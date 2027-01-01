@@ -47,9 +47,7 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.HasAddressOfItsFirst)] = "the same with numbers",
         [nameof(OneMemorySamples.GivesPlaceOfLongVector)] = "a vector that is as long as the processor has it",
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
-        [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
-        [nameof(OneMemorySamples.AddressOfCode)] = "the address of a method as a number",
         [nameof(OneMemorySamples.CopiesIntoAny)] = "a copy into an array of a type that the code does not say",
         [nameof(OneMemorySamples.CopiesAsLong)] = "a copy that makes long numbers of short ones",
         [nameof(OneMemorySamples.ClearsAny)] = "an array of a type that the code does not say",
@@ -57,15 +55,16 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
         [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
         [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
-        [nameof(OneMemorySamples.WritesInACondition)] = "a condition that writes what a finally reads",
+        [nameof(OneMemorySamples.AsksTheException)] = "the name of a class",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
-        [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
+        [nameof(OneMemorySamples.MissesAKey)] = "a key says itself how it is written",
+        [nameof(OneMemorySamples.TargetOfADelegate)] = ".NET has more in a delegate than a model",
+        [nameof(OneMemorySamples.HasADelegateOneMethod)] = "the same for the methods that it calls",
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
-        [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
     /// <summary>The same for what the model knows with a version of .NET before 11.</summary>
@@ -129,8 +128,6 @@ public sealed class OneMemoryTests : IDisposable
     }
 
     [Theory]
-    [InlineData(nameof(OneMemorySamples.AddressOfCode), "because of arithmetic with something that is no number")]
-    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), "because of a catch with a condition")]
     [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
     [InlineData(nameof(OneMemorySamples.GoesAnywhere), "because of a jump into the middle of a loop")]
     [InlineData(nameof(OneMemorySamples.AddsLongVectors), "because of a vector that is as long as the processor has it")]
@@ -144,6 +141,38 @@ public sealed class OneMemoryTests : IDisposable
         var models = new CodeModels();
         models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
         Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("LastOfARow", false)]
+    [InlineData("BehindARow", true)]
+    public void A_model_says_nothing_of_what_stands_behind_a_row(string name, bool isLost)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(typeof(OneMemorySamples).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!));
+        Assert.Equal(isLost, models.Write().Contains(".lost", StringComparison.Ordinal));
+    }
+
+    /// <summary>Why a method of .NET has no model for itself is asked only of one that frees a handle. Whoever asks follows all that the method calls, and for a task that is half of .NET.</summary>
+    [Theory]
+    [InlineData("StartsATask", false)]
+    [InlineData("FreesAHandle", true)]
+    public void Only_of_a_method_that_frees_a_handle_all_that_it_calls_is_followed(string name, bool isFollowed)
+    {
+        CodeModels.InMemoryOf(CompiledOf(typeof(OneMemorySamples).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!));
+        Assert.Equal(isFollowed, _library.RefusedInMemory.Count > 0);
+    }
+
+    /// <summary>A pointer that was made from a number is this number, and nobody has to know where it leads.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.IsOneAddress))]
+    [InlineData(nameof(OneMemorySamples.IsAddressBelow))]
+    [InlineData(nameof(OneMemorySamples.BetweenAddresses))]
+    public void A_model_compares_pointers_made_from_numbers_as_these_numbers(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(typeof(OneMemorySamples).GetMethod(name)!));
+        Assert.DoesNotContain("addressOf", models.Write(), StringComparison.Ordinal);
     }
 
     /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
@@ -198,29 +227,28 @@ public sealed class OneMemoryTests : IDisposable
 
     /// <summary>An answer that nobody knows is a function of the memory. Two methods begin with the same one, so what they ask has to be in it.</summary>
     [Theory]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsToo), true)]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.SaysGoodbye), false)]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsTheNext), false)]
-    [InlineData(nameof(OneMemorySamples.Joins), nameof(OneMemorySamples.JoinsTheOtherWay), false)]
-    [InlineData(nameof(OneMemorySamples.IsYes), nameof(OneMemorySamples.IsNot), false)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.GreetsToo), true)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.SaysGoodbye), false)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.GreetsTheNext), false)]
+    [InlineData(nameof(AskingSamples.Joins), nameof(AskingSamples.JoinsTheOtherWay), false)]
+    [InlineData(nameof(AskingSamples.IsYes), nameof(AskingSamples.IsNot), false)]
     [InlineData(nameof(OneMemorySamples.SmallOf), nameof(OneMemorySamples.SmallOfHalf), false)]
-    [InlineData(nameof(OneMemorySamples.AddressOfOne), nameof(OneMemorySamples.AddressOfAnother), false)]
     [InlineData(nameof(OneMemorySamples.NameOfClass), nameof(OneMemorySamples.LongNameOfClass), false)]
     [InlineData(nameof(OneMemorySamples.ReadsValue), nameof(OneMemorySamples.ReadsSmall), false)]
     public void Two_unknown_answers_are_one_only_when_the_same_was_asked(string first, string second, bool isOne)
     {
         // An answer is asked from the memory at this point. What it depends on stands before it.
         string[][] asked = [.. ((string[])[first, second]).Select(LinesOf)];
-        Assert.Contains(asked[0], static line => line.Contains(".tell", StringComparison.Ordinal));
+        Assert.Contains(asked[0], IsAsked);
         Assert.Equal(isOne, asked[0].SequenceEqual(asked[1]));
 
         string[] LinesOf(string name)
         {
             var models = new CodeModels();
-            models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+            models.AddInMemory(CompiledOf(typeof(AskingSamples).GetMethod(name) ?? Methods().Single(m => m.Name == name)));
             string[] all = models.Write().Split('\n');
             // What is told, and what the names in it stand for. A name stands before the lines that use it.
-            bool[] isPart = [.. all.Select(static line => line.Contains(".tell", StringComparison.Ordinal))];
+            bool[] isPart = [.. all.Select(IsAsked)];
             for (int i = all.Length - 1; i >= 0; i--)
             {
                 if (!isPart[i]) continue;
@@ -232,35 +260,65 @@ public sealed class OneMemoryTests : IDisposable
             }
             return [.. all.Where((_, i) => isPart[i])];
         }
+
+        // What is told before a question, or the question with all that it is given.
+        static bool IsAsked(string line) => line.Contains(".tell", StringComparison.Ordinal) || line.Contains(".unknown ", StringComparison.Ordinal);
     }
 
-    /// <summary>.NET asks the condition before the <c>finally</c> block has run, and what it saw then is not in the memory any more.</summary>
-    [Theory]
-    [InlineData(nameof(OneMemorySamples.SeesTheLevel), ".tellNumber (level.setWidth 64)", "whether the condition of a catch holds", true)]
-    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), ".tellNumber (value.setWidth 64)", "because of a catch with a condition", false)]
-    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning(string name, string parameter, string question, bool isAskedAfterTheFinally)
+    /// <summary>Which number an address of code is, nobody knows. The name of the method stands in the question.</summary>
+    [Fact]
+    public void Two_methods_have_two_addresses_to_ask_for()
+        => Assert.All([(nameof(OneMemorySamples.AddressOfOne), "FloatOf(ulong)"), (nameof(OneMemorySamples.AddressOfAnother), "FloatOfShort(uint)")], asked =>
+        {
+            var models = new CodeModels();
+            models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == asked.Item1)));
+            Assert.Contains($"m.answer64 \"the address of the code of Diesis.Proving.Tests.OneMemorySamples.{asked.Item2}\"", models.Write(), StringComparison.Ordinal);
+        });
+
+    /// <summary>.NET asks the condition before the <c>finally</c> block of the call has run, and what it saw then is not in the memory any more.</summary>
+    [Fact]
+    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning()
     {
+        const string parameter = ".tellNumber (level.setWidth 64)", question = "whether the condition of a catch holds";
         var models = new CodeModels();
-        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        models.AddInMemory(CompiledOf(Methods().Single(static m => m.Name == nameof(OneMemorySamples.SeesTheLevelInACall))));
         string text = models.Write();
+        text = text[text.IndexOf(nameof(OneMemorySamples.SeesTheLevelInACall), StringComparison.Ordinal)..];
         int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), first = text.IndexOf(".write32", StringComparison.Ordinal);
         Assert.InRange(told, 0, first);
         Assert.Contains(parameter, text[told..first], StringComparison.Ordinal);
-        // Where the model ends at the exception, nothing was written yet.
-        Assert.Contains(question, isAskedAfterTheFinally ? text[first..] : text[told..first], StringComparison.Ordinal);
+        Assert.Contains(question, text[first..], StringComparison.Ordinal);
     }
 
-    /// <summary>A condition that changes nothing is a question, and the method goes on with each of the two answers.</summary>
+    /// <summary>A condition is asked at the time at which .NET asks it, before a <c>finally</c> of the method runs.</summary>
     [Theory]
     [InlineData(nameof(OneMemorySamples.AsksTheException))]
     [InlineData(nameof(OneMemorySamples.AsksATask))]
-    public void A_model_goes_on_behind_a_condition_that_only_reads(string name)
+    [InlineData(nameof(OneMemorySamples.SeesTheLevel))]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop))]
+    [InlineData(nameof(OneMemorySamples.WritesInACondition))]
+    public void The_condition_of_a_catch_is_followed(string name)
     {
         var models = new CodeModels();
         models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
         string text = models.Write();
-        Assert.Contains("whether the condition of a catch holds", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("whether the condition of a catch holds", text, StringComparison.Ordinal);
         Assert.DoesNotContain("because of", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>What the constructor of an exception keeps can be read where the exception is caught, and the runtime gives one that it makes itself a text that nobody knows.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AsksTheException))]
+    [InlineData(nameof(OneMemorySamples.WhatIsInWhatItThrows))]
+    [InlineData(nameof(OneMemorySamples.WhatIsInWhatACallThrows))]
+    [InlineData(nameof(OneMemorySamples.NumberOfWhatACallThrows))]
+    [InlineData(nameof(OneMemorySamples.MarksWhatItCatches))]
+    public void A_field_of_an_exception_is_never_lost(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        // What a call that is lost leads to stands in brackets, and for each call it is the same.
+        Assert.DoesNotContain(".lost", models.Write().Replace("(.value .lost)", "", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     private MethodModel ModelOf(MethodInfo method)
@@ -340,6 +398,9 @@ public sealed class OneMemoryTests : IDisposable
         if (type == typeof(OneMemorySamples.ObjectBehind)) return [static () => default(OneMemorySamples.ObjectBehind), static () => new OneMemorySamples.ObjectBehind { Struct = { It = s_dog }, Object = "behind" }];
         if (type == typeof(OneMemorySamples.LeftAndRight)) return [static () => default(OneMemorySamples.LeftAndRight), static () => new OneMemorySamples.LeftAndRight { Left = 3, Right = -4 }];
         if (type == typeof(OneMemorySamples.LeftAndRight[])) return [static () => null, static () => Array.Empty<OneMemorySamples.LeftAndRight>(), static () => new OneMemorySamples.LeftAndRight[3]];
+        if (type == typeof(OneMemorySamples.HasObjectLast)) return [static () => null, static () => new OneMemorySamples.HasObjectLast { Before = 5, Last = { Number = 7, It = s_dog } }];
+        if (type == typeof(OneMemorySamples.TwoNumbers)) return [static () => null, static () => new OneMemorySamples.TwoNumbers { First = 3 }];
+        if (type == typeof(OneMemorySamples.ObjectLast[])) return [static () => null, static () => new OneMemorySamples.ObjectLast[3]];
         if (type == typeof(Memory<char>)) return [static () => default(Memory<char>), static () => new Memory<char>(new char[5], 1, 3)];
         if (type == typeof(System.Threading.Tasks.Task)) return [static () => null, static () => System.Threading.Tasks.Task.CompletedTask, static () => System.Threading.Tasks.Task.FromCanceled(new System.Threading.CancellationToken(canceled: true))];
         if (type == typeof(OneMemorySamples.Measure)) return [static () => null, static () => new OneMemorySamples.Measure { Value = 1.5, Small = -2, Maybe = 3 }];

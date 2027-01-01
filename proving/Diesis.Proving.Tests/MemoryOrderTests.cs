@@ -120,7 +120,11 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(MemoryOrderSamples.EqualsBehindAStatement))]
     [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
     [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
-    public void A_model_goes_on_where_nobody_can_see_the_order(string name) => Assert.Empty(RestsOf(name));
+    public void A_model_goes_on_where_nobody_can_see_the_order(string name)
+    {
+        Assert.Empty(RestsOf(name));
+        Assert.False(CodeModels.InMemoryOf(Compiled(Named(name))).KeepsOperands);
+    }
 
     /// <summary>Where a model with one memory goes on, though the models with places refuse the method, because they do not know as much.</summary>
     private static readonly Dictionary<string, string> s_goesOn = new()
@@ -157,7 +161,7 @@ public sealed class MemoryOrderTests : IDisposable
     /// Not every run of .NET shows the order: a method that runs for the first time is not optimized, and each version of .NET puts other methods into their callers. So this asks the older models as well, which were written for the same rule.
     /// </summary>
     [Fact]
-    public void A_model_ends_wherever_the_other_kind_of_model_is_refused_because_of_the_order()
+    public void A_model_ends_or_has_a_condition_wherever_the_other_kind_of_model_is_refused_because_of_the_order()
     {
         var wrong = new List<string>();
         int ends = 0;
@@ -168,7 +172,7 @@ public sealed class MemoryOrderTests : IDisposable
             bool goesOn;
             try
             {
-                goesOn = RestsOf(method.Name).Length == 0;
+                goesOn = RestsOf(method.Name).Length == 0 && !CodeModels.InMemoryOf(compiled).KeepsOperands;
             }
             catch (NotModeledException)
             {

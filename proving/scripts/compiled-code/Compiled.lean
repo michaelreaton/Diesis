@@ -548,7 +548,7 @@ def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory (m : Dotnet.Mem
       .value (if v4 then 1#8
               else 0#8) m
     if v1 || (!v2) then
-      if v1 || v2 then m.unknown (BitVec 8) "virtual bool System.Collections.Generic.EqualityComparer<!T>.Equals(!T, !T)" (T, m.readObject (Dotnet.staticsOf ("System.Collections.Generic.EqualityComparer<" ++ T ++ ">")) (0#64 /- Default -/), a, b)
+      if v1 || v2 then m.unknown (BitVec 8) "virtual bool System.Collections.Generic.EqualityComparer<!T>.Equals(!T, !T)" (T, Dotnet.onceSet ("System.Collections.Generic.EqualityComparer<" ++ T ++ ">") (0#64 /- Default -/), a, b)
       else if v3 then .value v6
       else if v4 then .value v5
       else m.unknown (BitVec 8) "virtual bool object.Equals(object)" (a, b)

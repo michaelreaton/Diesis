@@ -17,6 +17,9 @@ internal sealed partial class RealMemory
     /// <summary>Which methods may run. Without it none does, and a run ends at a call that nobody knows.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Who decides each of these calls, when a run is to show that it is so.</summary>
+    public IReadOnlyDictionary<MemoryCallStep, Decider>? Deciders { get; init; }
+
     /// <summary>What has run.</summary>
     public List<string> Ran { get; } = [];
 
@@ -24,19 +27,33 @@ internal sealed partial class RealMemory
     public bool HasGivenUnknown { get; private set; }
 
     /// <summary>Variables of a method to which a call has a reference. They are an array while it runs.</summary>
-    private sealed record Shown(ulong Object, int Cell, int Offset, Array Array);
+    private sealed record Shown(ulong Object, int Cell, int Cells, int Offset, Array Array);
 
     public RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written)
     {
         string name = call.Unknown!;
         if (name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows {name}.");
+        if (WhatIsWrongWith(call, given) is { } wrong) throw new InvalidOperationException($"{wrong}: {name}");
         if (MayRun is null) throw new NotSupportedException($"Nobody knows what {name} does.");
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
-        MethodBase method = name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
+        // A method of a struct whose file is not there.
+        Type? on = name.StartsWith("virtual ", StringComparison.Ordinal) && types.Length == AnyClass.ParametersOf(call.Method).Count + 1 ? Named(types[0]) : null;
+        MethodBase method = on is not null ? MethodOf(call.Method, types[1..]) : name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
         if (!MayRun(method)) throw new NotSupportedException($"{name} is not run");
         Ran.Add(name);
-        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal)), memory, given[types.Length..], written);
+        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal) && !method.IsStatic, on), memory, given[types.Length..], written);
+    }
+
+    /// <summary>Why it cannot be true what is said of who decides a call, when the run has come to it. Null when it can.</summary>
+    private string? WhatIsWrongWith(MemoryCallStep call, object[] given)
+    {
+        if (Deciders is null) return null;
+        Decider who = Deciders.GetValueOrDefault(call);
+        if (who == Decider.Nobody) return "a run comes to a call to which no way leads";
+        // An object that the method has made itself has such a number, and one that another method has made has none.
+        return who == Decider.Caller && call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) && given.SkipWhile(static g => g is string).FirstOrDefault() is UInt128 on && on >= RunMemory.FirstNew
+            ? "the caller decides a call on an object that the method has made" : null;
     }
 
     /// <summary>What a type has for a static method of an interface.</summary>
@@ -140,15 +157,17 @@ internal sealed partial class RealMemory
     /// <summary>A method of .NET for one of the code.</summary>
     /// <param name="method">The method.</param>
     /// <param name="types">The names of what stands for the type parameters that any class can stand for.</param>
-    private MethodBase MethodOf(CilMethod method, string[] types)
+    public MethodBase MethodOf(CilMethod method, string[] types)
     {
         string[] parameters = [.. AnyClass.ParametersOf(method).Select(static p => p.Text)];
         if (parameters.Length != types.Length) throw new InvalidOperationException($"{method.Display} has {parameters.Length} type parameters, and {types.Length} names are given.");
-        Assembly assembly = method.Assembly.ModuleId == loaded.ManifestModule.ModuleVersionId ? loaded : Assembly.Load(method.Assembly.Name);
+        if (method.Assembly.IsMissing) return parameters.Length > 0 ? throw new NotSupportedException($"{method.Display} for any class") : MethodIn(TypeFor(MemoryCode.TypeOf(method), [], []), method);
+        Assembly assembly = NearestTo(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == method.Assembly.ModuleId) ?? Assembly.Load(method.Assembly.Name);
         if (assembly.ManifestModule.ModuleVersionId != method.Assembly.ModuleId) throw new NotSupportedException($"another build of {method.Assembly.Name}");
         MethodBase found = assembly.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!;
         if (method.Context.OfType.Count > 0) found = MethodBase.GetMethodFromHandle(found.MethodHandle, TypeFor(MemoryCode.TypeOf(method), parameters, types).TypeHandle)!;
-        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(t => TypeFor(t, parameters, types))]) : found;
+        // In a generic type .NET gives the method with its own type parameters put in.
+        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).GetGenericMethodDefinition().MakeGenericMethod([.. method.TypeArguments.Select(t => TypeFor(t, parameters, types))]) : found;
     }
 
     /// <summary>A type of .NET for one of the code.</summary>
@@ -266,6 +285,11 @@ internal sealed partial class RealMemory
             else if (number != 0 && !_objects.ContainsKey(number)) throw new InvalidOperationException($"The object {number} is given away, and nobody has made it.");
             else if (number == 0 ? Unsafe.As<byte, object?>(ref place) is not null : !ReferenceEquals(Unsafe.As<byte, object?>(ref place), _objects[number])) Unsafe.As<byte, object?>(ref place) = number == 0 ? null : _objects[number];
         }
+        else if (layout.IsUnknown)
+        {
+            if (cells[first] is byte[] number) StoreMissing(number, ref place, type);
+            else HasGivenUnknown = true;
+        }
         else if (layout.IsBytes)
         {
             if (cells[first] is not byte[] bytes) HasGivenUnknown = true;
@@ -282,6 +306,13 @@ internal sealed partial class RealMemory
         {
             int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
             int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            // Of fields over each other each one has a part of their cell.
+            if (field.Offset != 0 || layout.Cells[field.Cell] != field.Layout.Cells[0])
+            {
+                object? part = cells[first + field.Cell] is byte[] all ? all[field.Offset..(field.Offset + field.Layout.Size)] : null;
+                Store([part], 0, field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle])), fields[handle].FieldType);
+                continue;
+            }
             for (int i = 0; i < times; i++) Store(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
         }
     }
@@ -312,14 +343,16 @@ internal sealed partial class RealMemory
     {
         (ulong number, ulong cell, ulong offset) = ((ulong)(UInt128)parts[0], (ulong)(UInt128)parts[1], (ulong)(UInt128)parts[2]);
         if (number == 0) throw new NotSupportedException("a reference that leads nowhere");
-        if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset) ?? throw new NotSupportedException("a reference to a static field"), count);
+        if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset, type) ?? throw new NotSupportedException("a reference to a static field"), count);
         if (memory.Find(number) is not { Type: "variables" } holder) throw new NotSupportedException("a reference to what is no object of .NET");
-        if (shown.Any(s => s.Object == number)) throw new NotSupportedException("two references to variables of one method");
         MemoryLayout layout = LayoutOf(type);
+        int cells = layout.IsBytes ? 1 : count * layout.Cells.Length;
+        // Each is an array of its own, and one variable cannot be in two of them.
+        if (shown.Any(s => s.Object == number && s.Cell < (int)cell + cells && (int)cell < s.Cell + s.Cells)) throw new NotSupportedException("two references to one variable of a method");
         Array array = Array.CreateInstance(type, count);
-        object?[] cells = layout.IsBytes ? [holder.Cells[cell] is byte[] bytes ? bytes[(int)offset..((int)offset + (count * SizeOf(type, layout)))] : null] : holder.Cells[(int)cell..((int)cell + (count * layout.Cells.Length))];
-        WriteElements(array, cells, 0, layout, type);
-        shown.Add(new Shown(number, (int)cell, (int)offset, array));
+        object?[] there = layout.IsBytes ? [holder.Cells[cell] is byte[] bytes ? bytes[(int)offset..((int)offset + (count * SizeOf(type, layout)))] : null] : holder.Cells[(int)cell..((int)cell + cells)];
+        WriteElements(array, there, 0, layout, type);
+        shown.Add(new Shown(number, (int)cell, cells, (int)offset, array));
         return new RealSpan(array, 0, count);
     }
 }

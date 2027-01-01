@@ -130,6 +130,7 @@ internal sealed partial class MemoryTranslator
             if (t.Require(t._values.Or(t._values.Equal(bytes, t.Number(0)), isInside), ref at, Lost, s))
                 t.PushBool(s, t.Of("sameBytes", s.Memory, a.Leaves[0]!, a.Leaves[1]!, a.Leaves[2]!, b.Leaves[0]!, b.Leaves[1]!, b.Leaves[2]!, bytes));
         },
+        "SequenceCompareTo" or "IndexOf" or "LastIndexOf" when count == 4 && called.TypeArguments.Count == 0 && called.Signature.ParameterTypes[0].Text == "char&" => OnTwoTexts,
         _ => null,
     };
 
@@ -144,6 +145,22 @@ internal sealed partial class MemoryTranslator
             t.ClearElements(PlaceAt(leaves[first.First]!, leaves[first.First + 1]!, leaves[first.First + 2]!, null), t._values.Resize(leaves[length.First]!, 64, signed: false), t.LayoutOf(c.Method.Context.OfType[0], c.Instruction), c.Instruction, s, ref at);
         }
         : null;
+
+    /// <summary>Whether two spans have a place in common. .NET takes the difference of two addresses for that, which nobody knows for two objects. But it never puts one over the other.</summary>
+    private static void AreOverEachOther(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemoryLayout element = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction);
+        ModelValue[] a = t.PartsOfSpan(call.Given[0], call.Method.TypeArguments[0], state, call.Instruction), b = t.PartsOfSpan(call.Given[1], call.Method.TypeArguments[0], state, call.Instruction);
+        ModelValue none = t._values.Literal(32, 0), from = t._values.Binary(ModelOperation.Subtract, b[2], a[2]);
+        ModelValue isInFirst = t.UnsignedLess(from, Bytes(a[3])), isInSecond = t.UnsignedLess(t._values.Binary(ModelOperation.Subtract, t.Number(0), Bytes(b[3])), from);
+        t.PushBool(state, new[] { t._values.Not(t._values.Equal(b[3], none)), t._values.Equal(a[0], b[0]), t._values.Equal(a[1], b[1]), t._values.Or(isInFirst, isInSecond) }.Aggregate(t._values.Not(t._values.Equal(a[3], none)), t._values.And));
+
+        ModelValue Bytes(ModelValue length) => t.Times(t._values.Resize(length, 64, signed: false), (ulong)element.Size);
+    }
+
+    /// <summary>The object, the cell, the offset and the length of a <c>ReadOnlySpan&lt;T&gt;</c>.</summary>
+    private ModelValue[] PartsOfSpan(MemorySlot span, CilType element, MemoryState state, CilInstruction instruction)
+        => Written(Narrow(span, LayoutOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary).Types.GetGenericInstantiation(CoreType("System.ReadOnlySpan`1"), [element]), instruction), instruction), state, instruction);
 
     // ---- arrays ---------------------------------------------------------------------------
 
@@ -298,12 +315,10 @@ internal sealed partial class MemoryTranslator
         if (isWhole && !isAnyCase) result = t.Of("sameText", state.Memory, a, b);
         else
         {
-            // .NET fills a table of letters when it is asked for the first time.
-            if (isAnyCase) t.ForgetStatics("System.Globalization.OrdinalCasing", call.Instruction, state);
-            ModelValue lengthA = t.LengthOf(state, a), lengthB = t.LengthOf(state, b), nothing = t._values.Literal(32, 0);
+            ModelValue lengthA = t.LengthOf(state, a), lengthB = t.LengthOf(state, b);
             ModelValue fits = isWhole ? t._values.Equal(lengthA, lengthB) : t._values.Not(t.UnsignedLess(lengthA, lengthB));
             ModelValue from = call.Method.Name == "EndsWith" ? t.Times(t._values.Resize(t._values.Binary(ModelOperation.Subtract, lengthA, lengthB), 64, signed: false), 2) : t.Number(0);
-            ModelValue isThere = isAnyCase ? t._values.Or(t._values.Equal(lengthB, nothing), t.Says("whether two texts are equal but for small and large letters", state))
+            ModelValue isThere = isAnyCase ? t.AreSameLetters(isWhole ? t.UnitsOf(a, state) : t.Of("unitsAt", state.Memory, a, t.Number(0), from, lengthB), t.UnitsOf(b, state))
                 : t.Of("sameBytes", state.Memory, a, t.Number(0), from, b, t.Number(0), t.Number(0), t.Times(t._values.Resize(lengthB, 64, signed: false), 2));
             result = t._values.And(fits, isThere);
             if (isAnyCase) result = t._values.Or(t.IsOneObject(a, b), isWhole ? t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), result) : result);
@@ -315,7 +330,8 @@ internal sealed partial class MemoryTranslator
     private void AddCopy(MemorySlot of, MemoryState state)
     {
         ModelValue copy = New(state);
-        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known);
+        // What the copy does for a character that it does not have can be changed, and not so for an encoding that a constructor has made.
+        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known with { IsStrict = null });
         else if ((ExactOf(of.Single, state) ?? (of.Layout?.Type is { } type && !CodeTypes.IsStruct(type) && IsSealed(type) ? type : null)) is { } exact) IsOfClass(copy, exact, state);
         state.Memory = Of("addCopy", state.Memory, of.Single);
         Push(state, of with { Leaves = [copy] });

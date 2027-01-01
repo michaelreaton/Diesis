@@ -100,14 +100,17 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
         if (parameters.Length == 0) return declared;
         string[] texts = [.. OfType.Count > 0 ? OfType : Enumerable.Repeat("", ofType), .. OfMethod ?? Enumerable.Repeat("", parameters.Length - ofType)];
         var chosen = new CilType?[parameters.Length];
+        bool[] isStandIn = [.. texts.Select(static t => t == "struct")];
         for (int i = 0; i < parameters.Length; i++)
         {
             string name = declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name);
+            if (isStandIn[i]) continue;
             bool isAny = texts[i].Length == 0 || texts[i] == name;
             if (isAny && !AnyClass.CanBeClass(declared.Assembly, parameters[i].Parameter))
                 throw new NotModeledException($"the type parameter {name}, for which only a struct can stand (name one in its place{Example(declared, parameters)}),", declared.Display);
             if (!isAny) chosen[i] = TypeNamed(declared.Assembly, texts[i]) ?? throw new NotModeledException($"the type {texts[i]}, which is not there (its name needs the namespace),", declared.Display);
         }
+        if (isStandIn.Contains(true)) chosen = TypeChoices.WithStandIns(declared, chosen, isStandIn) ?? throw new NotModeledException($"<{string.Join(", ", texts)}>, which .NET does not let stand", declared.Display);
         if (!TypeChoices.Fit(declared, chosen)) throw new NotModeledException($"<{string.Join(", ", texts)}>, which .NET does not let stand", declared.Display);
         return AnyClass.Of(declared, chosen);
     }
@@ -115,7 +118,7 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
     /// <summary>Types that fit a method, written as a name has them. Nothing when none are found, or none that a name can say.</summary>
     private static string Example(CilMethod declared, (GenericParameter Parameter, bool IsOfType)[] parameters)
     {
-        string[][] all = [.. TypeChoices.ExamplesFor(declared).Select(c => c.Context.OfType.Concat(c.TypeArguments).Select((t, i) => t.Kind == CilTypeKind.AnyClass ? declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name) : t.Text).ToArray())
+        string[][] all = [.. TypeChoices.ExamplesFor(declared).Select(c => c.Context.OfType.Concat(c.TypeArguments).Select((t, i) => t.Kind == CilTypeKind.AnyClass ? declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name) : StandIns.IsOne(t) ? "struct" : t.Text).ToArray())
             .Where(static types => !Array.Exists(types, static t => t.Contains(AnyClass.Mark, StringComparison.Ordinal)))];
         if ((Array.Find(all, static types => Array.Exists(types, static t => t == "int")) ?? all.FirstOrDefault()) is not { } types) return "";
         string ofType = string.Join(", ", types.Where((_, i) => parameters[i].IsOfType)), ofMethod = string.Join(", ", types.Where((_, i) => !parameters[i].IsOfType));

@@ -6,7 +6,9 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Diesis.Samples.Calls;
@@ -136,6 +138,13 @@ internal static class UnknownCallSamples
     [DllImport("diesis-has-no-such-library")]
     private static extern int OfNoLibrary(int n);
 
+    /// <summary>With some advice the system takes the contents of the memory away. Here it is about no memory at all.</summary>
+    [NobodyKnows("int Diesis.Samples.Calls.UnknownCallSamples.madvise(nint, nuint, int)")]
+    public static int Advises(int advice) => madvise(0, 0, advice);
+
+    [DllImport("libc")]
+    private static extern int madvise(nint from, nuint length, int advice);
+
     // ---- what a call can change -----------------------------------------------------------
 
     [NobodyKnows(Action)]
@@ -169,6 +178,28 @@ internal static class UnknownCallSamples
     {
         change(ref n);
         return n;
+    }
+
+    /// <summary>.NET puts the object of this struct first, also where the code has it last.</summary>
+    public struct ObjectLast
+    {
+        public long Number;
+        public object? It;
+    }
+
+    public sealed class HasObjectLast
+    {
+        public int Before;
+        public ObjectLast Last;
+    }
+
+    public delegate void StructChanger(ref ObjectLast one);
+
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.StructChanger.Invoke(Diesis.Samples.Calls.UnknownCallSamples.ObjectLast&)")]
+    public static long ShowsAStructInAnObject(StructChanger change, HasObjectLast all)
+    {
+        change(ref all.Last);
+        return all.Last.Number + all.Before + (all.Last.It is null ? 100 : 200);
     }
 
     // ---- what stays -----------------------------------------------------------------------
@@ -306,13 +337,13 @@ internal static class UnknownCallSamples
         }
     }
 
-    /// <summary>It is given a text and makes an array, so the memory behind it is another one.</summary>
-    [NobodyKnows("byte[] System.Convert.FromHexString(string)")]
+    /// <summary>It is given texts and makes another one, so the memory behind it is another one.</summary>
+    [NobodyKnows("string System.Text.RegularExpressions.Regex.Replace(string, string, string)")]
     public static int DoesMoreThanCalculate(int number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
-        return Convert.FromHexString(number > 3 ? "no number" : "0a0B7f").Length + shared[0];
+        return Regex.Replace("a1b22", number > 3 ? "no pattern (" : "[0-9]+", "two").Length + shared[0];
     }
 
     // ---- what a method gives away ---------------------------------------------------------
@@ -675,6 +706,14 @@ internal static class KeptPlaceSamples
         return n;
     }
 
+    /// <summary>The call gets none of these arrays, so all of them stay as they are.</summary>
+    public static int LeavesMany(Action act, int n)
+    {
+        int[] first = [n], second = [n, 2], third = [3, n, 1], fourth = [n];
+        act();
+        return first[0] + second[1] + third[2] + fourth[0];
+    }
+
     public static int GivesNoReference(Changer first, Changer change, int n)
     {
         int other = 1;
@@ -688,7 +727,7 @@ internal static class KeptPlaceSamples
 internal static class UnknownInsideSamples
 {
     /// <summary>It is given a number and gives a text, which depends on the culture. That can be a class of the program.</summary>
-    public static int LengthAsText(Half number) => number.ToString().Length;
+    public static int LengthAsText(Half number, CultureInfo culture) => number.ToString(culture).Length;
 
     /// <summary>With null, nobody is called.</summary>
     public static void Ends(IDisposable one) => one.Dispose();

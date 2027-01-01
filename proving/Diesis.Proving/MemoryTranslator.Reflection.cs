@@ -26,6 +26,7 @@ internal sealed partial class MemoryTranslator
         type = CodeTypes.AsInSignature(MemoryLayouts.Unmarked(type));
         ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.typeOf"), NameIn(type, instruction));
         _namedTypes.TryAdd(number, type);
+        _new.Add(number);
         return IsType(number);
     }
 
@@ -117,8 +118,18 @@ internal sealed partial class MemoryTranslator
         {
             if (t.TypeIn(c, 0, s, ref at) is { } type && t.Fails(t._values.Not(t.SaysOf(type, "IsGenericType")), "System.InvalidOperationException", s, ref at)) Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.IsType(t.GivesOf(type, "GetGenericTypeDefinition"))));
         },
+        ("get_IsActualEnum", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            if (t.NamedType(c.Given[0].Single) is { Kind: CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive } type) t.PushBool(s, t._values.Bool(CodeTypes.Underlying(type) != type));
+            else t.CallAsItIs(c, s, ref at);
+        },
         ("GetEnumUnderlyingType", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
+            if (t.NamedType(c.Given[0].Single) is { } named && CodeTypes.Underlying(named) is var number && number != named)
+            {
+                Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.ObjectOfType(number, c.Instruction)));
+                return;
+            }
             if (t.TypeIn(c, 0, s, ref at) is { } type && t.Fails(t._values.Not(t.SaysOf(type, "IsEnum")), "System.ArgumentException", s, ref at)) Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.IsType(t.GivesOf(type, "GetEnumUnderlyingType"))));
         },
         ("GetTypeCode", 1) when called.IsStatic => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
@@ -214,6 +225,7 @@ internal sealed partial class MemoryTranslator
         if (type.Kind is CilTypeKind.Other || type.IsPlace) return null;
         if (question == "IsArray") return type.Kind == CilTypeKind.Array;
         if (type.Kind == CilTypeKind.Array) return null;
+        if (MissingLibrary.Has(type) && CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!) is var (missing, its)) return MissingLibrary.AnswerFor(missing.Metadata.GetTypeDefinition(its), question);
         switch (question)
         {
             case "IsValueType": return CodeTypes.IsStruct(type);

@@ -103,11 +103,50 @@ internal sealed partial class CilMethod
         return called.TypeArguments.Count == 0 ? found : new CilMethod(found.Assembly, found.Handle, found.Context with { OfMethod = called.TypeArguments });
     }
 
+    /// <summary>The code that an interface itself has for a method, which runs when neither the type nor a base class fills the place.</summary>
+    /// <remarks>An interface below it can have other code for the same place. .NET takes that of the one below all others that have some, and throws when there is none.</remarks>
+    /// <returns>Null when there is none, or when this is not certain.</returns>
+    internal static CilMethod? OfInterfaceFor(CilMethod called, CilType on)
+    {
+        if (!called.IsVirtual || !CodeTypes.IsInterface(called.Assembly, called.DeclaringType)) return null;
+        NotModeledException doubt = new($"a call of {called.Name} through an interface");
+        (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(on, called.Assembly);
+        if (CodeTypes.IsInterface(assembly, type)) return null;
+        CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
+        List<Level> levels = LevelsOf(new Level(assembly, type, new CilContext(on.Arguments, [])));
+        string asked = CilContext.TextOf(wanted.Context.OfType);
+        if (FillerOf(wanted, levels, 0, doubt) is not null || !levels.SelectMany(l => ListedFor(l, wanted)).Select(static l => l.Arguments).Distinct().SequenceEqual([asked])) return null;
+        var found = new List<(Level Interface, CilMethod Method)>();
+        foreach (Level one in levels.SelectMany(InterfacesOf).DistinctBy(static l => (l.Assembly, l.Type, CilContext.TextOf(l.Context.OfType))))
+            found.AddRange(NamedFor(wanted, one, doubt).Distinct().Select(m => (one, m)));
+        CilMethod[] last = found.Count == 0 ? [wanted] : [.. found.Where(f => found.TrueForAll(o => o == f || InterfacesOf(f.Interface).Any(i => IsOne(i, o.Interface)))).Select(static f => f.Method)];
+        return last is not [{ IsAbstract: false } only] ? null : called.TypeArguments.Count == 0 ? only : new CilMethod(only.Assembly, only.Handle, only.Context with { OfMethod = called.TypeArguments });
+
+        static bool IsOne(Level a, Level b) => a.Assembly == b.Assembly && a.Type == b.Type && CilContext.TextOf(a.Context.OfType) == CilContext.TextOf(b.Context.OfType);
+    }
+
+    /// <summary>The interfaces that a type lists, and those that these ask for.</summary>
+    private static IEnumerable<Level> InterfacesOf(Level type)
+    {
+        var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string)>();
+        var open = new Stack<Level>([type]);
+        while (open.TryPop(out Level? last))
+            foreach (InterfaceImplementationHandle handle in last.Definition.GetInterfaceImplementations())
+            {
+                CilType listed = TypeAt(last.Assembly, last.Assembly.Metadata.GetInterfaceImplementation(handle).Interface, last.Context);
+                (CodeAssembly assembly, TypeDefinitionHandle found) = DefinitionOf(listed, last.Assembly);
+                if (!seen.Add((assembly, found, CilContext.TextOf(listed.Arguments)))) continue;
+                var one = new Level(assembly, found, new CilContext(listed.Arguments, []));
+                yield return one;
+                open.Push(one);
+            }
+    }
+
     /// <summary>The methods of the class that has a method, then those of its base class, and so on, without <c>object</c>.</summary>
     public static IEnumerable<IEnumerable<CilMethod>> OfClassAndBases(CilMethod method)
         => LevelsOf(new Level(method.Assembly, method.DeclaringType, method.Context)).SkipLast(1).Select(static level => level.Methods);
 
-    /// <summary>A type and its base classes, from the most derived one on.</summary>
+    /// <summary>A type and its base classes, from the most derived one on. Above a class whose file is not there nobody knows any, see <see cref="HaveMissing"/>.</summary>
     private static List<Level> LevelsOf(Level first)
     {
         var levels = new List<Level> { first };
@@ -115,11 +154,15 @@ internal sealed partial class CilMethod
         while (levels.Count < 100 && levels[^1] is var last && !last.Definition.BaseType.IsNil)
         {
             CilType below = TypeAt(last.Assembly, last.Definition.BaseType, last.Context);
+            if (MissingLibrary.IsNobody(below)) break;
             (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(below, last.Assembly);
             levels.Add(new Level(assembly, type, new CilContext(below.Arguments, [])));
         }
         return levels;
     }
+
+    /// <summary>Whether there are more base classes than these, of which nobody knows anything.</summary>
+    private static bool HaveMissing(List<Level> levels) => levels[^1] is { Assembly.IsMissing: true };
 
     /// <summary>The method that fills the place of a method of an interface, and at which level it stands.</summary>
     /// <param name="wanted">The method of the interface.</param>
@@ -156,8 +199,10 @@ internal sealed partial class CilMethod
                 if (k > i && FillerOf(wanted, levels, i + 1, doubt) is { } before && !before.Method.Equals(alike[0])) throw doubt;
                 return (k, alike[0]);
             }
+            // A base class whose file is not there can have it.
+            if (HaveMissing(levels)) throw doubt;
         }
-        return null;
+        return HaveMissing(levels) ? throw doubt : null;
     }
 
     /// <summary>The methods that a class names for the place of another one.</summary>
@@ -191,8 +236,9 @@ internal sealed partial class CilMethod
     private static bool ListsAVariant(Level level, CilMethod wanted)
     {
         MetadataReader metadata = wanted.Assembly.Metadata;
+        string arguments = CilContext.TextOf(wanted.Context.OfType);
         return metadata.GetTypeDefinition(wanted.DeclaringType).GetGenericParameters().Any(p => (metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)
-            && ListedFor(level, wanted).Any();
+            && ListedFor(level, wanted).Any(l => l.Arguments != arguments);
     }
 
     /// <summary>The types with which a class lists the interface of a method, itself or by another interface, and the same as the class writes them, with its own type parameters.</summary>
@@ -200,18 +246,30 @@ internal sealed partial class CilMethod
     {
         var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string, string)>();
         var open = new Stack<(Level Level, Level Declared)>([(level, level.Declared)]);
+        bool isOpen = false, isFound = false;
         while (open.TryPop(out (Level Level, Level Declared) last))
         {
             foreach (InterfaceImplementationHandle handle in last.Level.Definition.GetInterfaceImplementations())
             {
                 EntityHandle named = last.Level.Assembly.Metadata.GetInterfaceImplementation(handle).Interface;
                 CilType listed = TypeAt(last.Level.Assembly, named, last.Level.Context), written = TypeAt(last.Level.Assembly, named, last.Declared.Context);
+                // What an interface asks for whose file is not there nobody knows. Once the class has the one that is wanted, and that has no type parameters, it cannot have it in another way.
+                if (MissingLibrary.IsNobody(listed))
+                {
+                    isOpen = true;
+                    continue;
+                }
                 (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(listed, last.Level.Assembly);
                 CilContext declared = new(written.Arguments, []);
                 string arguments = CilContext.TextOf(listed.Arguments);
-                if (assembly == wanted.Assembly && type == wanted.DeclaringType) yield return (arguments, listed.Arguments, declared);
+                if (assembly == wanted.Assembly && type == wanted.DeclaringType)
+                {
+                    isFound = true;
+                    yield return (arguments, listed.Arguments, declared);
+                }
                 if (seen.Add((assembly, type, arguments, CilContext.TextOf(written.Arguments)))) open.Push((new Level(assembly, type, new CilContext(listed.Arguments, [])), new Level(assembly, type, declared)));
             }
         }
+        if (isOpen && (!isFound || wanted.Assembly.Metadata.GetTypeDefinition(wanted.DeclaringType).GetGenericParameters().Count > 0)) throw new NotModeledException($"a call of {wanted.Name} through an interface of a class that has others whose file is not there");
     }
 }

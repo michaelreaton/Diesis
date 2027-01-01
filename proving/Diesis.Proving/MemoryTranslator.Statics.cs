@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection.Metadata;
 
 namespace Diesis.Proving;
@@ -51,7 +52,9 @@ internal sealed partial class MemoryTranslator
         {
             if (value.Operation == ILOpCode.Newarr)
             {
-                IsOfClass(number, assembly.Types.GetSZArrayType(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, token, context))), state);
+                CilType array = assembly.Types.GetSZArrayType(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, token, context)));
+                IsOfClass(number, array, state);
+                _notes.Classes.TryAdd(number, [array]);
                 if (once.Before is { } count && NumberIn(count, null) is { Kind: StackKind.Int32, Single: { IsLiteral: true } length } && length.Literal <= int.MaxValue) _lengths[number] = length;
                 return;
             }
@@ -59,7 +62,14 @@ internal sealed partial class MemoryTranslator
             CilType type = MemoryCode.TypeOf(made);
             if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || type.Text == "System.String") return;
             bool isOfMethod = once.Before is { Operation: ILOpCode.Ldftn } && CodeTypes.IsDelegate(made.Assembly, made.DeclaringType);
-            IsOfClass(number, type, state, isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null);
+            CilMethod? runs = isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null;
+            IsOfClass(number, type, state, runs);
+            _notes.Classes.TryAdd(number, [type]);
+            if (runs is not null) _notes.Codes.TryAdd(number, [runs]);
+            // The last thing that the constructor of an encoding is given says whether it throws.
+            MemorySlot? last = once.Before is { } before ? NumberIn(before, null) : null;
+            if ((made.Signature.ParameterTypes.Length < 2 || last is { Kind: StackKind.Int32, Single.IsLiteral: true }) && StrictBy(made, [.. made.Signature.ParameterTypes.Select(_ => last ?? new MemorySlot(StackKind.Int32, [_values.Literal(32, 0)]))]) is { } isStrict)
+                state.Classes = state.Classes.SetItem(number, new KnownClass(type, IsStrict: isStrict));
         }
         catch (NotModeledException)
         {
@@ -84,8 +94,10 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The text that stands in the code.</summary>
     private ModelValue LiteralOf(CodeAssembly from, CilInstruction instruction)
+        => LiteralOf(from, from.Metadata.GetUserString(System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff)));
+
+    private ModelValue LiteralOf(CodeAssembly from, string text)
     {
-        string text = from.Metadata.GetUserString(System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff));
         ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.literal"), _values.Text(ModelType.Text, from.Name), _values.Text(ModelType.Characters, text));
         _new.Add(number);
         return number;

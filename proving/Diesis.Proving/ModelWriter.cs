@@ -58,9 +58,33 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
     {
         string body = Body.Write(2);
         // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more. With what is written in a choice, fewer than a hundred can be too deep.
-        int depth = body.Split('\n').Max(static line => line.Length - line.AsSpan().TrimStart(' ').Length) / 2;
+        int depth = DepthOf(body);
         string deep = depth < 50 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
         return $"{deep}/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {body}\n";
+    }
+
+    /// <summary>How many choices stand in one another in a text. Each <c>else if</c> is one more, though it is written no further to the right.</summary>
+    private static int DepthOf(string body)
+    {
+        int deepest = 0, inChains = 0;
+        var chains = new Stack<(int Indent, int Length)>();
+        foreach (string line in body.Split('\n'))
+        {
+            ReadOnlySpan<char> text = line.AsSpan().TrimStart(' ');
+            if (text.IsEmpty) continue;
+            int indent = line.Length - text.Length, length = 0;
+            // What stands as far to the left as a chain or further ends it, but for the next `else`.
+            while (chains.TryPeek(out (int Indent, int Length) chain) && chain.Indent >= indent)
+            {
+                if (chain.Indent == indent && text.StartsWith("else", StringComparison.Ordinal)) length = chain.Length;
+                inChains -= chains.Pop().Length;
+            }
+            if (text.StartsWith("else if ", StringComparison.Ordinal)) length++;
+            chains.Push((indent, length));
+            inChains += length;
+            deepest = Math.Max(deepest, (indent / 2) + inChains);
+        }
+        return deepest;
     }
 
     /// <summary>The parameters with their types, and a blank before each.</summary>
@@ -211,7 +235,9 @@ internal sealed class ModelWriter
         if (method.On is { } below) text += $" on an object of `{below.Text}`";
         if (!model.IsInMemory) return text;
         string[] types = [.. AnyClass.ParametersOf(method).Select(static p => $"`{AnyClass.NameOf(p)}`")];
-        return AnyClass.Shown(text) + (types.Length == 0 ? " in a memory" : $" in a memory, for any {(types.Length == 1 ? "class" : "classes")} {string.Join(" and ", types)}");
+        string[] structs = [.. StandIns.In(method.Context.OfType.Concat(method.TypeArguments)).Select(static t => $"`{AnyClass.Shown(t.Text)}`").Distinct()];
+        return AnyClass.Shown(text) + (types.Length == 0 ? " in a memory" : $" in a memory, for any {(types.Length == 1 ? "class" : "classes")} {string.Join(" and ", types)}")
+            + string.Concat(structs.Select(static s => $", where {s} is any struct without a field that has the interfaces in its name and no others"));
     }
 
     /// <summary>What <c>none</c> stands for in a parameter that is an <c>object</c> in the code.</summary>

@@ -47,7 +47,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
 
     public static TheoryData<string> Names => [.. MethodsOf(typeof(AnyClassSamples)).Select(NameOf)];
 
-    public static TheoryData<string> NamesForStructs => [.. MethodsOf(typeof(AnyStructSamples)).Select(NameOf)];
+    public static TheoryData<string> NamesForStructs => [.. MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(NoStructSamples))).Select(NameOf)];
 
     private static string NameOf(MethodBase method) => method.DeclaringType!.IsNested ? $"{method.DeclaringType.Name}.{method.Name}" : method.Name;
 
@@ -79,9 +79,10 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [Theory, MemberData(nameof(NamesForStructs))]
     public void A_struct_has_a_model_of_its_own(string name)
     {
-        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Single(m => NameOf(m) == name);
+        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(NoStructSamples))).Single(m => NameOf(m) == name);
         IReadOnlyList<CilMethod> choices = TypeChoices.Of(Declared(method));
         Assert.NotEmpty(choices);
+        StandInCode.Load(_library);
         foreach (CilMethod chosen in choices)
         {
             MethodModel model = ModelOf(chosen);
@@ -107,7 +108,13 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData("Ring`1.Free", "Triangle")]
     [InlineData("TwiceBy", "Work, int; Work, long")]
     [InlineData("Join", "Sum, int; FirstText, string; FirstBox<!TJoins>, Box<!TJoins>; LastOfClass<!TJoins>, !TJoins; Twice<int, Sum>, int; Twice<string, FirstText>, string; Twice<Box<!TJoins>, FirstBox<!TJoins>>, Box<!TJoins>; Twice<!TJoins, LastOfClass<!TJoins>>, !TJoins")]
-    [InlineData("OfNobody", "")]
+    [InlineData("OfNobody", "SomeStruct.INobody")]
+    [InlineData("For", "SomeStruct.IAction")]
+    [InlineData("SumOf", "SomeStruct.IAdds_of_itself")]
+    [InlineData("GivenBy", "SomeStruct.IPasses<!TPasses>, !TPasses")]
+    [InlineData("LengthOf", "SomeStruct.IPasses_of_int")]
+    [InlineData("MadeBy", "SomeStruct.IMakes_of_SomeStruct_Diesis_Proving_Tests_NoStructSamples_IAsked, SomeStruct.IAsked")]
+    [InlineData("Runner`1.Run", "SomeStruct.IAction")]
     [InlineData("Second", "!T, bool; !T, byte; !T, char; !T, int; !T, long; !T, double; !T, System.Guid; !T, System.DateTime; !T, System.DayOfWeek; !T, System.ValueTuple<int, int>")]
     public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, Short(ChoicesOf(name)));
 
@@ -120,7 +127,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal("Sum; Twice<int, Sum>", Short(ChoicesOf(method)));
     }
 
-    private static string Short(string choices) => choices.Replace("Diesis.Proving.Tests.AnyClassSamples.", "", StringComparison.Ordinal).Replace("Diesis.Proving.Tests.AnyStructSamples.", "", StringComparison.Ordinal);
+    private static string Short(string choices) => choices.Replace("Diesis.Proving.Tests.AnyClassSamples.", "", StringComparison.Ordinal).Replace("Diesis.Proving.Tests.AnyStructSamples.", "", StringComparison.Ordinal).Replace("Diesis.Proving.Tests.NoStructSamples.", "", StringComparison.Ordinal);
 
     [Theory]
     [InlineData(nameof(AnyStructSamples.IsNamed))]
@@ -147,6 +154,45 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         // `SizeOfThing` is one for every class, and its assembly never uses it. `CornersOf` is used with two structs.
         IReadOnlyList<CilMethod> all = TypeChoices.Of(Declared(MethodsOf(typeof(AnyClassSamples)).First(static m => m.Name == nameof(AnyClassSamples.SizeOfThing))), withOwnStructs: true);
         Assert.Equal("!T", Assert.Single(Assert.Single(all).TypeArguments).Text);
+    }
+
+    /// <summary>A struct that somebody writes can do anything in the methods that the interfaces ask for, and in those that it has anyway. In a box it has the same ones.</summary>
+    [Theory]
+    [InlineData("For", "void SomeStruct.{0}IAction.{0}IAction.Invoke(int)")]
+    [InlineData("TextOf", "string SomeStruct.{0}IAction.ToString()")]
+    [InlineData("IsSame", "bool SomeStruct.{0}IAction.Equals(object)", "int SomeStruct.{0}IAction.GetHashCode()")]
+    [InlineData("ThroughAnObject", "void SomeStruct.{0}IAction.{0}IAction.Invoke(int)")]
+    [InlineData("BothNothings", "int SomeStruct.{0}IAsked.{0}IAsked.Nothing()", "int SomeStruct.{0}IAsked.{1}INobody.Nothing()")]
+    [InlineData("TwiceAndAt", "int SomeStruct.{0}IAsked.{0}IAsked.Twice()", "int SomeStruct.{0}IAsked.{0}IAsked.get_At()", "void SomeStruct.{0}IAsked.{0}IAsked.set_At(int)")]
+    [InlineData("HasOnly")]
+    [InlineData("CountIn")]
+    public void Nobody_knows_what_a_struct_does_that_nobody_has_written(string name, params string[] calls)
+    {
+        CilMethod method = Assert.Single(TypeChoices.Of(Declared(MethodsOf(typeof(NoStructSamples)).Single(m => NameOf(m) == name))));
+        IEnumerable<string> unknown = CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(m => CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(m))).Select(static c => c.Unknown).OfType<string>();
+        string here = typeof(NoStructSamples).FullName + ".", there = typeof(AnyStructSamples).FullName + ".";
+        Assert.Equal(calls.Select(c => c.Replace("{0}", here, StringComparison.Ordinal).Replace("{1}", there, StringComparison.Ordinal)).Order(StringComparer.Ordinal), unknown.Distinct().Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_model_says_which_structs_it_is_about()
+    {
+        var models = new CodeModels();
+        models.AddInMemory(Assert.Single(TypeChoices.Of(Declared(MethodsOf(typeof(NoStructSamples)).Single(static m => m.Name == nameof(NoStructSamples.GivenBy))))));
+        Assert.Contains("in a memory, for any class `TPasses`, where `SomeStruct.Diesis.Proving.Tests.NoStructSamples.IPasses<TPasses>` is any struct without a field that has the interfaces in its name and no others -/", models.Write(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Lean goes down a chain of <c>else if</c> by one call for each, and it gives up when nobody allows more of them than it does itself.</summary>
+    [Theory]
+    [InlineData(40, "/-- A chain")]
+    [InlineData(200, "set_option maxRecDepth 4000 in")]
+    public void A_long_chain_of_choices_may_go_deep_in_Lean(int length, string first)
+    {
+        LeanTerm number = LeanTerm.Const("Nat"), chain = LeanSyntax.Nat(0);
+        for (int i = 0; i < length; i++) chain = LeanSyntax.If(number, LeanTerm.Const("Bool.true"), LeanSyntax.Nat(i), chain);
+        string[] lines = new LeanDefinition("Chain", "A chain", [], number, chain).Write().Split('\n');
+        Assert.StartsWith(first, lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain(lines, static l => l.StartsWith("    ", StringComparison.Ordinal));
     }
 
     /// <summary>A claim about a model is refused when the table of the library does not have each of its words, and the table is made from this list.</summary>
@@ -310,7 +356,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         (int same, List<string> lost) = (0, []);
         MethodBase compiled = Compiled(method, types)!;
         var world = new RealMemory(_library, _loaded);
-        var runs = new MemoryRuns(_library, _loaded) { Types = [.. (named ?? types).Select(t => _library.NameOf(world.TypeOf(t))!)], MayRun = static _ => true };
+        var runs = new MemoryRuns(_library, _loaded) { Types = [.. (named ?? types).Select(t => _library.NameOf(world.TypeOf(t))!)], MayRun = static _ => true, AsksWhoDecides = true };
         var call = new RealCall(compiled);
         for (int seed = 0; seed < inputs; seed++)
         {
@@ -328,7 +374,8 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     /// <summary>What a method is given, each time the same for a seed. Null when it needs an object and there is none.</summary>
     private object?[]? InputFor(MethodBase compiled, RealCall call, int seed)
     {
-        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types] };
+        StandInCode.Start(seed);
+        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types], Library = _library };
         object?[] given = [.. call.Given.Select(make.For)];
         if (compiled.IsStatic) return given;
         if (compiled.IsConstructor) given[0] = RuntimeHelpers.GetUninitializedObject(compiled.DeclaringType!);

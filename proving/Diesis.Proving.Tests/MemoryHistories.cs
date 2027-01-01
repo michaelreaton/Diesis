@@ -75,18 +75,16 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         }
     }
 
-    /// <summary>Whether the bytes that nobody knows are zeros for the one who answers, too. Otherwise a history writes to them before it asks for them.</summary>
-    public bool HasUnknown { get; init; }
-
     private static readonly string[] s_layouts = ["4", "8 o", "o p 16", "o", "p", "1 o 2", "4=3735928559 o 8=258"];
 
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(25))
+        switch (random.Next(31))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
+            case 2 when random.Next(4) == 0: Do("addObjectFrom", "X.Node", (ulong)random.Next(3) << 16, new Cells(Pick(s_layouts))); break;
             case 2: Do("addObject", "X.Node", new Cells(Pick(s_layouts))); break;
             case 3: Do("addArray", "X.Pair[]", new Cells(Pick(s_layouts)), (uint)random.Next(4)); break;
             case 4: Do("addThrown", "System.Exception"); break;
@@ -114,22 +112,57 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 Do("fill", on, cell, offset, ulong.MaxValue >> (int)(64 - (8 * size)) & (ulong)random.NextInt64(long.MinValue, long.MaxValue), size, count / size);
                 break;
             }
-            case 23 when Bytes(1) is var (on, cell, to, count) && random.Next((int)(to + count)) is var from:
-            {
-                ulong size = Math.Min(count, to + count - (ulong)from), by = to - (ulong)from;
-                Do("fill", on, cell, 0UL, (ulong)random.Next(1, 256), 1UL, to + count);
-                Do("overlaid", on, cell, to, random.Next(5) == 0 ? on + 1 : on, cell, (ulong)from, size);
-                // What was read behind the first byte that the copy had written already, in the one direction or in the other.
-                if (!HasUnknown && by != 0 && by < size) Do("clear", on, cell, to + by, size - by);
-                if (!HasUnknown && by != 0 && 0 - by < size) Do("clear", on, cell, to, size + by);
-                for (ulong i = 0; i < size; i++) Tell("read8", on, cell, to + i);
-                break;
-            }
             case 21 when Array() is var (on, type, cells, each): Do("clearCells", on, 0UL, (ulong)(random.Next(cells.Length / each + 1) * each), new Cells(LayoutOf(type))); break;
             case 22 when Array() is var (on, type, cells, each):
             {
                 ulong most = (ulong)cells.Length, from = (ulong)random.Next(cells.Length + 1), to = (ulong)random.Next(cells.Length + 1);
                 Do("copyCells", on, to, on, from, (ulong)random.Next((int)(most - Math.Max(from, to)) + 1));
+                break;
+            }
+            case 23: Do("pushArray", "X.Pair[]", new Cells(Pick(s_layouts)), (uint)random.Next(4)); break;
+            case 24 when Bytes(8) is var (on, cell, offset, _): Do("writeDouble", on, cell, offset, AnyReal(ModelType.Double)); break;
+            case 25 when Bytes(4) is var (on, cell, offset, _): Do("writeSingle", on, cell, offset, AnyReal(ModelType.Single)); break;
+            case 26:
+                // What an answer depends on changes nothing that can be read.
+                _ = random.Next(4) switch
+                {
+                    0 => Do("tellNumber", Object()),
+                    1 => Do("tellWide", new Number(128, (UInt128)random.NextInt64() << 64 | 1)),
+                    2 => Do("tellDouble", AnyReal(ModelType.Double)),
+                    _ => Do("tellName", "X.A.F"),
+                };
+                break;
+            case 27 when Bytes(1) is var (on, cell, last, rest):
+            {
+                int all = (int)(last + rest);
+                Do("fill", on, cell, 0UL, (ulong)random.Next(1, 256), 1UL, (ulong)all);
+                (RunMemory known, LeanTerm term) = (_memory, _term);
+                for (int i = 0; i < 6; i++)
+                {
+                    int to = random.Next(all), from = random.Next(all);
+                    object[] places = [on, cell, (ulong)to, random.Next(6) == 0 ? on + 1 : on, cell, (ulong)from, (ulong)random.Next(1, all - Math.Max(from, to) + 1)];
+                    Do("overlaid", places);
+                    // Of a cell with something in it that nobody knows, a kernel can read nothing. So what is asked is which bytes that are. Here they are zeros, and no other byte is.
+                    ulong[] unknown = [.. Enumerable.Range(0, all).Select(static i => (ulong)i).Where(i => (UInt128)_memory.Calculate("read8", Plain([on, cell, i])) == 0)];
+                    _answers.Add(new MemoryAnswer($"overlaid {string.Join(' ', places)}", _term, unknown.Length == 0 ? term : TermOf(term, "forget", [on, cell, unknown[0], (ulong)unknown.Length])));
+                    (_memory, _term) = (known, term);
+                }
+                break;
+            }
+            case 28 when _made.Count > 0:
+            {
+                ulong number = Pick(_made).Number;
+                for (int i = random.Next(3); i >= 0; i--) Do("setDimension", number, (ulong)i, (uint)random.Next(5));
+                break;
+            }
+            // An exception that .NET has made has cells of which nobody knows anything. Another object keeps what it has.
+            case 29 when _made.Count > 0:
+            {
+                (ulong on, string type) = Pick(Of("System.Exception") is [_, ..] thrown && random.Next(4) > 0 ? [.. thrown.Select(static t => (t, "System.Exception"))] : _made);
+                if (CellsOf(on).Select(static c => c.Cell).Take(type == "System.Exception" ? 3 : int.MaxValue).ToArray() is not { Length: > 0 } cells) break;
+                ulong cell = Pick(cells);
+                if (random.Next(2) == 0) Do("learnObject", on, cell, Object());
+                else Do("learnNumber", on, cell, Pick([1UL, 2UL, 4UL, 8UL]), (ulong)random.Next(200));
                 break;
             }
             default:
@@ -140,7 +173,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             }
         }
         if (_memory.Next != next) _made.Add((next, _memory.Find(next)!.Type));
-        if (_memory.Top != top && _memory.Find(top) is not null) _made.Add((top, "variables"));
+        if (_memory.Top != top && _memory.Find(top) is { } row) _made.Add((top, row.Type));
         _made.RemoveAll(m => _memory.Find(m.Number) is null);
     }
 
@@ -157,10 +190,10 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             Tell("isEntered", number);
             Tell("isCode", number, "X.A.F");
             Tell("holdsCells", number, type, (ulong)random.Next(4), (ulong)random.Next(2), (ulong)random.Next(6), (ulong)random.Next(4));
-            object?[] cells = _memory.Find(number)!.Cells;
+            RunObject found = _memory.Find(number)!;
             for (int i = 0; i < 2; i++)
             {
-                ulong cell = (ulong)random.Next(cells.Length + 2), offset = (ulong)random.Next(5);
+                ulong cell = (random.Next(5) == 0 ? 0 : found.Begin) + (ulong)random.Next(found.Cells.Length + 2), offset = (ulong)random.Next(5);
                 Tell("holds", number, cell, random.Next(9) == 0 ? ulong.MaxValue : offset, random.Next(9) == 0 ? ulong.MaxValue : (ulong)random.Next(9));
                 Tell("holdsObject", number, cell, offset / 4);
                 Tell("holdsPlace", number, cell, offset / 4);
@@ -172,6 +205,16 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         Tell("isHandle", handle);
         Tell("targetOf", handle);
         Tell("dependentOf", handle);
+        Tell("bitsOfDouble", AnyReal(ModelType.Double));
+        Tell("bitsOfSingle", AnyReal(ModelType.Single));
+        foreach ((ulong number, _) in _made)
+        {
+            for (ulong i = 0; i < (ulong)_memory.Find(number)!.Dimensions.Length; i++)
+            {
+                Tell("dimension", number, i);
+                Tell("firstIndex", number, i);
+            }
+        }
         if (Cell<ulong>() is var (o, c)) Tell("readObject", o, c);
         if (Cell<RunPlace>() is var (p, d)) Tell("readPlace", p, d);
         for (int size = 1; size <= 16; size *= 2)
@@ -188,16 +231,19 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     /// <summary>The number of an object, of none, or null.</summary>
     private ulong Object() => _made.Count == 0 || random.Next(5) == 0 ? (ulong)random.Next(3) : Pick(_made).Number;
 
+    /// <summary>What is in an object, with the number of each cell.</summary>
+    private IEnumerable<(object? Content, ulong Cell)> CellsOf(ulong number) => _memory.Find(number) is { } one ? one.Cells.Select((c, i) => (c, one.Begin + (ulong)i)) : [];
+
     private (ulong Object, ulong Cell)? Cell<T>()
     {
-        (ulong, ulong)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c, m.Number, (ulong)i))).Where(static c => c.c is T).Select(static c => (c.Number, c.Item3))];
+        (ulong, ulong)[] all = [.. _made.SelectMany(m => CellsOf(m.Number).Select(c => (c.Content, m.Number, c.Cell))).Where(static c => c.Content is T).Select(static c => (c.Number, c.Cell))];
         return all.Length == 0 ? null : Pick(all);
     }
 
     /// <summary>A place with at least so many bytes, and how many there are from there on.</summary>
     private (ulong Object, ulong Cell, ulong Offset, ulong Count)? Bytes(int least)
     {
-        (ulong Number, ulong Cell, int Length)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c as byte[], m.Number, (ulong)i))).Where(c => c.Item1?.Length >= least).Select(static c => (c.Number, c.Item3, c.Item1!.Length))];
+        (ulong Number, ulong Cell, int Length)[] all = [.. _made.SelectMany(m => CellsOf(m.Number).Select(c => (Bytes: c.Content as byte[], m.Number, c.Cell))).Where(c => c.Bytes?.Length >= least).Select(static c => (c.Number, c.Cell, c.Bytes!.Length))];
         if (all.Length == 0) return null;
         (ulong number, ulong cell, int length) = Pick(all);
         int offset = random.Next(length - least + 1);
@@ -214,6 +260,14 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     private static string LayoutOf(string cells) => cells;
 
+    /// <summary>A real number, often one with a name of its own, but never one that is no number: nobody knows its bits.</summary>
+    private Real AnyReal(ModelType type)
+    {
+        bool isDouble = type == ModelType.Double;
+        double some = random.Next(6) switch { 0 => -0.0, 1 => double.PositiveInfinity, 2 => isDouble ? double.Epsilon : float.Epsilon, 3 => random.Next(-9, 9), _ => (random.NextDouble() - 0.5) * 1e9 };
+        return new Real(type, isDouble ? BitConverter.DoubleToUInt64Bits(some) : BitConverter.SingleToUInt32Bits((float)some));
+    }
+
     // ---- both ways ------------------------------------------------------------------------
 
     private sealed record Cells(string Text);
@@ -222,10 +276,13 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     private sealed record Number(int Width, UInt128 Value);
 
-    private void Do(string function, params object[] with)
+    private sealed record Real(ModelType Type, UInt128 Bits);
+
+    private bool Do(string function, params object[] with)
     {
         LeanTerm term = Term(function, with);
         (_memory, _term) = ((RunMemory)_memory.Calculate(function, Plain(with)), term);
+        return true;
     }
 
     private void Tell(string function, params object[] with)
@@ -239,18 +296,21 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             object[] parts => Tuple([.. parts.Select(static p => Bits(64, (UInt128)p))]),
             _ => throw new InvalidOperationException($"{function} gives {got}"),
         };
-        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
+        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Real r ? r.Bits : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
     }
 
-    private LeanTerm Term(string function, object[] with)
+    private LeanTerm Term(string function, object[] with) => TermOf(_term, function, with);
+
+    private LeanTerm TermOf(LeanTerm memory, string function, object[] with)
     {
         RealFunction asked = RealFunction.OfMemory(function);
         ModelValue[] variables = [.. asked.Arguments.Select((t, i) => _values.Variable(t, $"a{i}"))];
-        return LeanSyntax.Of(_values.Calculate(asked, variables), [_term, .. with.Select(w => w switch
+        return LeanSyntax.Of(_values.Calculate(asked, variables), [memory, .. with.Select(w => w switch
         {
             ulong number => Bits(64, number),
             uint number => Bits(32, number),
             Number number => Bits(number.Width, number.Value),
+            Real real => LeanSyntax.OfKnown(new ModelValues().Real(real.Type, real.Bits)),
             string text => LeanTerm.Text(text),
             Cells cells => LeanSyntax.Of(new ModelValues().Cells(cells.Text), []),
             Names names => LeanSyntax.Of(new ModelValues().Names(names.All), []),
@@ -270,6 +330,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         ulong number => (UInt128)number,
         uint number => (UInt128)number,
         Number number => number.Value,
+        Real real => real.Type == ModelType.Double ? (object)BitConverter.UInt64BitsToDouble((ulong)real.Bits) : BitConverter.UInt32BitsToSingle((uint)real.Bits),
         Cells cells => cells.Text,
         Names names => names.All,
         RunPlace place => new object[] { (UInt128)place.Object, (UInt128)place.Cell, (UInt128)place.Offset },
@@ -287,6 +348,34 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     ulong IRunWorld.Literal(string assembly, string text) => throw new NotSupportedException();
 
     ulong IRunWorld.DataOf(string name) => throw new NotSupportedException();
+
+    ulong IRunWorld.KeptNumber(ulong number) => throw new NotSupportedException();
+
+    ulong IRunWorld.KeptName(string type, string name) => throw new NotSupportedException();
+
+    ulong IRunWorld.CurrentCulture => throw new NotSupportedException();
+
+    ulong IRunWorld.PartOf(ulong culture, string property) => throw new NotSupportedException();
+
+    ulong IRunWorld.InvariantFormat(bool isForDates) => throw new NotSupportedException();
+
+    string IRunWorld.InCase(ulong? letters, bool isLarge, string text) => throw new NotSupportedException();
+
+    bool IRunWorld.HasNoCultures => throw new NotSupportedException();
+
+    bool IRunWorld.HasPlainLetters(ulong letters) => throw new NotSupportedException();
+
+    string IRunWorld.OrdinalInCase(bool isLarge, string text) => throw new NotSupportedException();
+
+    uint IRunWorld.UnicodeLetter(bool isLarge, uint letter) => throw new NotSupportedException();
+
+    int IRunWorld.CompareTexts(ulong order, uint options, string a, string b) => throw new NotSupportedException();
+
+    (int Index, int Length) IRunWorld.IndexInCulture(ulong order, uint options, bool fromEnd, bool isAtEdge, string a, string b) => throw new NotSupportedException();
+
+    long IRunWorld.LocalZone(ulong time) => throw new NotSupportedException();
+
+    (uint Status, string Text) IRunWorld.DateInCulture(ulong dates, string format, ulong time, long zone) => throw new NotSupportedException();
 
     int IRunWorld.BytesOf(string type) => throw new NotSupportedException();
 

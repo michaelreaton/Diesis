@@ -75,7 +75,12 @@ internal sealed partial class MemoryTranslator
     private static void AdviseMemory(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         ModelValue advice = call.Given[2].Single, from = call.Given[0].Single, length = call.Given[1].Single;
-        if (!advice.IsLiteral || from.Type.Width != 64 || length.Type.Width != 64) throw t.Refuse("advice about memory of a kind that is not known", call.Instruction);
+        if (!advice.IsLiteral || from.Type.Width != 64 || length.Type.Width != 64)
+        {
+            // With some advice the contents are gone afterwards.
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
         if (!t.AskForForeign("libc", "madvise", state, ref at)) return;
         switch ((ulong)advice.Literal)
         {
@@ -96,7 +101,8 @@ internal sealed partial class MemoryTranslator
                 break;
             }
             default:
-                throw t.Refuse("advice about memory of a kind that is not known", call.Instruction);
+                t.CallAsItIs(call, state, ref at);
+                return;
         }
         Push(state, StackKind.Int32, t._values.Select(t.Says("whether the system refuses this advice about memory", state), t._values.Literal(32, uint.MaxValue), t._values.Literal(32, 0)));
     }

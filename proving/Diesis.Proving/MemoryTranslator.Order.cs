@@ -28,7 +28,7 @@ internal sealed partial class MemoryTranslator
     /// <param name="Memory">The memory.</param>
     /// <param name="IsOnReal">Whether the last value on the stack is a real number.</param>
     /// <param name="Variables">What the variables have, where a question about the order begins or ends. Elsewhere null.</param>
-    private readonly record struct Before(StepPlace At, ModelValue Memory, bool IsOnReal, MemorySlot?[]? Variables);
+    private readonly record struct Before(StepPlace At, ModelValue Memory, bool IsOnReal, MemoryVariables? Variables);
 
     /// <summary>The instructions at which a question about the order begins or ends.</summary>
     private readonly HashSet<int> _isAskedAbout;
@@ -56,7 +56,13 @@ internal sealed partial class MemoryTranslator
         {
             if (!HasActed(call, Known(operands[i]), i + 1 < operands.Length ? Known(operands[i + 1]) : now)) continue;
             for (int other = first; other < operands.Length; other++)
-                if (other != i && !IsHidden(given[other], operands[other], other + 1 < operands.Length ? operands[other + 1] : call.Call)) Stop(call, operands[first]);
+            {
+                if (other == i || IsHidden(given[other], operands[other], other + 1 < operands.Length ? operands[other + 1] : call.Call)) continue;
+                // The code itself has a value that is no number, or nobody knows what it has.
+                if (given[other] is not { Kind: StackKind.Real } one || IsNoNumber(one.Single) == _values.True) Stop(call, operands[first]);
+                // Only a caller could give it one. The model is one for a .NET that leaves out nothing, and says so.
+                _conditions.Add(ConditionKind.OperandsKept);
+            }
         }
     }
 

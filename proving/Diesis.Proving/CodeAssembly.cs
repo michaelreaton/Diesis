@@ -140,6 +140,29 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>Which private fields have an array or object that nobody else has.</summary>
     public OwnFields OwnFields => field ??= new OwnFields(this);
 
+    /// <summary>What only the instructions say of the members of other assemblies: which fields are static, and what is put into an object or taken out of one, so that it is a struct or a type parameter.</summary>
+    public (HashSet<EntityHandle> StaticFields, HashSet<EntityHandle> Boxed) UsesOfOthers
+    {
+        get
+        {
+            if (field.StaticFields is null)
+            {
+                field = ([], []);
+                foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
+                {
+                    int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
+                    if (address == 0) continue;
+                    foreach (CilInstruction instruction in CilCode.Read(BodyAt(address).GetILReader(), ""))
+                    {
+                        if (instruction.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld) field.StaticFields.Add(CilStack.TokenOf(instruction));
+                        else if (instruction.Operation is ILOpCode.Box or ILOpCode.Unbox) field.Boxed.Add(CilStack.TokenOf(instruction));
+                    }
+                }
+            }
+            return field;
+        }
+    }
+
     /// <summary>The own fields that exactly one instruction of this assembly writes, and none makes a reference to.</summary>
     public HashSet<FieldDefinitionHandle> FieldsWrittenOnce => field ??= FindFieldsWrittenOnce();
 
@@ -223,7 +246,13 @@ internal sealed partial class CodeAssembly : IDisposable
     }
 
     /// <summary>An assembly that was written here and is in no file.</summary>
-    public static CodeAssembly Written(CodeLibrary library, byte[] file) => new(library, new PEReader(new MemoryStream(file)), "");
+    /// <param name="library">The code that it belongs to.</param>
+    /// <param name="file">What a file with it would have.</param>
+    /// <param name="isMissing">Whether it stands for a library whose file is not there.</param>
+    public static CodeAssembly Written(CodeLibrary library, byte[] file, bool isMissing = false) => new(library, new PEReader(new MemoryStream(file)), "") { IsMissing = isMissing };
+
+    /// <summary>Whether it stands for a library whose file is not there. See <see cref="MissingLibrary"/>.</summary>
+    public bool IsMissing { get; private init; }
 
     public void Dispose()
     {
@@ -556,6 +585,47 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Those that were only read to see what they do to the fields of others, by their paths.</summary>
     private readonly Dictionary<string, CodeAssembly> _besides = [];
 
+    /// <summary>Those whose file is not there, as far as the program names them.</summary>
+    private readonly Dictionary<string, CodeAssembly> _missing = [];
+
+    /// <summary>
+    /// Whether the program names fields of two types with this name, in libraries whose files are not there. When one of the types is derived from the other, both can be one field: an older program names it by the class that it was in.
+    /// </summary>
+    public bool HasTwoNames(string field)
+    {
+        if (_fieldsOfMissing is null)
+        {
+            _fieldsOfMissing = [];
+            foreach (CodeAssembly assembly in Program)
+                foreach (MemberReferenceHandle handle in assembly.Metadata.MemberReferences)
+                {
+                    MemberReference member = assembly.Metadata.GetMemberReference(handle);
+                    if (member.GetKind() != MemberReferenceKind.Field) continue;
+                    try
+                    {
+                        (CodeAssembly home, TypeDefinitionHandle type) = CilMethod.DefinitionOf(CilMethod.TypeAt(assembly, member.Parent, CilContext.None), assembly);
+                        if (!home.IsMissing) continue;
+                        string name = assembly.Metadata.GetString(member.Name);
+                        if (!_fieldsOfMissing.TryGetValue(name, out HashSet<(CodeAssembly, TypeDefinitionHandle)>? types)) _fieldsOfMissing.Add(name, types = []);
+                        types.Add((home, type));
+                    }
+                    catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+                    {
+                        // A field that nobody can name here is not written by a model either.
+                    }
+                }
+        }
+        return _fieldsOfMissing.TryGetValue(field, out HashSet<(CodeAssembly, TypeDefinitionHandle)>? with) && with.Count > 1;
+    }
+
+    private Dictionary<string, HashSet<(CodeAssembly, TypeDefinitionHandle)>>? _fieldsOfMissing;
+
+    /// <summary>Whether anybody has asked for a library whose file is not there.</summary>
+    public bool HasMissing => _missing.Count > 0;
+
+    /// <summary>Types that have one of such a library above them, or not. See <see cref="MemoryTranslator.HasUnknownAbove"/>.</summary>
+    public Dictionary<CilType, bool> WithUnknownAbove { get; } = new(ByHome);
+
     private readonly List<CodeAssembly> _opened = [];
     private List<CodeAssembly>? _program;
 
@@ -581,8 +651,17 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What the callers of a method have to know about its model with one memory. There is nothing here for methods that call each other.</summary>
     public Dictionary<CilMethod, UntouchedObjects.Manners> MannersInMemory { get; } = [];
 
+    /// <summary>What finished models have in them, for those who ask where objects go.</summary>
+    public Dictionary<CilMethod, ModelSummary> Summaries { get; } = [];
+
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
+
+    /// <summary>The short methods of which it is known whether they free a handle, by themselves or by other short ones.</summary>
+    public Dictionary<CilMethod, bool> FreesHandle { get; } = [];
+
+    /// <summary>The methods of which it is known whether a <c>finally</c> block can run in them after an exception was thrown.</summary>
+    public Dictionary<CilMethod, bool> LastBlocks { get; } = [];
 
     /// <summary>Whether methods of .NET have a model with one memory, with all of .NET that they call.</summary>
     public Dictionary<CilMethod, bool> KnownOfDotnet { get; } = [];
@@ -607,6 +686,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>The classes of an assembly of which there can be objects, and those of them that are exceptions.</summary>
     public Dictionary<(CodeAssembly Assembly, bool OnlyExceptions), CilType[]> ClassesOf { get; } = [];
+
+    /// <summary>What a type is derived from and has as interfaces. See <see cref="MemoryTranslator.AllAbove"/>.</summary>
+    public Dictionary<CilType, TypeAbove[]> Above { get; } = new(ByHome);
 
     /// <summary>For a method that a call names, the one that an object of a class runs.</summary>
     public Dictionary<CilMethod, Dictionary<CilType, CilMethod?>> RunBy { get; } = [];
@@ -661,8 +743,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         _methodsByName.TryAdd(name, method);
         return name;
 
-        // The mark of `in` says nothing about which method it is.
-        string? OfType(CilType one) => one.IsPlace && one.Modifier is not null ? OfType(one.Element!) is { } of ? of + "&" : null : NameOf(MemoryLayouts.Unmarked(one));
+        // The mark of `in` says nothing about which method it is. Two methods that differ only in the type of a function pointer have different numbers.
+        string? OfType(CilType one) => one.Text == CilTypeReader.FunctionPointer ? "delegate*" : one.IsPlace && one.Modifier is not null ? OfType(one.Element!) is { } of ? of + "&" : null : NameOf(MemoryLayouts.Unmarked(one));
     }
 
     private readonly Dictionary<(CodeAssembly, MethodDefinitionHandle), string> _numbersOfMethods = [];
@@ -694,6 +776,11 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         {
             string?[] arguments = [.. type.Arguments.Select(NameOf)];
             return arguments.Contains(null) || NameOfGeneric(type.Element!) is not { } declared ? null : $"{declared}<{string.Join(", ", arguments)}>";
+        }
+        if (type.Called.Length > 0)
+        {
+            string?[] called = [.. type.Called.Select(NameOf)];
+            return called.Contains(null) ? null : $"delegate*{(type.IsUnmanaged ? " unmanaged" : "")}<{string.Join(", ", called)}>";
         }
         if (type.Element is not { } element) return type.Text;
         return NameOf(element) is { } of && type.Text.StartsWith(element.Text, StringComparison.Ordinal) ? of + type.Text[element.Text.Length..] : null;
@@ -729,7 +816,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         {
             CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
             CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
-            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null,
+            CilTypeKind.Other when a.Called.Length > 0 => a.IsUnmanaged == b.IsUnmanaged && AreOne(a.Called, b.Called),
+            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && AreOne(a.Arguments, b.Arguments) : b.Element is null,
         });
 
     /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
@@ -760,6 +848,14 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         return true;
     }
 
+    private static bool AreOne(ImmutableArray<CilType> a, ImmutableArray<CilType> b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!IsOne(a[i], b[i])) return false;
+        return true;
+    }
+
     /// <summary>The type that has a name in a memory, or null when no model has named it.</summary>
     public CilType? TypeNamed(string name) => _typeNames.TryGetValue(name, out (string, CilType? Type) found) ? found.Type : null;
 
@@ -784,7 +880,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             case CilTypeKind.AnyClass:
                 return type.Text;
             default:
-                // An array with several dimensions, or a pointer. What a function pointer takes and gives is not in the text.
+                if (type.Called.Length > 0)
+                {
+                    string?[] called = [.. type.Called.Select(static t => AnyClass.IsIn(t) ? null : IdentityOf(t))];
+                    return called.Contains(null) ? null : $"{(type.IsUnmanaged ? "unmanaged " : "")}*<{string.Join(' ', called)}>";
+                }
+                // An array with several dimensions, or a pointer.
                 return type.Element is not null && type.Modifier is null && IdentityOf(type.Element) is { } of ? $"{type.Text} ({of})" : null;
         }
     }
@@ -800,6 +901,15 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         if (!_pipelines.TryGetValue(shape.Name, out CodeAssembly? written)) _pipelines.Add(shape.Name, written = CodeAssembly.Written(this, LinqPipelines.Write(shape)));
         return new CilMethod(written, written.Metadata.MethodDefinitions.Single(), new CilContext([], types));
     }
+
+    /// <summary>Structs that nobody has written, for type parameters that only a user of a library can fill.</summary>
+    public StandIns StandIns => field ??= new StandIns(this);
+
+    /// <summary>Which classes the objects have that methods give and that stand in fields.</summary>
+    public ClassesGiven ClassesGiven { get; } = new();
+
+    /// <summary>The same with all origins, for those who ask from where an object comes.</summary>
+    public ClassesGiven Origins { get; } = new(forOrigins: true);
 
     /// <summary>Opens an assembly at a path. Others that refer to it by name get this one.</summary>
     public CodeAssembly Open(string path)
@@ -877,8 +987,13 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     public CodeAssembly Load(string name)
     {
-        if (_loaded.TryGetValue(name, out CodeAssembly? known)) return known;
-        string path = find(name) ?? throw new NotModeledException($"the missing assembly {name}");
+        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name) ?? _missing.GetValueOrDefault(name)) is { } known) return known;
+        if (find(name) is not { } path)
+        {
+            if (name.EndsWith(MissingLibrary.Unknown, StringComparison.Ordinal)) throw new NotModeledException($"a type of the missing assembly {name[..^MissingLibrary.Unknown.Length]}, of which nobody knows what is above it");
+            CodeAssembly missing = MissingLibrary.Read(this, name);
+            return _missing[name] = missing;
+        }
         try
         {
             return Keep(name, Take(path));
@@ -954,6 +1069,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     public void Dispose()
     {
         foreach (CodeAssembly assembly in _read.Concat(_pipelines.Values)) assembly.Dispose();
+        StandIns.Dispose();
+        foreach (CodeAssembly missing in _missing.Values) missing.Dispose();
         _read.Clear();
         _loaded.Clear();
         _besides.Clear();

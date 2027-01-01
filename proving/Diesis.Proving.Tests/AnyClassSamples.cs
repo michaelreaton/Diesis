@@ -830,4 +830,138 @@ internal static class NoStructSamples
 {
     public static int OfNobody<T>(T one)
         where T : struct, AnyStructSamples.INobody => one.Nothing();
+
+    public interface IAction
+    {
+        void Invoke(int at);
+    }
+
+    /// <summary>It has a method of the same name as another interface, and one with code.</summary>
+    public interface IAsked : AnyStructSamples.INobody
+    {
+        new int Nothing();
+
+        int Twice() => unchecked(2 * Nothing());
+
+        int At { get; set; }
+    }
+
+    public interface IAdds<TSelf>
+        where TSelf : struct, IAdds<TSelf>
+    {
+        static abstract TSelf Zero { get; }
+
+        static abstract TSelf operator +(TSelf one, TSelf other);
+
+        static virtual int SizeOf(TSelf one) => 1;
+
+        int Size();
+    }
+
+    public interface IPasses<T>
+    {
+        bool TryGive(out T? one);
+
+        void Exchange(ref T one, in int by);
+
+        TOther Same<TOther>(TOther one);
+
+        T[] All(T one);
+    }
+
+    public interface IMakes<TItem>
+        where TItem : struct, IAsked
+    {
+        TItem Make(int number);
+    }
+
+    public static void For<TAction>(int from, int to, in TAction action)
+        where TAction : struct, IAction
+    {
+        for (int i = from; i < to; i++) System.Runtime.CompilerServices.Unsafe.AsRef(in action).Invoke(i);
+    }
+
+    public static int WithNumbers<TAction>(int[] numbers, TAction action)
+        where TAction : struct, IAction
+    {
+        int before = numbers.Length;
+        For(0, 2, action);
+        return before == numbers.Length ? numbers.Length : throw new InvalidOperationException();
+    }
+
+    public static int BothNothings<T>(T one)
+        where T : struct, IAsked => unchecked((one.Nothing() * 31) + ((AnyStructSamples.INobody)one).Nothing());
+
+    public static int TwiceAndAt<T>(ref T one, int at)
+        where T : struct, IAsked
+    {
+        one.At = at;
+        return unchecked(one.Twice() + one.At);
+    }
+
+    public static int SumOf<T>(T one, T other)
+        where T : struct, IAdds<T>
+    {
+        T all = T.Zero + one + other;
+        return unchecked(all.Size() + T.SizeOf(all));
+    }
+
+    public static T? GivenBy<TPasses, T>(TPasses passes)
+        where TPasses : struct, IPasses<T> => passes.TryGive(out T? one) ? one : default;
+
+    public static T ExchangedBy<TPasses, T>(TPasses passes, T one, int by)
+        where TPasses : struct, IPasses<T>
+    {
+        passes.Exchange(ref one, in by);
+        return passes.Same(one);
+    }
+
+    public static int LengthOf<TPasses>(TPasses passes, int one)
+        where TPasses : struct, IPasses<int>
+    {
+        int[] all = passes.All(one);
+        return all is null ? -1 : all.Length;
+    }
+
+    public static int MadeBy<TMakes, TItem>(TMakes makes, int number)
+        where TMakes : struct, IMakes<TItem>
+        where TItem : struct, IAsked => makes.Make(number).Nothing();
+
+    public static string? TextOf<T>(T one)
+        where T : struct, IAction => one.ToString();
+
+    public static bool IsSame<T>(T one, T other)
+        where T : struct, IAction => one.Equals(other) && one.GetHashCode() == other.GetHashCode();
+
+    public static bool HasOnly<T>(T one)
+        where T : struct, IAction => one is not IAsked && typeof(T) != typeof(int);
+
+    public static void ThroughAnObject<T>(T one, int at)
+        where T : struct, IAction
+    {
+        object boxed = one;
+        ((IAction)boxed).Invoke(at);
+    }
+
+    /// <summary>In an array, in a struct and in an object.</summary>
+    public static int CountIn<T>(T one, int count)
+        where T : struct, IAction
+    {
+        var all = new T[count & 7];
+        for (int i = 0; i < all.Length; i++) all[i] = one;
+        (T One, int Count) two = (one, all.Length);
+        return new Runner<T>(two.One, two.Count).Count;
+    }
+
+    public class Runner<TAction>(TAction action, int count)
+        where TAction : struct, IAction
+    {
+        public int Count => count;
+
+        public int Run(int at)
+        {
+            action.Invoke(at);
+            return count;
+        }
+    }
 }
