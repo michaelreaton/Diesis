@@ -30,7 +30,17 @@ internal sealed partial class MemoryTranslator
     private readonly Dictionary<ModelValue, CilType> _classesOfValues = [];
 
     /// <summary>The class of an object, when it is known on this way.</summary>
-    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
+    private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) && !known.OrNull ? known.Type : _classesOfValues.GetValueOrDefault(number);
+
+    /// <summary>The class of an object, when it is known on this way that it has this one or is null.</summary>
+    private CilType? ExactOrNull(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);
+
+    /// <summary>Keeps what the type of a value says about its class, before it becomes an <c>object</c>.</summary>
+    private void KeepClass(MemorySlot value, MemoryState state)
+    {
+        if (value is { Kind: StackKind.Object, Layout.Type: { } type } && !value.Single.IsLiteral && !CodeTypes.IsStruct(type) && IsSealed(type) && ExactOrNull(value.Single, state) is null)
+            state.Classes = state.Classes.SetItem(value.Single, new KnownClass(type, OrNull: true));
+    }
 
     /// <summary>Whether an object is exactly of a class.</summary>
     private ModelValue IsExactly(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)

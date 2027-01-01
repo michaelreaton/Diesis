@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -237,6 +238,14 @@ internal sealed class ModelRunner(CodeModels models)
         }
     }
 
+    private static object[] UnitsOf(string text) => [.. text.Select(static c => (object)(UInt128)c)];
+
+    private static string TextOf(object units) => new([.. ((object[])units).Select(static c => (char)(UInt128)c)]);
+
+    private static string InCase(bool isLarge, string text) => isLarge ? text.ToUpperInvariant() : text.ToLowerInvariant();
+
+    private static object[] Spaces(int count) => [.. Enumerable.Repeat((object)(UInt128)' ', Math.Max(count, 0))];
+
     private static object Calculate(string function, object[] a) => a is [RunMemory memory, ..] ? memory.Calculate(function["Dotnet.Memory.".Length..], a[1..]) : function switch
     {
         "Dotnet.Double.add" => (double)a[0] + (double)a[1],
@@ -337,6 +346,19 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.BitOperations.crc32C16" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), (ushort)Low(a[1])),
         "Dotnet.BitOperations.crc32C32" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), (uint)Low(a[1])),
         "Dotnet.BitOperations.crc32C64" => (UInt128)BitOperations.Crc32C((uint)Low(a[0]), Low(a[1])),
+        "Dotnet.decimal" => UnitsOf(Low(a[0]).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[1]), '0')),
+        "Dotnet.hexadecimal" => UnitsOf(Low(a[0]).ToString((bool)a[1] ? "X" : "x", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0')),
+        "Dotnet.binary" => UnitsOf(Low(a[0]).ToString("B", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[1]), '0')),
+        "Dotnet.signed" => (long)Low(a[1]) < 0 ? (object[])[.. (object[])a[0], .. UnitsOf((0 - Low(a[1])).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0'))]
+            : UnitsOf(Low(a[1]).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0')),
+        "Dotnet.inCase" => UnitsOf(InCase((bool)a[0], TextOf(a[1]))),
+        "Dotnet.letterInCase" => (UInt128)InCase((bool)a[0], ((char)Low(a[1])).ToString())[0],
+        "Dotnet.compareUnits" => (UInt128)(uint)TextOf(a[0]).AsSpan().SequenceCompareTo(TextOf(a[1])),
+        "Dotnet.sameLetters" => TextOf(a[0]).Equals(TextOf(a[1]), StringComparison.OrdinalIgnoreCase),
+        "Dotnet.indexOfUnits" => (UInt128)(uint)((bool)a[0] ? TextOf(a[1]).AsSpan().LastIndexOf(TextOf(a[2])) : TextOf(a[1]).AsSpan().IndexOf(TextOf(a[2]))),
+        "Dotnet.indexOfLetters" => (UInt128)(uint)((bool)a[0] ? TextOf(a[1]).AsSpan().LastIndexOf(TextOf(a[2]), StringComparison.OrdinalIgnoreCase) : TextOf(a[1]).AsSpan().IndexOf(TextOf(a[2]), StringComparison.OrdinalIgnoreCase)),
+        "Dotnet.spaces" => Spaces(Math.Abs((int)(uint)Low(a[1])) - ((object[])a[0]).Length),
+        "Dotnet.aligned" when (int)(uint)Low(a[1]) is var width => (object[])[.. Spaces(width - ((object[])a[0]).Length), .. (object[])a[0], .. Spaces(-width - ((object[])a[0]).Length)],
         "Dotnet.Decimal.add" => (decimal)a[0] + (decimal)a[1],
         "Dotnet.Decimal.sub" => (decimal)a[0] - (decimal)a[1],
         "Dotnet.Decimal.mul" => (decimal)a[0] * (decimal)a[1],
@@ -562,6 +584,13 @@ internal sealed class ModelRunner(CodeModels models)
             "Dotnet.staticsOf" => (UInt128)world.StaticsOf((string)Of(value.Arguments[0])),
             "Dotnet.onceSet" => (UInt128)world.OnceSet((string)Of(value.Arguments[0]), (ulong)(UInt128)Of(value.Arguments[1])),
             "Dotnet.dataOf" => (UInt128)world.DataOf(value.Arguments[0].Name!),
+            "Dotnet.isInCase" => TextOf(Of(value.Arguments[1])) is var text && (world.HasNoCultures || Ascii.IsValid(text)) && InCase((bool)Of(value.Arguments[0]), text) == text,
+            "Dotnet.ordinalLetter" => (UInt128)world.OrdinalInCase((bool)Of(value.Arguments[0]), ((char)(UInt128)Of(value.Arguments[1])).ToString())[0],
+            "Dotnet.ordinalInCase" => UnitsOf(world.OrdinalInCase((bool)Of(value.Arguments[0]), TextOf(Of(value.Arguments[1])))),
+            "Dotnet.unicodeLetter" => (UInt128)world.UnicodeLetter((bool)Of(value.Arguments[0]), (uint)(UInt128)Of(value.Arguments[1])),
+            "Dotnet.invariantNumbers" => (UInt128)world.InvariantFormat(isForDates: false),
+            "Dotnet.invariantDates" => (UInt128)world.InvariantFormat(isForDates: true),
+            "Dotnet.emptyText" => (UInt128)world.Literal(RunMemory.CoreLibrary, ""),
             "Dotnet.literal" => (UInt128)world.Literal(value.Arguments[0].Name!, value.Arguments[1].Name!),
             "Dotnet.Processor.has" => world.HasInstructions(value.Arguments[0].Name!),
             "Dotnet.typeOf" => (UInt128)world.TypeOf((string)Of(value.Arguments[0])),

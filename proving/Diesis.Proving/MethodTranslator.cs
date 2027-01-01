@@ -42,6 +42,9 @@ internal sealed record MethodModel(
     /// <summary>Whether the method copies a struct of which it does not know where .NET reads it, as <see cref="ConditionKind.StructsApart"/> says it.</summary>
     public bool PassesStructs { get; init; }
 
+    /// <summary>Whether the method asks for the culture of the thread, or for what .NET keeps of a culture, as <see cref="ConditionKind.PlainCulture"/> says it.</summary>
+    public bool AsksCulture { get; init; }
+
     /// <summary>
     /// The types whose static constructor may fail, or do something that others see, as far as the code tells. .NET runs it at the first use of the type. A model with one memory begins where that has been, so this has to be said.
     /// </summary>
@@ -105,7 +108,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || StartedTypes.Count > 0 || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || AsksCulture || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -135,6 +138,7 @@ internal sealed record MethodModel(
         if (IsForOneThread) yield return new ModelCondition(ConditionKind.OneThread);
         if (RentsArrays) yield return new ModelCondition(ConditionKind.ReturnedArrays);
         if (PassesStructs) yield return new ModelCondition(ConditionKind.StructsApart);
+        if (AsksCulture) yield return new ModelCondition(ConditionKind.PlainCulture);
         foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
@@ -183,11 +187,12 @@ internal enum ConditionKind
     ReturnedArrays,
     StartedType,
     StructsApart,
+    PlainCulture,
 }
 
 /// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, that nobody uses an array that was given back to a pool, or that no struct is copied partly over itself on a way that the model does not show.</summary>
 /// <param name="Kind">Which kind of condition this is.</param>
-/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/> and <see cref="ConditionKind.StructsApart"/>.</param>
+/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/>, <see cref="ConditionKind.StructsApart"/> and <see cref="ConditionKind.PlainCulture"/>.</param>
 /// <param name="Second">The other place. Only for <see cref="ConditionKind.DifferentPlaces"/>.</param>
 internal sealed record ModelCondition(ConditionKind Kind, string? First = null, string? Second = null)
 {
@@ -202,6 +207,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.ReturnedArrays => "returned",
         ConditionKind.StartedType => "started",
         ConditionKind.StructsApart => "whole",
+        ConditionKind.PlainCulture => "plain",
         _ => "fit",
     };
 
@@ -215,6 +221,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.ReturnedArrays => LeanSyntax.ReturnedArraysRest,
         ConditionKind.StartedType => LeanSyntax.StartedType(First!),
         ConditionKind.StructsApart => LeanSyntax.StructsApart,
+        ConditionKind.PlainCulture => LeanSyntax.PlainCulture,
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -229,6 +236,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StartedType => $"the static constructor of {quote}{First}{quote} has ended before the call, and without an exception",
         ConditionKind.ReturnedArrays => "nobody uses an array any more that was given back to an ArrayPool",
         ConditionKind.StructsApart => "no struct that is given, returned or kept in a variable is written to a place that lies partly over the one where it was read before",
+        ConditionKind.PlainCulture => "the culture of the thread is one of .NET and of no class derived from CultureInfo, and what .NET keeps of a culture was asked for before",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
     };
@@ -829,6 +837,7 @@ internal sealed partial class MethodTranslator
             : model.IsForOneThread ? "code for more than one thread"
             : model.RentsArrays ? "an array of a pool, which somebody else may still use"
             : model.PassesStructs ? "a struct that may be copied partly over itself"
+            : model.AsksCulture ? "a culture, which can be of a class of the program"
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>

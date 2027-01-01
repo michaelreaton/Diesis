@@ -1,0 +1,194 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata.Ecma335;
+using System.Text;
+using System.Text.RegularExpressions;
+using Diesis.Samples.Calls;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>Texts that a method makes of others and of numbers: a model with one memory says each character of them, in the culture that the machine has.</summary>
+public sealed class MadeTextTests : IDisposable
+{
+    private readonly Assembly _loaded = typeof(MadeTextSamples).Assembly;
+    private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(MadeTextSamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
+    private readonly CultureInfo _before = CultureInfo.CurrentCulture;
+
+    public void Dispose()
+    {
+        CultureInfo.CurrentCulture = _before;
+        _library.Dispose();
+    }
+
+    private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Select(static m => m.Name)];
+
+    public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
+
+    /// <summary>No call is left of which nobody knows what it does, and no text of which nobody says what is in it.</summary>
+    [Theory, MemberData(nameof(Made))]
+    public void A_model_says_each_character_of_a_text_that_is_made(string name)
+    {
+        CilMethod method = CompiledOf(Methods(typeof(MadeTextSamples)).Single(m => m.Name == name));
+        var models = new CodeModels();
+        models.AddInMemory(method);
+        string text = models.Write();
+        foreach (string gap in new[] { ".unknown ", "unknownText" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
+        // The messages of its exceptions .NET has in a table for each language.
+        Assert.Empty(Regex.Matches(text, @"(?<!System\.SR\.[^""]*""\))\.giveText"));
+    }
+
+    [Theory, MemberData(nameof(Made))]
+    public void A_text_that_is_made_is_that_of_Dotnet_in_each_culture(string name) => Compare(Methods(typeof(MadeTextSamples)).Single(m => m.Name == name));
+
+    [Theory, MemberData(nameof(HalfMade))]
+    public void A_text_that_others_decide_about_is_that_of_Dotnet_in_each_culture(string name) => Compare(Methods(typeof(HalfMadeTextSamples)).Single(m => m.Name == name));
+
+    /// <summary>The culture of the machine writes a number below zero, and the invariant one always writes it the same way.</summary>
+    [Theory]
+    [InlineData(nameof(MadeTextSamples.EachSignedNumber), true)]
+    [InlineData(nameof(MadeTextSamples.EachUnsignedNumber), false)]
+    [InlineData(nameof(MadeTextSamples.HolesWithOtherDigits), false)]
+    [InlineData(nameof(MadeTextSamples.InTheInvariantCulture), false)]
+    [InlineData(nameof(MadeTextSamples.FormatOfFour), false)]
+    public void A_model_asks_the_culture_only_where_Dotnet_does(string name, bool asks)
+        => Assert.Equal(asks, ModelOf(Methods(typeof(MadeTextSamples)).Single(m => m.Name == name)).Conditions().Any(static c => c.Kind == ConditionKind.PlainCulture));
+
+    /// <summary>A method that a class can replace does not always do what .NET wrote. Such a call is asked for the class of its object first, so no meaning may stand for it before that.</summary>
+    [Fact]
+    public void No_meaning_stands_for_a_method_that_a_class_can_replace()
+    {
+        CodeAssembly core = _library.Load("System.Private.CoreLib");
+        string[] replaced = [.. core.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(core, t)).Where(static m => m.IsOverridable && MemoryTranslator.HasMeaning(m) && !MemoryTranslator.IsForOneClass(m)).Select(static m => m.Display)];
+        // Those of a type ask themselves for the class that .NET has for it.
+        Assert.True(Array.TrueForAll(replaced, static name => name.StartsWith("System.Type.", StringComparison.Ordinal) || name.StartsWith("System.Reflection.MemberInfo.", StringComparison.Ordinal)), string.Join('\n', replaced));
+    }
+
+    /// <summary>What <c>string.Format</c> makes of a format, for many made of the characters that say something in it.</summary>
+    [Fact]
+    public void A_format_is_taken_apart_as_Dotnet_does_it()
+    {
+        const string signs = "{{{}}}00112,,:- x";
+        var random = new Random(7);
+        object[] given = [-5, "ab", 300L];
+        int taken = 0;
+        for (int i = 0; i < 200_000; i++)
+        {
+            string format = new([.. Enumerable.Range(0, random.Next(1, 14)).Select(_ => signs[random.Next(signs.Length)])]);
+            string? expected;
+            try
+            {
+                expected = string.Format(CultureInfo.InvariantCulture, format, given);
+            }
+            catch (FormatException)
+            {
+                expected = null;
+            }
+            string? said = MemoryTranslator.PiecesOf(format) is { } pieces && pieces.TrueForAll(p => p.Hole is null || p.Hole < given.Length) ? string.Concat(pieces.Select(Written)) : null;
+            Assert.True(expected == said, $"{format}: .NET makes '{expected}' of it, and the model '{said}'");
+            if (expected is not null) taken++;
+        }
+        Assert.InRange(taken, 20_000, 180_000);
+
+        string Written(MemoryTranslator.FormatPiece piece)
+        {
+            if (piece.Hole is not { } hole) return piece.Text;
+            string text = given[hole] is IFormattable number ? number.ToString(piece.Format, CultureInfo.InvariantCulture) : (string)given[hole];
+            return piece.Width < 0 ? text.PadRight(-piece.Width) : text.PadLeft(piece.Width);
+        }
+    }
+
+    /// <summary>The tables in the library of the models are those that this .NET has.</summary>
+    [Theory, InlineData("rowsToLarge", "ToUpper"), InlineData("rowsToSmall", "ToLower")]
+    public void The_letters_in_the_library_are_those_of_Dotnet(string table, string method)
+    {
+        string text = CodeModels.LibraryFile("Dotnet.lean");
+        int begin = text.IndexOf($"def {table} ", StringComparison.Ordinal);
+        int[][] rows = [.. Regex.Matches(text[begin..text.IndexOf(" ]", begin, StringComparison.Ordinal)], @"\((\d+), (\d+), (\d+), (-?\d+)\)").Select(static m => m.Groups.Values.Skip(1).Select(static g => int.Parse(g.Value, CultureInfo.InvariantCulture)).ToArray())];
+        var said = new Dictionary<int, int>();
+        foreach (int[] row in rows)
+            for (int i = 0; i < row[1]; i++) said.Add(row[0] + (i * row[2]), row[0] + (i * row[2]) + row[3]);
+        Func<uint, uint> inDotnet = typeof(CharUnicodeInfo).GetMethod(method, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, [typeof(uint)])!.CreateDelegate<Func<uint, uint>>();
+        for (int letter = 0; letter <= 0x10FFFF; letter++) Assert.True(said.GetValueOrDefault(letter, letter) == (int)inDotnet((uint)letter), $"{letter:x}");
+    }
+
+    private void Compare(MethodInfo method)
+    {
+        MethodModel model = ModelOf(method);
+        Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
+        foreach (CultureInfo culture in Cultures().ToArray())
+        {
+            CultureInfo.CurrentCulture = culture;
+            var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true };
+            for (int seed = 0; seed < 30; seed++)
+            {
+                object?[] Given()
+                {
+                    CultureInfo.CurrentCulture = culture;
+                    var make = new Random(seed);
+                    return [.. parameters.Select(p => ValueOf(p.IsByRef ? p.GetElementType()! : p, make))];
+                }
+                (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(model, new RealCall(method), Given);
+                Assert.True(outcome == MemoryRunOutcome.Same, $"{method.Name} with {string.Join(", ", Given().Select(static o => o ?? "null"))} in {culture.Name}: {outcome}, {about}");
+            }
+        }
+    }
+
+    private static IEnumerable<CultureInfo> Cultures() => RealCultures.All.Prepend(RealCultures.Asked(CultureInfo.CurrentCulture)).Distinct();
+
+    private static readonly long[] s_numbers = [0, 1, 7, 9, 10, 42, 99, 255, 299, 300, 301, 12345, 65535, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, -1, -9, -10, -42, -128, -299, -300, -32768];
+    private static readonly string?[] s_texts = [null, "", "a", "xyz", "0", "{0}", "{0,4}|{0:x}", "{1}", "}", "a long text with \u00e9 in it", "A", "XYZ", "aXyZa", "xY", "Stra\u00dfe \u0130\u0131 \u017f", "STRASSE i", "\ud801\udc28x\ud801", "\ud801\udc00X", "two words", "Zwei W\u00d6rter"];
+
+    private static object? ValueOf(Type type, Random random)
+    {
+        long number = random.Next(3) == 0 ? random.NextInt64(long.MinValue, long.MaxValue) >> random.Next(64) : s_numbers[random.Next(s_numbers.Length)];
+        string? text = s_texts[random.Next(s_texts.Length)];
+        int kind = random.Next(8);
+        if (type == typeof(sbyte)) return (sbyte)number;
+        if (type == typeof(byte)) return (byte)number;
+        if (type == typeof(short)) return (short)number;
+        if (type == typeof(ushort)) return (ushort)number;
+        if (type == typeof(int)) return (int)number;
+        if (type == typeof(uint)) return (uint)number;
+        if (type == typeof(long)) return number;
+        if (type == typeof(ulong)) return (ulong)number;
+        if (type == typeof(nint)) return (nint)number;
+        if (type == typeof(nuint)) return (nuint)(ulong)number;
+        if (type == typeof(int?)) return kind < 2 ? null : (int)number;
+        if (type == typeof(long?)) return kind < 2 ? null : number;
+        if (type == typeof(bool)) return kind < 4;
+        if (type == typeof(char)) return (char)('a' + kind);
+        if (type == typeof(string)) return text;
+        if (type == typeof(char[])) return new char[random.Next(16)];
+        if (type == typeof(ReadOnlySpan<char>)) return new RealSpan((text ?? "abcdef").ToCharArray(), 0, (text ?? "abcdef").Length);
+        if (type == typeof(StringBuilder)) return kind == 0 ? null : new StringBuilder(text, random.Next(1, 20));
+        if (type == typeof(MadeTextSamples.ShownNumber)) return kind == 0 ? null : new MadeTextSamples.ShownNumber((int)number);
+        if (type == typeof(MadeTextSamples.NamedNumber)) return new MadeTextSamples.NamedNumber { Number = (int)number, Name = text };
+        if (type == typeof(HalfMadeTextSamples.Counted)) return kind switch { 0 => null, < 4 => new HalfMadeTextSamples.Twice { Count = (int)number }, _ => new HalfMadeTextSamples.Counted { Count = (int)number } };
+        if (type == typeof(Action)) return kind < 3 ? s_changes : s_stays;
+        if (type == typeof(CultureInfo)) return kind switch { 0 => null, < 3 => RealCultures.Asked(new HalfMadeTextSamples.AskedCulture()), _ => RealCultures.All[random.Next(RealCultures.All.Count)] };
+        if (type == typeof(IFormatProvider)) return kind switch { 0 => null, < 3 => CultureInfo.InvariantCulture, < 5 => RealCultures.WithOtherSign, _ => NumberFormatInfo.CurrentInfo };
+        if (type == typeof(object)) return kind switch { 0 => null, 1 => text, 2 => (int)number, 3 => (double)number, 4 => new HalfMadeTextSamples.Twice { Count = 4 }, 5 => new MadeTextSamples.NamedNumber { Name = text }, 6 => new object(), _ => 'c' };
+        throw new NotSupportedException($"a value of {type}");
+    }
+
+    private static readonly Action s_changes = static () => CultureInfo.CurrentCulture = RealCultures.WithOtherSign, s_stays = static () => { };
+
+    private MethodModel ModelOf(MethodInfo method)
+    {
+        CilMethod compiled = CompiledOf(method);
+        CodeModels.InMemoryWithCallees(compiled);
+        return CodeModels.InMemoryOf(compiled);
+    }
+
+    private CilMethod CompiledOf(MethodInfo method)
+        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+}

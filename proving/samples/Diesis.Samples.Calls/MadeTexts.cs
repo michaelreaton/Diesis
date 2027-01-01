@@ -1,0 +1,282 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+namespace Diesis.Samples.Calls;
+
+/// <summary>Texts that are made of others and of numbers. A model of these says each character.</summary>
+public static class MadeTextSamples
+{
+    // ---- $"..." ---------------------------------------------------------------------------
+
+    public static string HoleForEachSignedNumber(sbyte a, short b, int c, long d, nint e) => $"{a}|{b}|{c}|{d}|{e}";
+
+    public static string HoleForEachUnsignedNumber(byte a, ushort b, uint c, ulong d, nuint e) => $"{a}|{b}|{c}|{d}|{e}";
+
+    public static string HolesWithDigits(int a, long b) => $"{a:D5}|{b:d}|{a:G}|{b:g0}|{a:d0}|{b:D12}";
+
+    public static string HolesWithOtherDigits(int a, long b, sbyte c) => $"{a:X}|{b:x4}|{a:X0}|{c:x2}|{c:X}|{a:B}|{b:b8}|{c:B12}";
+
+    public static string HolesWithAWidth(int a, string? b) => $"{a,6}|{b,-6}|{b,3}|{a,-4}|{a,8:x4}";
+
+    public static string HolesThatCanBeEmpty(int? a, long? b) => $"{a}|{b:x}|{a,4}";
+
+    public static string HolesForLetters(bool a, char b) => $"{a}{b}{b,3}{a,-7}";
+
+    public static string HolesForCharacters(ReadOnlySpan<char> a) => $"{a}|{a,4}";
+
+    public static string HoleWithALength(string? a, int b)
+    {
+        try
+        {
+            return $"{a!.Length}{b}";
+        }
+        catch (NullReferenceException)
+        {
+            return "null";
+        }
+    }
+
+    public static string HolesInALoop(int a)
+    {
+        string all = "";
+        for (int i = 0; i < 3; i++) all += $"{i + a};";
+        return all;
+    }
+
+    public static string HandlerThatIsUsedAgain(int a)
+    {
+        var made = new DefaultInterpolatedStringHandler(1, 1);
+        made.AppendLiteral("x");
+        made.AppendFormatted(a);
+        string first = made.ToString();
+        made.AppendLiteral("y");
+        return first + made.ToStringAndClear() + made.ToStringAndClear();
+    }
+
+    public static string InTheInvariantCulture(int a) => string.Create(CultureInfo.InvariantCulture, $"{a}-{a:x}");
+
+    public static string HoleForAClassOfTheProgram(ShownNumber? a, NamedNumber b) => $"{a}{b}!";
+
+    // ---- ToString and TryFormat of whole numbers ------------------------------------------
+
+    public static string EachSignedNumber(sbyte a, short b, int c, long d, nint e) => string.Concat(a.ToString(), b.ToString(), c.ToString() + d.ToString(), e.ToString());
+
+    public static string EachUnsignedNumber(byte a, ushort b, uint c, ulong d, nuint e) => string.Concat(a.ToString(), b.ToString(), c.ToString() + d.ToString(), e.ToString());
+
+    public static string NumbersWithAFormat(int a) => a.ToString("D3") + a.ToString("x", CultureInfo.InvariantCulture) + a.ToString("", NumberFormatInfo.InvariantInfo) + a.ToString((string?)null) + a.ToString("G", CultureInfo.CurrentCulture);
+
+    public static string NumberOfACulture(int a, bool isInvariant) => isInvariant ? a.ToString(CultureInfo.InvariantCulture) : a.ToString(CultureInfo.CurrentCulture) + a.ToString(NumberFormatInfo.CurrentInfo);
+
+    /// <summary>.NET keeps the texts of small numbers.</summary>
+    public static bool IsKept(int a) => ReferenceEquals(a.ToString(), a.ToString());
+
+    public static bool IsKeptWithAFormat(int a) => ReferenceEquals(a.ToString("D"), a.ToString());
+
+    public static int WrittenInto(int a, char[] to) => a.TryFormat(to, out int count) ? count : -count - 1;
+
+    public static int WrittenIntoApart(byte a, char[] to) => a.TryFormat(to.AsSpan(1), out int count, "D3", CultureInfo.InvariantCulture) ? count : -1;
+
+    // ---- a + b ----------------------------------------------------------------------------
+
+    public static string FourTexts(string? a, string? b, string? c, string? d) => a + b + c + d;
+
+    public static bool IsTheFirst(string? a, string? b) => ReferenceEquals(a + b, a);
+
+    public static bool IsTheLast(string? a, string? b, string? c) => ReferenceEquals(a + b + c, c);
+
+    public static bool IsTheEmptyText(string? a) => ReferenceEquals(a + null, string.Empty);
+
+    public static bool HoleGivesTheText(string? a) => ReferenceEquals($"{a}", a);
+
+    // ---- string.Format --------------------------------------------------------------------
+
+    public static string FormatOfTwo(int a, string? b) => string.Format("{{{1}}} {0,5:x2}{0,-5}|", a, b);
+
+    public static string FormatOfFour(int a, int b, int c, int d) => string.Format(CultureInfo.InvariantCulture, "{3}{2}{1}{0}{0}", a, b, c, d);
+
+    public static string FormatWithSpaces(int a) => string.Format("{0 , -7 :D2}|{0 }|}}", a);
+
+    public static string FormatOfAClassOfTheProgram(ShownNumber? a, NamedNumber b) => string.Format("{0} {1}", a, b);
+
+    // ---- StringBuilder --------------------------------------------------------------------
+
+    public static string BuilderWithNumbers(string? a, long b, byte c)
+    {
+        var made = new StringBuilder();
+        made.Append(a).Append(b).Append(c).Append(a);
+        return made.ToString();
+    }
+
+    /// <summary>How much place there is says in which parts the characters came.</summary>
+    public static string BuilderWithHoles(string? a, int b)
+    {
+        var made = new StringBuilder(3);
+        made.Append($"{a}:{b,7}:{b,-7}:{a,3}{b:x2}");
+        return made.ToString() + made.Capacity;
+    }
+
+    public static string BuilderWithAFormat(string? a, int b)
+    {
+        var made = new StringBuilder(3);
+        made.AppendFormat("{{{0}}}-{1,5}-{1,-5}", a, b).AppendFormat(CultureInfo.InvariantCulture, "{0}", b);
+        return made.ToString() + made.Capacity;
+    }
+
+    /// <summary>A builder takes no more than it may have. What fits stays in it, and the spaces of a hole are a text of their own.</summary>
+    public static string BuilderThatIsFull(string? a, int b, bool isFormat, bool isLeft)
+    {
+        var made = new StringBuilder(2, 9);
+        try
+        {
+            if (isFormat && isLeft) made.AppendFormat("{0}{1,-9}", a, b);
+            else if (isFormat) made.AppendFormat("{0}{1,9}", a, b);
+            else if (isLeft) made.Append($"{a}{b,-9}");
+            else made.Append($"{a}{b,9}");
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            made.Append('!');
+        }
+        return made.ToString();
+    }
+
+    public static StringBuilder BuilderThatIsGiven(StringBuilder? a, int b) => a!.Append(b).Append($"{b}").AppendFormat("{0}", b);
+
+    // ---- small and large letters ----------------------------------------------------------
+
+    public static string LettersOfNoCulture(string? a) => a!.ToUpperInvariant() + "|" + a.ToLowerInvariant() + "|" + a.ToUpper(CultureInfo.InvariantCulture);
+
+    public static string LettersOfTheCulture(string? a) => a!.ToUpper() + "|" + a.ToLower() + "|" + a.ToUpper(CultureInfo.CurrentCulture) + "|" + CultureInfo.CurrentCulture.TextInfo.ToLower(a);
+
+    /// <summary>.NET gives a text back itself that has these letters already.</summary>
+    public static int TextsThatStay(string a) => (ReferenceEquals(a.ToUpperInvariant(), a) ? 1 : 0) + (ReferenceEquals(a.ToLower(), a) ? 2 : 0);
+
+    public static string OneLetter(char a) => new([char.ToUpperInvariant(a), char.ToLowerInvariant(a), char.ToUpper(a), char.ToLower(a), char.ToLower(a, CultureInfo.InvariantCulture)]);
+
+    public static int LettersInSpans(ReadOnlySpan<char> a, char[] to) => a.ToUpperInvariant(to) + (100 * a[..(a.Length / 2)].ToLower(to.AsSpan(to.Length / 2), CultureInfo.CurrentCulture));
+
+    public static string LettersOfATitle(string a) => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(a);
+
+    // ---- the order of texts ---------------------------------------------------------------
+
+    public static int PlacesForAnyLetters(string? a, string? b)
+        => (a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0) + (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase) ? 2 : 0) + (4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase)) + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+
+    public static int Places(string? a, string? b) => a!.IndexOf(b!, StringComparison.Ordinal) + (100 * a.LastIndexOf(b!, StringComparison.Ordinal)) + (a.Contains(b!, StringComparison.Ordinal) ? 10_000 : 0);
+
+    public static int OrderByNumbers(string? a, string? b) => string.Compare(a, b, StringComparison.Ordinal);
+
+    public static int OrderByNumbersOfAnyLetters(string? a, string? b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+
+    public static int OrderInTheCulture(string? a, string? b) => a!.CompareTo(b);
+
+    public static int OrderInTheCultureOfAnyLetters(string? a, string? b) => string.Compare(a, b, ignoreCase: true, CultureInfo.CurrentCulture);
+
+    public static bool AreSameInACulture(string? a, string? b, bool isInvariant) => string.Equals(a, b, isInvariant ? StringComparison.InvariantCultureIgnoreCase : StringComparison.CurrentCulture);
+
+    public static int PlacesInTheCulture(string? a, string? b) => (a!.StartsWith(b!) ? 1 : 0) + (a.EndsWith(b!) ? 2 : 0) + (4 * a.IndexOf(b!)) + (400 * a.LastIndexOf(b!));
+
+    public static int PlaceWithItsLength(string a, string b, bool isAtTheEnd)
+    {
+        CompareInfo order = CultureInfo.CurrentCulture.CompareInfo;
+        int place = order.IndexOf(a, b, CompareOptions.IgnoreCase, out int length);
+        bool isThere = isAtTheEnd ? order.IsSuffix(a, b, CompareOptions.IgnoreNonSpace, out int edge) : order.IsPrefix(a, b, CompareOptions.IgnoreNonSpace, out edge);
+        return place + (100 * length) + (10_000 * edge) + (isThere ? 1_000_000 : 0);
+    }
+
+    public static string OthersInPlaceOfAText(string a, string b) => a.Replace(b, "--", StringComparison.OrdinalIgnoreCase);
+
+    // ---- a class of the program -----------------------------------------------------------
+
+    public sealed class ShownNumber(int number)
+    {
+        public int Number { get; } = number;
+
+        /// <summary>Gives no text for some.</summary>
+        public override string? ToString() => Number < 3 ? null : $"no. {Number}";
+    }
+
+    public struct NamedNumber
+    {
+        public int Number { get; set; }
+
+        public string? Name { get; set; }
+
+        public override readonly string ToString() => $"({Name}, {Number})";
+    }
+}
+
+/// <summary>Texts of which a model does not say each character, because others decide about them.</summary>
+public static class HalfMadeTextSamples
+{
+    public static string OfAnyObject(object? a) => $"{a}!";
+
+    public static string OfAnyObjectWithAFormat(object? a, int b) => string.Format("{1}{0,5:x}", a, b);
+
+    public static string OfAClassThatOthersDeriveFrom(Counted? a) => $"[{a}]";
+
+    /// <summary>It can set another culture.</summary>
+    public static string AfterACall(Action first, int a)
+    {
+        string before = a.ToString();
+        first();
+        return before + a.ToString() + $"{a}";
+    }
+
+    /// <summary>A class of the program can stand behind it, with letters of its own.</summary>
+    public static string LettersOfAnyCulture(string? a, CultureInfo? b) => a!.ToUpper(b) + a.ToLower(b!);
+
+    public static string NumberOfAnyCulture(int a, CultureInfo? b) => b!.NumberFormat.NegativeSign + a.ToString(b) + b.DateTimeFormat.DateSeparator;
+
+    public static string OfAnyProvider(IFormatProvider? a, int b) => b.ToString(a);
+
+    public static string FormatThatIsGiven(string? format, int a) => string.Format(format!, a);
+
+    public static string FormatWithoutItsObject(int a)
+    {
+        object[] given = [a];
+        return string.Format("{0}{1}", given);
+    }
+
+    /// <summary>Counts how often it is asked, and always says the same.</summary>
+    public sealed class AskedCulture() : CultureInfo("")
+    {
+        public int Times { get; private set; }
+
+        public override TextInfo TextInfo
+        {
+            get
+            {
+                Times++;
+                return InvariantCulture.TextInfo;
+            }
+        }
+
+        public override NumberFormatInfo NumberFormat
+        {
+            get
+            {
+                Times += 10;
+                return NumberFormatInfo.InvariantInfo;
+            }
+            set => Times = -1;
+        }
+    }
+
+    public class Counted
+    {
+        public int Count { get; set; }
+
+        public override string ToString() => Count.ToString();
+    }
+
+    public sealed class Twice : Counted, IFormattable
+    {
+        public string ToString(string? format, IFormatProvider? formatProvider) => $"{format}{Count}{Count}";
+    }
+}

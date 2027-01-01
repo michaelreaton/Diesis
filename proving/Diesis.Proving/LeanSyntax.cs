@@ -736,6 +736,9 @@ internal static class LeanSyntax
     /// <summary>That no struct is copied partly over itself on a way that a model does not show.</summary>
     public static LeanTerm StructsApart { get; } = LeanTerm.Const("Dotnet.StructsApart");
 
+    /// <summary>That the culture of the thread is one of .NET, and that what .NET keeps of it is there.</summary>
+    public static LeanTerm PlainCulture { get; } = LeanTerm.Const("Dotnet.PlainCulture");
+
     /// <summary>That the static constructor of a type has ended.</summary>
     public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
 
@@ -804,6 +807,7 @@ internal static class LeanSyntax
         yield return OneThread;
         yield return ReturnedArraysRest;
         yield return StructsApart;
+        yield return PlainCulture;
         yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");

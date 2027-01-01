@@ -36,7 +36,7 @@ internal sealed partial class RealMemory
         MethodBase method = name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
         if (!MayRun(method)) throw new NotSupportedException($"{name} is not run");
         Ran.Add(name);
-        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal)), memory, given[types.Length..], written);
+        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal) && !method.IsStatic), memory, given[types.Length..], written);
     }
 
     /// <summary>What a type has for a static method of an interface.</summary>

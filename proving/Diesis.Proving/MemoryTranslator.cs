@@ -139,9 +139,10 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
 /// <summary>What is known of an object because it was made here.</summary>
 /// <param name="Type">Its class.</param>
 /// <param name="Runs">For a delegate, the method that it calls.</param>
-internal sealed record KnownClass(CilType Type, CilMethod? Runs = null)
+/// <param name="OrNull">Whether there may be no object.</param>
+internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false)
 {
-    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs);
+    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull;
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>
@@ -425,7 +426,7 @@ internal sealed partial class MemoryTranslator
             // The way ends where the method touches it.
             if (_ends is not null && !HasLayout(i)) continue;
             MemoryLayout layout = LayoutOf(i);
-            if (!_homes.ContainsKey(i)) state.Variables[i] = _code.Variables[i].IsZero ? InVariable(layout, Zeros(layout)) with { Source = ValueSource.Own } : InVariable(layout, Unwritten(layout)) with { Source = ValueSource.Own };
+            if (!_homes.ContainsKey(i)) state.Variables[i] = _code.Variables[i].IsZero ? InVariable(layout, layout.Type.Text == Interpolation ? NewHandler(Number(0)) : Zeros(layout)) with { Source = ValueSource.Own } : InVariable(layout, Unwritten(layout)) with { Source = ValueSource.Own };
             else if (!_code.Variables[i].IsZero) Forget(state, i);
         }
 
@@ -452,7 +453,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), StartedTypes = _started };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), StartedTypes = _started };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)

@@ -84,8 +84,10 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The text that stands in the code.</summary>
     private ModelValue LiteralOf(CodeAssembly from, CilInstruction instruction)
+        => LiteralOf(from, from.Metadata.GetUserString(System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff)));
+
+    private ModelValue LiteralOf(CodeAssembly from, string text)
     {
-        string text = from.Metadata.GetUserString(System.Reflection.Metadata.Ecma335.MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff));
         ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.literal"), _values.Text(ModelType.Text, from.Name), _values.Text(ModelType.Characters, text));
         _new.Add(number);
         return number;

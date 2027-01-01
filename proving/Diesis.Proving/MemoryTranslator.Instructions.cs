@@ -592,7 +592,7 @@ internal sealed partial class MemoryTranslator
 
     // ---- arrays ---------------------------------------------------------------------------
 
-    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? Of("length", WithoutWrites(state.Memory), array);
+    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? (KnownTextOf(array) is { } text ? _values.Literal(32, (UInt128)text.Length) : Of("length", WithoutWrites(state.Memory), array));
 
     /// <summary>The place of an element, after .NET has asked whether there is one.</summary>
     /// <returns>Null when the way ends here.</returns>
@@ -1012,6 +1012,7 @@ internal sealed partial class MemoryTranslator
         MemoryLayout element = ElementOf(instruction with { Operation = ILOpCode.Ldelem_ref });
         if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
         if (!(value.Single.IsLiteral && value.Single.Literal == 0) && !IsArrayFor(array, instruction, state, ref at)) return;
+        KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
     }
 

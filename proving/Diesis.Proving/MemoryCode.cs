@@ -527,7 +527,7 @@ internal sealed partial class MemoryCode
             CallDelegate(called, origin);
             return;
         }
-        if (isVirtual && called.IsOverridable && !_hasMeaning(called))
+        if (isVirtual && called.IsOverridable && (!_hasMeaning(called) || MemoryTranslator.IsForOneClass(called)))
         {
             CallVirtual(called, constrained, called.Signature.ParameterTypes.Length == 0 ? loaded : null, origin, around);
             return;

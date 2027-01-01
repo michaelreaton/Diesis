@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -688,7 +689,7 @@ internal static class KeptPlaceSamples
 internal static class UnknownInsideSamples
 {
     /// <summary>It is given a number and gives a text, which depends on the culture. That can be a class of the program.</summary>
-    public static int LengthAsText(Half number) => number.ToString().Length;
+    public static int LengthAsText(Half number, CultureInfo culture) => number.ToString(culture).Length;
 
     /// <summary>With null, nobody is called.</summary>
     public static void Ends(IDisposable one) => one.Dispose();

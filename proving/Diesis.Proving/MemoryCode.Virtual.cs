@@ -154,8 +154,10 @@ internal sealed partial class MemoryCode
     /// <param name="called">The method that it names.</param>
     /// <param name="exact">The class of the object.</param>
     public CilMethod? RunsFor(CilInstruction call, CilMethod called, CilType exact)
-        => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && exact.Kind is CilTypeKind.Named or CilTypeKind.Generic && !CodeTypes.IsStruct(exact) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)
-            && AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) && !IsUnknown(runs) ? runs : null;
+        => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && exact.Kind is CilTypeKind.Named or CilTypeKind.Generic && !CodeTypes.IsStruct(exact) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) ? MethodFor(called, exact) : null;
+
+    /// <summary>The method that runs when a virtual one is called on an object of exactly this class. Null when nobody knows what it does.</summary>
+    public CilMethod? MethodFor(CilMethod called, CilType exact) => AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) && !IsUnknown(runs) ? runs : null;
 
     private static void AddAssemblies(CilType type, HashSet<CodeAssembly> assemblies)
     {
@@ -232,6 +234,13 @@ internal sealed partial class MemoryCode
         else if (on.Text is "System.Type" or "System.Reflection.TypeInfo" or "System.Reflection.MemberInfo")
         {
             yield return NamedOfNet(core, "System.RuntimeType");
+        }
+        else if (on.Text is "System.Globalization.CultureInfo" or "System.IFormatProvider")
+        {
+            yield return NamedOfNet(core, "System.Globalization.CultureInfo");
+            if (on.Text != "System.IFormatProvider") yield break;
+            yield return NamedOfNet(core, "System.Globalization.NumberFormatInfo");
+            yield return NamedOfNet(core, "System.Globalization.DateTimeFormatInfo");
         }
         else if (on.Text == "System.Text.Encoding")
         {

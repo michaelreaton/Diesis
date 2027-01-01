@@ -7,6 +7,8 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -54,6 +56,48 @@ internal interface IRunWorld
 
     /// <summary>The number of a text in the code of an assembly.</summary>
     ulong Literal(string assembly, string text);
+
+    /// <summary>The number of the text that .NET keeps for a small number.</summary>
+    ulong KeptNumber(ulong number);
+
+    /// <summary>The number of the culture that the thread has.</summary>
+    ulong CurrentCulture { get; }
+
+    /// <summary>The number of an object that a culture has: how it writes numbers and dates, which letters are small and large, and the order of texts.</summary>
+    /// <param name="culture">The number of the culture.</param>
+    /// <param name="property">The property of <c>CultureInfo</c>.</param>
+    ulong PartOf(ulong culture, string property);
+
+    /// <summary>What the system says of the letters of a text in a culture, which is given by its <c>TextInfo</c>. Null for the invariant one.</summary>
+    string InCase(ulong? letters, bool isLarge, string text);
+
+    /// <summary>Whether the program runs without the library of the system for cultures.</summary>
+    bool HasNoCultures { get; }
+
+    /// <summary>Whether a culture, which is given by its <c>TextInfo</c>, has the letters of ASCII as the invariant one has them.</summary>
+    bool HasPlainLetters(ulong letters);
+
+    /// <summary>What the tables say that go by the numbers of the characters.</summary>
+    string OrdinalInCase(bool isLarge, string text);
+
+    /// <summary>What the tables say that are a part of .NET.</summary>
+    uint UnicodeLetter(bool isLarge, uint letter);
+
+    /// <summary>What the system says of two texts in a culture, which is given by its <c>CompareInfo</c>.</summary>
+    int CompareTexts(ulong order, uint options, string a, string b);
+
+    /// <summary>The place of a text in another one.</summary>
+    /// <param name="order">The number of the <c>CompareInfo</c>.</param>
+    /// <param name="options">The <c>CompareOptions</c>.</param>
+    /// <param name="fromEnd">Whether the last place is wanted.</param>
+    /// <param name="isAtEdge">Whether it has to be the beginning, or the end.</param>
+    /// <param name="a">The text in which it is looked for.</param>
+    /// <param name="b">The other one.</param>
+    /// <returns>-1 when it is nowhere.</returns>
+    (int Index, int Length) IndexInCulture(ulong order, uint options, bool fromEnd, bool isAtEdge, string a, string b);
+
+    /// <summary>The same for the invariant culture, as its own property gives it.</summary>
+    ulong InvariantFormat(bool isForDates);
 
     /// <summary>The number of the object that bytes in the file of an assembly are.</summary>
     ulong DataOf(string name);
@@ -121,6 +165,9 @@ internal sealed class RunMemory
 
     /// <summary>The type of a text of which nobody knows what it says. In the memory of a model it is a <c>string</c>.</summary>
     public const string UnknownText = "a text of .NET";
+
+    /// <summary>The assembly in which the text without a character is.</summary>
+    public const string CoreLibrary = "System.Private.CoreLib";
 
     /// <summary>The number of an object of which nobody knows anything.</summary>
     private const ulong NoObject = 1UL << 62;
@@ -415,6 +462,31 @@ internal sealed class RunMemory
             case "top": return (UInt128)Top;
             case "givenText": return (UInt128)Next;
             case "giveText": return Add(new RunObject(UnknownText, 0, []));
+            case "addText": return Add(TextOf((string)a[0]));
+            case "madeText": return (UInt128)(Units(0).Length == 0 ? _store.World.Literal(CoreLibrary, "") : Next);
+            case "makeText": return Units(0).Length == 0 ? this : Add(TextOf(Units(0)));
+            case "unitsOf": return U(0) == 0 ? [] : UnitsAt(Find(U(0)) ?? throw Outside("a text"));
+            case "unitsAt" when U(3) == 0: return Array.Empty<object>();
+            case "unitsAt": return UnitsIn(BytesAt(U(0), U(1), U(2), 2 * U(3)));
+            case "writeUnits" when Units(3).Length == 0: return this;
+            case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
+            case "unknownText": throw new NotSupportedException("a text of .NET");
+            case "numberText": return (UInt128)(U(0) < 300 ? _store.World.KeptNumber(U(0)) : Next);
+            case "makeNumberText": return U(0) < 300 ? this : Add(TextOf(U(0).ToString(CultureInfo.InvariantCulture)));
+            case "currentCulture": return (UInt128)_store.World.CurrentCulture;
+            case "currentNumbers": return (UInt128)_store.World.PartOf(_store.World.CurrentCulture, "NumberFormat");
+            case "numbersOf": return (UInt128)_store.World.PartOf(U(0), "NumberFormat");
+            case "datesOf": return (UInt128)_store.World.PartOf(U(0), "DateTimeFormat");
+            case "lettersOf": return (UInt128)_store.World.PartOf(U(0), "TextInfo");
+            case "orderOf": return (UInt128)_store.World.PartOf(U(0), "CompareInfo");
+            case "inCase": return UnitsOfText(_store.World.InCase(U(0), (bool)a[1], Units(2)));
+            case "hasPlainLetters": return _store.World.HasPlainLetters(U(0));
+            case "isInCase": return Units(2) is var units && (units.Length == 0 || ((_store.World.HasNoCultures || (Ascii.IsValid(units) && _store.World.HasPlainLetters(U(0)))) && _store.World.InCase(U(0), (bool)a[1], units) == units));
+            case "letterInCase": return (UInt128)_store.World.InCase(U(0), (bool)a[1], ((char)U(2)).ToString())[0];
+            case "compareTexts": return (UInt128)(uint)_store.World.CompareTexts(U(0), (uint)U(1), Units(2), Units(3));
+            case "beginsWith": return _store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: true, Units(3), Units(4)).Index >= 0;
+            case "indexInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: false, Units(3), Units(4)).Index;
+            case "lengthInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[3], (bool)a[2], Units(4), Units(5)).Length;
             case "addBlankText": return Add(new RunObject("string", (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
@@ -468,6 +540,18 @@ internal sealed class RunMemory
         }
 
         ulong U(int i) => (ulong)(UInt128)a[i];
+        static object[] UnitsOfText(string text) => [.. text.Select(static c => (object)(UInt128)c)];
+        string Units(int i) => new([.. ((object[])a[i]).Select(static c => (char)(UInt128)c)]);
+
+        static RunObject TextOf(string text)
+        {
+            var bytes = new byte[2 * (text.Length + 1)];
+            MemoryMarshal.AsBytes(text.AsSpan()).CopyTo(bytes);
+            return new RunObject("string", (uint)text.Length, [bytes]);
+        }
+
+        static object[] UnitsAt(RunObject text) => text.Type == UnknownText ? throw new NotSupportedException("the characters of a text of .NET") : UnitsIn(Characters(text));
+        static object[] UnitsIn(Span<byte> bytes) => [.. MemoryMarshal.Cast<byte, char>(bytes).ToArray().Select(static c => (object)(UInt128)c)];
 
         // Of a type, with so many elements that have these cells.
         RunObject ArrayOf()

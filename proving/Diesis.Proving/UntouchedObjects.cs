@@ -261,7 +261,7 @@ internal sealed class UntouchedObjects
                 continue;
             }
             // What stands in an object is not its number.
-            if (calculated is "Dotnet.Memory.read8" or "Dotnet.Memory.read16" or "Dotnet.Memory.read32" or "Dotnet.Memory.read64" or "Dotnet.Memory.read128" or "Dotnet.Memory.readObject" or "Dotnet.Memory.readPlace" or "Dotnet.Memory.length") continue;
+            if (calculated is "Dotnet.Memory.read8" or "Dotnet.Memory.read16" or "Dotnet.Memory.read32" or "Dotnet.Memory.read64" or "Dotnet.Memory.read128" or "Dotnet.Memory.readObject" or "Dotnet.Memory.readPlace" or "Dotnet.Memory.length" or "Dotnet.Memory.unitsOf" or "Dotnet.Memory.unitsAt") continue;
             foreach (ModelValue inside in part.Arguments) open.Push(inside);
         }
         return found;

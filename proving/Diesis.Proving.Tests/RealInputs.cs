@@ -160,6 +160,8 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Call(type, depth);
         if (type.IsAssignableTo(typeof(Delegate)) || type.IsAssignableTo(typeof(MemberInfo)) || type == typeof(Array) || type.Namespace is { } space && (space.StartsWith("System.Threading", StringComparison.Ordinal) || space.StartsWith("System.IO", StringComparison.Ordinal) || space.StartsWith("System.Reflection", StringComparison.Ordinal))) return null;
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(4) != 0) return found[random.Next(found.Count)];
+        // .NET alone can make one that works.
+        if (RealCultures.Make(type, random) is { } ofCulture) return ofCulture;
         List<object> there = _there.TryGetValue(type, out List<object>? known) ? known : _there[type] = [];
         // Once more what is there already.
         if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];
