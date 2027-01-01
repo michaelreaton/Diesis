@@ -10,6 +10,9 @@ public struct Holder<T> { public T Part { get; set; } public int Count { get; se
 
 public sealed record Sheet<T>(T Part, int Count);
 
+/// <summary>Another record can be derived from this one, so a call of its <c>Equals</c> may run that of the other.</summary>
+public record Page<T>(T Part);
+
 public readonly record struct Line<T>(T Part, int Count);
 
 public sealed class Box<T> { public T? Part { get; set; } }

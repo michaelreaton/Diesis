@@ -81,7 +81,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(37))
+        switch (random.Next(38))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
@@ -177,6 +177,14 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 break;
             }
             case 34 when Of("System.Action") is [_, ..] of: Do("addCallList", Pick(of)); break;
+            // Only a text that is being made becomes one. Another object stays what it is.
+            case 35 when _made.Count > 0:
+            {
+                ulong number = Of(RunMemory.TextBeingMade) is [_, ..] begun && random.Next(5) > 0 ? Pick(begun) : Pick(_made).Number;
+                Do("finishText", number);
+                _made[_made.FindIndex(m => m.Number == number)] = (number, _memory.Find(number)!.Type);
+                break;
+            }
             default:
             {
                 int size = 1 << random.Next(5);

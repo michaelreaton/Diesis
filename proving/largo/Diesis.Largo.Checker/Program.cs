@@ -53,7 +53,7 @@ public static class Program
                 Console.WriteLine($"{Path.GetFileName(arguments[i])}\t{verdict.ToString().ToLowerInvariant()}\t{checker.Declarations} declarations\t{checker.Cells} cells\t{Stopwatch.GetElapsedTime(begin).TotalMilliseconds:F0} ms\t{checker.Reason}");
                 if (why && checker.Answers != null)
                 {
-                    Console.WriteLine($"  {checker.Answers.Answered} of {checker.Accepted} declarations with answers of the rules, {Environment.CpuUsage.TotalTime.TotalSeconds:F2} s of processor time, {Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
+                    Console.WriteLine($"  {checker.Answers.Answered} of {checker.Accepted} declarations with answers of the rules, {Environment.CpuUsage.TotalTime.TotalSeconds:F2} s of processor time, {Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MiB");
                     foreach (var (reason, times) in checker.Answers.Refused) Console.WriteLine($"  {times} without: {reason}");
                 }
                 status = Math.Max(status, (int)verdict);

@@ -65,7 +65,7 @@ internal sealed partial class MethodTranslator
             if (instruction.Operation == ILOpCode.Callvirt && callee.IsOverridable) callee = Overriding(callee, instruction, state);
             if (!GivesItsType(callee)) throw Refuse("a type that is not that of the record", instruction);
             if (!Exists(Pop(state, instruction), state, instruction)) throw Refuse("a reference that is null", instruction);
-            (CodeAssembly, TypeDefinitionHandle, string) type = (callee.Assembly, callee.DeclaringType, CilContext.TextOf(callee.Context.OfType));
+            (CodeAssembly, TypeDefinitionHandle, string) type = (callee.Assembly, callee.DeclaringType, CilContext.KeyOf(callee.Context.OfType));
             if (!_typeObjects.TryGetValue(type, out ModelValue? known)) _typeObjects.Add(type, known = _values.Variable(ModelType.Opaque, null));
             Push(state, known);
             return true;
@@ -87,7 +87,7 @@ internal sealed partial class MethodTranslator
             && CilStack.TokenOf(type) is { Kind: HandleKind.TypeDefinition or HandleKind.TypeSpecification } token
             && CilMethod.Resolve(getter.Assembly, CilStack.TokenOf(call), getter.Context) is { TypeName: "System.Type", Name: "GetTypeFromHandle", Assembly.Name: "System.Private.CoreLib" }
             && CilMethod.TypeAt(getter.Assembly, token, getter.Context) is var given && (given.Element ?? given) is { Kind: CilTypeKind.Named, Assembly: { } named } own
-            && named.Resolve(own.Handle) == (getter.Assembly, getter.DeclaringType) && CilContext.TextOf(given.Arguments) == CilContext.TextOf(getter.Context.OfType);
+            && named.Resolve(own.Handle) == (getter.Assembly, getter.DeclaringType) && CilContext.AreSame(given.Arguments, getter.Context.OfType);
     }
 
     /// <summary>A record class compared with <c>null</c>. The operator that the compiler writes gives the answer without a look at the fields.</summary>

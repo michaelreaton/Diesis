@@ -55,6 +55,45 @@ All 505 tests of the current Arena run give the expected outcome with the native
 the .NET build with every round handed out from its start. The default test suite has 4,141 tests and the V5
 suite for Lean 4.38.0-rc1 has 5,557. All pass.
 
+## Changes for 2.2.0
+
+Counts of whole runs of the native programs over Mathlib (Lean 4.38.0-rc1) in user mode, as they are published, with the compiler
+profile of each version.
+
+| Run | 2.1.0 | 2.2.0 | Reduction |
+| --- | ---: | ---: | ---: |
+| Mathlib, one worker | 87.24 billion | 81.80 billion | 6.2% |
+| Mathlib, eight workers, mean of three | 83.23 billion | 77.67 billion | 6.7% |
+| First 100,000 declarations, one worker | 9.21 billion | 8.67 billion | 5.9% |
+| `Init`, one worker | 5.17 billion | 4.89 billion | 5.4% |
+
+Times were taken on the machine named under 2.1.0, on eight of its cores, while the others were busy with other work. The versions took turns.
+
+| Run, eight workers | Pairs | 2.1.0, median | 2.2.0, median | 2.2.0 was faster in |
+| --- | ---: | ---: | ---: | ---: |
+| Mathlib | 8 | 40.3 s | 32.3 s | 6 of 8 |
+| Init | 8 | 1.89 s | 1.72 s | 7 of 8 |
+| First 100,000 declarations | 8 | 11.6 s | 9.7 s | 4 of 8 |
+
+So 2.2.0 was faster in most pairs over Mathlib and `Init`. How much faster it is these runs cannot tell. The machine was much busier than for 2.1.0: runs of one
+version over Mathlib took between 26 and 48 seconds, and those over the first 100,000 declarations between 2.5 and 30. The latter say nothing about either version.
+
+2.1.1 has the kernel of 2.1.0. No rule for reusing a result was added, and no comparison is left out.
+
+**Less work for each step.** The plans that the kernel makes of terms, the stores of values and the reader do less each time they are asked. The largest of
+two universe levels is put together from parts that are in order already, and the last 512 of them are kept. The text of a literal, which can be
+megabytes long, is hashed once and not in each of three tables. Large numbers are added and subtracted in blocks where words are full or empty.
+
+**Terms get their names with fewer instructions.** The reader gives the copies of a term one name. Applications, most of all terms, have a part of the
+table to themselves now, so nobody has to ask what kind of term stands at a place.
+
+**What the compiler copies into callers.** The marks of more than sixty methods that ask for this or forbid it were changed, each chosen by the exact number
+of instructions of a native build and by the size of its machine code. More than half of the gain of the last twenty is one call in the loop that reads terms.
+
+**A shortcut that was wrong, and never released.** One of these changes read the variables of a function from a set that does not always name all of them, and
+a file with a false proof was accepted. A model of another maker found it when it read the changes. It is repaired, and `VariablesFromFarAwayTests` fails
+without the repair.
+
 ## Changes for 2.1.0
 
 Counts of whole runs of the native programs over Mathlib (Lean 4.38.0-rc1) in user mode, as they are published, with the compiler

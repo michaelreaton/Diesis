@@ -104,7 +104,7 @@ theorem learn_good {cs : Array Constant} (g : Good nm (declares E nm) E m) {c : 
   have ps : (declares E nm).parameters name = c.toConstantVal.levelParams := by simp only [declares, found]; rfl
   have kz : k.Kind ≠ 0#32 := by rcases ok.kind with q | q <;> rw [q] <;> decide
   have T : table { m with _constants := cs } = table m := rfl
-  refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ⟨small, fun x q => ?_, fun x q => ?_, fun x q => ?_, fun x q => ?_⟩, ?_⟩
+  refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ⟨small, fun x q => ?_, fun x q => ?_, fun x q => ?_, fun x q => ?_⟩, ?_, LevelFactsOk.grow (T := table m) (m := m) (.refl _) rfl rfl (fun x q => ?_) g.kept⟩
   · cases g.rows with
     | none a b => exact .none a b
     | values a l s b c d e => exact .values a l s b c d e
@@ -136,6 +136,9 @@ theorem learn_good {cs : Array Constant} (g : Good nm (declares E nm) E m) {c : 
     split at q
     · rename_i e; subst e; rw [ite_eq_left rfl]; exact ⟨_, ok.operation q, rfl⟩
     · rename_i e; rw [ite_eq_right e]; exact g.names.operation x q
+  · rw [set]; split
+    · exact kz
+    · exact q
 
 theorem setConstant_is (m : M) (name : W) (k : Constant) (pos : 0 < name.toNat) (low : name.toNat < 2 ^ 31) (size : m._constants.size < 2 ^ 31) :
     (m.SetConstant name k).ifReturns fun r => ∃ cs, r = { m with _constants := cs } ∧ cs.size < 2 ^ 31 ∧ ∀ x, Allegro.constant { m with _constants := cs } x = if x = name then k else Allegro.constant m x := by

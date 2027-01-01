@@ -39,7 +39,9 @@ internal static class LeanInUse
     private static string? Export(string[] args) => args switch
     {
         ["--compare", _, var second, ..] => second,
-        ["--compare" or "--check-export" or "--arena-export" or "--show" or "--why" or "--seal" or "--changed", var file, ..] => file,
+        // Behind these the name of an axiom or a definition stands first.
+        ["--why" or "--seal", _, var file, ..] => file,
+        ["--compare" or "--check-export" or "--arena-export" or "--show" or "--changed", var file, ..] => file,
         // A command that only the program behind this one knows: what looks like an export is one.
         [var command, var file, ..] when command.StartsWith("--", StringComparison.Ordinal)
             && (file.EndsWith(".ndjson", StringComparison.Ordinal) || file.EndsWith(".ndjson.gz", StringComparison.Ordinal)) => file,

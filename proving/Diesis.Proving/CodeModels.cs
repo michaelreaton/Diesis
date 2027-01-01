@@ -23,6 +23,7 @@ internal sealed class CodeModels
     private readonly Dictionary<ModelRecord, LeanStructure> _structures = [];
     private readonly HashSet<string> _structureNames = [];
     private readonly Dictionary<string, CilMethod> _names = [];
+    private readonly Dictionary<string, (CodeAssembly, TypeDefinitionHandle)> _exceptions = [];
     private readonly List<LeanDefinition> _definitions = [];
     private readonly List<(MethodModel Model, string Name)> _methods = [];
 
@@ -30,6 +31,14 @@ internal sealed class CodeModels
 
     /// <summary>The structures that the definitions need, each after those it needs.</summary>
     public IReadOnlyCollection<LeanStructure> Structures => _structures.Values;
+
+    /// <summary>What these structures were made of.</summary>
+    public IEnumerable<ModelRecord> Types => _structures.Keys;
+
+    /// <summary>The assembly with the code that a name of a model stands for, or null when there is none.</summary>
+    public CodeAssembly? SourceOf(string name)
+        => _names.TryGetValue(name, out CilMethod? method) ? method.Assembly
+            : _structures.Keys.FirstOrDefault(r => r.Name == name)?.Definition?.Assembly ?? _methods.FirstOrDefault(m => LeanNames.IsPartOf(name, m.Name)).Model?.Method.Assembly;
 
     /// <summary>The methods in the order of their definitions, each with the name of its model.</summary>
     public IReadOnlyList<(MethodModel Model, string Name)> Methods => _methods;
@@ -66,8 +75,27 @@ internal sealed class CodeModels
         string name = LeanNames.Of(method);
         MethodModel model = ModelOf(method);
         if (!_added.Add(method)) return name;
+        bool isWritten = false;
+        try
+        {
+            Write(method, name, model);
+            isWritten = true;
+        }
+        finally
+        {
+            // Whoever asks once more is refused once more.
+            if (!isWritten) _added.Remove(method);
+        }
+        return name;
+    }
+
+    private void Write(CilMethod method, string name, MethodModel model)
+    {
         if (Gives(model, ModelTypeKind.Opaque)) throw new NotModeledException("a text that is not known", method.Display);
         if (Gives(model, ModelTypeKind.Exception)) throw new NotModeledException("an exception that is given back", method.Display);
+        // A model has nothing but the name of an exception, and two libraries can each have a type with that name.
+        foreach ((string exception, (CodeAssembly, TypeDefinitionHandle) type) in model.ExceptionTypes ?? new Dictionary<string, (CodeAssembly, TypeDefinitionHandle)>())
+            if (!_exceptions.TryAdd(exception, type) && _exceptions[exception] != type) throw new NotModeledException("an exception with the name of another", method.Display);
         foreach (CilMethod callee in Callees(model.Root)) AddWithCallees(callee);
         if (!_names.TryAdd(name, method)) throw new NotModeledException("two methods with one name in Lean", method.Display);
         foreach (ModelValue parameter in model.Parameters) Add(parameter.Type);
@@ -77,7 +105,6 @@ internal sealed class CodeModels
         AddOwnRecords(model.Root, written);
         _definitions.AddRange(written);
         _methods.Add((model, name));
-        return name;
     }
 
     // ---- one memory -----------------------------------------------------------------------
@@ -87,6 +114,7 @@ internal sealed class CodeModels
     /// <exception cref="NotModeledException">There is something in the method, or in one that it calls, that has no exact model.</exception>
     public string AddInMemory(CilMethod method)
     {
+        method = Closest(method);
         // Those that others call come first.
         foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
         {
@@ -175,6 +203,75 @@ internal sealed class CodeModels
             known.Add(method, found);
         }
         return found.Model ?? throw found.Refusal!;
+    }
+
+    /// <summary>How often it is looked whether there is more to ask for. The first time all is found but for what stands in other models only then, as a short method that is put into one.</summary>
+    private const int MostRounds = 3;
+
+    /// <summary>
+    /// The method with a model that says as much as can be known. What it makes itself can come to the calls of a method that it calls, as a comparer that it hands to a list. Then that one asks for its class, in a model for this use.
+    /// </summary>
+    public static CilMethod Closest(CilMethod method)
+    {
+        if (method.Arrivals is not null) return method;
+        Dictionary<CilMethod, CilMethod> known = method.Assembly.Library.Closest;
+        if (known.TryGetValue(method, out CilMethod? closest)) return closest;
+        closest = method;
+        // Some have no model when they ask for more, as they become too long.
+        var tooLong = new HashSet<CilMethod>();
+        var all = new Dictionary<Arrivals.Call, Arrivals.Comers>();
+        for (int round = 0; round < MostRounds && WhyNotInMemory(method) is null; round++)
+        {
+            foreach ((Arrivals.Call at, Arrivals.Comers its) in WhoDecides.ArrivingIn(closest))
+                if (!tooLong.Contains(at.Method)) all[at] = all.TryGetValue(at, out Arrivals.Comers? before) ? before.Or(its) : its;
+            CilMethod next = Arrivals.For(method, all);
+            while (WithoutModel(next) is { Count: > 0 } refused)
+            {
+                tooLong.UnionWith(refused.Select(static m => m.With(null)));
+                foreach (Arrivals.Call at in all.Keys.Where(a => tooLong.Contains(a.Method)).ToArray()) all.Remove(at);
+                next = Arrivals.For(method, all);
+            }
+            if (next.Equals(closest)) break;
+            closest = next;
+        }
+        known.Add(method, closest);
+        return closest;
+    }
+
+    /// <summary>Of a method and all that it calls, those that have no model for this use, but one without it.</summary>
+    private static List<CilMethod> WithoutModel(CilMethod method)
+    {
+        var found = new List<CilMethod>();
+        var seen = new HashSet<CilMethod> { method };
+        var open = new Stack<CilMethod>([method]);
+        while (open.TryPop(out CilMethod? next))
+        {
+            try
+            {
+                foreach (MemoryCallStep call in InMemoryCallsOf(InMemoryOf(next))) if (!call.Method.Equals(next) && call is { IsRest: false, IsByAddress: false } && call.Method.Arrivals is not null && seen.Add(call.Method)) open.Push(call.Method);
+            }
+            catch (NotModeledException) when (next.Arrivals is not null && ModelsWithout(next))
+            {
+                found.Add(next);
+            }
+            catch (NotModeledException)
+            {
+                // It has none without this either.
+            }
+        }
+        return found;
+
+        static bool ModelsWithout(CilMethod one)
+        {
+            try
+            {
+                return InMemoryOf(one.With(null)) is not null;
+            }
+            catch (NotModeledException)
+            {
+                return false;
+            }
+        }
     }
 
     /// <summary>The methods that a model calls, and whether each runs only for objects of one class.</summary>
@@ -411,6 +508,7 @@ internal sealed class CodeModels
         Dictionary<CilMethod, NotModeledException>? refusals = method.Assembly.Library.Refusals;
         if (refusals is not null && refusals.TryGetValue(method, out NotModeledException? refusal)) throw refusal;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException(TooDeep, method.Display);
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         models.Add(method, null);
         try
         {

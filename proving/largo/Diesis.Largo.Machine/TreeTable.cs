@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Largo;
 
@@ -98,6 +99,7 @@ internal sealed class TreeTable
         return made;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Find1(int head, uint hash, int first)
     {
         int last = _slots.Length - 1;
@@ -130,6 +132,7 @@ internal sealed class TreeTable
         return made;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Find2(int head, uint hash, int first, int second)
     {
         int last = _slots.Length - 1;
@@ -186,6 +189,7 @@ internal sealed class TreeTable
         _slots = slots;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Mix(uint hash, int cell)
     {
         uint mixed = hash ^ (uint)cell * 0x9E3779B1u;

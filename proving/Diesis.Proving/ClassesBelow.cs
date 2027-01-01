@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Threading;
 
 namespace Diesis.Proving;
 
@@ -43,11 +44,12 @@ internal sealed class ClassesBelow
     public ClassesBelow(CodeAssembly assembly)
     {
         _assembly = assembly;
+        _added = new(FindAdded, LazyThreadSafetyMode.None);
         foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
         {
             TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
             if ((definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
-            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+            CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, 0));
             int count = definition.GetGenericParameters().Count;
             if (count == 0) _plain.Add(declared);
             else _generic.Add(assembly.Types.GetGenericInstantiation(declared, [.. Enumerable.Range(0, count).Select(i => assembly.Types.GetGenericTypeParameter(CilContext.None, i))]));
@@ -135,7 +137,7 @@ internal sealed class ClassesBelow
                 bool isInterface = (definition.Attributes & TypeAttributes.Interface) != 0;
                 if ((definition.Attributes & TypeAttributes.Sealed) != 0 || (!isInterface && definition.BaseType.IsNil)) continue;
                 int count = definition.GetGenericParameters().Count;
-                CilType type = CodeTypes.AsInSignature(_assembly.Types.GetTypeFromDefinition(_assembly.Metadata, handle, (byte)SignatureTypeKind.Class));
+                CilType type = CodeTypes.AsInSignature(_assembly.Types.GetTypeFromDefinition(_assembly.Metadata, handle, 0));
                 if (count > 0) type = _assembly.Types.GetGenericInstantiation(type, [.. Enumerable.Range(0, count).Select(i => _assembly.Types.GetGenericTypeParameter(CilContext.None, i))]);
                 bool isTakenOn = isInterface && ((definition.Attributes & TypeAttributes.Import) != 0 || _assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.InteropServices.DynamicInterfaceCastableImplementationAttribute"));
                 if (!isTakenOn && !CodeTypes.IsForOthers(type, isNetOne: false)) continue;
@@ -164,9 +166,39 @@ internal sealed class ClassesBelow
     {
         if (_assembly.IsMissing || CodeTypes.IsForOthers(type, isNetOne: false)) return null;
         (CodeAssembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
-        if (OpenOnes.Contains(home) || NamesA("TypeBuilder", "DispatchProxy")) return null;
+        return OpenOnes.Contains(home) ? null : FindIn(type);
+    }
+
+    /// <summary>
+    /// All classes that the code of a program has behind a type that it declares itself. An object of any other class is one that somebody else has written, as .NET does not know the type. Null where there is one for each type that somebody
+    /// chooses, or where nobody can tell.
+    /// </summary>
+    public static IReadOnlyList<CilType>? InProgramBehind(CilType type)
+    {
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || CodeTypes.IsStruct(type)) return null;
+        CodeAssembly home = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!).Assembly;
+        if (home.IsPartOfDotnet || home.IsMissing) return null;
+        if (home.Classes._inProgram.TryGetValue(type, out CilType[]? known)) return known;
+        var found = new HashSet<CilType>(CodeLibrary.ByHome);
+        bool isKnown = true;
+        foreach (CodeAssembly one in home.Library.Program.Append(home).Distinct())
+        {
+            if (one.IsMissing || one.Classes.FindIn(type) is not { } its) isKnown = false;
+            else found.UnionWith(its);
+        }
+        home.Classes._inProgram.Add(type, known = isKnown ? [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)] : null);
+        return known;
+    }
+
+    private readonly Dictionary<CilType, CilType[]?> _inProgram = new(CodeLibrary.ByHome);
+
+    /// <summary>All classes of this assembly that can stand behind a type. Null when nobody can tell.</summary>
+    private CilType[]? FindIn(CilType type)
+    {
+        (CodeAssembly Assembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
+        if (NamesA("TypeBuilder", "DispatchProxy")) return null;
         // A type with `in` or `out` can stand for another one of its declaration.
-        if (_assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (_assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
+        if (home.Assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (home.Assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
         var found = new HashSet<CilType>(WaysOfPlain[home].Where(w => w.Above.Arguments.Zip(type.Arguments).All(static p => AnyClass.MayBeOne(p.First, p.Second))).Select(static w => w.Class), CodeLibrary.ByHome);
         foreach (Way way in WaysOfGeneric[home])
         {
@@ -174,6 +206,38 @@ internal sealed class ClassesBelow
             else if (way.Above.Arguments.Zip(type.Arguments).All(static p => MayMatch(p.First, p.Second))) return null;
         }
         return !_isWhole ? null : [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)];
+    }
+
+    /// <summary>For a class and an interface, whether a class of this assembly has the interface that the class above it does not have, or not with the same types. Then the method of the one above can run for it.</summary>
+    public bool AddsBelow((CodeAssembly, TypeDefinitionHandle) above, (CodeAssembly, TypeDefinitionHandle) added) => Added is not { } all || all.Contains((above, added));
+
+    private HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>? Added => _added.Value;
+
+    private readonly Lazy<HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>?> _added;
+
+    /// <summary>Null when it is not known of each class what is above it.</summary>
+    private HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>? FindAdded()
+    {
+        var found = new HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>();
+        foreach (CilType one in _plain.Concat(_generic).Where(static t => !CodeTypes.IsStruct(t)))
+        {
+            try
+            {
+                IReadOnlyList<TypeAbove> all = MemoryTranslator.AllAbove(one, _assembly);
+                if (all.Any(static a => a.Home.Assembly.IsMissing)) return null;
+                TypeAbove[] interfaces = [.. all.Where(static a => CodeTypes.IsInterface(a.Home.Assembly, a.Home.Type))];
+                foreach (TypeAbove above in all.Where(a => !CodeTypes.IsInterface(a.Home.Assembly, a.Home.Type) && !CodeLibrary.IsOne(a.Type, one)))
+                {
+                    var known = new HashSet<CilType>(MemoryTranslator.AllAbove(above.Type, _assembly).Select(static a => a.Type), CodeLibrary.ByHome);
+                    foreach (TypeAbove added in interfaces) if (!known.Contains(added.Type)) found.Add((above.Home, added.Home));
+                }
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+        return found;
     }
 
     /// <summary>Whether a type can be another one when anything stands for its type parameters, which a file writes as <c>!0</c>.</summary>

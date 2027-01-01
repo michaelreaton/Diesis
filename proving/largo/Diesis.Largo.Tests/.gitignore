@@ -1,2 +1,5 @@
-# The repository ignores exports. This small one belongs to the tests.
+# The repository ignores exports. These small ones belong to the tests.
 !sample.ndjson
+!powers.ndjson
+!texts.ndjson
+!levels.ndjson

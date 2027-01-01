@@ -5,8 +5,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
+using Diesis.Rules;
 using Xunit;
 using Core = Diesis.Rules.Rules;
 
@@ -26,6 +29,14 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal(("", Verdict.Accepted), (checker.Reason, verdict));
         // Five basic declarations come before every file, and the file has two of them itself.
         Assert.Equal((34, 37), (checker.Declarations, checker.Accepted));
+    }
+
+    [Fact]
+    public void WhatLevelsMakeOfTheTypesOfConstantsStays()
+    {
+        (Verdict verdict, Checker checker) = Check(Sample());
+        Assert.Equal(Verdict.Accepted, verdict);
+        Assert.InRange(checker.Answers!.KeptLevelFacts, 1, int.MaxValue);
     }
 
     /// <summary>The kernel of Lean refuses a power or a shift if its second number does not fit into 32 bits, or if the result would be too large. So a true theorem about one is rejected, too.</summary>
@@ -263,6 +274,9 @@ public sealed class CheckerTests : IDisposable
     [InlineData("""{"meta":{}}""")]
     [InlineData("""{"in":1,"str":{"pre":0}}""")]
     [InlineData("""{"ie":0,"natVal":"-1"}""")]
+    [InlineData("""{"ie":0,"natVal":"5\u0000"}""")]
+    [InlineData("""{"ie":0,"natVal":" 5"}""")]
+    [InlineData("{\"ie\":0,\"sort\":0}\0")]
     [InlineData("no object")]
     public void RejectsALineThatIsNotInTheFormat(string line)
     {
@@ -484,6 +498,236 @@ public sealed class CheckerTests : IDisposable
             """{"def":{"hints":{"regular":""" + height + """},"levelParams":[],"name":1,"type":1,"safety":"safe","value":0}}""",
             """{"def":{"hints":{"regular":1},"levelParams":[],"name":2,"type":1,"safety":"safe","value":2}}"""]);
         Assert.Equal((Verdict.Accepted, 2), (verdict, checker.Answers!.Answered));
+    }
+
+    /// <summary>The interpreter has a stack of its own and accepts such a type. The search can't look at it, and goes on with what comes after it.</summary>
+    [Fact]
+    public void ATypeThatIsTooDeepForTheSearchCostsItOneDeclaration()
+    {
+        const int Depth = 10_000;
+        string Binder(int index, string kind, int type, int body) => $$"""{"{{kind}}":{"binderInfo":"default","body":{{body}},"name":0,"type":{{type}}},"ie":{{index}}}""";
+        List<string> lines =
+        [
+            Sample()[0], """{"in":1,"str":{"pre":0,"str":"deep"}}""", """{"in":2,"str":{"pre":0,"str":"first"}}""", """{"in":3,"str":{"pre":0,"str":"second"}}""",
+            """{"ie":0,"sort":0}""", """{"bvar":0,"ie":1}""", Binder(2, "forallE", 0, 1), """{"bvar":1,"ie":3}""", Binder(4, "forallE", 1, 3), Binder(5, "forallE", 0, 4), Binder(6, "lam", 1, 1), Binder(7, "lam", 0, 6),
+        ];
+        // "Prop → Prop → ... → Prop", and a function of this type.
+        (int type, int value, int index) = (0, 2, 8);
+        for (int i = 0; i < Depth; i++)
+        {
+            lines.Add(Binder(index, "forallE", 0, type));
+            lines.Add(Binder(index + 1, "lam", 0, value));
+            (type, value, index) = (index, index + 1, index + 2);
+        }
+        lines.Add($$$"""{"def":{"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":{{{type}}},"value":{{{value}}}}}""");
+        foreach (int name in new[] { 2, 3 }) lines.Add($$$"""{"thm":{"levelParams":[],"name":{{{name}}},"type":5,"value":7}}""");
+
+        Checker? checker = null;
+        Verdict verdict = Verdict.Declined;
+        // Half a megabyte is little enough that the type is too deep whatever the compiler makes of the methods.
+        var thread = new Thread(() => (verdict, checker) = Check([.. lines]), 1 << 19);
+        thread.Start();
+        thread.Join();
+        Assert.Equal((Verdict.Accepted, 3, 2, 1), (verdict, checker!.Declarations, checker.Answers!.Answered, checker.Answers.Refused["too deep"]));
+    }
+
+    /// <summary>What the search can't read of a constant goes as a whole, and it goes on with the rest: with the other constants that were declared at the same time, and with the next declarations.</summary>
+    /// <param name="stack">With half a megabyte the type of the field is too deep.</param>
+    /// <param name="mostTerms">With a thousand it has too many terms.</param>
+    [Theory]
+    [InlineData(1 << 19, Steps.MostTerms)]
+    [InlineData(1 << 26, 1_000)]
+    public void AStructureThatTheSearchCannotReadStopsNoOtherDeclaration(int stack, int mostTerms)
+    {
+        string path = Path.Combine(_folder, "structure.ndjson");
+        File.WriteAllLines(path, FileWithAStructure(0, 10_000));
+        var checker = new Checker(AppContext.BaseDirectory) { MostTerms = mostTerms };
+        Verdict verdict = Verdict.Declined;
+        var thread = new Thread(() => verdict = checker.Check(path), stack);
+        thread.Start();
+        thread.Join();
+        Assert.Equal((Verdict.Accepted, 4, 2, 0), (verdict, checker.Declarations, checker.Answers!.Answered, checker.Answers.Refused.Count));
+        // There are about a hundred others. The four hundred of the first part of the field have gone, too.
+        Assert.InRange(checker.Answers.Steps.TermCount, 50, 400);
+        // Only the constructor and the recursor have the type of the field in them.
+        var trees = new Trees(checker.Answers.Core);
+        int none = trees.Tree(0), family = trees.Tree(3, trees.Tree(1, none, trees.Text("Deep")), none);
+        int name = checker.Answers.Core.Term(checker.Answers.Core.PairAt(checker.Answers.PairOf(family)).Term).First;
+        Assert.Equal(ConstantKind.Family, checker.Answers.Steps.Constants[name]?.Kind);
+    }
+
+    /// <summary>Then the search has no room for a single declaration, and the interpreter checks them all.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public void AVerySmallLimitOnTermsStopsNoCheck(int mostTerms, bool useRules)
+    {
+        string path = Path.Combine(_folder, "structure.ndjson");
+        File.WriteAllLines(path, FileWithAStructure(0, 0));
+        var checker = new Checker(AppContext.BaseDirectory) { MostTerms = mostTerms, UseRules = useRules };
+        Assert.Equal(Verdict.Accepted, checker.Check(path));
+        Assert.Equal((4, 0), (checker.Declarations, checker.Answers!.Answered));
+    }
+
+    /// <summary>The rules make a term for each result, also if there is one with this number.</summary>
+    [Theory]
+    [InlineData(6, 7, false)]
+    [InlineData(6, 7, true)]
+    [InlineData(1L << 40, 7, false)]
+    [InlineData(1L << 40, 7, true)]
+    public void TheResultOfACalculationCountsAsATerm(long left, long right, bool isThere)
+    {
+        const int Most = 1_000;
+        foreach (int room in new[] { 1, 0 })
+        {
+            var checker = new Checker(AppContext.BaseDirectory) { MostTerms = Most };
+            Assert.Equal(Verdict.Accepted, checker.Check(Path.Combine(AppContext.BaseDirectory, "powers.ndjson")));
+            Steps steps = checker.Answers!.Steps;
+            int term = ProductOf(checker.Answers, left, right);
+            BigInteger result = (BigInteger)left * right;
+            if (isThere) steps.Number(result);
+            steps.Keep();
+            for (int i = 0; steps.NewTermCount < Most - room; i++) steps.Bound(1_000 + i);
+            var search = new Search(steps);
+            if (room > 0) Assert.Equal(result, checker.Answers.Core.NumberOf(steps.Right(search.ReduceFully(term))));
+            else Assert.Equal("too many terms", Assert.Throws<NoAnswerException>(() => search.ReduceFully(term)).Message);
+        }
+    }
+
+    /// <summary>The term for the product of two numbers.</summary>
+    private static int ProductOf(Answers answers, BigInteger left, BigInteger right)
+    {
+        var trees = new Trees(answers.Core);
+        int none = trees.Tree(0), multiply = trees.Tree(3, trees.Tree(1, trees.Tree(1, none, trees.Text("Nat")), trees.Text("mul")), none);
+        int Literal(BigInteger number) => trees.Tree(8, trees.Tree(0, trees.Number(number)));
+        return answers.Core.PairAt(answers.PairOf(trees.Tree(4, trees.Tree(4, multiply, Literal(left)), Literal(right)))).Term;
+    }
+
+    /// <summary>The number of a name can be the number of a term, too. Then a fact about a constructor looks like a substitution in all but its kind.</summary>
+    [Fact]
+    public void AFactAboutAConstructorIsNotTakenForASubstitution()
+    {
+        // The theorems have the same terms, and each has a name of its own. So the names of the structure have larger numbers than all terms that stay.
+        (Verdict verdict, Checker checker) = Check(FileWithAStructure(400, 0));
+        Assert.Equal((Verdict.Accepted, 404, 402), (verdict, checker.Declarations, checker.Answers!.Answered));
+        (Core rules, Steps steps) = (checker.Answers.Core, checker.Answers.Steps);
+        var trees = new Trees(rules);
+        int none = trees.Tree(0), deep = trees.Tree(1, none, trees.Text("Deep"));
+        int Constant(int name) => rules.PairAt(checker.Answers.PairOf(trees.Tree(3, name, none))).Term;
+        int constant = Constant(deep), family = rules.Term(constant).First, constructor = rules.Term(Constant(trees.Tree(1, deep, trees.Text("mk")))).First;
+        void Begin()
+        {
+            steps.Forget(0);
+            rules.Release();
+            int variable = steps.Bound(0);
+            Assert.InRange(steps.TermCount, 0, Math.Min(family, constructor));
+            for (int i = 1; steps.TermCount <= Math.Max(family, constructor); i++)
+            {
+                if (steps.TermCount == family) steps.Values(constant, steps.NoValues);
+                else if (steps.TermCount == constructor) steps.Apply(constant, variable);
+                else steps.Bound(i);
+            }
+            Assert.Equal((Kinds.Values, Kinds.Apply), (steps.Kind(family), steps.Kind(constructor)));
+        }
+        void Substitute() => Assert.Equal(new Fact(Says.WithValues | 1 << 5, constructor, steps.Apply(constant, constant), family), rules.Fact(steps.Substitute(constructor, family, 1)));
+
+        Begin();
+        Substitute();
+        int facts = rules.FactCount;
+        Begin();
+        // It gets the number that the substitution had before.
+        Assert.Equal(facts - 1, rules.ConstructorIs(constructor, 0, 1, family));
+        Assert.Equal((constructor, family, 1), (rules.Fact(facts - 1).Left, rules.Fact(facts - 1).Subject, rules.Fact(facts - 1).Number));
+        Substitute();
+    }
+
+    /// <summary><c>Nothing.{w} : Type w</c> without a constructor, <c>Deep : Type</c> with one field of the type <c>Prop → Prop → ... → Prop</c>, which begins with a shorter one of this kind in brackets, and theorems that all say <c>∀ p : Prop, p → p</c>: so many before the two, and two after them.</summary>
+    private static string[] FileWithAStructure(int theorems, int depth)
+    {
+        static string Binder(int index, string kind, int type, int body) => $$"""{"{{kind}}":{"binderInfo":"default","body":{{body}},"name":0,"type":{{type}}},"ie":{{index}}}""";
+        static string Theorem(int name) => $$$"""{"thm":{"levelParams":[],"name":{{{name}}},"type":12,"value":14}}""";
+        static string Family(int name, string constructor, string constructors, string recursor, int type, string parameters) =>
+            $$$"""{"inductive":{"all":[{{{name}}}],"ctors":[{{{constructor}}}],"isUnsafe":false,"recs":[{"all":[{{{name}}}],"isUnsafe":false,"k":false,{{{recursor}}},"numIndices":0,"numMotives":1,"numParams":0}],"types":[{"all":[{{{name}}}],"ctors":[{{{constructors}}}],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[{{{parameters}}}],"name":{{{name}}},"numIndices":0,"numNested":0,"numParams":0,"type":{{{type}}}}]}}""";
+        (int Before, string Name)[] names = [(0, "Nothing"), (1, "rec"), (0, "Deep"), (3, "mk"), (3, "rec"), (0, "first"), (0, "second"), (0, "u"), (0, "v"), (0, "w"), .. Enumerable.Range(0, theorems).Select(i => (0, $"theorem{i}"))];
+        // The type of the field. The search reads the part in brackets, and only then it gets too deep.
+        const int Brackets = 400;
+        int field = depth == 0 ? 0 : 100 + depth;
+        return
+        [
+            Sample()[0], .. names.Select((x, i) => $$$"""{"in":{{{i + 1}}},"str":{"pre":{{{x.Before}}},"str":"{{{x.Name}}}"}}"""),
+            """{"il":1,"succ":0}""", """{"il":2,"param":8}""", """{"il":3,"param":9}""", """{"il":4,"param":10}""", """{"il":5,"succ":4}""",
+            """{"ie":0,"sort":0}""", """{"ie":1,"sort":1}""", """{"ie":2,"sort":2}""", """{"ie":3,"sort":3}""", """{"ie":4,"sort":5}""",
+            """{"bvar":0,"ie":5}""", """{"bvar":1,"ie":6}""", """{"bvar":2,"ie":7}""", """{"const":{"name":1,"us":[4]},"ie":8}""", """{"const":{"name":3,"us":[]},"ie":9}""", """{"const":{"name":4,"us":[]},"ie":10}""",
+            Binder(11, "forallE", 5, 6), Binder(12, "forallE", 0, 11), Binder(13, "lam", 5, 5), Binder(14, "lam", 0, 13),
+            .. Enumerable.Range(11, theorems).Select(Theorem),
+            Binder(15, "forallE", 8, 3), """{"app":{"arg":5,"fn":6},"ie":16}""", Binder(17, "forallE", 8, 16), Binder(18, "forallE", 15, 17),
+            Family(1, "", "", """ "levelParams":[9,10],"name":2,"numMinors":0,"rules":[],"type":18""", 4, "10"),
+            .. Enumerable.Range(100, depth).Select(i => Binder(i, "forallE", 0, i == 100 ? 0 : i - 1)), .. depth == 0 ? [] : new[] { Binder(field, "forallE", 99 + Brackets, field - 1) },
+            Binder(20, "forallE", field, 9), Binder(21, "forallE", 9, 2), """{"app":{"arg":5,"fn":10},"ie":22}""", """{"app":{"arg":22,"fn":6},"ie":23}""", Binder(24, "forallE", field, 23),
+            """{"app":{"arg":5,"fn":7},"ie":25}""", Binder(26, "forallE", 9, 25), Binder(27, "forallE", 24, 26), Binder(28, "forallE", 21, 27), Binder(29, "lam", field, 16), Binder(30, "lam", 24, 29), Binder(31, "lam", 21, 30),
+            Family(3, """{"cidx":0,"induct":3,"isUnsafe":false,"levelParams":[],"name":4,"numFields":1,"numParams":0,"type":20}""", "4", """ "levelParams":[8],"name":5,"numMinors":1,"rules":[{"ctor":4,"nfields":1,"rhs":31}],"type":28""", 1, ""),
+            Theorem(6), Theorem(7),
+        ];
+    }
+
+    /// <summary>What comes before every file is written down as trees, and it can be checked like a file.</summary>
+    [Fact]
+    public void AFileWithTreesIsReadAsItStandsThere()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "prelude.trees"));
+        string path = Path.Combine(_folder, "file.trees");
+        Checker Read(params string[] more)
+        {
+            File.WriteAllLines(path, [.. lines, .. more]);
+            var checker = new Checker(AppContext.BaseDirectory);
+            Verdict verdict = checker.Check(path, holdsTrees: true);
+            Assert.Equal((more.Length == 0 ? Verdict.Accepted : Verdict.Declined, checker.Acceptance == null), (verdict, more.Length > 0));
+            return checker;
+        }
+        Assert.Equal(lines.Count(line => line[0] == 'd'), Read().Declarations);
+        foreach (string damaged in new[] { "n1\0", "t0\0", "t2 0\0 0", "t2 0 0\0", "p 5\0", "d 5\0", "d 5\0\0", "d 5 \0", "n1\t", "n٣", "", " ", "n", "nabc", "n-1", "n 1 2", "n0x1", "t", "tx", "t-1", "t2 0 x", "t2 0 -1", "t2 0 999999999", "t2 0 9999999999", "p", "p 999999999", "p 1 2", "d", "d x", "d 999999999", "d 1 2", "x 1" }) Assert.Equal($"This is no line of a file with trees: {damaged}", Read(damaged).Reason);
+    }
+
+    /// <summary>As with a file of lean4export.</summary>
+    [Theory]
+    [InlineData("", Verdict.Declined, "The file is empty.")]
+    [InlineData("n5\n", Verdict.Accepted, "The file has no declaration.")]
+    public void AFileWithTreesMayHaveNoDeclarationButNotBeEmpty(string text, Verdict expected, string reason)
+    {
+        string path = Path.Combine(_folder, "file.trees");
+        File.WriteAllText(path, text);
+        var checker = new Checker(AppContext.BaseDirectory);
+        Assert.Equal((expected, reason, 0), (checker.Check(path, holdsTrees: true), checker.Reason, checker.Declarations));
+    }
+
+    /// <summary>The rules would make a product before they look at its size.</summary>
+    [Fact]
+    public void AProductThatIsTooLargeIsNotEvenMade()
+    {
+        var checker = new Checker(AppContext.BaseDirectory);
+        Assert.Equal(Verdict.Accepted, checker.Check(Path.Combine(AppContext.BaseDirectory, "powers.ndjson")));
+        Answers answers = checker.Answers!;
+        BigInteger Product(BigInteger left, BigInteger right)
+        {
+            int term = ProductOf(answers, left, right);
+            Fact fact = answers.Core.Fact(new Search(answers.Steps).ReduceFully(term));
+            // There is a fact, and it is about this product. Without one, the number would be zero.
+            Assert.Equal((Says.Reduces, term, Kinds.Number), (fact.Kind, fact.Left, answers.Core.Term(fact.Right).Kind));
+            return answers.Core.NumberOf(fact.Right);
+        }
+        Assert.Equal(42, Product(6, 7));
+        // Both factors together have 2^30 bits, and so has the product.
+        const int Most = 1 << 30;
+        BigInteger three = new BigInteger(3) << Most - 4, product = Product(three, 3);
+        Assert.Equal((Most, three + (three << 1)), (product.GetBitLength(), product));
+        Assert.Equal(0, Product(BigInteger.One << Most - 1, 0));
+        // With one bit more, the product may fit, as the first one here does, or not. It is not asked for.
+        foreach ((BigInteger left, BigInteger right) in new (BigInteger, BigInteger)[] { (three << 1, 2), (three << 1, 3), (three, three) })
+        {
+            Assert.Equal("a product is too large", Assert.Throws<NoAnswerException>(() => Product(left, right)).Message);
+        }
     }
 
     [Fact]

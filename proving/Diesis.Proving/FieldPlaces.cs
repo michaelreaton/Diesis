@@ -24,6 +24,7 @@ internal static class FieldPlaces
     /// <summary>Whether each field of a type with offsets has a place for itself. A field of which the size is not known here makes the answer no.</summary>
     public static bool AreApart(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         return MayHaveOffsets(assembly, definition) && Explicit(assembly, definition, mayRefer: true, Deep) is not null;
     }
@@ -32,13 +33,17 @@ internal static class FieldPlaces
     private static bool MayHaveOffsets(CodeAssembly assembly, TypeDefinition type)
         => type.GetGenericParameters().Count == 0 && !type.BaseType.IsNil && assembly.IsOfCoreLib(type.BaseType) && assembly.NameOf(type.BaseType) is "System.ValueType" or "System.Object";
 
-    /// <summary>Whether the runtime loads a type with offsets. Two numbers may share a byte there, but an object and a number may not. A field of which the size is not known here makes the answer no.</summary>
+    /// <summary>
+    /// Whether the runtime loads a type with offsets. Two numbers may share a byte there, but an object and a number may not. A field of which the size is not known here makes the answer no. Of a struct with both in it only the
+    /// runtime knows where they are. But they are at the same places in all structs of one form, so that these may lie over each other.
+    /// </summary>
     public static bool AreLoaded(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if (!MayHaveOffsets(assembly, definition)) return false;
         var places = new List<(int Start, int End, bool IsObject)>();
-        var structs = new List<(int Start, CilType Type)>();
+        (int Start, string Form, CilType Type)? both = null;
         foreach (FieldDefinition field in InstanceFields(assembly, definition))
         {
             CilType content = LoadedTypes.Unmarked(field.DecodeSignature(assembly.Types, CilContext.None));
@@ -53,20 +58,18 @@ internal static class FieldPlaces
             {
                 if (start < 0 || start > Most || start % 8 != 0) return false;
                 if (IsOneReference(content)) places.Add((start, start + 8, true));
-                else if (IsStructWithObjects(content)) structs.Add((start, content));
-                else return false;
+                else if (assembly.Library.LoadedTypes.FormOf(content) is not { } form || (both is var (there, other, before) && (there != start || (other != form && !HaveOneShape(content, before))))) return false;
+                else both ??= (start, form, content);
             }
         }
-        // How long a struct with objects is, .NET decides. So it has to be the last one, or several of one shape: then object lies over object.
-        if (structs.Count > 0 && (places.Any(p => p.End > structs[0].Start) || structs.Any(s => s.Start != structs[0].Start || (s != structs[0] && !HaveOneShape(s.Type, structs[0].Type))))) return false;
+        // How much room such a struct needs is not known here.
+        if (both is var (first, _, _) && places.Any(p => p.End > first)) return false;
         return !places.Any(o => o.IsObject && places.Any(p => !p.IsObject && p.Start < o.End && o.Start < p.End));
     }
 
-    private static bool IsStructWithObjects(CilType type) => type.Kind == CilTypeKind.Generic ? type.Element!.IsValueType : type is { Kind: CilTypeKind.Named, IsValueType: true };
-
     /// <summary>Whether two types are one generic struct, of which each part is the same with the type arguments of both. .NET orders the fields of a struct by what they are, so the order is the same, too.</summary>
     private static bool HaveOneShape(CilType a, CilType b)
-        => a.Kind == CilTypeKind.Generic && a.Element!.Assembly is { } from && MemoryLayouts.AreOneShape(from.Library.MemoryLayouts.Of(a), from.Library.MemoryLayouts.Of(b));
+        => a.Kind == CilTypeKind.Generic && b.Kind == CilTypeKind.Generic && a.Element!.SameAs(b.Element!) && a.Element.Assembly is { } from && MemoryLayouts.AreOneShape(from.Library.MemoryLayouts.Of(a), from.Library.MemoryLayouts.Of(b));
 
     /// <summary>So many structs may lie in each other. A damaged file could have one that contains itself.</summary>
     private const int Deep = 16;
@@ -117,7 +120,7 @@ internal static class FieldPlaces
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (!CodeTypes.IsStruct(assembly, handle)) return null;
         // The runtime gives some of its own types another place than their fields say, and one with elements in a row has more room than its field.
-        if (assembly.NameOf(handle) is "System.Int128" or "System.UInt128" || assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return null;
+        if (assembly.NameOf(handle) is "System.Int128" or "System.UInt128" || assembly.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return null;
         switch (definition.Attributes & TypeAttributes.LayoutMask)
         {
             case TypeAttributes.ExplicitLayout:

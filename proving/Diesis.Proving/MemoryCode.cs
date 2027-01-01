@@ -38,6 +38,9 @@ internal sealed partial class MemoryCode
     private int Depth { get; init; } = MostDepth;
 
     private readonly Func<CilMethod, bool> _hasMeaning;
+
+    /// <summary>Which objects come to the calls, as far as who uses the method says it.</summary>
+    public Arrivals? Arrivals { get; }
     private readonly List<CilInstruction> _code = [];
     private readonly Dictionary<int, CodeOrigin> _origins = [];
     private readonly List<MemoryVariable> _variables = [];
@@ -51,7 +54,9 @@ internal sealed partial class MemoryCode
     private MemoryCode(CilMethod method, Func<CilMethod, bool> hasMeaning)
     {
         _hasMeaning = hasMeaning;
-        Method = method;
+        Arrivals = method.Arrivals;
+        // Its code is the same for each use.
+        Method = method.With(null);
     }
 
     public CilMethod Method { get; }
@@ -122,6 +127,7 @@ internal sealed partial class MemoryCode
     private static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, int depth)
     {
         var code = new MemoryCode(method, hasMeaning) { Depth = depth };
+        method = code.Method;
         code._variables.AddRange(ParametersOf(method));
         code.Parameters = code._variables.Count;
         code.Add(method, 0, code.Parameters, null, [method]);
@@ -140,8 +146,7 @@ internal sealed partial class MemoryCode
     public static CilType TypeOf(CilMethod method)
     {
         CodeAssembly assembly = method.Assembly;
-        bool isStruct = CodeTypes.IsStruct(assembly, method.DeclaringType);
-        CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, method.DeclaringType, (byte)(isStruct ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, method.DeclaringType, 0));
         return method.Context.OfType.Count == 0 ? declared : assembly.Types.GetGenericInstantiation(declared, [.. method.Context.OfType]);
     }
 
@@ -485,6 +490,7 @@ internal sealed partial class MemoryCode
                 constrained = null;
                 Write(instruction, instruction.Operation, instruction.Operand);
             }
+            else if (instruction.Operation == ILOpCode.Ldvirtftn && constrained is null && k + 1 < body.Code.Count && body.Code[k + 1] is { Operation: ILOpCode.Newobj } making && !IsJumpedTo(body, making.Offset) && WriteVirtualDelegate(method, instruction, making)) k++;
             else if (NullableAt(method, instruction) is { } maybe) WriteNullable(maybe, instruction.Operation, new CodeOrigin(method, instruction.Offset), body.Around);
             else if (instruction.Operation == ILOpCode.Box && k + 1 < body.Code.Count && body.Code[k + 1].Operation is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s && IsNeverNull(method, instruction))
             {
@@ -527,10 +533,12 @@ internal sealed partial class MemoryCode
         if (load.Operation is ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s || IsStore(load.Operation)) return null;
         int? variable = CilStack.ArgumentOf(load) is { } argument ? body.Arguments + argument : CilStack.LocalOf(load) is { } local ? body.Locals + local : null;
         // Somebody may jump to the second instruction with another object.
-        if (variable is not { } number || body.Code.Exists(i => (i.IsBranch && i.Operand == load.Next) || i.Targets.Contains(load.Next))) return null;
+        if (variable is not { } number || IsJumpedTo(body, load.Next)) return null;
         CilType type = _variables[number].Type;
         return !type.IsPlace && !CodeTypes.IsStruct(type) && MemoryTranslator.IsSealed(type) ? type : null;
     }
+
+    private static bool IsJumpedTo(Body body, int offset) => body.Code.Exists(i => (i.IsBranch && i.Operand == offset) || i.Targets.Contains(offset));
 
     /// <summary>The operand of a <c>throw</c> of an exception that was thrown before.</summary>
     public const long IsThrownAgain = 1;
@@ -737,7 +745,26 @@ internal sealed partial class MemoryCode
         around.RemoveAt(around.Count - 1);
         // A return goes on behind the last instruction. There is always one more, so that something stands there.
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
-        Write(origin, ILOpCode.Nop, 0);
+        if (MakesText(called)) Write(origin, ILOpCode.Ckfinite, GivesText);
+        else Write(origin, ILOpCode.Nop, 0);
+    }
+
+    /// <summary>The operand with which <c>ckfinite</c> stands for the end of a method of .NET in the place of its call, when it gives back a text that it has made.</summary>
+    public const long GivesText = -31;
+
+    /// <summary>
+    /// Whether a method of .NET makes a text by writing into a new one, and gives it back. Until then others can write into it as well: <c>string.Create</c> gives it to a method of the program, and that can give its address to anybody.
+    /// </summary>
+    public static bool MakesText(CilMethod method)
+    {
+        if (method.Assembly.Name != RunMemory.CoreLibrary || method.Address == 0 || method.IsOpen || !method.Signature.ReturnType.Is(PrimitiveTypeCode.String)) return false;
+        return CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display).Exists(i => i.Operation == ILOpCode.Call && CilStack.TokenOf(i) is { Kind: HandleKind.MethodDefinition } token && IsMaker((MethodDefinitionHandle)token));
+
+        bool IsMaker(MethodDefinitionHandle called)
+        {
+            MetadataReader metadata = method.Assembly.Metadata;
+            return metadata.StringComparer.Equals(metadata.GetMethodDefinition(called).Name, "FastAllocateString");
+        }
     }
 
     /// <summary>The operand with which <c>ckfinite</c> stands for a call of a method that the runtime gives an array with several dimensions.</summary>

@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -39,8 +40,8 @@ internal sealed class LoadedTypes
     /// <summary>How many bytes the fields of a type need, and what their place is a multiple of.</summary>
     private readonly Dictionary<int, (long Bytes, int Multiple)> _bytes = [];
 
-    /// <summary>Whether a value of a type has no object in it.</summary>
-    private readonly Dictionary<int, bool> _withoutObjects = [];
+    /// <summary>What a value of a type has in it.</summary>
+    private readonly Dictionary<int, Contents> _contents = [];
 
     /// <summary>The generic types with what stands for their type parameters whose constructors have been looked at, or are now.</summary>
     private readonly HashSet<int> _withConstructors = [];
@@ -83,6 +84,7 @@ internal sealed class LoadedTypes
     /// <param name="method">A method of the type.</param>
     public void RequireStart(CilMethod method)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         if (method.Context.OfType.Count > 0 && CilMethod.StaticConstructorOf(method.Assembly, method.DeclaringType) is { IsNil: false } constructor)
             Require(new CilMethod(method.Assembly, constructor, new CilContext(method.Context.OfType, [])));
     }
@@ -94,6 +96,7 @@ internal sealed class LoadedTypes
     /// <param name="locals">The types of its variables.</param>
     public void Require(CilMethod method, MethodBodyBlock body, IEnumerable<CilInstruction> code, IEnumerable<CilType> locals)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         // .NET asks for these when an exception comes by, also when an earlier one takes it.
         foreach (ExceptionRegion region in body.ExceptionRegions)
             if (region.Kind == ExceptionRegionKind.Catch) Require(CilMethod.TypeAt(method.Assembly, region.CatchType, method.Context));
@@ -242,7 +245,7 @@ internal sealed class LoadedTypes
     {
         if (known.TryGetValue(type, out int number)) return number;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw Refusal();
-        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
+        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{assembly.ModuleId:N}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
         IEnumerable<CilType> parts = type.Kind == CilTypeKind.Generic || type.Element is null ? type.Arguments : [type.Element];
         string text = $"{own}({string.Join(',', parts.Select(p => NumberOf(p, known)))})";
         if (!_numbers.TryGetValue(text, out number)) _numbers.Add(text, number = _numbers.Count);
@@ -479,23 +482,122 @@ internal sealed class LoadedTypes
 
     private static bool IsOnlyForVariables(CilType type) => type.IsPlace || type.Is(PrimitiveTypeCode.TypedReference) || (DefinitionOf(type) is var (assembly, handle) && CodeTypes.IsRefStruct(assembly, handle));
 
-    /// <summary>Whether a value has no object, and no reference to a place, in it or in a struct in it.</summary>
-    /// <param name="content">The type of the value.</param>
-    public bool HoldsNoObject(CilType content)
+    /// <summary>What a value has in it, and in the structs in it.</summary>
+    [Flags]
+    private enum Contents
+    {
+        None = 0,
+
+        /// <summary>A number, a pointer, or room that is no field. A struct without fields has a byte of its own.</summary>
+        Numbers = 1,
+
+        /// <summary>A reference to an object.</summary>
+        Objects = 2,
+
+        /// <summary>Something of which nobody can say what it is, such as a type parameter, or a reference to a place.</summary>
+        Unknown = 4,
+    }
+
+    private Contents ContentsOf(CilType content)
     {
         content = Unmarked(content);
-        if (content.Kind == CilTypeKind.Primitive) return content.Primitive is >= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.Double or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr;
-        if (content.Kind == CilTypeKind.Other) return !content.IsPlace && (content.Text.EndsWith('*') || content.Text == CilTypeReader.FunctionPointer);
-        if (!IsStruct(content) || DefinitionOf(content) is not var (assembly, handle)) return false;
+        if (content.Kind == CilTypeKind.Primitive)
+        {
+            return content.Is(PrimitiveTypeCode.String) || content.Is(PrimitiveTypeCode.Object) ? Contents.Objects
+                : content.Primitive is >= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.Double or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr ? Contents.Numbers : Contents.Unknown;
+        }
+        if (content.Kind == CilTypeKind.Array || content.Dimensions > 0) return Contents.Objects;
+        if (content.Kind == CilTypeKind.Other) return !content.IsPlace && (content.Text.EndsWith('*') || content.Text == CilTypeReader.FunctionPointer) ? Contents.Numbers : Contents.Unknown;
+        // What names a struct says that it is one, but not where it is the type of `this`.
+        if (content.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || DefinitionOf(content) is not var (assembly, handle)) return Contents.Unknown;
+        if (!IsValue(assembly, handle)) return Contents.Objects;
         int number = NumberOf(content, []);
-        if (_withoutObjects.TryGetValue(number, out bool known)) return known;
-        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) return false;
+        if (_contents.TryGetValue(number, out Contents known)) return known;
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) return Contents.Unknown;
         // A struct in a damaged file can have itself in a field.
-        _withoutObjects.Add(number, false);
-        // One with rows of its field has nothing else in them.
+        _contents.Add(number, Contents.Unknown);
+        TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+        // One that says how large it is, or where its fields are, may have room that is no field. One with rows of its field has nothing else in them.
+        Contents all = (definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || definition.GetLayout().Size > 0 ? Contents.Numbers : Contents.None;
         var context = new CilContext(content.Arguments, []);
-        return _withoutObjects[number] = assembly.Metadata.GetTypeDefinition(handle).GetFields().Select(assembly.Metadata.GetFieldDefinition)
-            .All(f => (f.Attributes & FieldAttributes.Static) != 0 || HoldsNoObject(f.DecodeSignature(assembly.Types, context)));
+        foreach (FieldDefinition field in definition.GetFields().Select(assembly.Metadata.GetFieldDefinition))
+            if ((field.Attributes & FieldAttributes.Static) == 0) all |= ContentsOf(field.DecodeSignature(assembly.Types, context));
+        return _contents[number] = all == Contents.None ? Contents.Numbers : all;
+    }
+
+    /// <summary>Whether a value has no object, and no reference to a place, in it or in a struct in it.</summary>
+    /// <param name="content">The type of the value.</param>
+    public bool HoldsNoObject(CilType content) => ContentsOf(content) == Contents.Numbers;
+
+    /// <summary>Whether a value may be one without an object. Where the type is not known, it may.</summary>
+    /// <param name="content">The type of the value.</param>
+    public bool MayBeNumbers(CilType content) => (ContentsOf(content) & Contents.Objects) == 0;
+
+    /// <summary>
+    /// Whether two variables can have bytes in common. They can in a type with <c>LayoutKind.Explicit</c>, which needs no <c>unsafe</c>, and so can numbers that are shown as others. It does not matter what else the two types
+    /// have: one reason is known why they cannot. .NET loads no type in which an object lies over a number, so what has only objects in it is never where something without an object is.
+    /// </summary>
+    public bool MayShareBytes(CilType a, CilType b) => (ContentsOf(a), ContentsOf(b)) is not ((Contents.Objects, Contents.Numbers) or (Contents.Numbers, Contents.Objects));
+
+    /// <summary>Whether a variable of one type can lie in one of another type, of which nothing else is known: each object is over an object, and each number over a number.</summary>
+    public bool MayLieIn(CilType place, CilType inside)
+    {
+        Contents all = ContentsOf(place), part = ContentsOf(inside);
+        return !(all == Contents.Numbers && (part & Contents.Objects) != 0) && !(all == Contents.Objects && (part & Contents.Numbers) != 0);
+    }
+
+    /// <summary>
+    /// What the runtime goes by when it gives the fields of a struct their places: which numbers, objects and structs they are, in their order, and what the struct says about its layout. Two structs with the same text have their
+    /// objects at the same places, whatever these are. One of the core library stands there by its own name, since the runtime treats some of them in a way of their own. Null when anything is not known.
+    /// </summary>
+    /// <param name="content">The type of the field.</param>
+    public string? FormOf(CilType content)
+    {
+        var form = new StringBuilder();
+        return Add(content) ? form.ToString() : null;
+
+        bool Add(CilType type)
+        {
+            type = Unmarked(type);
+            // A struct in a damaged file can have itself in a field.
+            if (type.IsPlace || form.Length > MostLetters || !RuntimeHelpers.TryEnsureSufficientExecutionStack()) return false;
+            if (type.Kind == CilTypeKind.Primitive)
+            {
+                if (type.Primitive is PrimitiveTypeCode.Void or PrimitiveTypeCode.TypedReference) return false;
+                form.Append(type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Object ? "object" : type.Primitive.ToString()).Append(' ');
+                return true;
+            }
+            if (type.Kind == CilTypeKind.Other)
+            {
+                form.Append("pointer ");
+                return HoldsNoObject(type);
+            }
+            if (DefinitionOf(type) is not var (assembly, handle))
+            {
+                form.Append("object ");
+                return type.Kind == CilTypeKind.Array;
+            }
+            if (!IsValue(assembly, handle))
+            {
+                form.Append("object ");
+                return true;
+            }
+            if (assembly.Name == "System.Private.CoreLib")
+            {
+                form.Append(NumberOf(type, [])).Append(' ');
+                return true;
+            }
+            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+            TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
+            if (kind is not (TypeAttributes.AutoLayout or TypeAttributes.SequentialLayout) || CodeTypes.IsRefStruct(assembly, handle) || ElementsIn(assembly, definition) is not null) return false;
+            // The runtime takes an enum for its number, and gives a struct with one number a place behind the others.
+            form.Append(CodeTypes.IsStruct(assembly, handle) ? "struct " : "enum ").Append(kind).Append(' ').Append(definition.GetLayout().PackingSize).Append(' ').Append(definition.GetLayout().Size).Append(" (");
+            var context = new CilContext(type.Arguments, []);
+            foreach (FieldDefinition field in definition.GetFields().Select(assembly.Metadata.GetFieldDefinition))
+                if ((field.Attributes & FieldAttributes.Static) == 0 && !Add(field.DecodeSignature(assembly.Types, context))) return false;
+            form.Append(") ");
+            return true;
+        }
     }
 
     /// <summary>As many bytes as a field of a type may need, or more.</summary>
@@ -565,7 +667,7 @@ internal sealed class LoadedTypes
     {
         foreach (CustomAttributeHandle attribute in type.GetCustomAttributes())
         {
-            if (assembly.AttributeName(attribute) != "System.Runtime.CompilerServices.InlineArrayAttribute") continue;
+            if (!assembly.IsAttributeOfDotnet(attribute, "System.Runtime.CompilerServices.InlineArrayAttribute")) continue;
             BlobReader reader = assembly.Metadata.GetBlobReader(assembly.Metadata.GetCustomAttribute(attribute).Value);
             return reader.Length >= 6 && reader.ReadUInt16() == 1 ? reader.ReadInt32() : 0;
         }

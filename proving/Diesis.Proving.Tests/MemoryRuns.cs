@@ -209,7 +209,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         MethodBase compiled = CompiledOf(method);
         RealCall call = CallOf(compiled);
-        MethodModel model = CodeModels.InMemoryOf(method);
+        MethodModel model = CodeModels.InMemoryOf(CodeModels.Closest(method));
         return Check(inputs, _ =>
         {
             object?[]? given = GivenBy(make, compiled, call);
@@ -227,7 +227,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         MethodBase compiled = CompiledOf(method);
         RealCall call = CallOf(compiled);
-        MethodModel model = CodeModels.InMemoryOf(method);
+        MethodModel model = CodeModels.InMemoryOf(CodeModels.Closest(method));
         return Check(inputs, i => GivenBy(make(i), compiled, call) is null ? null : CompareInPieces(model, call, () => GivenBy(make(i), compiled, call)!));
     }
 
@@ -720,6 +720,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 // Where the runtime has something that only it can read, the model has another number each time, and no object has it.
                 case ulong number when real is RealReference && number != 0 && after.Find(number) is null && second.Any(s => s is ulong other && other != number): return null;
                 case ulong number when real is RealReference to: return Match(number, to.Object, path);
+                case RunPlace { Object: 0 } when real is RunPlace { Object: 0 }: return null;
                 case RunCode code when real is RunCode there: return code == there ? null : $"{path}: the model calls {code.Method}, the method {there.Method}";
                 case byte[] bytes when real is byte[] there && bytes.Length == there.Length:
                     for (int i = 0; i < bytes.Length; i++)

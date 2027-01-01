@@ -11,11 +11,11 @@ open Compiled.Diesis.Rules (Row Constant)
 variable {nm : W → Name} {D : Declares} {env : Env} {m : M}
 
 /-- What only the calls that declare something change. -/
-def setup (m : M) := (m._constants, m._numberType, m._zeroName, m._successorName, m._true, m._false, m._nodesKept, m._numbersKept, m._largo, m._names, m._nameCount, m._pairs, m._pairCount, m._pairsKept, m._unread, m._textType)
+def setup (m : M) := (m._constants, m._numberType, m._zeroName, m._successorName, m._true, m._false, m._nodesKept, m._numbersKept, m._largo, m._names, m._nameCount, m._pairs, m._pairCount, m._pairsKept, m._unread, m._textType, m._levelFacts, m._levelFactCount)
 
 theorem NamesOk.same {m m' : M} (s : setup m' = setup m) (h : NamesOk nm env m) : NamesOk nm env m' := by
   simp only [setup, Prod.mk.injEq] at s
-  obtain ⟨a, b, c, d, e, f, _, _, _, _, _, _, _, _, _, t⟩ := s
+  obtain ⟨a, b, c, d, e, f, _, _, _, _, _, _, _, _, _, t, _, _⟩ := s
   refine ⟨?_, ?_, ?_, ?_, ?_, fun x => ?_, ?_⟩
   · rw [b]; exact h.type
   · rw [c]; exact h.zero
@@ -25,6 +25,14 @@ theorem NamesOk.same {m m' : M} (s : setup m' = setup m) (h : NamesOk nm env m) 
   · have : constant m' x = constant m x := by simp only [constant, a]
     rw [this]; exact h.operation x
   · rw [t]; exact h.text
+
+theorem LevelFactsOk.grow {T T' : Table} (le : T.Le T') {m m' : M} (f : m'._levelFacts = m._levelFacts) (n : m'._levelFactCount = m._levelFactCount)
+    (known : ∀ c, (constant m c).Kind ≠ 0#32 → (constant m' c).Kind ≠ 0#32) (h : LevelFactsOk T nm D m) : LevelFactsOk T' nm D m' := by
+  refine ⟨by rw [n, f]; exact h.room, by rw [f]; exact h.size, fun i l => ?_⟩
+  rw [f]
+  obtain ⟨a, b, c, x, us, p, q, r, s⟩ := h.right i (n ▸ l)
+  have same := le.at b (by decide)
+  exact ⟨a, by rw [same]; exact b, by rw [same]; exact known _ c, x, us, p.grow le, by rw [same]; exact q.grow le, by rw [same]; exact r, by rw [same]; exact s.grow le⟩
 
 /-- What a call leaves behind: tables in which everything holds, with all that was there, and the same constants. -/
 structure Kept (nm : W → Name) (D : Declares) (env : Env) (m m' : M) : Prop where
@@ -49,7 +57,7 @@ theorem say (g : Good nm D env m) (info left right subject : W) (h : says ⟨inf
   rw [say_is]
   refine push_is _ _ _ _ _ g.roomFacts g.sizeFacts _ fun b small room same => ?_
   have more : (m._factCount + 1#32).toNat = m._factCount.toNat + 1 := by rw [BitVec.toNat_add]; simp; omega
-  refine ⟨⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, by simp only [more]; omega, by simp only [more, Array.size_setIfInBounds]; omega, by simpa using small, fun f k => ?_, ?_, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ?_, g.names.same (by rfl)⟩, .refl _, rfl, Nat.le_refl _, fun _ _ => rfl, Nat.le_refl _, fun _ _ => rfl⟩
+  refine ⟨⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, by simp only [more]; omega, by simp only [more, Array.size_setIfInBounds]; omega, by simpa using small, fun f k => ?_, ?_, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ?_, g.names.same (by rfl), LevelFactsOk.grow (T := table m) (m := m) (.refl _) rfl rfl (fun _ => id) g.kept⟩, .refl _, rfl, Nat.le_refl _, fun _ _ => rfl, Nat.le_refl _, fun _ _ => rfl⟩
   · simp only [fact, BitVec.ult, more, decide_eq_true_eq] at k ⊢
     split at k
     · rename_i lt
@@ -96,7 +104,7 @@ theorem addRow (g : Good nm D env m) (term offset result : W) (h : LineOk (table
     split
     · exact .inl rfl
     · exact .inr ⟨by omega, same _ (by omega)⟩
-  refine ⟨⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, by simp only [more]; omega, by simp only [more, Array.size_setIfInBounds]; omega, by simpa using small, ?_, ?_, ?_, g.names.same (by rfl)⟩, .refl _, rfl, Nat.le_refl _, fun _ _ => rfl, Nat.le_refl _, fun _ _ => rfl⟩
+  refine ⟨⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, by simp only [more]; omega, by simp only [more, Array.size_setIfInBounds]; omega, by simpa using small, ?_, ?_, ?_, g.names.same (by rfl), LevelFactsOk.grow (T := table m) (m := m) (.refl _) rfl rfl (fun _ => id) g.kept⟩, .refl _, rfl, Nat.le_refl _, fun _ _ => rfl, Nat.le_refl _, fun _ _ => rfl⟩
   · have := g.someRows
     simp only [row]; rw [getD_set _ _ _ _ _ room, ite_eq_right (by simp; omega), same (0#32).toNat (show 0 < m._rowCount.toNat from this)]; exact g.firstRow
   · cases g.rows with
@@ -196,7 +204,7 @@ theorem pushNumber (g : Good nm D env m) (v : BigInteger) :
         · exact absurd h.1 s
         · rw [at_ _ h.2.1]
     · rfl
-  refine ⟨⟨⟨by subst hm; exact g.some, by subst hm; exact g.room, by subst hm; exact g.size, ?_, fun t h => ?_, fun t h => ?_, ?_, ?_, ?_, ?_, ?_, fun y h => ?_, by subst hm; exact g.firstFact, ?_, ?_, ?_, ?_, ?_, ?_, g.names.same (by subst hm; rfl)⟩, le, by subst hm; rfl,
+  refine ⟨⟨⟨by subst hm; exact g.some, by subst hm; exact g.room, by subst hm; exact g.size, ?_, fun t h => ?_, fun t h => ?_, ?_, ?_, ?_, ?_, ?_, fun y h => ?_, by subst hm; exact g.firstFact, ?_, ?_, ?_, ?_, ?_, ?_, g.names.same (by subst hm; rfl), g.kept.grow le (by subst hm; rfl) (by subst hm; rfl) fun _ k => by subst hm; exact k⟩, le, by subst hm; rfl,
     by subst hm; exact Nat.le_refl _, fun j l => by subst hm; rfl, by subst hm; simp only [one]; omega, fun j l => ?_⟩, by subst hm; simp only [one]; omega, ?_⟩
   · rw [nodes]; exact g.first
   · rw [nodes] at h; exact (g.nodes t h).grow le
@@ -277,7 +285,7 @@ theorem addNode (g : Good nm D env m) (k l p a b c f : W)
     obtain ⟨⟨q1, q2, q3, q4, q5, q6, q7⟩, q8⟩ := was
     exact ok (table m') m._nodeCount _ le rfl q8 q1 q2 q3 q4 q5 q6 q7
   have sizes := g.some
-  refine ⟨⟨⟨by subst hm; simp only [one]; omega, by subst hm; simp only [one, Array.size_setIfInBounds]; omega, by subst hm; simpa using small, ?_, fun t h => ?_, fun t h => ?_, by subst hm; exact g.roomNumbers, by subst hm; exact g.sizeNumbers, ?_, ?_, ?_, fun y h => ?_, by subst hm; exact g.firstFact, ?_, ?_, ?_, ?_, ?_, ?_, g.names.same (by subst hm; rfl)⟩, le, by subst hm; rfl, by subst hm; simp only [one]; omega, fun j l => ?_, by subst hm; exact Nat.le_refl _, fun j l => by subst hm; rfl⟩, was⟩
+  refine ⟨⟨⟨by subst hm; simp only [one]; omega, by subst hm; simp only [one, Array.size_setIfInBounds]; omega, by subst hm; simpa using small, ?_, fun t h => ?_, fun t h => ?_, by subst hm; exact g.roomNumbers, by subst hm; exact g.sizeNumbers, ?_, ?_, ?_, fun y h => ?_, by subst hm; exact g.firstFact, ?_, ?_, ?_, ?_, ?_, ?_, g.names.same (by subst hm; rfl), g.kept.grow le (by subst hm; rfl) (by subst hm; rfl) fun _ k => by subst hm; exact k⟩, le, by subst hm; rfl, by subst hm; simp only [one]; omega, fun j l => ?_, by subst hm; exact Nat.le_refl _, fun j l => by subst hm; rfl⟩, was⟩
   · rw [at_, ite_eq_right (by intro h; rw [← h] at sizes; simp at sizes)]; exact g.first
   · rw [at_] at h
     split at h

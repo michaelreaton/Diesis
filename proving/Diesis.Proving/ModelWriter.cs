@@ -236,6 +236,7 @@ internal sealed class ModelWriter
         if (!model.IsInMemory) return text;
         string[] types = [.. AnyClass.ParametersOf(method).Select(static p => $"`{AnyClass.NameOf(p)}`")];
         string[] structs = [.. StandIns.In(method.Context.OfType.Concat(method.TypeArguments)).Select(static t => $"`{AnyClass.Shown(t.Text)}`").Distinct()];
+        if (method.Arrivals is { IsOfUser: false }) text += ", for a use of which it is known what comes to its calls,";
         return AnyClass.Shown(text) + (types.Length == 0 ? " in a memory" : $" in a memory, for any {(types.Length == 1 ? "class" : "classes")} {string.Join(" and ", types)}")
             + string.Concat(structs.Select(static s => $", where {s} is any struct without a field that has the interfaces in its name and no others"));
     }

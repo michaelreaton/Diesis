@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -210,16 +211,46 @@ internal sealed partial class MemoryTranslator
 
     // ---- texts ----------------------------------------------------------------------------
 
-    /// <summary>A new text with zeros, which .NET writes to before anybody else sees it.</summary>
+    /// <summary>A new text with zeros. The method of .NET that asks for it writes to it, or lets other code write to it, and then gives it back as a text.</summary>
     private static void BlankText(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
+        if (!MemoryCode.MakesText(t._code.OriginOf(call.Instruction).Method)) throw t.Refuse("a new text that is not given back", call.Instruction);
         ModelValue length = t.NativeIn(call, 0);
         // None is longer.
         if (!t.Fails(t._values.Not(t.UnsignedLess(length, t.Number(0x3fff_ffe0))), "System.OutOfMemoryException", state, ref at)) return;
         ModelValue made = t.New(state);
         CilType text = call.Method.Signature.ReturnType;
-        t.IsOfClass(made, text, state);
+        state.Classes = state.Classes.SetItem(made, new KnownClass(text, Length: t._values.Resize(length, 32, signed: false), IsBeingMade: true));
         state.Memory = t.Of("addBlankText", state.Memory, t._values.Resize(length, 32, signed: false));
         Push(state, t.OnObject(text, made));
+    }
+
+    /// <summary>A method of .NET that makes texts gives one back. From here on nobody changes it.</summary>
+    /// <param name="text">The text. It can be another one than the one that was made, as when there is nothing to do.</param>
+    /// <param name="state">What there is.</param>
+    private void FinishText(ModelValue text, MemoryState state)
+    {
+        // These are finished: a text of the code, null, and one that the method was given.
+        if (text.IsLiteral || KnownTextOf(text) is not null || _given.Contains(text)) return;
+        if (state.Classes.GetValueOrDefault(text) is { } known)
+        {
+            if (!known.IsBeingMade && known.Units is not null) return;
+            state.Classes = state.Classes.SetItem(text, known with { IsBeingMade = false });
+        }
+        state.Memory = Of("finishText", state.Memory, text);
+    }
+
+    /// <summary>The objects that the method was given.</summary>
+    private readonly HashSet<ModelValue> _given = [];
+
+    private void AskForFinished(MemorySlot[] given, MemoryState state)
+    {
+        foreach (MemorySlot one in given) if (one is { Kind: StackKind.Object, Leaves: [{ } number] }) AskForFinished(number, state);
+    }
+
+    /// <summary>A text that is being made stands in no object as a text, and goes to no method that could give it back or that nobody knows.</summary>
+    private void AskForFinished(ModelValue number, MemoryState state)
+    {
+        if (state.Classes.GetValueOrDefault(number) is { IsBeingMade: true }) throw new NotModeledException("a text that is given away before it is finished", _method.Display);
     }
 }

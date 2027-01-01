@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -169,6 +170,10 @@ internal sealed partial class MemoryCode
     {
         var found = new List<KnownClass>();
         var seen = new HashSet<CilType>(CodeLibrary.ByHome);
+        // Those that come there from the one who uses the method, however many they are.
+        int least = int.MaxValue;
+        foreach (CilType one in Arrivals?.At(Method, origin)?.Classes ?? []) Try(one, isShown: true);
+        least = found.Count;
         if (MemoryTranslator.IsSealed(on))
         {
             Try(on);
@@ -187,18 +192,39 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-            foreach (CilType one in assembly.Classes.Behind(on)) Try(one);
+            foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one) && assembly.Library.Origins.CanBeAt(origin.Method, origin.Offset, one)) Try(one);
         // And those of which the code shows that they come there, wherever they are declared.
         ImmutableArray<CilType> shown = ShownAt(origin).Classes;
         if (found.Count + shown.Length <= MostClasses) foreach (CilType one in shown) Try(one, isShown: true);
-        return found.Count > MostClasses ? [] : found;
+        return found.Count > MostClasses ? found[..least] : found;
 
         void Try(CilType one, bool isShown = false)
         {
             // Of a class whose method nobody knows, there is no more to say than of any other, unless it is known that it comes here.
             if (found.Exists(c => CodeLibrary.IsOne(c.Class, one)) || (!seen.Add(one) && !isShown) || AsSeenBy(called, one) is not { } method || RunBy(method, one) is not { } runs || (!isShown && !IsRent(runs) && IsUnknown(runs))) return;
-            if (found.Count > MostClasses) return;
+            if (found.Count > MostClasses && found.Count >= least) return;
             found.Add(new KnownClass(one, runs));
+        }
+    }
+
+    /// <summary>
+    /// Whether a method cannot name a class: the compiler has written it, as that for an iterator or a lambda, or it is private in another one. Only the code around it makes objects of it. Where one of these comes to a call, a model for this use
+    /// asks for it. There can be very many of them in an assembly, and to ask for all where an object comes from outside would say no more than that it is unknown.
+    /// </summary>
+    private static bool IsHiddenFrom(CilMethod method, CilType type)
+    {
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!);
+        for (TypeDefinition one = assembly.Metadata.GetTypeDefinition(handle); ; one = assembly.Metadata.GetTypeDefinition(one.GetDeclaringType()))
+        {
+            if (assembly.Metadata.GetString(one.Name).StartsWith('<')) return true;
+            if (one.GetDeclaringType().IsNil) return false;
+            if ((one.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPrivate && !(method.Assembly == assembly && IsIn(one.GetDeclaringType()))) return true;
+        }
+
+        bool IsIn(TypeDefinitionHandle around)
+        {
+            for (TypeDefinitionHandle one = method.DeclaringType; !one.IsNil; one = assembly.Metadata.GetTypeDefinition(one).GetDeclaringType()) if (one == around) return true;
+            return false;
         }
     }
 
@@ -244,13 +270,7 @@ internal sealed partial class MemoryCode
     {
         try
         {
-            if (type.Kind == CilTypeKind.Array)
-            {
-                // What an array has for the interfaces of collections, .NET keeps in a class of its own.
-                if (!called.Assembly.TryFindType("System.SZArrayHelper", out TypeDefinitionHandle helper) || !CodeTypes.IsInterface(called.Assembly, called.DeclaringType)) return null;
-                CilMethod[] alike = [.. CilMethod.OfType(called.Assembly, helper).Where(m => m.Name == called.Name && m.Signature.ParameterTypes.Length == called.Signature.ParameterTypes.Length)];
-                return alike is [var only] ? new CilMethod(only.Assembly, only.Handle, new CilContext([], [type.Element!])) : null;
-            }
+            if (type.Kind == CilTypeKind.Array) return FindRunByArray(called);
             if (CodeTypes.IsStruct(type)) return CilMethod.InsteadOf(called, type);
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
             CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
@@ -263,6 +283,26 @@ internal sealed partial class MemoryCode
             return null;
         }
     }
+
+    /// <summary>
+    /// The method that an array runs for one of an interface. For <c>IList&lt;T&gt;</c> and what is above it, .NET keeps the code in a class of its own, and runs it for the <c>T</c> of the interface: behind <c>IList&lt;object&gt;</c> a <c>string[]</c> is
+    /// asked for any object, and refuses to store one that is no text. What an array has for the interfaces without a type argument is in <see cref="Array"/>, as for an array with more than one dimension.
+    /// </summary>
+    private static CilMethod? FindRunByArray(CilMethod called)
+    {
+        CodeAssembly core = called.Assembly;
+        if (core.Name != "System.Private.CoreLib" || !CodeTypes.IsInterface(core, called.DeclaringType)) return null;
+        if (called.Context.OfType is [var of])
+        {
+            if (!s_ofArrays.Contains(core.NameOf(called.DeclaringType)) || !core.TryFindType("System.SZArrayHelper", out TypeDefinitionHandle helper)) return null;
+            CilMethod[] alike = [.. CilMethod.OfType(core, helper).Where(m => m.Name == called.Name && m.Signature.ParameterTypes.Length == called.Signature.ParameterTypes.Length)];
+            return alike is [var only] ? new CilMethod(only.Assembly, only.Handle, new CilContext([], [of])) : null;
+        }
+        return called.Context.OfType.Count == 0 && called.TypeArguments.Count == 0 && core.TryFindType("System.Array", out TypeDefinitionHandle array) && CilMethod.InsteadOf(core, array, [], called) is { IsAbstract: false } found ? found : null;
+    }
+
+    /// <summary>The interfaces with a type argument that an array has.</summary>
+    private static readonly FrozenSet<string> s_ofArrays = ["System.Collections.Generic.IEnumerable`1", "System.Collections.Generic.ICollection`1", "System.Collections.Generic.IList`1", "System.Collections.Generic.IReadOnlyCollection`1", "System.Collections.Generic.IReadOnlyList`1"];
 
     /// <summary>The classes of .NET that most often stand behind some interfaces.</summary>
     private static IEnumerable<CilType> UsualClassesOfNet(CilType on, CilMethod from)
@@ -338,7 +378,7 @@ internal sealed partial class MemoryCode
     private static CilType NamedOfNet(CodeAssembly core, string name, params CilType[] arguments)
     {
         if (!core.TryFindType(name, out TypeDefinitionHandle handle)) throw new NotModeledException($"the type {name}");
-        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)(CodeTypes.IsStruct(core, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
         return arguments.Length == 0 ? open : core.Types.GetGenericInstantiation(open, [.. arguments]);
     }
 
@@ -376,6 +416,66 @@ internal sealed partial class MemoryCode
 
     // ---- delegates ------------------------------------------------------------------------
 
+    /// <summary>
+    /// Writes a new delegate of a virtual method as questions for the class of its object. For one that is asked for it has the method of this class, so that its calls can ask for that. For any other nobody knows which method it has.
+    /// </summary>
+    /// <param name="method">The method with the code.</param>
+    /// <param name="load">The <c>ldvirtftn</c>, which takes the object from the stack. It stands there twice.</param>
+    /// <param name="making">The <c>newobj</c> behind it.</param>
+    /// <returns>Whether it is written. It is not when there is no class to ask for.</returns>
+    private bool WriteVirtualDelegate(CilMethod method, CilInstruction load, CilInstruction making)
+    {
+        CilMethod called = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(load), method.Context), constructor = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(making), method.Context);
+        if (!called.IsOverridable || !CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType)) return false;
+        CodeOrigin origin = new(method, load.Offset), made = new(method, making.Offset);
+        CilType on = TypeOf(called);
+        List<KnownClass> classes = ClassesFor(called, on, origin);
+        if (classes.Count == 0) return false;
+        int self = _variables.Count;
+        _variables.Add(new MemoryVariable(null, on, false));
+        Write(origin, ILOpCode.Stloc, self);
+        Write(origin, ILOpCode.Ldloc, self);
+        Write(origin, ILOpCode.Ckfinite, AskForObject);
+        var ways = new List<int>();
+        var ends = new List<int>();
+        foreach (KnownClass one in classes)
+        {
+            Write(origin, ILOpCode.Ldloc, self);
+            _typesAt.Add(_next, one.Class);
+            Write(origin, ILOpCode.Ckfinite, AskForClass);
+            ways.Add(_code.Count);
+            Write(origin, ILOpCode.Brtrue, 0);
+        }
+        Write(origin, ILOpCode.Ldloc, self);
+        _asked.Add(_next, new AskedFor(on, [.. classes.Select(static c => c.Class)], []));
+        Write(origin, ILOpCode.Ldvirtftn, load.Operand);
+        New();
+        for (int k = 0; k < classes.Count; k++)
+        {
+            _code[ways[k]] = _code[ways[k]] with { Operand = _next };
+            if (!CodeTypes.IsStruct(classes[k].Class))
+            {
+                Write(origin, ILOpCode.Ldloc, self);
+                _typesAt.Add(_next, classes[k].Class);
+                Write(origin, ILOpCode.Ckfinite, IsOfThatClass);
+            }
+            _methodsAt.Add(_next, classes[k].Runs);
+            Write(origin, ILOpCode.Ldftn, 0);
+            New();
+        }
+        foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
+        Write(origin, ILOpCode.Nop, 0);
+        return true;
+
+        void New()
+        {
+            _methodsAt.Add(_next, constructor);
+            Write(made, ILOpCode.Newobj, making.Operand);
+            ends.Add(_code.Count);
+            Write(origin, ILOpCode.Br, 0);
+        }
+    }
+
     /// <summary>The question whether the delegate on the stack calls exactly the method that is noted for the instruction.</summary>
     public const long AskForCode = -12;
 
@@ -390,9 +490,11 @@ internal sealed partial class MemoryCode
         ClassesGiven.Answer answer = origin.Method.Assembly.Library.ClassesGiven.On(origin.Method, origin.Offset);
         // All that it can call, when the code says where it comes from.
         CilMethod[] codes = [.. answer.Codes.Where(Fits)];
-        bool isAll = answer is { IsKnown: true, Arguments.Length: 0 } && codes.Length > 0 && codes.All(IsReadable);
+        bool isAll = answer is { IsKnown: true, Arguments.Length: 0 } && codes.Length is > 0 and <= MostClasses && codes.All(IsReadable);
         CilMethod[] known = isAll ? codes : [.. MethodsGivenTo(on, origin).Union(ShownAt(origin).Codes).Where(Fits).Where(IsReadable)];
-        if (known.Length > MostClasses) known = [];
+        CilMethod[] comers = [.. (Arrivals?.At(Method, origin)?.Codes ?? []).Where(Fits).Where(IsReadable)];
+        if (!isAll) known = [.. comers.Union(known)];
+        if (known.Length > MostClasses) known = comers.Length > MostClasses ? [] : comers;
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
         for (int i = count - 1; i >= 0; i--) Write(origin, ILOpCode.Stloc, first + i);
@@ -473,12 +575,12 @@ internal sealed partial class MemoryCode
         AddAssemblies(type, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         var found = new List<CilMethod>();
-        foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal)) found.AddRange(assembly.Uses.GivenTo(type).Except(found));
+        foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal)) found.AddRange(assembly.Uses.GivenTo(type).Where(static m => m.Name[0] != '<').Except(found));
         return found;
     }
 
     /// <summary>The types of the locals of a method.</summary>
-    private static CilType[] VariablesOf(CilMethod method)
+    public static CilType[] VariablesOf(CilMethod method)
     {
         StandaloneSignatureHandle signature = method.Assembly.BodyAt(method.Address).LocalSignature;
         return signature.IsNil ? [] : [.. method.Assembly.Metadata.GetStandaloneSignature(signature).DecodeLocalSignature(method.Assembly.Types, method.Context)];

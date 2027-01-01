@@ -27,6 +27,12 @@ internal static class WatchedTest
     // Long enough for a machine that does ten other things. When it is over there is an exception and no answer.
     private static readonly TimeSpan s_patience = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// The copies of all old tests, which stay until the process ends. .NET 10 and 11 can crash when one is unloaded while other tests run (dotnet/runtime#140074 and #135588). An old test that ends the
+    /// process is worse than one that keeps memory.
+    /// </summary>
+    private static readonly ConcurrentBag<AssemblyLoadContext> s_kept = [];
+
     /// <returns>
     /// The methods, as they are in the assemblies that are loaded already. <c>IsCertain</c> is false for one that another test may have called at the same time, because .NET does not say of
     /// which copy it is.
@@ -40,24 +46,18 @@ internal static class WatchedTest
         if (AppContext.TryGetSwitch("System.Diagnostics.Tracing.EventSource.IsSupported", out bool isOn) && !isOn) throw new CodeNotReadException("This program is built without the events in which .NET says what it compiles.");
         Assembly tests = test.Method.Module.Assembly;
         var copy = new Copy();
-        try
-        {
-            foreach (string path in Directory.GetFiles(Path.GetDirectoryName(tests.Location) ?? "", "*.dll"))
-                if (project.Contains(Path.GetFileNameWithoutExtension(path))) copy.LoadFromAssemblyPath(path);
-            MethodInfo again = (MethodInfo)copy.LoadFromAssemblyPath(tests.Location).ManifestModule.ResolveMethod(test.Method.MetadataToken)!;
-            object? self = again.IsStatic ? null : SameObject(test.Target!, again.DeclaringType!);
-            using Events events = Listen();
-            again.Invoke(self, BindingFlags.DoNotWrapExceptions, null, [reason], null);
-            events.WaitForMark(s_patience);
-            Assembly[] ofTheProject = [.. copy.Assemblies.Where(a => project.Contains(a))];
-            Compiled[] compiled = events.UntilNow();
-            AssemblyLoadContext original = AssemblyLoadContext.GetLoadContext(tests) ?? AssemblyLoadContext.Default;
-            return [.. MethodsOf([.. copy.Assemblies], ofTheProject, original, compiled, events).GroupBy(static m => m.Method).Select(static m => (m.Key, m.Any(static o => o.IsCertain)))];
-        }
-        finally
-        {
-            copy.Unload();
-        }
+        s_kept.Add(copy);
+        foreach (string path in Directory.GetFiles(Path.GetDirectoryName(tests.Location) ?? "", "*.dll"))
+            if (project.Contains(Path.GetFileNameWithoutExtension(path))) copy.LoadFromAssemblyPath(path);
+        MethodInfo again = (MethodInfo)copy.LoadFromAssemblyPath(tests.Location).ManifestModule.ResolveMethod(test.Method.MetadataToken)!;
+        object? self = again.IsStatic ? null : SameObject(test.Target!, again.DeclaringType!);
+        using Events events = Listen();
+        again.Invoke(self, BindingFlags.DoNotWrapExceptions, null, [reason], null);
+        events.WaitForMark(s_patience);
+        Assembly[] ofTheProject = [.. copy.Assemblies.Where(a => project.Contains(a))];
+        Compiled[] compiled = events.UntilNow();
+        AssemblyLoadContext original = AssemblyLoadContext.GetLoadContext(tests) ?? AssemblyLoadContext.Default;
+        return [.. MethodsOf([.. copy.Assemblies], ofTheProject, original, compiled, events).GroupBy(static m => m.Method).Select(static m => (m.Key, m.Any(static o => o.IsCertain)))];
     }
 
     /// <summary>
@@ -98,7 +98,10 @@ internal static class WatchedTest
         return make.Invoke(null);
     }
 
-    /// <summary>The project's assemblies once more. All others are shared.</summary>
+    /// <summary>
+    /// The project's assemblies once more. All others are shared. Each method of such a copy is compiled when it is called, and .NET says so. In one that cannot be collected it would take code that is in the
+    /// file already (ReadyToRun) and say nothing.
+    /// </summary>
     private sealed class Copy() : AssemblyLoadContext("The old test", isCollectible: true)
     {
         protected override Assembly? Load(AssemblyName assemblyName) => Assemblies.FirstOrDefault(a => a.GetName().Name == assemblyName.Name);

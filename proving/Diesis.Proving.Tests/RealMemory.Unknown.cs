@@ -101,7 +101,7 @@ internal sealed partial class RealMemory
             if (!_objects.ContainsKey(number)) continue;
             RunObject after = Load(number)!;
             if (before.Type is "string" && written is not null && !written.Contains(number) && !((byte[])before.Cells[0]!).AsSpan().SequenceEqual((byte[])after.Cells[0]!)) throw new InvalidOperationException($"{call} has changed a text.");
-            contents.Add(number, after);
+            contents.Add(number, before.Type == RunMemory.TextBeingMade ? new RunObject(before.Type, after.Length, after.Cells) : after);
         }
         foreach (Shown one in shown)
         {
@@ -214,9 +214,9 @@ internal sealed partial class RealMemory
         if (_objects.TryGetValue(number, out object? known)) return known;
         RunObject of = memory.Find(number) ?? throw new InvalidOperationException($"There is no object {number}.");
         object made;
-        Type type = Named(of.Type == RunMemory.UnknownText ? "string" : of.Type);
+        Type type = Named(of.Type is RunMemory.UnknownText or RunMemory.TextBeingMade ? "string" : of.Type);
         if (of.Type == RunMemory.UnknownText) throw new NotSupportedException("a text of .NET is given away");
-        if (of.Type == "string") made = new string('\0', (int)of.Length);
+        if (type == typeof(string)) made = new string('\0', (int)of.Length);
         else if (type.IsArray) made = Array.CreateInstance(type.GetElementType()!, (int)of.Length);
         else if (type.IsAssignableTo(typeof(Delegate)))
         {
@@ -299,8 +299,45 @@ internal sealed partial class RealMemory
             if (cells[first] is not byte[] bytes) HasGivenUnknown = true;
             else if (MemoryMarshal.CreateSpan(ref place, SizeOf(type, layout)) is var there && !there.SequenceEqual(bytes)) bytes.CopyTo(there);
         }
-        else if (layout.IsPlace) throw new NotSupportedException($"a value of the type {type}");
+        else if (layout.IsPlace)
+        {
+            if (cells[first] is not RunPlace to) HasGivenUnknown = true;
+            else if (!to.Equals(PlaceOf(Unsafe.As<byte, nint>(ref place), type))) Unsafe.As<byte, nint>(ref place) = AddressOf(to, type);
+        }
         else StoreFields(cells, first, layout, ref place, type);
+    }
+
+    /// <summary>An object that stays where it is as long as somebody can have its address.</summary>
+    private sealed class Pinned(object one)
+    {
+        private GCHandle _handle = GCHandle.Alloc(one, GCHandleType.Pinned);
+
+        public nint First => _handle.AddrOfPinnedObject();
+
+        ~Pinned() => _handle.Free();
+    }
+
+    private readonly Dictionary<ulong, Pinned> _pinned = [];
+
+    /// <summary>The address of a place in a text or in an array of numbers, for a field that has one.</summary>
+    private nint AddressOf(RunPlace to, Type type)
+    {
+        if (to.Object == 0) return 0;
+        if (!type.IsPointer || to.Cell != 0 || !_objects.TryGetValue(to.Object, out object? one) || !(one is string || (one is Array array && LayoutOf(array.GetType().GetElementType()!).IsBytes))) throw new NotSupportedException($"a value of the type {type}");
+        if (!_pinned.TryGetValue(to.Object, out Pinned? pinned)) _pinned.Add(to.Object, pinned = new Pinned(one));
+        return pinned.First + (nint)to.Offset;
+    }
+
+    /// <summary>Where an address leads that stands in a field. Only those are known that a model has put there.</summary>
+    private RunPlace PlaceOf(nint address, Type type)
+    {
+        if (type.IsPointer && address == 0) return default;
+        foreach ((ulong number, Pinned pinned) in _pinned)
+        {
+            long size = _objects[number] is Array array ? array.LongLength * SizeOf(array.GetType().GetElementType()!, LayoutOf(array.GetType().GetElementType()!)) : 2L * ((string)_objects[number]).Length;
+            if (type.IsPointer && address >= pinned.First && address <= pinned.First + size) return new RunPlace(number, 0, (ulong)(address - pinned.First));
+        }
+        throw new NotSupportedException($"a value of the type {type}");
     }
 
     private void StoreFields(object?[] cells, int first, MemoryLayout layout, ref byte place, Type type)

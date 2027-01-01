@@ -207,8 +207,8 @@ internal sealed class UntouchedObjects
         }
         switch (name)
         {
-            // Texts and delegates stay as they are in any case.
-            case "Dotnet.Memory.addObject" or "Dotnet.Memory.addObjectFrom" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addArrayOf" or "Dotnet.Memory.addBytes" or "Dotnet.Memory.addUnits" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" or "Dotnet.Memory.addBlock" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
+            // Finished texts and delegates stay as they are in any case.
+            case "Dotnet.Memory.addObject" or "Dotnet.Memory.addObjectFrom" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addArrayOf" or "Dotnet.Memory.addBytes" or "Dotnet.Memory.addUnits" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" or "Dotnet.Memory.addBlock" or "Dotnet.Memory.addBlankText" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
                 return own.SetItem(InOrder(made), new Own(null));
             case "Dotnet.Memory.push" when Made("Dotnet.Memory.top", before) is { } frame:
                 return own.SetItem(InOrder(frame), new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));

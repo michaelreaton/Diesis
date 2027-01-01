@@ -220,6 +220,10 @@ internal static class Overridden
     // The object is given: its class has to be exactly the one that is named.
     public static int OfGiven(Tariff tariff, int amount) => tariff.Price(amount);
     public static int FeeOf(Tariff tariff) => tariff.Fee;
+
+    // The number of elements and the elements themselves say what comes out. The lambda is called all the same.
+    public static int[] OrderedWhileItIsAsked(Tariff tariff, int[] values) => System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OrderBy(values, x => { _ = tariff.Fee; return x; }));
+    public static bool AnyThatIsAsked(Tariff tariff, string text) => System.Linq.Enumerable.Any(System.Linq.Enumerable.Select(text, c => tariff.Price(c)));
     public static int Changes(Tariff tariff, int by) { tariff.Note(by); return tariff.Asked; }
     public static int InBetween(LocalTariff tariff, int amount) => tariff.Price(amount) + tariff.Fee + tariff.Hidden(amount);
     public static int ByTheNameAbove(LocalTariff tariff, int amount) { Tariff above = tariff; return above.Hidden(amount); }

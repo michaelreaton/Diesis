@@ -17,7 +17,7 @@ namespace Diesis.Cli.Project;
 /// <remarks>It tells a build that is out of date. It is a file that anybody can write, so it proves nothing.</remarks>
 internal sealed class BuildRecord
 {
-    /// <summary>The form of the record that Lake writes from Lean 4.35 to 4.38, the only one read here.</summary>
+    /// <summary>The form of the record that Lake writes from Lean 4.33 to 4.38, the only one read here.</summary>
     private const string KnownSchema = "2025-09-10";
 
     private BuildRecord()

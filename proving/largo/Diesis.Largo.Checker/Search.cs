@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Diesis.Rules;
 
 namespace Diesis.Largo;
@@ -18,40 +18,37 @@ public sealed partial class Search
     /// <summary>For a reduction: the term stays as it is. For an equality: the search has not found the terms equal.</summary>
     private const int None = -1;
 
-    /// <summary>What is remembered for a term.</summary>
-    private const int Reduced = 0, ReducedCheaply = 1, ReducedFully = 2, Checked = 3, Typed = 4;
-
     private readonly Steps _steps;
-    private readonly int[][] _known = new int[5][];
-    private readonly List<(int What, int Term)> _set = [];
-    private readonly EqualityTable _equalities = new();
+    private readonly TermFacts _known = new();
+    private readonly PairMemory _equalities = new();
 
-    public Search(Steps steps)
-    {
-        _steps = steps;
-        for (int i = 0; i < _known.Length; i++) _known[i] = new int[steps.Room];
-        steps.Grown = room =>
-        {
-            for (int i = 0; i < _known.Length; i++) Array.Resize(ref _known[i], room);
-        };
-    }
+    public Search(Steps steps) => _steps = steps;
 
     /// <summary>Forgets everything about the terms of one declaration. This has to come before the rules drop these terms.</summary>
-    public void Forget(int terms, int largeNumbers)
+    public void Forget(int largeNumbers)
     {
-        foreach ((int what, int term) in _set) _known[what][term] = 0;
-        _set.Clear();
+        _known.Clear();
         _equalities.Clear();
-        _steps.Forget(terms, largeNumbers);
+        _depth = 0;
+        _steps.Forget(largeNumbers);
     }
 
-    private int Known(int what, int term) => _known[what][term];
+    // How deep the search is.
+    private int _depth;
 
-    private int Remember(int what, int term, int fact)
+    /// <summary>One call deeper. There is always room for the next ones, so it is enough to look at the stack now and then.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void GoDeeper()
     {
-        _known[what][term] = fact;
-        _set.Add((what, term));
-        return fact;
+        if ((++_depth & 15) == 0) RuntimeHelpers.EnsureSufficientExecutionStack();
+    }
+
+    /// <summary>Back again, with this answer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int GoBack(int answer)
+    {
+        _depth--;
+        return answer;
     }
 
     private int Kind(int term) => _steps.Kind(term);

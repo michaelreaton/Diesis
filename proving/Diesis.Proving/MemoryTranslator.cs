@@ -185,11 +185,12 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemoryVa
 /// <param name="IsStrict">For an encoding, whether it throws for what it does not have.</param>
 /// <param name="Length">For an array or a text, how many elements it has.</param>
 /// <param name="Units">For a text, its characters.</param>
-internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false, ModelValue? IsStrict = null, ModelValue? Length = null, ModelValue? Units = null)
+/// <param name="IsBeingMade">For a text, whether .NET still writes to it. Nobody has it as a text until then.</param>
+internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false, ModelValue? IsStrict = null, ModelValue? Length = null, ModelValue? Units = null, bool IsBeingMade = false)
 {
     /// <summary>What is known of an object that is this one on one way and another one on another way. Null when they have nothing in common.</summary>
     public KnownClass? With(KnownClass other)
-        => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull && IsStrict == other.IsStrict ? this with { Length = Length == other.Length ? Length : null, Units = Units == other.Units ? Units : null } : null;
+        => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull && IsStrict == other.IsStrict ? this with { Length = Length == other.Length ? Length : null, Units = Units == other.Units ? Units : null, IsBeingMade = IsBeingMade || other.IsBeingMade } : null;
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>
@@ -331,7 +332,7 @@ internal sealed partial class MemoryTranslator
         _begin = begin;
         _code = code;
         _blocks = blocks;
-        _method = code.Method;
+        _method = code.Method.With(code.Arrivals);
         _layouts = new LayoutsOfMethod(_method.Assembly.Library.MemoryLayouts, _conditions);
         _returns = _layouts.Of(_method.Signature.ReturnType);
         _result = ResultOf(_returns);
@@ -449,10 +450,12 @@ internal sealed partial class MemoryTranslator
             string name = _code.Variables[i].Name ?? $"argument{i + 1}";
             ModelValue[] leaves = [.. layout.Leaves.Select(l => _values.Variable(l.Type, l.Name is null ? name : $"{name}_{l.Name.Replace('.', '_')}"))];
             parameters.AddRange(leaves);
+            for (int leaf = 0; leaf < leaves.Length; leaf++) if (layout.Leaves[leaf].Kind is LeafKind.Object or LeafKind.Place && layout.TypeOf(leaf) is { } type) _notes.Given.TryAdd(leaves[leaf], type);
             given[i] = InVariable(layout, leaves) with { Source = new ValueSource(null, layout), Slot = ReferredBy(_code.Variables[i].Type), IsSlotGiven = true };
             // What a pointer leads to stays where it is, as long as the method runs.
             if (IsPointer(layout.Type)) _fixed.Add(leaves[0]);
             if (i == 0 && !_method.IsStatic && layout.IsObject) _this = leaves[0];
+            if (layout.IsObject) _given.Add(leaves[0]);
         }
         if (HasTwoHandlers(Enumerable.Range(0, given.Length).Select(LayoutOf))) throw new NotModeledException(TwoHandlers, _method.Display);
         if (_begin.HasFlag(Beginning.IsTold))
@@ -827,6 +830,7 @@ internal sealed partial class MemoryTranslator
             switch (leaf.Kind)
             {
                 case LeafKind.Object:
+                    if (on != state.Frame) AskForFinished(leaves[i]!, state);
                     state.Memory = Of("writeObject", state.Memory, on, own, leaves[i]!);
                     break;
                 case LeafKind.Place:

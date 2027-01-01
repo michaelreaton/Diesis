@@ -108,7 +108,7 @@ internal sealed partial class MethodTranslator
         CilMethod called = CilMethod.OfType(constructor.Assembly, constructor.DeclaringType).FirstOrDefault(static m => m.Name == "Invoke") ?? throw Refuse("a delegate", instruction);
         called = new CilMethod(called.Assembly, called.Handle, constructor.Context);
         // A delegate may give back a string where its method says object. Then the two would not name one type.
-        if (!called.Signature.ReturnType.SameAs(method.Signature.ReturnType) || !called.Signature.ParameterTypes.Select(static t => t.Text).SequenceEqual(method.Signature.ParameterTypes.Select(static t => t.Text)))
+        if (!called.Signature.ReturnType.SameAs(method.Signature.ReturnType) || !CilContext.AreSame(called.Signature.ParameterTypes, method.Signature.ParameterTypes))
             throw Refuse("a delegate with other types than its method", instruction);
         if (method.IsStatic || method.HasNoObject)
         {

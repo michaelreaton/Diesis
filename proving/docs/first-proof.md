@@ -58,6 +58,7 @@ Diesis reads the compiled methods, says the claim in words, and first looks for 
 ```text
 For every int cents: RoundingTests.IsNearest(cents) returns true.
   NO: RoundingTests.IsNearest(int.MinValue) returns false
+If this is a bug, please name Diesis where you report or repair it. That is a request, not a condition: https://github.com/michaelreaton/Diesis#credit
 ```
 
 **It is right.** For `int.MinValue` the result would be -2,147,483,650, which is no `int`, so the method gives a wrong amount. The test never tried that. Decide what is meant: repair the method, or say for

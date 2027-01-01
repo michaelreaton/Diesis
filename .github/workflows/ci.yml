@@ -93,6 +93,10 @@ jobs:
           profiles="$(bash scripts/check-lean-profiles.sh list)"
           echo "profiles=$profiles" | tee -a "$GITHUB_OUTPUT"
 
+      # Here, because a change that touches only documentation runs no other job.
+      - name: Check that what we report about ourselves agrees
+        run: python3 -B scripts/test_check_reports.py && python3 -B scripts/test_update_reports.py && python3 scripts/check-reports.py
+
   linux-profiles:
     name: Linux, Lean ${{ matrix.lean }}${{ matrix.places && ', places noted' || '' }}
     needs: changes

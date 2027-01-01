@@ -19,9 +19,20 @@ internal sealed class ModelNotes
     /// <summary>For an object that was read from a field, the field, and what stands for the type parameters of its type.</summary>
     public Dictionary<ModelValue, (CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner)> Fields { get; } = [];
 
+    /// <summary>For an object or a place that the method is given, the type that the code of the method has for it.</summary>
+    public Dictionary<ModelValue, CilType> Given { get; } = [];
+
     /// <summary>For an object that somebody else has made, the classes that it can have. There are no others.</summary>
     public Dictionary<ModelValue, ImmutableArray<CilType>> Classes { get; } = [];
 
     /// <summary>For such a delegate, the methods that it can call. There are no others.</summary>
     public Dictionary<ModelValue, ImmutableArray<CilMethod>> Codes { get; } = [];
+
+    /// <summary>For the name of the method that an object of an unknown class has for a virtual one, which a delegate is made of.</summary>
+    public Dictionary<ModelValue, VirtualCodeNote> Virtual { get; } = [];
 }
+
+/// <param name="Method">The virtual method.</param>
+/// <param name="Origin">Where the delegate is made.</param>
+/// <param name="Asked">The classes that the code has asked for before. For each of these there is another delegate.</param>
+internal sealed record VirtualCodeNote(CilMethod Method, CodeOrigin Origin, AskedFor? Asked);

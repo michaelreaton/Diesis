@@ -20,16 +20,20 @@ public sealed class ClassesGivenTests : IDisposable
 
     public void Dispose() => _library.Dispose();
 
-    private static MethodInfo[] Methods() => typeof(ClassesGivenSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+    private static readonly Type[] s_samples = [typeof(ClassesGivenSamples), typeof(ElementsGivenSamples), typeof(ArrayAsListSamples)];
 
-    public static TheoryData<string> Names => [.. Methods().Select(static m => m.Name)];
+    private static MethodInfo[] Methods() => [.. s_samples.SelectMany(static t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly))];
+
+    public static TheoryData<string> Names => [.. Methods().Select(FullNameOf)];
+
+    private static string FullNameOf(MethodInfo method) => $"{method.DeclaringType!.Name}.{method.Name}";
 
     private CilMethod Compiled(MethodInfo method) => new(_library.Open(_loaded.Location), (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken));
 
     [Theory, MemberData(nameof(Names))]
     public void A_virtual_call_runs_the_method_of_the_class_that_the_object_has(string name)
     {
-        MethodInfo method = Methods().Single(m => m.Name == name);
+        MethodInfo method = Methods().Single(m => FullNameOf(m) == name);
         var models = new CodeModels();
         models.AddInMemory(Compiled(method));
         var runs = new MemoryRuns(_library, _loaded);
@@ -42,6 +46,24 @@ public sealed class ClassesGivenTests : IDisposable
             same++;
         }
         Assert.True(same > 0);
+    }
+
+    /// <summary>Before, a model said for some of them what the array says behind an interface with a type argument, which is something else.</summary>
+    [Theory]
+    [InlineData(nameof(ArrayAsOldListSamples.ByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.PutByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.PutAnotherByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.WhereIsAnotherByObject))]
+    [InlineData(nameof(ArrayAsOldListSamples.EachAsObject))]
+    [InlineData(nameof(ArrayAsOldListSamples.HasOwnText))]
+    [InlineData(nameof(ArrayAsOldListSamples.WithTwoSides))]
+    public void What_the_runtime_alone_knows_of_an_array_is_an_unknown_answer(string name)
+    {
+        CilMethod method = Compiled(typeof(ArrayAsOldListSamples).GetMethod(name)!);
+        var models = new CodeModels();
+        models.AddInMemory(method);
+        (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded).Compare(CodeModels.InMemoryOf(method), new RealCall(typeof(ArrayAsOldListSamples).GetMethod(name)!), []);
+        Assert.True(outcome is MemoryRunOutcome.NotRun or MemoryRunOutcome.Lost, $"{outcome}: {about}");
     }
 
     /// <summary>What the code says of the methods that are called there. <c>?</c> stands for any class, and a number for an argument of the method.</summary>
@@ -57,18 +79,45 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData("Last", "null, One, Three, Two")]
     [InlineData("NoOne", "null, Two")]
     [InlineData("Through", "?")]
-    [InlineData("Changed", "?")]
+    [InlineData("Changed", "One, Two")]
     [InlineData("Caught", "One, Three, Two")]
     [InlineData("MadeBy", "?")]
     [InlineData("Filled", "One, Two")]
-    [InlineData("Written", "?")]
+    [InlineData("Written", "One, Two")]
     [InlineData("Uncast", "0")]
-    public void A_method_gives_only_what_its_code_makes(string name, string classes)
+    public void A_method_gives_only_what_its_code_makes(string name, string classes) => Gives(typeof(ClassesGivenSamples), name, classes);
+
+    /// <summary>The same for the elements of an array and for what is written through a reference. Of an array or a place that somebody else has, nothing is said.</summary>
+    [Theory]
+    [InlineData("OfOwn", "null, One, Two")]
+    [InlineData("OfChanged", "null, One, Three, Two")]
+    [InlineData("OfMade", "null, One, Three, Two")]
+    [InlineData("OfField", "null, One, Three")]
+    [InlineData("Row.First", "null, Three, Two")]
+    [InlineData("OfFilled", "?")]
+    [InlineData("OfSpan", "?")]
+    [InlineData("BehindFirst", "?")]
+    [InlineData("OfAllFrom", "?")]
+    [InlineData("OfCast", "?")]
+    [InlineData("OfInner", "?")]
+    [InlineData("Open.OfShown", "?")]
+    [InlineData("Open.OfKept", "?")]
+    [InlineData("Open.OfLent", "?")]
+    [InlineData("Found", "One, Three")]
+    [InlineData("OfEither", "One, Two")]
+    [InlineData("FoundBy", "Two")]
+    [InlineData("OfSame", "?")]
+    [InlineData("OfMoved", "null, One, Two")]
+    [InlineData("OfKeptPlace", "?")]
+    [InlineData("OfOtherType", "?")]
+    public void An_element_has_what_is_written_there_when_nobody_else_has_the_array(string name, string classes) => Gives(typeof(ElementsGivenSamples), name, classes);
+
+    private void Gives(Type samples, string name, string classes)
     {
-        MethodInfo method = typeof(ClassesGivenSamples).GetNestedTypes(Any).Prepend(typeof(ClassesGivenSamples)).SelectMany(static t => t.GetMethods(Any)).Single(m => NameOf(m) == name);
+        MethodInfo method = samples.GetNestedTypes(Any).Prepend(samples).SelectMany(static t => t.GetMethods(Any)).Single(m => NameOf(m) == name);
         Assert.Equal(classes, Shown(_library.ClassesGiven.GivenBy(Compiled(method))));
 
-        static string NameOf(MethodInfo method) => method.DeclaringType == typeof(ClassesGivenSamples) ? method.Name : $"{method.DeclaringType!.Name}.{method.Name}";
+        string NameOf(MethodInfo method) => method.DeclaringType == samples ? method.Name : FullNameOf(method);
     }
 
     /// <summary>A field has what its own assembly writes there, when nobody else can write to it. This assembly has a friend, which can write to what is <c>internal</c>. To some fields of an exception and of a delegate the runtime writes.</summary>
@@ -80,7 +129,7 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData(typeof(ClassesGivenSamples.Row), "_links", "null, Link[]")]
     [InlineData(typeof(ClassesGivenSamples.Same<int>), "<Usual>k__BackingField", "null, System.Collections.Generic.GenericEqualityComparer<int>")]
     [InlineData(typeof(ClassesGivenSamples.Open), "_given", "?")]
-    [InlineData(typeof(ClassesGivenSamples.Open), "_byPlace", "?")]
+    [InlineData(typeof(ClassesGivenSamples.Open), "_byPlace", "null, One, Two")]
     [InlineData(typeof(ClassesGivenSamples.Open), "Seen", "?")]
     [InlineData(typeof(ClassesGivenSamples.Open), "_byName", "?")]
     [InlineData(typeof(ClassesGivenSamples.Open), "_marked", "?")]
@@ -145,7 +194,7 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData(nameof(ClassesGivenSamples.NumberOfHanded))]
     public void Nothing_is_unknown_of_an_object_whose_class_the_code_says(string name)
     {
-        CilMethod method = Compiled(Methods().Single(m => m.Name == name));
+        CilMethod method = Compiled(Methods().Single(m => m.DeclaringType == typeof(ClassesGivenSamples) && m.Name == name));
         Assert.Empty(CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(m => CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(m))).Select(static c => c.Unknown).OfType<string>());
     }
 

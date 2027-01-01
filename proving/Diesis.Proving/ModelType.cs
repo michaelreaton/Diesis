@@ -139,7 +139,7 @@ internal sealed record ModelType(ModelTypeKind Kind, int Width = 0, ModelRecord?
 
     /// <summary>
     /// Whether a variable of this type has a reference, and what is changed through another variable with the same one is seen in this one. An object that nothing can change is
-    /// a value like any other. Whether two names can be for one place is another question, which <see cref="CodeTypes.MayBeOnePlace"/> answers.
+    /// a value like any other. Whether two names can be for one place is another question, which <see cref="LoadedTypes.MayShareBytes"/> and <see cref="CodeTypes.MayLeadInto"/> answer.
     /// </summary>
     public bool IsReference => Kind == ModelTypeKind.Array || Record is { IsObject: true, IsFixed: false };
 
@@ -209,10 +209,18 @@ internal sealed class ModelRecord(string name, string about, IReadOnlyList<Model
 
     public IReadOnlyList<string> LeftOut { get; } = leftOut;
 
+    /// <summary>
+    /// For a struct, the same fields as in <see cref="LeftOut"/>, each with its type where that can be read. A method that writes a whole struct writes them too, and a reference can lead into one of them.
+    /// </summary>
+    public IReadOnlyList<(FieldDefinitionHandle Handle, CilType? Code)> FieldsLeftOut { get; init; } = [];
+
     /// <summary>Whether it is a class.</summary>
     public bool IsObject { get; init; }
 
-    /// <summary>Whether it is a class of which no field can be written once an object is made. Two variables with the same object are then no different from two with equal ones.</summary>
+    /// <summary>
+    /// Whether it is a class of which no field can be written once an object is made. Two variables with the same object are then no different from two with equal ones. This is about
+    /// the fields that a model speaks of: a method that reads or writes one of <see cref="LeftOut"/> is refused.
+    /// </summary>
     public bool IsFixed { get; init; }
 
     /// <summary>Whether it is an interface. The fields are then what its properties give, which is right only for an object whose properties give the same each time.</summary>

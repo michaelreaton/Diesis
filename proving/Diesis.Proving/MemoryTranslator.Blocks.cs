@@ -22,6 +22,8 @@ internal sealed partial class MemoryTranslator
         if (layout.IsBytes) return Of("holds", WithoutNumbers(state.Memory), on, cell, offset, count);
         AskForRow(on, cell, state);
         CilType array = _method.Assembly.Types.GetSZArrayType(layout.Type);
+        // The same cells are in an array of a more exact type.
+        if (ExactOf(on, state) is { } exact && IsArrayLike(exact, array)) array = exact;
         return HoldsElements(WithoutWrites(state.Memory), on, NameIn(array, instruction), cell, offset, count, CanBeOfDerived(array) ? null : layout.Cells.Length);
     }
 

@@ -132,6 +132,7 @@ internal sealed partial class MemoryTranslator
             StepPlace? there = at;
             if (For(_returns, Pop(state, instruction), state, ref there) is not { } returned) return;
             at = there!;
+            if (MemoryCode.MakesText(_method) && returned.Kind == StackKind.Object) FinishText(returned.Single, state);
             if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), state, instruction)]);
             PassOn(returned, _returns);
         }
@@ -834,6 +835,10 @@ internal sealed partial class MemoryTranslator
                 AskForObject(PopObject(state, instruction), state, ref at);
                 return;
 
+            case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.GivesText:
+                if (state.Stack[^1] is { Kind: StackKind.Object } given) FinishText(given.Single, state);
+                return;
+
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
                 PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
                 return;
@@ -886,7 +891,7 @@ internal sealed partial class MemoryTranslator
                 CodeOrigin origin = _code.OriginOf(instruction);
                 CilMethod called = CilMethod.Resolve(origin.Method.Assembly, CilStack.TokenOf(instruction), origin.Method.Context);
                 if (Pop(state, instruction) is not { Kind: StackKind.Object } self) throw Refuse("a value that is no object where one has to be", instruction);
-                if (AskForObject(self.Single, state, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = called.IsOverridable ? new VirtualCode(called, self.Single) : called });
+                if (AskForObject(self.Single, state, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = called.IsOverridable ? new VirtualCode(called, self.Single, origin, _code.AskedBefore(instruction)) : called });
                 return;
             }
             case ILOpCode.Calli:

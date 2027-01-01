@@ -142,8 +142,13 @@ public sealed class UnknownCallTests : IDisposable
     [InlineData(nameof(UnknownInsideSamples.Stops))]
     public void A_call_on_null_throws_before_anybody_is_asked(string name)
     {
-        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!);
-        Assert.Single(UnknownIn(model));
+        MethodInfo method = typeof(UnknownInsideSamples).GetMethod(name)!;
+        MethodModel model = ModelOf(method);
+        Assert.NotEmpty(UnknownIn(model));
+        int asked = 0;
+        (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, Asked = names => asked += names.Count }.CompareInPieces(model, new RealCall(method), static () => [null]);
+        Assert.True(outcome == MemoryRunOutcome.Same, $"{name}: {outcome}, {about}");
+        Assert.Equal(0, asked);
         Assert.Contains("System.NullReferenceException", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
     }
 
@@ -194,7 +199,7 @@ public sealed class UnknownCallTests : IDisposable
         CodeAssembly assembly = _library.Open(_loaded.Location);
         CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
         CodeModels.InMemoryWithCallees(compiled);
-        return CodeModels.InMemoryOf(compiled);
+        return CodeModels.InMemoryOf(CodeModels.Closest(compiled));
     }
 
     // ---- inputs ---------------------------------------------------------------------------

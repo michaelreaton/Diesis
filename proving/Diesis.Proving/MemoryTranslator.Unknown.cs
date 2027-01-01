@@ -34,6 +34,7 @@ internal sealed partial class MemoryTranslator
         if (on is not null && !called.IsStatic) parameters[0] = _method.Assembly.Types.GetByReferenceType(on);
         if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
         AskForNoCopies(called, given, instruction, state);
+        AskForFinished(given, state);
         if (HasTwoHandlers(parameters.Append(type).Where(static t => t.IsPlace || CodeTypes.IsStruct(t)).Select(t => LayoutOf(t, instruction)))) throw Refuse(TwoHandlers, instruction);
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
@@ -138,7 +139,7 @@ internal sealed partial class MemoryTranslator
         StepPlace next = at.Below(), failed = at.Below();
         string name = _method.Assembly.Library.NameOf(_method) ?? throw new NotModeledException("a method that nobody can tell from others", _method.Display);
         string from = offset.ToString(CultureInfo.InvariantCulture) + (way == 0 ? "" : $" on way {(way + 1).ToString(CultureInfo.InvariantCulture)}");
-        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {name} does from {from} on, because of {why.Construct}", IsRest = true, Written = null, Origin = new CodeOrigin(_method, offset) };
+        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {name} does from {from} on, because of {why.Construct}", IsRest = true, Written = null, Origin = new CodeOrigin(_code.Method, offset) };
         next.Step = new ReturnStep(_values.EndValue(_result, _returns.Leaves.Length == 0 ? null : result, WithoutFrame(memory, state)));
         failed.Step = new ReturnStep(_values.EndThrows(_result, exception, WithoutFrame(after, state)));
     }

@@ -106,7 +106,7 @@ internal sealed class ProjectTools(string folder, Func<string, string?> setting,
 
         // A module of the project goes by its own name, and any other one by that of its file.
         string? home = project.OwnFolders.FirstOrDefault(own => LeanProject.IsBelow(compiled, own));
-        using var library = new CompiledLibrary(home is null ? [Path.GetDirectoryName(compiled)!, .. project.AllFolders] : [.. project.AllFolders]);
+        using var library = new CompiledLibrary(home is null ? [Path.GetDirectoryName(compiled)!, .. project.AllFolders] : [.. project.AllFolders]) { ProjectLean = ProjectCheck.LeanOf(project) };
         CompiledModule module = library.Load(home is null
             ? Path.GetFileNameWithoutExtension(compiled)
             : Path.ChangeExtension(Path.GetRelativePath(home, compiled), null).Replace(Path.DirectorySeparatorChar, '.'));
@@ -146,7 +146,7 @@ internal sealed class ProjectTools(string folder, Func<string, string?> setting,
     private ToolAnswer About(IReadOnlyDictionary<string, string> arguments, CancellationToken cancelled) => Guarded((project, stop) =>
     {
         string asked = arguments["name"].Trim();
-        using var library = new CompiledLibrary([.. project.AllFolders]);
+        using var library = new CompiledLibrary([.. project.AllFolders]) { ProjectLean = ProjectCheck.LeanOf(project) };
         foreach (EditedModule edited in Edited(project))
         {
             if (edited.Own && edited.Source is not null) library.Load(edited.Name);

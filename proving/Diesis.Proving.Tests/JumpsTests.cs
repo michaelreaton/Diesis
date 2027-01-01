@@ -23,7 +23,7 @@ public class JumpsTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(5);
         int runs = 0;
@@ -43,7 +43,6 @@ public class JumpsTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs >= 2800, $"only {runs} runs");
     }

@@ -121,7 +121,8 @@ internal sealed partial class ConstructorRun
     /// <param name="Read">Gives it, and not a copy of it.</param>
     /// <param name="Write">Puts something there.</param>
     /// <param name="Owner">The object or array it is in, or null for a variable.</param>
-    private sealed record Place(CilType Type, Func<object?> Read, Action<object?> Write, object? Owner);
+    /// <param name="Within">What changes with it: the static field, object or array it is in, or null for a variable.</param>
+    private sealed record Place(CilType Type, Func<object?> Read, Action<object?> Write, object? Owner, object? Within = null);
 
     // ---- what a variable has --------------------------------------------------------------
 
@@ -171,7 +172,7 @@ internal sealed partial class ConstructorRun
         {
             CodeAssembly assembly = level.Assembly!;
             // Two fields could share their bytes.
-            if (!isObject && ((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttribute(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
+            if (!isObject && ((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttributeOfDotnet(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
                 throw Refuse("a type with a layout of its own");
             var context = new CilContext([.. level.Arguments.Select(static a => a.ToCilType())], []);
             foreach (FieldDefinitionHandle field in level.Definition.GetFields())
@@ -195,6 +196,8 @@ internal sealed partial class ConstructorRun
         if (type.Kind != CilTypeKind.Primitive) return IsNumber(value) ? throw Refuse($"a number for {type.Text}") : value;
         return (type.Primitive, value) switch
         {
+            // In CIL a bool can have another number than 0 and 1, and .NET keeps it.
+            (PrimitiveTypeCode.Boolean, int n) when (byte)n > 1 => throw Refuse("a number that is used as a bool"),
             (PrimitiveTypeCode.Boolean or PrimitiveTypeCode.Byte, int n) => (int)(byte)n,
             (PrimitiveTypeCode.SByte, int n) => (int)(sbyte)n,
             (PrimitiveTypeCode.Int16, int n) => (int)(short)n,
@@ -259,17 +262,28 @@ internal sealed partial class ConstructorRun
     // ---- a value for a model ---------------------------------------------------------------
 
     /// <summary>What a static field of the type has when the constructor has ended. Null when a model cannot say it, or when something else could have changed it since then.</summary>
-    /// <exception cref="NotModeledException">The field has a type without a model.</exception>
+    /// <exception cref="NotModeledException">
+    /// The field has a type without a model. Or a method has read it while the constructor was running, and found something else there: then what a model says of this method is not so for that call.
+    /// </exception>
     public ModelValue? ModelOf(FieldDefinitionHandle field)
     {
         Slot slot = StaticOf(home, field, arguments);
-        return ModelOf(slot.Value, slot.Type);
+        _lastChange = _changed.GetValueOrDefault(slot);
+        ModelValue? value = ModelOf(slot.Value, slot.Type);
+        return _readEarly.TryGetValue(slot, out int read) && _lastChange > read ? throw Refuse(ReadEarly) : value;
     }
+
+    /// <summary>Why a field has no value when a method finds something else in it while the static constructor runs.</summary>
+    public const string ReadEarly = "a static field that a method reads before it has its value";
+
+    /// <summary>When something was changed last of what <see cref="ModelOf(object?, CilType)"/> has looked at.</summary>
+    private int _lastChange;
 
     private ModelValue? ModelOf(object? value, CilType declared)
     {
         ModelType type = CodeTypes.Of(declared);
         ModelValues values = fields.Values;
+        if (value is Items or Thing) _lastChange = Math.Max(_lastChange, _changed.GetValueOrDefault(value));
         switch (value)
         {
             case int number when type == ModelType.Bool: return values.Bool(number != 0);
@@ -287,7 +301,7 @@ internal sealed partial class ConstructorRun
             }
             // A struct, or an object that never changes.
             case Thing thing when type.Record is { LeftOut.Count: 0 } record && (record.IsFixed || !record.IsObject) && !type.HasReferences && record.Definition == (thing.Type.Assembly, thing.Type.Handle)
-                && CilContext.TextOf(record.Arguments) == CilContext.TextOf([.. thing.Type.Arguments.Select(static a => a.ToCilType())]):
+                && CilContext.AreSame(record.Arguments, [.. thing.Type.Arguments.Select(static a => a.ToCilType())]):
             {
                 var parts = new List<ModelValue>();
                 foreach (ModelField part in record.Fields)

@@ -180,7 +180,7 @@ internal static class RefusedLists
     public static void Twins(List<int> from, List<int> into) { foreach (int value in from) into.Add(value); }
     public static void TwinOfRows(List<int[]> rows, int[] into) => into[0] = rows.Count;
     public static void TwinOfArray(IReadOnlyList<int> from, int[] into) { for (int i = 0; i < from.Count; i++) into[i] = from[i]; }
-    public static void Sorted(List<int> values) => values.Sort();
+    public static void Sorted(List<decimal> values) => values.Sort();
     public static bool SameSpot(Spot a, Spot b) => ReferenceEquals(a, b);
     public static Spot[] Room(int count) => new Spot[count];
     public static int Caught(int[] values) { try { return Last(values); } finally { values[0] = 1; } }

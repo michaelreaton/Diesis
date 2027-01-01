@@ -227,8 +227,44 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. What an object of the class can be is asked with <see cref="CanBe"/>.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
-        // What .NET says of an array is more than what the code has.
-        => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
+        => type.Kind == CilTypeKind.Array ? MayBeArray(above) : type.Kind == CilTypeKind.AnyClass || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
+
+    /// <summary>
+    /// Whether an array can stand behind a type. Each array is derived from <c>System.Array</c> and has its interfaces, and those of the collections with <c>T</c> for its elements, which the code of .NET does not say. It can have them for
+    /// other elements as well, as <c>IList&lt;uint&gt;</c> for an <c>int[]</c>.
+    /// </summary>
+    private static bool MayBeArray(CilType above) => above switch
+    {
+        { Kind: CilTypeKind.Named, Assembly: { } from } => from.Library.Load("System.Private.CoreLib") is var core && core.TryFindType("System.Array", out TypeDefinitionHandle array)
+            && from.Resolve(above.Handle) is var (assembly, handle) && (assembly.IsMissing || AllAbove(core.Types.GetTypeFromDefinition(core.Metadata, array, (byte)SignatureTypeKind.Class), core).Any(a => a.Home == (assembly, handle))),
+        { Kind: CilTypeKind.Generic, Element: { } declared } => declared.Text is "System.Collections.Generic.IList`1" or "System.Collections.Generic.ICollection`1" or "System.Collections.Generic.IEnumerable`1"
+            or "System.Collections.Generic.IReadOnlyList`1" or "System.Collections.Generic.IReadOnlyCollection`1" || declared.Assembly!.Resolve(declared.Handle).Assembly.IsMissing,
+        // `string` and the numbers are none.
+        { Kind: CilTypeKind.Primitive } => above.Is(PrimitiveTypeCode.Object),
+        _ => true,
+    };
+
+    /// <summary>
+    /// Whether an array of the first type is one that a variable of the second can have, so that what is read from it is what the variable says: a <c>string[]</c> in one of the type <c>object[]</c>, or a <c>uint[]</c> in one of the type
+    /// <c>int[]</c>. What may be stored in it, the array itself decides.
+    /// </summary>
+    private static bool IsArrayLike(CilType array, CilType above)
+    {
+        if (array is not { Kind: CilTypeKind.Array, Element: { } of } || above is not { Kind: CilTypeKind.Array, Element: { } wanted }) return false;
+        if (CodeLibrary.IsOne(of, wanted)) return true;
+        if (!CodeTypes.IsStruct(of) && !CodeTypes.IsStruct(wanted)) return IsBelow(of, wanted) || IsArrayLike(of, wanted);
+        return BytesOfInteger(of) is var size && size > 0 && size == BytesOfInteger(wanted);
+    }
+
+    /// <summary>How many bytes a whole number has, or an enum of it, and 0 for anything else. To .NET a <c>char</c> and a <c>bool</c> are none.</summary>
+    private static int BytesOfInteger(CilType type) => CodeTypes.Underlying(type) is not { Kind: CilTypeKind.Primitive } number ? 0 : number.Primitive switch
+    {
+        PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte => 1,
+        PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 => 2,
+        PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 => 4,
+        PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr => 8,
+        _ => 0,
+    };
 
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>
     public static IEnumerable<CilType> ThatFit(CilType type, CilType above)

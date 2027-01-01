@@ -275,6 +275,29 @@ theorem checkAnswered_ok {env env' : Env} {tree : Val} {type : ConLeche.Expr} {l
         exact ⟨d, ps, same, parts, fun _ _ => checkRest_ok h parts other⟩
     · cases h
 
+/-! ### The bytes of a text -/
+
+/-- The first field of the first field of a text, opened twice: the text has its bytes as its only data, and these have a list of numbers. -/
+def bytesOfText (env : Env) : ConLeche.Expr → Option ConLeche.Expr
+  | .proj outer i (.proj inner j (.lit (.strVal s))) =>
+    match litProj? env inner j (.lit (.strVal s)) with
+    | some bytes => litProj? env outer i bytes
+    | none => none
+  | _ => none
+/-- Whether that is this list. -/
+def checkOpens (env : Env) (field list : ConLeche.Expr) : CheckM Unit :=
+  match bytesOfText env field with
+  | none => .error (.invalid "this is no text")
+  | some bytes => if bytes = list then .ok () else .error (.invalid "these are other bytes")
+
+theorem checkOpens_ok {env : Env} {field list : ConLeche.Expr} (h : checkOpens env field list = .ok ()) : bytesOfText env field = some list := by
+  unfold checkOpens at h
+  split at h
+  · cases h
+  · split at h
+    · rename_i same; rwa [← same]
+    · cases h
+
 /-! ### What is special about a name -/
 
 /-- The names that a checker of terms has to know, by number: 1 to 14 the operations on numbers, 15 to 17 the type of numbers and its constructors, if all three are stored, 18 and 19 true and false, 20 the type of texts, if all that a text means is stored. Any other name is 0. -/
