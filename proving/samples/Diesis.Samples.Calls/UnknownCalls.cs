@@ -704,6 +704,16 @@ internal static class UnknownInsideSamples
         return own[0].First + own[0].Second;
     }
 
+    /// <summary>The same for the array from which one is copied.</summary>
+    public static long KeepsWhatItCopiesFrom(ref Two given, Action act, long number)
+    {
+        var own = new Two[1];
+        own[0].First = number;
+        given = own[0];
+        act();
+        return own[0].First;
+    }
+
     /// <summary>Nobody knows where the code outside has read the struct.</summary>
     public static void PutsWhatItGets(Func<Two> make, Two[] all) => all[0] = make();
 

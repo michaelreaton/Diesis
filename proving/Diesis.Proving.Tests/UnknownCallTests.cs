@@ -127,10 +127,12 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Null(Assert.Single(call.Untouched).Count);
     }
 
-    [Fact]
-    public void An_array_stays_with_the_struct_that_was_copied_into_it()
+    [Theory]
+    [InlineData(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))]
+    [InlineData(nameof(UnknownInsideSamples.KeepsWhatItCopiesFrom))]
+    public void An_array_stays_when_a_struct_is_copied_into_it_or_out_of_it(string name)
     {
-        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))!);
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!);
         Assert.Contains("overlaid", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
         Assert.Null(Assert.Single(Assert.Single(UnknownIn(model)).Untouched).Count);
     }
