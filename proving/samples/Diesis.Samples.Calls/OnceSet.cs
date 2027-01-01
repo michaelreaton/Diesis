@@ -36,6 +36,14 @@ internal static class OnceSetSamples
         public int Third;
         public override int Sum() => Second + (100 * Third);
 
+        /// <summary>No class can be below this one, so the copy is of it.</summary>
+        public int SumOfItsCopy()
+        {
+            var copy = (Pair)MemberwiseClone();
+            Third = 0;
+            return copy.Sum();
+        }
+
         /// <summary>Here the code tells of what class the copy is.</summary>
         public static int SumOfACopy(int n)
         {
@@ -131,6 +139,8 @@ internal static class OnceSetSamples
     }
 
     public static int CallsWhatItHasCopied(int n) => Triple.SumOfACopy(n);
+
+    public static int CallsACopyOfASealedClass(Pair? one) => one is Triple triple ? triple.SumOfItsCopy() : -1;
 
     public static int CopiesWhatItGets(Pair? one)
     {
