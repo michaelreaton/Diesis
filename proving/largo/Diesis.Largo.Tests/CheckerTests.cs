@@ -547,8 +547,13 @@ public sealed class CheckerTests : IDisposable
         thread.Start();
         thread.Join();
         Assert.Equal((Verdict.Accepted, 4, 2, 0), (verdict, checker.Declarations, checker.Answers!.Answered, checker.Answers.Refused.Count));
-        // There are about a hundred others.
-        Assert.InRange(checker.Answers.Steps.TermCount, 50, 500);
+        // There are about a hundred others. The four hundred of the first part of the field have gone, too.
+        Assert.InRange(checker.Answers.Steps.TermCount, 50, 400);
+        // Only the constructor and the recursor have the type of the field in them.
+        var trees = new Trees(checker.Answers.Core);
+        int none = trees.Tree(0), family = trees.Tree(3, trees.Tree(1, none, trees.Text("Deep")), none);
+        int name = checker.Answers.Core.Term(checker.Answers.Core.PairAt(checker.Answers.PairOf(family)).Term).First;
+        Assert.Equal(ConstantKind.Family, checker.Answers.Steps.Constants[name]?.Kind);
     }
 
     /// <summary>Then the search has no room for a single declaration, and the interpreter checks them all.</summary>
@@ -638,7 +643,7 @@ public sealed class CheckerTests : IDisposable
         Substitute();
     }
 
-    /// <summary><c>Nothing.{w} : Type w</c> without a constructor, <c>Deep : Type</c> with one field of the type <c>Prop → Prop → ... → Prop</c>, and theorems that all say <c>∀ p : Prop, p → p</c>: so many before the two, and two after them.</summary>
+    /// <summary><c>Nothing.{w} : Type w</c> without a constructor, <c>Deep : Type</c> with one field of the type <c>Prop → Prop → ... → Prop</c>, which begins with a shorter one of this kind in brackets, and theorems that all say <c>∀ p : Prop, p → p</c>: so many before the two, and two after them.</summary>
     private static string[] FileWithAStructure(int theorems, int depth)
     {
         static string Binder(int index, string kind, int type, int body) => $$"""{"{{kind}}":{"binderInfo":"default","body":{{body}},"name":0,"type":{{type}}},"ie":{{index}}}""";
@@ -646,8 +651,9 @@ public sealed class CheckerTests : IDisposable
         static string Family(int name, string constructor, string constructors, string recursor, int type, string parameters) =>
             $$$"""{"inductive":{"all":[{{{name}}}],"ctors":[{{{constructor}}}],"isUnsafe":false,"recs":[{"all":[{{{name}}}],"isUnsafe":false,"k":false,{{{recursor}}},"numIndices":0,"numMotives":1,"numParams":0}],"types":[{"all":[{{{name}}}],"ctors":[{{{constructors}}}],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[{{{parameters}}}],"name":{{{name}}},"numIndices":0,"numNested":0,"numParams":0,"type":{{{type}}}}]}}""";
         (int Before, string Name)[] names = [(0, "Nothing"), (1, "rec"), (0, "Deep"), (3, "mk"), (3, "rec"), (0, "first"), (0, "second"), (0, "u"), (0, "v"), (0, "w"), .. Enumerable.Range(0, theorems).Select(i => (0, $"theorem{i}"))];
-        // The type of the field.
-        int field = depth == 0 ? 0 : 99 + depth;
+        // The type of the field. The search reads the part in brackets, and only then it gets too deep.
+        const int Brackets = 400;
+        int field = depth == 0 ? 0 : 100 + depth;
         return
         [
             Sample()[0], .. names.Select((x, i) => $$$"""{"in":{{{i + 1}}},"str":{"pre":{{{x.Before}}},"str":"{{{x.Name}}}"}}"""),
@@ -658,7 +664,7 @@ public sealed class CheckerTests : IDisposable
             .. Enumerable.Range(11, theorems).Select(Theorem),
             Binder(15, "forallE", 8, 3), """{"app":{"arg":5,"fn":6},"ie":16}""", Binder(17, "forallE", 8, 16), Binder(18, "forallE", 15, 17),
             Family(1, "", "", """ "levelParams":[9,10],"name":2,"numMinors":0,"rules":[],"type":18""", 4, "10"),
-            .. Enumerable.Range(100, depth).Select(i => Binder(i, "forallE", 0, i == 100 ? 0 : i - 1)),
+            .. Enumerable.Range(100, depth).Select(i => Binder(i, "forallE", 0, i == 100 ? 0 : i - 1)), .. depth == 0 ? [] : new[] { Binder(field, "forallE", 99 + Brackets, field - 1) },
             Binder(20, "forallE", field, 9), Binder(21, "forallE", 9, 2), """{"app":{"arg":5,"fn":10},"ie":22}""", """{"app":{"arg":22,"fn":6},"ie":23}""", Binder(24, "forallE", field, 23),
             """{"app":{"arg":5,"fn":7},"ie":25}""", Binder(26, "forallE", 9, 25), Binder(27, "forallE", 24, 26), Binder(28, "forallE", 21, 27), Binder(29, "lam", field, 16), Binder(30, "lam", 24, 29), Binder(31, "lam", 21, 30),
             Family(3, """{"cidx":0,"induct":3,"isUnsafe":false,"levelParams":[],"name":4,"numFields":1,"numParams":0,"type":20}""", "4", """ "levelParams":[8],"name":5,"numMinors":1,"rules":[{"ctor":4,"nfields":1,"rhs":31}],"type":28""", 1, ""),
