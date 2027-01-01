@@ -79,7 +79,7 @@ internal static class OldTestRun
         {
             string dotnet = RuntimeEnvironment.GetRuntimeDirectory();
             events = new Events();
-            var goingOn = new StillGoingOn(events.Mark);
+            var goingOn = new StillGoingOn(events, events.Mark);
             goingOn.Begin();
             events.Begin();
             // The dynamic one has the methods with which this class listens.
@@ -166,7 +166,7 @@ internal static class OldTestRun
     /// <summary>What .NET compiles from now on.</summary>
     private sealed class Events : EventListener
     {
-        private const EventKeywords Collector = (EventKeywords)0x1, Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000;
+        private const EventKeywords Collector = (EventKeywords)0x1, Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000, Threads = (EventKeywords)0x80010000;
 
         private const int Losses = 30, Collections = 100;
 
@@ -174,7 +174,7 @@ internal static class OldTestRun
         private static readonly string[] s_ofDotnet = ["System.Gen2GcCallback", "System.Reflection.Emit.DynamicResolver", "System.Reflection.Emit.DynamicResolver+DestroyScout"];
         private readonly HashSet<nint> _ofDotnet;
 
-        // An event comes within this time if it is not lost. Then another one is sent.
+        // An event comes within this time if it is not lost. Then another one is sent, and not for ever.
         private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
 
         private readonly ConcurrentQueue<Compiled> _all = [];
@@ -185,6 +185,7 @@ internal static class OldTestRun
         private int _missing;
         private int _finalized;
         private int _others;
+        private int _lost;
 
         public override void Dispose()
         {
@@ -196,8 +197,9 @@ internal static class OldTestRun
         public Events()
         {
             _ofDotnet = [.. s_ofDotnet.Select(static n => typeof(object).Assembly.GetType(n, throwOnError: true)!.TypeHandle.Value)];
+            // All of them at once. At a second time .NET ends what it has begun for the first, beside the one who asks, and when that comes last, no event comes any more.
             foreach (EventSource source in EventSource.GetSources())
-                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Collector | Loader | JustInTime | Interop);
+                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Collector | Loader | JustInTime | Interop | Threads);
         }
 
         /// <summary>Makes sure that .NET tells everything.</summary>
@@ -247,21 +249,17 @@ internal static class OldTestRun
         [RequiresDynamicCode("It compiles a method.")]
         private int Missing()
         {
-            for (int i = 0, lost = 0, last = -1; i < Tries && lost < Losses; i++)
+            for (int i = 0, last = -1; i < Tries; i++)
             {
                 long before = JitInfo.GetCompiledMethodCount();
-                if (!Mark())
-                {
-                    lost++;
-                    continue;
-                }
+                if (!Mark()) continue;
                 int now = (int)(before + 1 - Volatile.Read(ref _count));
                 // Otherwise something else was compiled meanwhile, and nobody can tell on which side of the mark it is.
                 if (JitInfo.GetCompiledMethodCount() != before + 1) continue;
                 if (now == last) return now;
                 last = now;
             }
-            throw new CodeNotReadException("The events in which .NET says what it compiles do not arrive, or do not end.");
+            throw new CodeNotReadException("The events in which .NET says what it compiles do not end.");
         }
 
         /// <summary>The events arrive later, but in order. So everything that came before is here when a method that nobody else has is here.</summary>
@@ -274,11 +272,14 @@ internal static class OldTestRun
             var mark = new DynamicMethod(name, typeof(void), []);
             mark.GetILGenerator().Emit(OpCodes.Ret);
             mark.CreateDelegate<Action>()();
-            return _marked.Wait(s_patience);
+            bool isHere = _marked.Wait(s_patience);
+            _lost = isHere ? 0 : _lost + 1;
+            return _lost < Losses ? isHere : throw new CodeNotReadException("The events in which .NET says what it compiles do not arrive.");
         }
 
         protected override void OnEventWritten(EventWrittenEventArgs eventData)
         {
+            base.OnEventWritten(eventData);
             if (eventData.PayloadNames is not { } names || eventData.Payload is not { } values || eventData.EventName is not { } kind) return;
             object? Value(string name) => names.IndexOf(name) is >= 0 and int at ? values[at] : null;
             string Text(string name) => Value(name) as string ?? "";

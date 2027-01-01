@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -88,6 +89,17 @@ public class OldTestProcessTests
         Assert.DoesNotContain(all, f => f.Part == "System.Diagnostics.Process" && starts.Concat(["Kill", "Terminate", "Signal", "Message"]).Any(s => f.Function.Contains(s, StringComparison.Ordinal)) && !f.Function.StartsWith("FormatMessage", StringComparison.Ordinal)
             && !f.Function.StartsWith("SystemNative_GetPlatform", StringComparison.Ordinal) && WatchedTest.OnlyLooks(f.Function));
     }
+
+    /// <summary>When somebody asks .NET for its events a second time, it ends what it has begun for the first, beside the one who asks. When that comes last, no event comes any more.</summary>
+    [Fact]
+    public void Only_one_asks_for_the_events_of_dotnet()
+    {
+        using var nobody = new Nobody();
+        using var goingOn = new StillGoingOn(nobody, static () => true);
+        Assert.False(EventSource.GetSources().Single(static s => s.Name == "Microsoft-Windows-DotNETRuntime").IsEnabled());
+    }
+
+    private sealed class Nobody : EventListener;
 
     private static IEnumerable<string> NativeFunctions(string path)
     {
