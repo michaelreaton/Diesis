@@ -141,7 +141,11 @@ internal sealed partial class MemoryTranslator
         StepPlace next = at!.Below(), failed = at.Below();
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
-        if (unknown is null && _method.Arrivals is { } its) model = its.With(model);
+        if (unknown is null && _method.Arrivals is { } its)
+        {
+            model = its.With(model);
+            types = [.. types, .. its.GivenTo(model, _method)];
+        }
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
         at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
             Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };

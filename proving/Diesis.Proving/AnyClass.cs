@@ -48,10 +48,13 @@ internal static class AnyClass
 
     public static bool IsIn(CilMethod method) => method.Context.OfType.Any(IsIn) || method.Context.OfMethod.Any(IsIn);
 
-    /// <summary>The parameters of a method for which any class can stand, each once and in the order of the declaration.</summary>
+    /// <summary>
+    /// The parameters of a method for which any class can stand, each once and in the order of the declaration. Behind them stand those of its user, when the method has a model for this use and what comes to its calls has one of these in it.
+    /// </summary>
     public static IReadOnlyList<CilType> ParametersOf(CilMethod method)
     {
-        return IsIn(method) ? ParametersOf([.. method.Context.OfType, .. method.Context.OfMethod]) : [];
+        List<CilType> own = IsIn(method) ? ParametersOf([.. method.Context.OfType, .. method.Context.OfMethod]) : [];
+        return method.Arrivals is { IsOfUser: false } arrivals ? [.. own, .. arrivals.NamesIn(method)] : own;
     }
 
     /// <summary>The same of some types.</summary>

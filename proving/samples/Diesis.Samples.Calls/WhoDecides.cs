@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -121,6 +122,153 @@ internal static class WhoDecidesSamples
         public string First => string.Concat(_parts[0], "!");
     }
 
+    /// <summary>Fills its list, its table and its queue itself, and nobody else has them.</summary>
+    public sealed class Notes
+    {
+        private readonly List<object> _all = [];
+
+        private readonly Dictionary<int, object> _byNumber = [];
+
+        private readonly Queue<object> _waiting = new();
+
+        public void Add(string name)
+        {
+            _all.Add(new Named(name));
+            _byNumber[name.Length] = new Named(name);
+            _waiting.Enqueue(new Named(name));
+        }
+
+        public string First => string.Concat(_all[0], "!");
+
+        public string OfNumber(int number) => string.Concat(_byNumber[number], "!");
+
+        public string Next => string.Concat(_waiting.Peek(), "!");
+    }
+
+    /// <summary>The same with a list that it was given once.</summary>
+    public sealed class Copied(IEnumerable<object> from)
+    {
+        private readonly List<object> _all = [.. from];
+
+        public string First => string.Concat(_all[0], "!");
+    }
+
+    /// <summary>Nobody can have a class below this one.</summary>
+    public sealed class Ticket
+    {
+        public int Number;
+
+        public object? Extra;
+
+        public override string ToString() => Number == 0 ? "none" : "some";
+
+        public string Itself() => string.Concat(this, "!");
+    }
+
+    public class Seat
+    {
+        public Ticket Ticket = new();
+    }
+
+    /// <summary>A tree, of which only the last branch has something.</summary>
+    public sealed class Branch
+    {
+        private readonly Branch[] _below;
+
+        private readonly object? _leaf;
+
+        private object? _last;
+
+        public Branch(string name) => (_below, _leaf) = ([], new Named(name));
+
+        public Branch(string name, int depth) => _below = [depth == 0 ? new Branch(name) : new Branch(name, depth - 1)];
+
+        public void Look()
+        {
+            Branch[] at = [this];
+            while (at[0]._below.Length > 0) at = at[0]._below;
+            _last = at[0]._leaf;
+        }
+
+        public string Last => string.Concat(_last, "!");
+    }
+
+    /// <summary>Gives on what it was given before.</summary>
+    public sealed class Relay
+    {
+        private object? _first;
+
+        private object? _second;
+
+        private object? _third;
+
+        public object? First => _first;
+
+        public void Begin(object one) => _first = one;
+
+        public void Next()
+        {
+            _second = _first;
+            _third = First;
+        }
+
+        public string Second => string.Concat(_second, "!");
+
+        public string Third => string.Concat(_third, "!");
+    }
+
+    /// <summary>Has such an object, which nobody else has, and things of .NET with objects that it makes.</summary>
+    public sealed class Holder(string name)
+    {
+        private readonly Relay _relay = new();
+
+        private readonly Tuple<object, int> _pair = new(new Named(name), 1);
+
+        private readonly IReadOnlyDictionary<int, object> _table = new Table(name);
+
+        private object? _ofPair, _ofTable;
+
+        public void Fill()
+        {
+            _relay.Begin(new Named(name));
+            _relay.Next();
+            _ofPair = _pair.Item1;
+            _ofTable = _table.GetValueOrDefault(1);
+        }
+
+        public string Second => _relay.Second;
+
+        public string Third => _relay.Third;
+
+        public string OfPair => string.Concat(_ofPair, "!");
+
+        public string OfTable => string.Concat(_ofTable, "!");
+    }
+
+    /// <summary>Has the same for each number.</summary>
+    private sealed class Table(string name) : IReadOnlyDictionary<int, object>
+    {
+        public object this[int key] => new Named(name);
+
+        public IEnumerable<int> Keys => [];
+
+        public IEnumerable<object> Values => [];
+
+        public int Count => 0;
+
+        public bool ContainsKey(int key) => true;
+
+        public bool TryGetValue(int key, out object value)
+        {
+            value = new Named(name);
+            return true;
+        }
+
+        public IEnumerator<KeyValuePair<int, object>> GetEnumerator() => Enumerable.Empty<KeyValuePair<int, object>>().GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     /// <summary>Has no classes but those of this file, and nobody else can write one.</summary>
     private abstract class Hidden
     {
@@ -197,6 +345,17 @@ internal static class WhoDecidesSamples
 
         public static int OfLast(Stack<IShape> shapes) => shapes.Peek().Corners();
 
+        public static string OfRelay(Relay relay) => relay.Second;
+
+        public static string OfRelayByName(Relay relay) => relay.Third;
+
+        /// <summary>The caller decides what the delegate does, but not what the object does that it gives.</summary>
+        public static string OfSealedGiven(Func<Ticket> give) => string.Concat(give(), "!");
+
+        /// <summary>The object is of a class that is known, but what is in it is theirs.</summary>
+        public static string OfSealedExtra(Ticket ticket) => string.Concat(ticket.Extra, "!");
+
+
         public static string OfBoth(object given, string name, bool isGiven) => string.Concat(isGiven ? given : new Named(name), "!");
     }
 
@@ -236,6 +395,15 @@ internal static class WhoDecidesSamples
     {
         public static string OfWhatItMade(Album album) => album.First;
 
+        /// <summary>The list is made with what is given, by methods that only .NET has.</summary>
+        public static string OfCopied(Copied copied) => copied.First;
+
+        public static string OfFilledList(Notes notes) => notes.First;
+
+        public static string OfFilledTable(Notes notes) => notes.OfNumber(1);
+
+        public static string OfFilledQueue(Notes notes) => notes.Next;
+
         /// <summary>Only .NET has classes behind this one. Nobody here asks for all of them.</summary>
         public static int OfIterators(IEnumerable<int> all) => all.ToList().Count;
     }
@@ -246,6 +414,32 @@ internal static class WhoDecidesSamples
         public static bool OfComparer(Reader reader) => reader.AreOne("a", "A");
 
         public static string OfNumber(int number) => string.Concat((object)number, "!");
+
+        public static string OfSealed(Ticket ticket) => string.Concat(ticket, "!");
+
+        public static string OfSealedItself(Ticket ticket) => ticket.Itself();
+
+        public static string OfTexts(List<string> texts) => string.Concat((object)texts[0], "!");
+
+        public static string OfTextsInArray(string[] texts) => string.Concat((object)texts[0], "!");
+
+        public static string OfSealedInField(Seat seat) => string.Concat(seat.Ticket, "!");
+
+        public static string OfSealedInStruct((int, Ticket) pair) => string.Concat(pair.Item2, "!");
+
+        public static string OfSealedByPlace(ref Ticket ticket) => string.Concat(ticket, "!");
+
+        public static string OfRelayed(Holder holder) => holder.Second;
+
+        public static string OfRelayedByName(Holder holder) => holder.Third;
+
+        public static string OfHeldPair(Holder holder) => holder.OfPair;
+
+        /// <summary>The object in which the next one is looked for is the one that was found before.</summary>
+        public static string OfBranch(Branch branch) => branch.Last;
+
+        /// <summary>Anybody can give a table of their own to the same method of .NET, but not here.</summary>
+        public static string OfHeldTable(Holder holder) => holder.OfTable;
 
         public static string OfOwnObject(string name) => string.Concat(new Named(name), "!");
 

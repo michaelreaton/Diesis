@@ -397,6 +397,7 @@ internal sealed partial class MemoryTranslator
             string name = _code.Variables[i].Name ?? $"argument{i + 1}";
             ModelValue[] leaves = [.. layout.Leaves.Select(l => _values.Variable(l.Type, l.Name is null ? name : $"{name}_{l.Name.Replace('.', '_')}"))];
             parameters.AddRange(leaves);
+            for (int leaf = 0; leaf < leaves.Length; leaf++) if (layout.Leaves[leaf].Kind is LeafKind.Object or LeafKind.Place && layout.TypeOf(leaf) is { } type) _notes.Given.TryAdd(leaves[leaf], type);
             given[i] = InVariable(layout, leaves) with { Source = new ValueSource(null, layout), Slot = ReferredBy(_code.Variables[i].Type), IsSlotGiven = true };
             // What a pointer leads to stays where it is, as long as the method runs.
             if (IsPointer(layout.Type)) _fixed.Add(leaves[0]);

@@ -90,6 +90,14 @@ internal sealed class MemoryLayout
     /// <summary>The fields of a struct, or of an object.</summary>
     public Dictionary<(CodeAssembly Assembly, FieldDefinitionHandle Field), MemoryField> Fields { get; init; } = [];
 
+    /// <summary>The type of the value or of the field that has one of its leaves. Null when two fields share it.</summary>
+    public CilType? TypeOf(int leaf)
+    {
+        if (!IsStruct) return Type;
+        MemoryField[] all = [.. Fields.Values.Where(f => f.First <= leaf && leaf < f.First + f.Layout.Leaves.Length)];
+        return all is [var only] ? only.Layout.TypeOf(leaf - only.First) : null;
+    }
+
     /// <summary>The bytes that belong to no field. Only for a type that <see cref="IsBytes"/>.</summary>
     /// <exception cref="NotModeledException">There are very many.</exception>
     public ImmutableArray<(int Offset, int Size)> Gaps

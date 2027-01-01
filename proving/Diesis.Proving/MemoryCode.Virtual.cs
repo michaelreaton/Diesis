@@ -191,7 +191,7 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-            foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one)) Try(one);
+            foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one) && assembly.Library.Origins.CanBeAt(origin.Method, origin.Offset, one)) Try(one);
         // And those of which the code shows that they come there, wherever they are declared.
         ImmutableArray<CilType> shown = ShownAt(origin).Classes;
         if (found.Count + shown.Length <= MostClasses) foreach (CilType one in shown) Try(one, isShown: true);

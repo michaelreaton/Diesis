@@ -265,11 +265,46 @@ internal static class ElementsGivenSamples
 
     public static int NumberOfKeptPlace() => OfKeptPlace().Number;
 
+    /// <summary>What is in an element hangs on what is in the array itself.</summary>
+    private static Link OfMoved()
+    {
+        Link[] all = [new One(), new Two()];
+        all[0] = all[1];
+        return all[0];
+    }
+
+    public static int NumberOfMoved() => OfMoved().Number;
+
     /// <summary>No model speaks of a reference that is taken for one to another class.</summary>
     internal static Link OfOtherType()
     {
         Link one = new One();
         Unsafe.As<Link, object>(ref one) = new Two();
         return one;
+    }
+
+    /// <summary>Nobody has written to the place, so there is no object.</summary>
+    public static bool IsNothingWritten(int number) => Unwritten(number) is null;
+
+    public static int NumberOfUnwritten(int number) => Unwritten(number).Number;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Link Unwritten(int number)
+    {
+        Link found;
+        if (number > 0) found = new Two();
+        else Unsafe.SkipInit(out found);
+        return found;
+    }
+
+    public static bool IsNothingFound(int number) => Tries(number, out Link found) == (found is null);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool Tries(int number, out Link found)
+    {
+        Unsafe.SkipInit(out found);
+        if (number > 0) return false;
+        found = new Two();
+        return true;
     }
 }
