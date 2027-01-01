@@ -23,7 +23,6 @@ public class MemoryRunTests
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
-        ["Pointers.Raise(int*, int)"] = "a value of the type System.Int32*",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
         ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
     };
