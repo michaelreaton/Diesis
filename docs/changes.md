@@ -44,6 +44,9 @@ it prints less about a file that is accepted. On a sample of 100,000 declaration
 `DIESIS_FIRST_THREAD_STEPS=0` still hands out all work to the threads from the first step on.
 `scripts/arena-check.sh` runs the same program with the same command for every file and no longer has modes. `DIESIS_ARENA_LATENCY` does nothing now.
 
+**Built with .NET 11.0.1.** `global.json` and both entries in the Arena name SDK 11.0.101, the newest patch, in place of 11.0.100. So the native programs have the code of .NET 11.0.1 in them. Whoever builds
+Diesis needs this SDK. The Lean model of Diesis Largo is the same with both.
+
 **Diesis Largo refuses some export files that it accepted** ([297](https://github.com/michaelreaton/Diesis/issues/297)). In none of them was a theorem wrong, but Lean refuses them, and now
 [Largo](../proving/largo/DETAILS.md#the-answers) does too: a file that uses `Nat`, `False` or another basic constant and never declares it, a second `sorryAx`, a recursor whose counts are wrong where a
 type has nested types, and names of variables or in `all` that are not in the file. A safe declaration that uses a constructor or a recursor of an unsafe type, and an unknown word for
