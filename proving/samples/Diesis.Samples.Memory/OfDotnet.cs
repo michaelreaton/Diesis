@@ -5,8 +5,11 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Text;
 using System.Threading;
 
 namespace Diesis.Samples.Memory;
@@ -83,4 +86,24 @@ internal static class Lanes
     public static int Less(Vector128<sbyte> a, Vector128<sbyte> b) => BitOperations.PopCount(Vector128.LessThan(a, b).ExtractMostSignificantBits());
     public static Vector128<uint> Shifted(Vector128<uint> a, int by) => (a << by) | (a >> (32 - by));
     public static uint Crc(uint crc, ulong data) => BitOperations.Crc32C(BitOperations.Crc32C(crc, data), (byte)data);
+}
+
+/// <summary>What only the runtime, the collector and the system know, and what .NET does with it.</summary>
+internal static class Machine
+{
+    public static int[] Blank(int count) { int[] made = GC.AllocateUninitializedArray<int>(count & 15); made.AsSpan().Fill(3); return made; }
+    public static int Kept(Node it) { int n = it.Number; GC.KeepAlive(it); return n; }
+    public static bool HasGenerations() => GC.MaxGeneration is var most && most == GC.MaxGeneration;
+    public static int Compact(int n) { GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.Default; return n + 1; }
+    public static bool IsPage(int n) => (n & (Environment.SystemPageSize - 1)) < Environment.SystemPageSize;
+    public static int SizeOfOne() => Marshal.SizeOf<long>() + Marshal.SizeOf<byte>();
+    public static int Dependent(Node key, Node with) { var both = new DependentHandle(key, with); try { int sum = ((Node?)both.Target)!.Number + ((Node?)both.Dependent)!.Number; GC.KeepAlive(key); return sum; } finally { both.Dispose(); } }
+    public static long Pinned(long[] all) { using var pin = new PinnedGCHandle<long[]>(all); return all.Length == 0 ? 0 : Marshal.ReadInt64(Marshal.UnsafeAddrOfPinnedArrayElement(all, 0)); }
+    public static bool IsPinnedAt(long[] all) { using var pin = new PinnedGCHandle<long[]>(all); nint at = Marshal.UnsafeAddrOfPinnedArrayElement(all, 0); return at == Marshal.UnsafeAddrOfPinnedArrayElement(all, 1) - 8; }
+    public static int Handled(Node it) { GCHandle handle = GCHandle.Alloc(it); try { return ((Node)handle.Target!).Number; } finally { handle.Free(); } }
+    public static bool HasOne(object a, object b) { var all = new HashSet<object>(ReferenceEqualityComparer.Instance) { a }; return all.Contains(b); }
+    public static bool AreSame(ReadOnlySpan<Rune> a, ReadOnlySpan<Rune> b) => a.SequenceEqual(b);
+    public static int BytesOf(string text) => Encoding.UTF8.GetByteCount(text);
+    public static string TextOf(ReadOnlySpan<byte> bytes) => Encoding.UTF8.GetString(bytes);
+    public static byte[] InBytes(string text) => Encoding.UTF8.GetBytes(text);
 }

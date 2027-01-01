@@ -205,6 +205,7 @@ Dotnet.Memory.addThrown
 Dotnet.Memory.addressOf
 Dotnet.Memory.answer64
 Dotnet.Memory.ask
+Dotnet.Memory.askUnless
 Dotnet.Memory.bitsOfDouble
 Dotnet.Memory.bitsOfSingle
 Dotnet.Memory.clear
@@ -400,6 +401,7 @@ Dotnet.instDecidableEqText
 Dotnet.literal
 Dotnet.lookup
 Dotnet.loop
+Dotnet.oldestGeneration
 Dotnet.onceSet
 Dotnet.recursion
 Dotnet.staticsOf
