@@ -1158,7 +1158,7 @@ internal static unsafe class OneMemorySamples
 
     private static string WritesARow(int a, string b) => string.Format("{0}{1}{2}{3}", a, b, "c", "d");
 
-    /// <summary>No run has this one either, nor the two below it, nor the one that reads bytes as characters.</summary>
+    /// <summary>No run has this one either, nor those below it that take five of four or as much as another text, nor the one that reads bytes as characters.</summary>
     private static string WritesTwoOfOne(string a)
     {
         object? one = a;
@@ -1170,6 +1170,23 @@ internal static unsafe class OneMemorySamples
         var four = new Four<object?>();
         four[0] = a;
         return string.Format("{0}{1}{2}{3}{4}", MemoryMarshal.CreateReadOnlySpan(ref four[0], 5));
+    }
+
+    private static object? ClearsAllOfFour(object? a)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        MemoryMarshal.CreateSpan(ref four[0], 4).Clear();
+        return four[1];
+    }
+
+    /// <summary>No element is read here, so only the number of them can say that one is not there.</summary>
+    private static object? ClearsFiveOfFour(object? a)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        MemoryMarshal.CreateSpan(ref four[0], 5).Clear();
+        return four[1];
     }
 
     /// <summary>The span begins where the text does, and is as long as another one.</summary>
