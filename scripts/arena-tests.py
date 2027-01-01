@@ -81,7 +81,7 @@ def sync(data):
         fcntl.flock(lock, fcntl.LOCK_EX)
         results, current = fetch_published(data), data / "current.json"
         files = held_files(data)
-        tests = [dict(name=t["name"], outcome=t["outcome"], sha256=t["sha256"], path=files.get(t["sha256"])) for t in results["tests"]]
+        tests = [dict(name=t["name"], outcome=t["outcome"], sha256=t["sha256"], path=files.get(t["sha256"]), timeout=t.get("timeout")) for t in results["tests"]]
         before = {t["name"]: t["sha256"] for t in json.loads(current.read_text())["tests"]} if current.exists() else {}
         meta = results["meta"]
         current.write_text(json.dumps(dict(revision=meta["git_revision"], date=meta["timestamp"], tests=tests), indent=1))

@@ -95,7 +95,7 @@ class Ready(unittest.TestCase):
         for name, (outcome, status) in tests.items():
             path = self.data / (name.replace("/", "-") + ".ndjson")
             path.write_text(f"{status} {name}\n")
-            rows.append(dict(name=name, outcome=outcome, path=str(path), timeout=60))
+            rows.append(dict(name=name, outcome=outcome, path=str(path), **({} if name == "init-prelude" else {"timeout": 60})))
         (self.data / "current.json").write_text(json.dumps(dict(revision="0" * 40, tests=rows, missing=list(missing))))
 
     def call(self, *args):

@@ -302,7 +302,7 @@ class Run:
             raise Failed(f"arena/declined.json names {sorted(may_decline)}, and declined were {named}")
         return dict(tests=len(rows), declined=declined, accepted=sum(r["exit"] == 0 for r in rows), rejected=sum(r["exit"] == 1 for r in rows),
                     revision=json.loads((self.options.data / "current.json").read_text())["revision"],
-                    libraries={r["name"]: {k: r[k] for k in ("seconds", "cpu", "mb", "instructions", "timeout")} for r in rows if "/" not in r["name"]})
+                    libraries={r["name"]: {k: r.get(k) for k in ("seconds", "cpu", "mb", "instructions", "timeout")} for r in rows if "/" not in r["name"]})
 
     def large(self):
         dotnet = self.tree / ".dotnet/dotnet"

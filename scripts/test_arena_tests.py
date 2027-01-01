@@ -35,6 +35,7 @@ class ArenaTests(unittest.TestCase):
         self.fetched.append(name)
         if name == "results.json":
             rows = [dict(name=n, outcome=o, sha256=hashlib.sha256(f"{s} {n}\n".encode()).hexdigest()) for n, (o, s) in self.tests.items()]
+            rows[0]["timeout"] = 70
             to.write_text(json.dumps(dict(meta=dict(git_revision="0" * 40, timestamp="now"), tests=rows)))
             return
         with tarfile.open(to, "w:gz") as archive:
@@ -57,6 +58,11 @@ class ArenaTests(unittest.TestCase):
         status, text = self.run_all("out")
         self.assertEqual(status, 0, text)
         self.assertIn("3 of 3 as expected, 0 wrong, 0 not covered", text)
+
+    def test_the_list_has_the_limit_of_each_test(self):
+        self.call("sync")
+        tests = json.loads((self.data / "current.json").read_text())["tests"]
+        self.assertEqual({"good/one": 70, "bad/two": None, "library": None}, {t["name"]: t["timeout"] for t in tests})
 
     def test_a_wrong_verdict_fails(self):
         for outcome, answer in [("accept", 1), ("accept", 2), ("reject", 0), ("reject", 2), ("either", 3)]:
