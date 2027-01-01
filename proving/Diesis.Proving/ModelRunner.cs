@@ -657,7 +657,7 @@ internal sealed class ModelRunner(CodeModels models)
                 case ModelOperation.Text: return value.Name ?? NoText;
                 case ModelOperation.JoinedText: return (string)a[0] + (string)a[1];
                 case ModelOperation.IsNull: return a[0] == NoText;
-                case ModelOperation.Units: return a[0] is string letters ? letters.Select(static c => (object)(UInt128)c).ToArray() : [];
+                case ModelOperation.Units: return a[0] == NoText ? [] : UnitsOf((string)a[0]);
                 case ModelOperation.TextOf: return new string([.. ((object[])a[0]).Select(static c => (char)(UInt128)c)]);
                 case ModelOperation.None: return new Perhaps(null);
                 case ModelOperation.Some: return new Perhaps(a[0]);

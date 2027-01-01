@@ -49,6 +49,13 @@ public static class Written
     public static int NumberByItsSigns(int n) => string.Create(new NumberFormatInfo(), $"{n}") is null ? 1 : 2;
     public static int NumberBySomebody(IFormatProvider? by, int n) => string.Create(by, $"{n}") is null ? 1 : 2;
 
+    // Nobody says how the number is written, but what stands around it is known.
+    public static string Between(int n) => $"from {n:N0} on";
+    public static string BetweenOthers(int n) => $"From {n:N0} on";
+    public static string BeforeAnother(int n) => $"from {n:N0} in";
+    public static int LengthOfBetween(int n) => $"from {n:N0} on".Length;
+    public static void FailsBetween(int n) { if (n < 0) throw new ArgumentException($"from {n:N0} on"); }
+
     // On one way nothing is written yet, and the other one has some characters.
     public static int BehindAChoice(bool isFirst, int n)
     {

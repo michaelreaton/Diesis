@@ -574,8 +574,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                     Delegate[] calls = called.GetInvocationList();
                     return (NameOf(called.GetType()), (uint)calls.Length, [new RealReference(called.Target), new RunCode(""), .. calls.Select(static c => (object?)new RealReference(c))]);
                 }
-                // One that has the first argument of its method, or calls one that was made while the program runs, is none that a model knows.
-                bool isKnown = called.Method.DeclaringType is not null && called.Method.IsStatic == called.Target is null;
+                // One that was made while the program runs is none that a model knows, and neither is one that has to be given its object. For a static method the object is the first argument.
+                bool isKnown = called.Method.DeclaringType is not null && (called.Method.IsStatic || called.Target is not null);
                 return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:

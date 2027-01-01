@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 
 namespace Diesis.Samples.Elsewhere;
 
@@ -109,6 +110,12 @@ public static class Tools
     public static int Twice(int given) => 2 * given;
 
     public static int Use(Turn turn, int given) => turn(turn(given));
+
+    public static int LastOf(int given)
+    {
+        IReadOnlyList<int> both = [given, given + 1];
+        return both[1];
+    }
 }
 
 public interface IHost

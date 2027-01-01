@@ -212,6 +212,13 @@ public static class FromElsewhere
 
     public static int TwiceOf(int given) => Tools.Twice(given) + 1;
 
+    /// <summary>The compiler writes a class for such a list into each of the two libraries, and gives both one name.</summary>
+    public static int OfBothLists(int given)
+    {
+        IReadOnlyList<int> own = [given, 5];
+        return own[1] + Tools.LastOf(given);
+    }
+
     public static int Turned(int given, int more)
     {
         Turn turn = x => x + more;

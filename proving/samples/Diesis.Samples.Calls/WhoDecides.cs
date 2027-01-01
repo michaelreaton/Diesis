@@ -186,6 +186,21 @@ internal static class WhoDecidesSamples
         public Ticket Ticket = new();
     }
 
+    public interface ISay
+    {
+        string Say();
+    }
+
+    public sealed class Spoken : ISay
+    {
+        public string Say() => "one";
+    }
+
+    public sealed class Echo(ISay of) : ISay
+    {
+        public string Say() => of.Say() + of.Say();
+    }
+
     /// <summary>A tree, of which only the last branch has something.</summary>
     public sealed class Branch
     {
@@ -368,6 +383,9 @@ internal static class WhoDecidesSamples
         /// <summary>The caller decides what the delegate does, but not what the object does that it gives.</summary>
         public static string OfSealedGiven(Func<Ticket> give) => string.Concat(give(), "!");
 
+        /// <summary>An echo says what somebody else says, and that is theirs.</summary>
+        public static string OfEchoSaid(Echo one, int times) => ByNobody.Said(one, times);
+
         /// <summary>The object is of a class that is known, but what is in it is theirs.</summary>
         public static string OfSealedExtra(Ticket ticket) => string.Concat(ticket.Extra, "!");
 
@@ -474,6 +492,16 @@ internal static class WhoDecidesSamples
         public static string OfSealed(Ticket ticket) => string.Concat(ticket, "!");
 
         public static string OfSealedItself(Ticket ticket) => ticket.Itself();
+
+        /// <summary>What is spoken is no echo, for which the other method asks as well, and which would say what somebody else says.</summary>
+        public static string OfSealedSaid(Spoken one, int times) => Said(one, times);
+
+        internal static string Said(ISay one, int times)
+        {
+            string all = "";
+            for (int i = 0; i < times; i++) all += one.Say();
+            return all;
+        }
 
         public static string OfTexts(List<string> texts) => string.Concat((object)texts[0], "!");
 
