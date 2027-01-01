@@ -78,7 +78,7 @@ public class MissingLibraryTests
     [Theory]
     [InlineData("FromElsewhere.TwiceOf", "int Diesis.Samples.Elsewhere.Tools.Twice(int)")]
     [InlineData("Guests.TakenByOther", "int Diesis.Samples.Elsewhere.Basket.Take(int)")]
-    [InlineData("Guests.TakenByOneOf", "Diesis.Samples.Elsewhere.Basket.Take")]
+    [InlineData("Guests.TakenByOneOf", "int Diesis.Samples.Elsewhere.Basket.Take(int)")]
     public void A_call_into_such_a_library_is_decided_by_it(string method, string name)
         => WithSamples(optimized: true, isThere: false, (_, assembly, _) =>
         {
