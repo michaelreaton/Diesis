@@ -149,7 +149,8 @@ Of the memory at the beginning:
 
 Of what happens beside the call, by conditions that a theorem has to name:
 
-- `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended.
+- `Dotnet.OneThread`: no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended. A model asks for it where the code has `lock`, `volatile`, `Interlocked` or a method of
+  `Monitor` or `Thread`, and where it calls code that nobody knows and that could start a thread.
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it. Where the model shows it, nobody knows what the copy has in the part that belongs to both.
 - `Dotnet.OperandsKept`: .NET leaves out no operand of `Math.Max` or `Math.Min` that does something.

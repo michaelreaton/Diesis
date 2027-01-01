@@ -33,6 +33,9 @@ internal sealed record MethodModel(
     /// <summary>For a model with one memory, what its values stand for.</summary>
     public ModelNotes? Notes { get; init; }
 
+    /// <summary>For a model with one memory, where each variable stands in the object with the variables of the method: its first cell, and how many it has.</summary>
+    public IReadOnlyList<(int First, int Count)> VariablesOfFrame { get; init; } = [];
+
     /// <summary>For a model with one memory, the arrays that it gives back to an <c>ArrayPool</c>.</summary>
     public IReadOnlyCollection<ModelValue> GivenBackToPool { get; init; } = [];
 

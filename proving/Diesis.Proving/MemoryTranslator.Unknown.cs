@@ -37,10 +37,10 @@ internal sealed partial class MemoryTranslator
         AskForFinished(given, state);
         if (HasTwoHandlers(parameters.Append(type).Where(static t => t.IsPlace || CodeTypes.IsStruct(t)).Select(t => LayoutOf(t, instruction)))) throw Refuse(TwoHandlers, instruction);
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
-        // It may start a thread, and give that whatever it can reach.
+        // It may start a thread that does something with whatever it is given, or with what anybody can reach by a static field. A method of .NET has nothing but the first.
         bool calculates = !isNew && !isNewOfAny && OnlyCalculates(called, instruction);
-        if (!calculates && ((!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0)))) _conditions.Add(ConditionKind.OneThread);
-        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on, calculates);
+        if (!calculates && (!called.Assembly.IsPartOfDotnet || (!called.IsStatic && !isNew) || !parameters.Append(type).All(t => IsForNobodyElse(t, 0)))) _conditions.Add(ConditionKind.OneThread);
+        ModelValue? result = AddCall(called, arguments, LayoutOf(type, instruction), name, instruction, state, ref at, WrittenBy(parameters, arguments, instruction, state), on, calculates, givenTypes: parameters);
         if ((!isNew && !isNewOfAny) || CodeTypes.IsStruct(type)) return;
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);

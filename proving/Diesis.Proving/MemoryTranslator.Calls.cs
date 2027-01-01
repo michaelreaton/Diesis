@@ -135,8 +135,9 @@ internal sealed partial class MemoryTranslator
     /// <param name="on">The type parameter that decides which method it is.</param>
     /// <param name="keepsAll">For an unknown call, whether it only calculates.</param>
     /// <param name="wraps">Whether .NET puts an exception that comes out of it into another one.</param>
+    /// <param name="givenTypes">The types of what it is given. Null for those of the parameters of the method.</param>
     /// <returns>The variable with what it gives.</returns>
-    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false, bool wraps = false)
+    private ModelValue AddCall(CilMethod called, List<ModelValue> arguments, MemoryLayout returns, string? unknown, CilInstruction instruction, MemoryState state, ref StepPlace? at, IReadOnlyList<ModelValue>? written = null, CilType? on = null, bool keepsAll = false, bool wraps = false, IReadOnlyList<CilType>? givenTypes = null)
     {
         ModelType type = ResultOf(returns);
         ModelValue result = _values.Variable(type, null), memory = _values.Variable(ModelType.Memory, "m"), exception = _values.Variable(ModelType.Bits64, "e"), after = _values.Variable(ModelType.Memory, "m");
@@ -152,7 +153,7 @@ internal sealed partial class MemoryTranslator
         }
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
         at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null || ProgramBorder.IsOfAnyClass(unknown) ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
-            Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
+            Origin = _code.OriginOf(instruction), Types = types, GivenTypes = givenTypes, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         if (wraps) ThrowAround(exception, after, state, failed);
         else Throw(exception, after, state, failed, isOfCall: true);
         state.Memory = memory;

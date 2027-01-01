@@ -120,6 +120,46 @@ public static class Tools
     public static int SpareAfter(int given) => Borrowed.Spare.After(given);
 }
 
+/// <summary>A reference to a place, kept in a struct.</summary>
+public ref struct Held
+{
+    public ref int At;
+}
+
+public interface IShift
+{
+    void Shift(int[] all, int zero, ref int other);
+}
+
+public struct Shifter : IShift
+{
+    public readonly void Shift(int[] all, int zero, ref int other)
+    {
+        Hands.Kept = all;
+        other++;
+    }
+}
+
+/// <summary>What code that nobody can read may do with what it was given before.</summary>
+public static class Hands
+{
+    internal static int[]? Kept { get; set; }
+
+    public static void Change()
+    {
+        if (Kept is { Length: > 0 } all) all[0] = 999;
+        Kept = null;
+    }
+
+    public static Held Hold(ref int at) => new() { At = ref at };
+
+    public static void Write(Held held, int value) => held.At = value;
+
+    public static void ChangeNext(ref string first) => System.Runtime.CompilerServices.Unsafe.Add(ref first, 1) = "after";
+
+    public static void Raise(ref int at) => at++;
+}
+
 public interface IHost
 {
     int Meet(object guest);

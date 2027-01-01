@@ -331,3 +331,68 @@ public static class Guests
         return all[given & 1].Take(given);
     }
 }
+
+[System.Runtime.CompilerServices.InlineArray(2)]
+internal struct TwoNames
+{
+    private string _first;
+}
+
+internal static class ByAny
+{
+    public static int Shifted<T>(T by, int n) where T : struct, IShift
+    {
+        int[] all = [n, 2];
+        int other = 0;
+        by.Shift(all, 0, ref other);
+        all[0] = n;
+        Hands.Change();
+        return all[0] + other;
+    }
+}
+
+/// <summary>What the other library can change when it is called, and what it cannot reach.</summary>
+public static class Reached
+{
+    /// <summary>The array is kept there, and the struct with the method is given as a place.</summary>
+    public static int ByAStruct(int n) => ByAny.Shifted(new Shifter(), n);
+
+    /// <summary>From the first one it is not far to the second.</summary>
+    public static string BesideTheFirst(string a, string b)
+    {
+        TwoNames two = default;
+        two[0] = a;
+        two[1] = b;
+        Hands.ChangeNext(ref two[0]);
+        return two[1];
+    }
+
+    public static int BesideAnother(int n)
+    {
+        int[] own = [n, 3];
+        int other = 4;
+        Hands.Raise(ref other);
+        Hands.Change();
+        return own[1] + other;
+    }
+
+    public static int ReadTwice(int[] shared)
+    {
+        int n = 1;
+        Hands.Raise(ref n);
+        return shared.Length == 0 ? n : shared[0] + shared[0];
+    }
+}
+
+/// <summary>A struct of the other library has a reference in it, which the code here does not show.</summary>
+public static class KeptThere
+{
+    public static int ByAReference(int n)
+    {
+        int[] all = [1, 2];
+        Held held = Hands.Hold(ref all[0]);
+        all[0] = n;
+        Hands.Write(held, 99);
+        return all[0];
+    }
+}

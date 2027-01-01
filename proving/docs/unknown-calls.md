@@ -47,7 +47,7 @@ Unknown means unknown: the call may write to every array and to every field of e
 - a text keeps its characters, and a delegate its method. For a text that is so from the moment at which .NET has finished it. While .NET makes one, as in `string.Create`, whoever has the address of a character can write there. So `addBlankText`
   makes an object that is no text yet and that every unknown call can change, and `finishText` makes a text of it where the method of .NET gives it back. A finished text can change when the call itself gets a reference with which one can write to
   it, and the model names the texts for which that is so. Code that keeps an address and writes there when the text is finished breaks a rule of .NET, and no model speaks of it;
-- a `readonly` static field keeps what the static constructor has put there;
+- a `readonly` static field keeps the object that the static constructor has made for it, where its code shows which one that is. Any other static field can have something else;
 - a new object is none of those that were there before.
 
 **What a method has given to nobody stays.** An array that the method has made itself, and whose number it has put nowhere else, cannot be found by any other code:
@@ -63,7 +63,7 @@ static int Sum(Func<int, int> f)
 
 Here the model has `(m.unknown ...).keeping fun m1 => m1.keep m all`: behind the call, `all` is as it was before it. An object counts as given away from the moment when its number goes into a field, an element, a static field, another object, a delegate, an
 exception, a struct that is handed on, or to a call that may keep it. A method of the program that only reads or writes it gives it back. The array of a pool that was given back counts as given away. A `ref` to a variable is in the hands of a call only
-while it runs, unless the call gives back a reference itself or gets a place where it can put one. An object with a
+while it runs, unless the call gives back a reference itself or gets a place where it can put one. With `ref pair.First` the call has all of `pair` in its hands. An object with a
 variable that goes to code at an address (`delegate*`) counts as given away. In doubt, the object counts as given away.
 
 **A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as `Math.SinCos(x)`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
@@ -71,7 +71,7 @@ before it: `m1.keepAll m`. The list of these types is short and written out in t
 
 ## What this takes for granted
 
-- **One thread.** Unknown code can start a thread that goes on when the call has ended. The model has the condition `Dotnet.OneThread` when the call gets anything with which it could do so and be seen.
+- **One thread.** Unknown code can start a thread that goes on when the call has ended. The model has the condition `Dotnet.OneThread` then. Only a static method of .NET itself that gets and gives nothing but numbers and texts does not ask for it, since it has nothing of the program in its hands.
 - **Nobody writes to a text without a reference for it.** `unsafe` code can write to any text of which it knows the address. A model does not allow for that, and neither does .NET.
 - **Nobody writes to a `readonly` static field after its static constructor**, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write in the code that it reads, and does not rely on the field if there is one.
 - **Only the code of an assembly writes to its private fields**, and to its `readonly` ones, where the model has the class of an object from such a field. Reflection, `Unsafe` and an `UnsafeAccessor` in another assembly could put an object of another

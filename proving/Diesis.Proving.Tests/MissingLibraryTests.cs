@@ -18,7 +18,7 @@ public class MissingLibraryTests
 {
     private const string Missing = "Diesis.Samples.Elsewhere", Here = "Diesis.Samples.Borrowed";
 
-    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere", "Guests", "Spare"];
+    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere", "Guests", "Spare", "Reached"];
 
     public static TheoryData<bool, bool, string> Types()
     {
@@ -102,6 +102,13 @@ public class MissingLibraryTests
             // The call itself says what it asks, unless an object decides which method runs.
             Assert.All(calls.Where(static c => c.Who == Decider.Name), static c => Assert.Equal(c.Call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) ? null : $"what {Missing} does, whose file is not there", c.Call.Asks));
         });
+
+    /// <summary>Such a method can start a thread, whatever it is given.</summary>
+    [Theory]
+    [InlineData("FromElsewhere.TwiceOf")]
+    [InlineData("Reached.ReadTwice")]
+    public void A_call_into_such_a_library_asks_that_no_other_thread_works_with_the_same_objects(string method)
+        => WithSamples(optimized: true, isThere: false, (_, assembly, _) => Assert.True(CodeModels.WithConditionsOf(CodeModels.InMemoryOf(Assert.Single(CodeModels.Find(assembly, Here + "." + method)))).IsForOneThread));
 
     /// <summary>A class can be below a type without anybody seeing it, when it is derived from one of such a library.</summary>
     [Fact]

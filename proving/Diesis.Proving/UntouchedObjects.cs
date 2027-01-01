@@ -347,18 +347,33 @@ internal sealed class UntouchedObjects
         // In both cases the method of the step is not the one that gets the arguments.
         if (call.IsRest || call.IsOfNoMethod) yield break;
         bool isNew = call.IsNew;
-        CilType[] types = [.. MemoryCode.ParametersOf(call.Method).Skip(isNew ? 1 : 0).Select(static p => MemoryLayouts.Unmarked(p.Type))];
+        CilType[] types = [.. (call.GivenTypes ?? MemoryCode.ParametersOf(call.Method).Skip(isNew ? 1 : 0).Select(static p => p.Type)).Select(MemoryLayouts.Unmarked)];
         MemoryLayout[] layouts = [.. types.Select(_layouts.Of)];
         // It can keep a reference in what it returns, and in a place that is for one.
-        if (_layouts.Of(isNew ? MemoryCode.TypeOf(call.Method) : call.Method.Signature.ReturnType).HasPlaces || types.Any(t => t.IsPlace && t.Element is { } element && _layouts.Of(element).HasPlaces)) yield break;
+        if (CanKeep(_layouts.Of(isNew ? MemoryCode.TypeOf(call.Method) : call.Method.Signature.ReturnType)) || layouts.Any(LeadsToKeeper)) yield break;
         // Between the memory and what the method is given stand the names of types.
         int at = 1 + call.Arguments.Skip(1).TakeWhile(static a => a.Type == ModelType.Text).Count();
         for (int i = 0; i < types.Length; i++)
         {
             if (types[i].IsPlace && !types[i].Text.EndsWith('*') && types[i].Element is { } element && call.Arguments[at + 1] is { Operation: ModelOperation.CellNumber or ModelOperation.Literal } cell)
-                yield return (call.Arguments[at], (int)cell.Literal, _layouts.Of(element).Cells.Length);
+                yield return WholeVariable(call.Arguments[at], (int)cell.Literal, _layouts.Of(element).Cells.Length);
             at += layouts[i].Leaves.Length;
         }
+
+        // Of a struct whose file is not there, nobody knows what is in it.
+        static bool CanKeep(MemoryLayout layout) => layout.HasPlaces || layout.IsUnknown;
+
+        bool LeadsToKeeper(MemoryLayout layout)
+            => layout.IsUnknown || Enumerable.Range(0, layout.Leaves.Length).Any(i => layout.Leaves[i].Kind == LeafKind.Place && (layout.TypeOf(i)?.Element is not { } element || (!element.Is(PrimitiveTypeCode.Void) && CanKeep(_layouts.Of(element)))));
+    }
+
+    /// <summary>A place among the variables of the method with all of the variable that it is in. From one part of a struct, code can go on to the next, and that is what an array in a struct is made for.</summary>
+    private (ModelValue Object, int First, int Count) WholeVariable(ModelValue on, int first, int count)
+    {
+        if (on.Operation != ModelOperation.Calculate || NameOf(on) != "Dotnet.Memory.top") return (on, first, count);
+        foreach ((int begin, int all) in _model.VariablesOfFrame)
+            if (begin <= first && first < begin + all) return (on, begin, all);
+        return (on, first, count);
     }
 
     /// <summary>The cells of an object that are not among some of them.</summary>
