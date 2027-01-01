@@ -36,7 +36,8 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
     /// <summary>What a <c>ref</c> parameter refers to, when it is no variable of its own.</summary>
     /// <param name="Same">The other parameter, or the one with the object that has the field or the element.</param>
     /// <param name="Field">The field of the object, or of the first element when the other one is an array. Null for another parameter, for the first element itself and for a span over the bytes of the array.</param>
-    private sealed record Place(int Same, FieldInfo? Field);
+    /// <param name="IsInABox">Whether the object is a struct or a number in an <c>object</c>.</param>
+    private sealed record Place(int Same, FieldInfo? Field, bool IsInABox = false);
 
     /// <summary>A memory over a field or over the bytes of an array. .NET lets everybody write such a class.</summary>
     private sealed class Over<T>(SpanOf<T> span, object owner) : MemoryManager<T>
@@ -210,7 +211,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             }
             else
             {
-                Delegate span = place.Field is { } field ? SpanOver(field) : Bytes(nameof(Cast), given[place.Same]!, element).CreateDelegate(typeof(SpanOf<>).MakeGenericType(element));
+                Delegate span = place.Field is { } field ? SpanOver(field, place.IsInABox) : Bytes(nameof(Cast), given[place.Same]!, element).CreateDelegate(typeof(SpanOf<>).MakeGenericType(element));
                 given[i] = Helper(types[i].GetGenericTypeDefinition() == typeof(Memory<>) ? nameof(MemoryOver) : nameof(ReadOnlyMemoryOver), element).Invoke(null, [span, given[place.Same]]);
             }
             HasShared = true;
@@ -236,8 +237,12 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             if (types[k].IsValueType || given[k] is not { } owner) continue;
             if (owner is Array { Length: > 0, Rank: 1 } && owner.GetType().GetElementType() == element) yield return new Place(k, null);
             else if (owner is not Array)
+            {
+                // A struct that is called by way of an interface is given a place in its box, so everybody can have one.
+                if (owner is ValueType && owner.GetType() == element) yield return new Place(k, null, IsInABox: true);
                 foreach (FieldInfo field in FieldsOf(owner.GetType()))
-                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field);
+                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field, owner is ValueType);
+            }
         }
     }
 
@@ -251,7 +256,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             if (owner is Array && inside is null) continue;
             if (inside is null || inside is { IsValueType: true, IsPrimitive: false, IsEnum: false })
                 foreach (FieldInfo field in FieldsOf(inside ?? owner.GetType()))
-                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field);
+                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field, owner is ValueType);
             if (inside is not null && inside != element && IsWhole(inside) && IsWhole(element)) yield return new Place(k, null);
         }
 
@@ -281,25 +286,33 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
 
     private static ReadOnlyMemory<T> ReadOnlyMemoryOver<T>(SpanOf<T> span, object owner) => new Over<T>(span, owner).Memory;
 
-    private static Delegate SpanOver(FieldInfo field)
+    private static Delegate SpanOver(FieldInfo field, bool isInABox)
     {
         Type span = typeof(Span<>).MakeGenericType(field.FieldType);
         var over = new DynamicMethod("over", span, [typeof(object)], typeof(SameObjects).Module, skipVisibility: true);
         ILGenerator il = over.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
-        Address(il, field);
+        Address(il, field, isInABox);
         il.Emit(OpCodes.Newobj, span.GetConstructor([field.FieldType.MakeByRefType()])!);
         il.Emit(OpCodes.Ret);
         return over.CreateDelegate(typeof(SpanOf<>).MakeGenericType(field.FieldType));
     }
 
-    /// <summary>From an object to the address of its field, or from an array to that of a field of its first element.</summary>
-    private static void Address(ILGenerator il, FieldInfo field)
+    /// <summary>From an object, or a struct in one, to the address of its field, or from an array to that of a field of its first element.</summary>
+    private static void Address(ILGenerator il, FieldInfo field, bool isInABox)
     {
         Type owner = field.DeclaringType!;
-        il.Emit(OpCodes.Castclass, owner.IsValueType ? owner.MakeArrayType() : owner);
-        if (owner.IsValueType)
+        if (isInABox)
         {
+            il.Emit(OpCodes.Unbox, owner);
+        }
+        else if (!owner.IsValueType)
+        {
+            il.Emit(OpCodes.Castclass, owner);
+        }
+        else
+        {
+            il.Emit(OpCodes.Castclass, owner.MakeArrayType());
             il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Ldelema, owner);
         }
@@ -343,7 +356,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
     }
 
     private static object? ValueAt(Place place, object?[] given)
-        => place.Field is { } field ? field.GetValue(given[place.Same]) : given[place.Same] is Array array ? array.GetValue(0) : given[place.Same];
+        => place.Field is { } field ? field.GetValue(given[place.Same]) : given[place.Same] is Array array ? array.GetValue(0) : place.IsInABox ? Copy(given[place.Same]!) : given[place.Same];
 
     /// <summary>
     /// Runs the method. Reflection gives each <c>ref</c> parameter a variable of its own, so a call with such parameters is written here. So is the call of a virtual method, for which reflection takes the one
@@ -411,7 +424,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
                     Load(shown.Place.Same);
                     if (shown.Place.Field is { } inside)
                     {
-                        Address(il, inside);
+                        Address(il, inside, shown.Place.IsInABox);
                         il.Emit(OpCodes.Newobj, type.GetConstructor([shown.Element.MakeByRefType()])!);
                         continue;
                     }
@@ -435,10 +448,9 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             if (_places.TryGetValue(i, out Place? place) && place.Field is { } field)
             {
                 Load(place.Same);
-                il.Emit(OpCodes.Castclass, field.DeclaringType!);
-                il.Emit(OpCodes.Ldflda, field);
+                Address(il, field, place.IsInABox);
             }
-            else if (place is not null && !types[place.Same].IsByRef)
+            else if (place is { IsInABox: false } && !types[place.Same].IsByRef)
             {
                 Load(place.Same);
                 il.Emit(OpCodes.Castclass, element.MakeArrayType());

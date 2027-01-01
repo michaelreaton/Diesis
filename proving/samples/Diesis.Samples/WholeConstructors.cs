@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Diesis.Samples;
@@ -152,6 +153,8 @@ internal static class WholeConstructors
     internal static class RefusedStaticOfAnInterface { private static readonly int X; static RefusedStaticOfAnInterface() { for (int i = 0; i < 2; i++) X += Asked<Nine>(); } private static int Asked<T>() where T : IGivesNumber => T.Given(); public static int Of() => X; }
     internal static class RefusedArrayOfAnotherSign { private static readonly int X; static RefusedArrayOfAnotherSign() { object all = new int[1]; for (int i = 0; i < 2; i++) X = X * 10 + (all is uint[] ? 1 : 2); } public static int Of() => X; }
     internal static class RefusedAnObjectThatChanges { private static readonly Counter One = new(); static RefusedAnObjectThatChanges() { for (int i = 0; i < 2; i++) One.Number += i + 1; } public static int Of() => One.Number; public static void Change() => One.Next(); }
+    internal static class RefusedOverlay { private static readonly bool IsOn; static RefusedOverlay() { var both = new Overlay(); both.Raw = 2; IsOn = both.Flag; } public static int Of() => IsOn ? 1 : 0; }
+    internal static class RefusedOverlayBelow { private static readonly int X; static RefusedOverlayBelow() { var both = new BelowOverlay(); both.Raw = 5; X = both.Flag ? 1 : 0; } public static int Of() => X; }
     internal static class RefusedSpan { private static readonly int X; static RefusedSpan() { for (int i = 0; i < 2; i++) X += CountOf(default); } private static int CountOf(ReadOnlySpan<int> some) => some.IsEmpty ? 1 : 2; public static int Of() => X; }
 
     // ---- constructors that fail ----
@@ -228,6 +231,8 @@ internal static class WholeConstructors
     internal abstract class Shape : ISized { public abstract int Size(); }
     internal sealed class Circle(int radius) : Shape { public int Radius => radius; public override int Size() => 3 * radius * radius; }
     internal sealed class Square(int side) : Shape { public override int Size() => side * side; }
+    [StructLayout(LayoutKind.Explicit)] internal class Overlay { [FieldOffset(0)] public bool Flag; [FieldOffset(0)] public byte Raw; }
+    internal sealed class BelowOverlay : Overlay;
     internal sealed class Ending { ~Ending() => Changing.Number++; }
     internal sealed class Awkward { public override int GetHashCode() => throw new InvalidOperationException(); public override bool Equals(object? obj) => Enumerable.Empty<int>().First() == 0; }
     internal static int Raise(this int[] all) => ++all[0];

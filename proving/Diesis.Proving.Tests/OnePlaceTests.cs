@@ -109,6 +109,45 @@ public sealed class OnePlaceTests
         }
     }
 
+    /// <summary>An <c>object</c> with a struct in it is a place of that struct, too, and <c>ref</c> can lead into it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_place_and_what_an_object_has_in_it_need_a_condition(bool optimized)
+    {
+        string path = CompiledCodeSupport.Samples(optimized);
+        using var library = CodeLibrary.Beside(path);
+        CodeAssembly samples = library.Open(path);
+        Assembly running = LoadedCopies.New("boxes").LoadFromAssemblyPath(path);
+        CilMethod[] all = [.. Of("PlacesInABox")], ofTheStruct = [.. Of("Marble")];
+        CilMethod[] given = [.. all.Where(static m => m.Name.EndsWith("Is", StringComparison.Ordinal))];
+        Assert.Equal(16, given.Length);
+        foreach (CilMethod one in given)
+        {
+            // In the object there is a 1, and the method looks into it after the place was written.
+            Assert.Equal((one.Name, 9), (one.Name, CompiledCodeSupport.Loaded(running, one).Invoke(null, null)));
+            CilMethod? method = all.SingleOrDefault(m => m.Name + "Is" == one.Name);
+            string places = method is null ? "self and other" : "a and b";
+            method ??= ofTheStruct.Single(m => m.Name + "Is" == one.Name);
+            Assert.Equal((method.Name, places), (method.Name, string.Join("; ", CodeModels.ModelOf(method).DifferentPlaces().Select(static p => $"{p.First} and {p.Second}"))));
+        }
+
+        IEnumerable<CilMethod> Of(string type) => samples.Metadata.TypeDefinitions.Where(t => samples.NameOf(t) == Samples + type).SelectMany(t => CilMethod.OfType(samples, t));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_place_that_is_in_no_such_object_needs_none(bool optimized)
+    {
+        string path = CompiledCodeSupport.Samples(optimized);
+        using var library = CodeLibrary.Beside(path);
+        CodeAssembly samples = library.Open(path);
+        CilMethod[] all = [.. samples.Metadata.TypeDefinitions.Where(t => samples.NameOf(t) == Samples + "PlacesOutsideOfABox").SelectMany(t => CilMethod.OfType(samples, t))];
+        Assert.Equal(14, all.Length);
+        foreach (CilMethod method in all) Assert.Equal((method.Display, 0), (method.Display, CodeModels.ModelOf(method).Apart.Count));
+    }
+
     [Fact]
     public void Two_places_of_types_that_NET_keeps_apart_need_none()
     {
