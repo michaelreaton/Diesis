@@ -80,7 +80,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(24))
+        switch (random.Next(30))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
@@ -118,6 +118,32 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 Do("copyCells", on, to, on, from, (ulong)random.Next((int)(most - Math.Max(from, to)) + 1));
                 break;
             }
+            case 23: Do("pushArray", "X.Pair[]", new Cells(Pick(s_layouts)), (uint)random.Next(4)); break;
+            case 24 when Bytes(8) is var (on, cell, offset, _): Do("writeDouble", on, cell, offset, AnyReal(ModelType.Double)); break;
+            case 25 when Bytes(4) is var (on, cell, offset, _): Do("writeSingle", on, cell, offset, AnyReal(ModelType.Single)); break;
+            case 26:
+                // What an answer depends on changes nothing that can be read.
+                _ = random.Next(4) switch
+                {
+                    0 => Do("tellNumber", Object()),
+                    1 => Do("tellWide", new Number(128, (UInt128)random.NextInt64() << 64 | 1)),
+                    2 => Do("tellDouble", AnyReal(ModelType.Double)),
+                    _ => Do("tellName", "X.A.F"),
+                };
+                break;
+            case 27 when Bytes(1) is var (on, cell, offset, count) && Bytes(1) is var (from, there, begin, most):
+            {
+                // A struct that was copied to where it was, or beside that place, is known. What lies partly over itself is not, and is not asked here.
+                ulong size = Math.Min(count, most), apart = Math.Max(offset, begin) - Math.Min(offset, begin);
+                Do("overlaid", on, cell, offset, from, there, begin, (on, cell) == (from, there) && apart != 0 ? Math.Min(size, apart) : size);
+                break;
+            }
+            case 28 when _made.Count > 0:
+            {
+                ulong number = Pick(_made).Number;
+                for (int i = random.Next(3); i >= 0; i--) Do("setDimension", number, (ulong)i, (uint)random.Next(5));
+                break;
+            }
             default:
             {
                 int size = 1 << random.Next(5);
@@ -126,7 +152,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             }
         }
         if (_memory.Next != next) _made.Add((next, _memory.Find(next)!.Type));
-        if (_memory.Top != top && _memory.Find(top) is not null) _made.Add((top, "variables"));
+        if (_memory.Top != top && _memory.Find(top) is { } row) _made.Add((top, row.Type));
         _made.RemoveAll(m => _memory.Find(m.Number) is null);
     }
 
@@ -158,6 +184,16 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         Tell("isHandle", handle);
         Tell("targetOf", handle);
         Tell("dependentOf", handle);
+        Tell("bitsOfDouble", AnyReal(ModelType.Double));
+        Tell("bitsOfSingle", AnyReal(ModelType.Single));
+        foreach ((ulong number, _) in _made)
+        {
+            for (ulong i = 0; i < (ulong)_memory.Find(number)!.Dimensions.Length; i++)
+            {
+                Tell("dimension", number, i);
+                Tell("firstIndex", number, i);
+            }
+        }
         if (Cell<ulong>() is var (o, c)) Tell("readObject", o, c);
         if (Cell<RunPlace>() is var (p, d)) Tell("readPlace", p, d);
         for (int size = 1; size <= 16; size *= 2)
@@ -200,6 +236,14 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     private static string LayoutOf(string cells) => cells;
 
+    /// <summary>A real number, often one with a name of its own, but never one that is no number: nobody knows its bits.</summary>
+    private Real AnyReal(ModelType type)
+    {
+        bool isDouble = type == ModelType.Double;
+        double some = random.Next(6) switch { 0 => -0.0, 1 => double.PositiveInfinity, 2 => isDouble ? double.Epsilon : float.Epsilon, 3 => random.Next(-9, 9), _ => (random.NextDouble() - 0.5) * 1e9 };
+        return new Real(type, isDouble ? BitConverter.DoubleToUInt64Bits(some) : BitConverter.SingleToUInt32Bits((float)some));
+    }
+
     // ---- both ways ------------------------------------------------------------------------
 
     private sealed record Cells(string Text);
@@ -208,10 +252,13 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     private sealed record Number(int Width, UInt128 Value);
 
-    private void Do(string function, params object[] with)
+    private sealed record Real(ModelType Type, UInt128 Bits);
+
+    private bool Do(string function, params object[] with)
     {
         LeanTerm term = Term(function, with);
         (_memory, _term) = ((RunMemory)_memory.Calculate(function, Plain(with)), term);
+        return true;
     }
 
     private void Tell(string function, params object[] with)
@@ -225,7 +272,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             object[] parts => Tuple([.. parts.Select(static p => Bits(64, (UInt128)p))]),
             _ => throw new InvalidOperationException($"{function} gives {got}"),
         };
-        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
+        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Real r ? r.Bits : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
     }
 
     private LeanTerm Term(string function, object[] with)
@@ -237,6 +284,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             ulong number => Bits(64, number),
             uint number => Bits(32, number),
             Number number => Bits(number.Width, number.Value),
+            Real real => LeanSyntax.OfKnown(new ModelValues().Real(real.Type, real.Bits)),
             string text => LeanTerm.Text(text),
             Cells cells => LeanSyntax.Of(new ModelValues().Cells(cells.Text), []),
             Names names => LeanSyntax.Of(new ModelValues().Names(names.All), []),
@@ -256,6 +304,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         ulong number => (UInt128)number,
         uint number => (UInt128)number,
         Number number => number.Value,
+        Real real => real.Type == ModelType.Double ? (object)BitConverter.UInt64BitsToDouble((ulong)real.Bits) : BitConverter.UInt32BitsToSingle((uint)real.Bits),
         Cells cells => cells.Text,
         Names names => names.All,
         RunPlace place => new object[] { (UInt128)place.Object, (UInt128)place.Cell, (UInt128)place.Offset },
