@@ -2297,21 +2297,6 @@ public sealed partial class TypeChecker
         }
     }
 
-    internal ExprId InstantiateLevelsForValueChecker(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args, ref long fuel)
-    {
-        long prevFuel = _fuel;
-        _fuel = fuel;
-        try
-        {
-            return InstantiateLevelsIn(e, ps, args);
-        }
-        finally
-        {
-            fuel = _fuel;
-            _fuel = prevFuel;
-        }
-    }
-
     /// <summary>Checks a definition, a theorem, an opaque constant or an axiom and admits it.</summary>
     /// <remarks>
     /// No other kind is declared this way. An inductive type, a constructor and a recursor

@@ -171,8 +171,8 @@ internal sealed partial class ConstructorRun
         for (KnownType? level = type; level is not null; level = isObject ? BaseOf(level) : null)
         {
             CodeAssembly assembly = level.Assembly!;
-            // Two fields could share their bytes.
-            if (!isObject && ((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttributeOfDotnet(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
+            // Two fields could share their bytes, also in a class.
+            if (((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttributeOfDotnet(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
                 throw Refuse("a type with a layout of its own");
             var context = new CilContext([.. level.Arguments.Select(static a => a.ToCilType())], []);
             foreach (FieldDefinitionHandle field in level.Definition.GetFields())
@@ -196,6 +196,8 @@ internal sealed partial class ConstructorRun
         if (type.Kind != CilTypeKind.Primitive) return IsNumber(value) ? throw Refuse($"a number for {type.Text}") : value;
         return (type.Primitive, value) switch
         {
+            // In CIL a bool can have another number than 0 and 1, and .NET keeps it.
+            (PrimitiveTypeCode.Boolean, int n) when (byte)n > 1 => throw Refuse("a number that is used as a bool"),
             (PrimitiveTypeCode.Boolean or PrimitiveTypeCode.Byte, int n) => (int)(byte)n,
             (PrimitiveTypeCode.SByte, int n) => (int)(sbyte)n,
             (PrimitiveTypeCode.Int16, int n) => (int)(short)n,

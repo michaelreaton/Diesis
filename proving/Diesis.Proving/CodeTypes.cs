@@ -242,6 +242,7 @@ internal static partial class CodeTypes
         bool isFixed = !isStruct;
         var fields = new List<ModelField>();
         var leftOut = new List<string>();
+        var fieldsLeftOut = new List<(FieldDefinitionHandle, CilType?)>();
         var names = new HashSet<string>();
         ModelRecord? below = null;
         if (!isStruct && BaseOf(assembly, type) is not ("System.Object" or ""))
@@ -266,9 +267,10 @@ internal static partial class CodeTypes
             isFixed &= isReadOnly;
             hasWritable |= !isReadOnly;
             string name = NameOf(metadata.GetString(definition.Name));
+            CilType? declared = null;
             try
             {
-                CilType declared = definition.DecodeSignature(assembly.Types, context);
+                declared = definition.DecodeSignature(assembly.Types, context);
                 if (ElementOfSpan(declared) is not null) throw new NotModeledException("a span in a field");
                 if (HasInterface(declared)) throw new NotModeledException("an interface");
                 if (Reaches(declared, assembly, handle, ofInterface: false)) throw new NotModeledException("an object that can lead back here");
@@ -288,6 +290,7 @@ internal static partial class CodeTypes
             catch (NotModeledException problem)
             {
                 leftOut.Add($"{name} ({problem.Construct})");
+                if (isStruct) fieldsLeftOut.Add((field, declared));
             }
         }
         string code = assembly.NameOf(handle);
@@ -304,6 +307,7 @@ internal static partial class CodeTypes
             Definition = (assembly, handle),
             Base = below,
             HasWritableFields = hasWritable,
+            FieldsLeftOut = fieldsLeftOut,
             IsObject = !isStruct,
             // Without a field there would be nothing by which one object differs from another, or from none.
             IsFixed = isFixed && fields.Count > 0 && !fields.Any(static f => f.Type.IsReference || f.Type.HasReferences),
@@ -406,10 +410,14 @@ internal static partial class CodeTypes
     /// <summary>The field a token names, wherever it is defined.</summary>
     public static (CodeAssembly Assembly, FieldDefinitionHandle Field) FieldOf(CodeAssembly from, EntityHandle token)
     {
-        if (token.Kind == HandleKind.FieldDefinition) return (from, (FieldDefinitionHandle)token);
+        if (token.Kind == HandleKind.FieldDefinition) return (from, NoConstant(from, (FieldDefinitionHandle)token));
         (CodeAssembly assembly, TypeDefinitionHandle type) = from.Resolve(OwnerOfField(from, token).Handle);
-        return (assembly, FieldNamed(from, token, assembly, type));
+        return (assembly, NoConstant(assembly, FieldNamed(from, token, assembly, type)));
     }
+
+    /// <summary>A constant is in the code that reads it. It has no place, so an instruction that asks for one ends with an exception.</summary>
+    private static FieldDefinitionHandle NoConstant(CodeAssembly assembly, FieldDefinitionHandle field)
+        => (assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Literal) == 0 ? field : throw new NotModeledException("a constant that is used as a field");
 
     /// <summary>The field of an assembly that a token of the same assembly names, or could name. Null when it is one of another assembly, which does not have to be there.</summary>
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
@@ -488,37 +496,38 @@ internal static partial class CodeTypes
     }
 
     /// <summary>
-    /// Whether what <c>ref</c>, <c>in</c> or <c>out</c> refers to can be one variable, field or element for both. It does not matter what stands there: a number, a text and an object that never changes are
-    /// values in a model, but the place where they stand is given another one. That a place can also have null is a mark of C#, and no other place.
-    /// </summary>
-    public static bool MayBeOnePlace(ModelType a, ModelType b) => WithoutNull(a) == WithoutNull(b);
-
-    /// <summary>
     /// Whether <c>ref</c>, <c>in</c>, <c>out</c>, a span or a memory can lead into an array, an object or a struct: to a field, an element, or a field of an element. What is in another array or object that is kept there is asked for
     /// that one. .NET also gives references to the elements of a list and to the values of a dictionary, and <c>new Span&lt;int&gt;(ref stock.Count)</c> is a span over a field.
     /// </summary>
-    /// <param name="whole">What is there.</param>
+    /// <param name="types">What is known of the types of the program.</param>
+    /// <param name="whole">What is there, and its type in the code. An array or an object has just the elements and fields of its type, unlike a place of which only a reference is known.</param>
     /// <param name="shown">The type of what the reference refers to, or of an element of the span.</param>
-    public static bool MayLeadInto(ModelType whole, ModelType shown)
+    /// <param name="isInArray">Whether what is shown is known to be in an array, as it is with a memory. Then it is in no field that the model leaves out.</param>
+    public static bool MayLeadInto(LoadedTypes types, (ModelType Type, CilType Code) whole, (ModelType Type, CilType Code) shown, bool isInArray = false)
     {
-        whole = WithoutNull(whole);
-        if (whole.Element is { } element) return MayLeadTo(element, shown);
+        ModelType there = WithoutNull(whole.Type);
         // A key and a value of a dictionary. There is no reference to a key.
-        if (whole.Kind == ModelTypeKind.Tuple) return MayLeadTo(whole.Parts[^1].Type, shown);
+        if (PairOfDictionary(whole.Code) is var (_, kept)) return MayLeadTo(types, (there.Element!.Parts[^1].Type, kept), shown, isInArray);
+        // And an array of a class can be one of a class that is derived from it.
+        if (there.Element is { } element) return MayLeadTo(types, (element, ElementIn(whole.Code)), shown, isInArray) || MayBeOne(WithoutNull(element), WithoutNull(shown.Type));
         // What a property of an interface gives has no place.
-        return whole.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(f.Type, shown));
+        return there.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(types, (f.Type, f.Code!), shown, isInArray))
+            || (!isInArray && there.Record is { Definition: var (home, _) } record && record.FieldsLeftOut.Any(f => MayBeReferredTo(home, f.Handle) && (f.Code is null || types.MayLieIn(f.Code, shown.Code))));
     }
 
     /// <summary>
-    /// The same for a variable, a field or an element: whether it leads to all of it or into it. <c>MemoryMarshal.AsBytes</c> and <c>MemoryMarshal.Cast</c> show the bytes of numbers as other numbers, so for what has no
-    /// reference in it, the types say nothing.
+    /// The same for a field or an element: whether it leads to all of it or into it. It does not matter what stands there: a number, a text and an object that never changes are values in a model, but the place where they stand is
+    /// given another one. That a place can also have null is a mark of C#, and no other place. <c>MemoryMarshal.AsBytes</c> and <c>MemoryMarshal.Cast</c> show the bytes of numbers as other numbers, so for what has no object in it
+    /// the types say nothing.
     /// </summary>
-    public static bool MayLeadTo(ModelType place, ModelType shown)
-        => MayBeOnePlace(place, shown) || (IsPlain(place) && IsPlain(shown)) || (WithoutNull(place) is { CanBeNull: false } inside && MayLeadInto(inside, shown));
+    public static bool MayLeadTo(LoadedTypes types, (ModelType Type, CilType Code) place, (ModelType Type, CilType Code) shown, bool isInArray = false)
+    {
+        ModelType there = WithoutNull(place.Type);
+        return there == WithoutNull(shown.Type) || (types.MayBeNumbers(place.Code) && types.MayBeNumbers(shown.Code)) || (!there.CanBeNull && MayLeadInto(types, place, shown, isInArray));
+    }
 
-    /// <summary>Whether a type is a number, or a struct of nothing else.</summary>
-    private static bool IsPlain(ModelType type)
-        => type.Kind is ModelTypeKind.Bits or ModelTypeKind.Bool or ModelTypeKind.Real || (type is { HasParts: true, CanBeNull: false } && type.Parts.All(static p => IsPlain(p.Type)));
+    /// <summary>The type of the elements of an array, a list, a span or a memory.</summary>
+    public static CilType ElementIn(CilType type) => ElementOfList(type) ?? ElementShown(type) ?? type.Element!;
 
     /// <summary>What a span or a memory shows. Null for all other types.</summary>
     public static CilType? ElementShown(CilType type) => ElementOfSpan(type) ?? ElementOfMemory(type);

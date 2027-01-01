@@ -15,6 +15,36 @@ The newest come first. Lines about speed are explained in [performance](performa
   this as known. Now such a method is refused when it makes a text, an array or a longer list in that `try`, or calls a method that does. Short ones, such as `new int[4]`, and a `catch` for another exception keep their
   model. None of the 161,766 methods of 85 public libraries lost its model by it.
 
+**Please update if you prove C# methods with `ref`, `in`, `out` or spans.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does:
+
+- **Two places of different types that are one** ([279](https://github.com/michaelreaton/Diesis/issues/279)). `static int Read(ref Seat a, ref Coupon b) { b.Worth = 9; return a.Row; }` gives 9
+  when both structs lie over each other in a third one with `LayoutKind.Explicit`, which needs no `unsafe`. The model of `Read` had no condition when `Seat` and `Coupon` have a text each: Diesis took two places for
+  one only when they were of one type, when both had nothing but numbers, or when one type was inside the other. The same went for a number in a struct with a text that the method cannot name: a private field
+  of another struct, the mark of a `Nullable<T>` that says whether it has a value, or a field that the model leaves out. Now two such places can be one unless one of them has nothing but objects in it and the
+  other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
+- **A struct in an `object`** ([287](https://github.com/michaelreaton/Diesis/issues/287)). A struct that is called by way of an interface is called in its object, so `public int Follow(object? other) { N = 9; return other is Counter c ? c.N : 0; }`
+  of the struct `Counter` gives 9 when `other` is the object that it is called in. The models of 2.2.0 and 2.3.0 gave the old number and had no condition. The same went for a `ref`, an `out` or a span that `Unsafe.Unbox` gives. A theorem about a
+  method that changes one of these and tests an `object` for a struct or a number needs `DifferentPlaces` now.
+- **An override that tests for another type** ([289](https://github.com/michaelreaton/Diesis/issues/289)). When `Meter.Read(object? a)` tests `a is uint` and `OtherMeter.Read` overrides it with `a is int`, a method that makes an `OtherMeter`,
+  calls `Read(a)` and tests `a is uint` itself got a wrong model in 2.2.0 and 2.3.0: the number of the `uint` was given to the method that asks for an `int`. Both have one type in the model, and so have an enumeration and its number. It has no model now.
+- **What `--propose` says about two methods** ([291](https://github.com/michaelreaton/Diesis/issues/291)). For `OrMinusOne(object? a) => a is int n ? n : -1` and the same with a `uint`, `--claim same` said in 2.2.0 and 2.3.0 that both give the same
+  "for every int a". In .NET the first one gives 7 for `(object)7`, and the second one gives -1. The command asked for the types in the model, where an `int` and a `uint` have one, and not for those in the code. Since 2.0.0 it also compared a method
+  that takes an `int` with one that takes a `uint`, and since 2.1.0 two methods that leave their result in different places, as `x = 5` and `y = 5` with two `ref` parameters. Such claims are refused now. The theorems that it wrote are true of the two
+  models, so look at the C# types once more where you kept one. The sentence says `object` for such a parameter, and an example has a number with its type, as in `IsNotSeven((uint)7)`. Since 2.1.0 it also left out a text that a method does not use,
+  and compared `a.Length` with `b.Length` for two methods that take both. Each parameter is compared with the one at the same place now. A claim about a method that can be overridden is true of that method alone, and says so now. An array and a list
+  with the same elements are compared without `--claim same` too, and examples such as `(Level)(-1)` and `System.Int128.Parse("…")` are written so that C# reads them. A method that calls itself with such an `object` ended the program with an internal
+  error, and is refused by name now.
+- **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
+  like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
+- **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a
+  `bool` and a `byte` are one place, without `unsafe`, and so give a `static readonly bool` the number 2. The models of 2.2.0 and 2.3.0 had the field as if each of the two had a place of its own. Such a constructor is refused now, as one that uses such a
+  struct already was. The rest is code that the C# compiler does not write: in CIL a constructor can also write the 2 itself, and a method can hand over 256 for a `byte`. Where .NET takes the lower bits of a number, the model now takes them too, also for the
+  methods of `BigInteger`, `decimal`, `Int128`, `UInt128` and `Math`. A number that does not fit and is put into an `object`, a `bool` with a byte that is neither 0 nor 1, a `long` that is
+  given for a smaller number, and a constant that is used as a field have no model.
+
+**An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
+calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
+
 **Methods that have a model now:**
 
 - More of LINQ: `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Last`, `Single` and their relatives with `OrDefault`

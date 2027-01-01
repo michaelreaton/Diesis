@@ -129,7 +129,7 @@ internal sealed partial class MethodTranslator
         {
             // The compiler writes the value that a caller leaves out.
             ModelValue isUnsigned = Pop(state, instruction);
-            if (!isUnsigned.IsLiteral && _values.AsBool(isUnsigned) is var asked && asked != _values.True && asked != _values.False) throw Refuse($"the method {callee.Display} with a question that is not answered in the code", instruction);
+            if (_values.AsBool(isUnsigned) is var asked && asked != _values.True && asked != _values.False) throw Refuse($"the method {callee.Display} with a question that is not answered in the code", instruction);
             if (_values.AsBool(isUnsigned) == _values.True) return CalculateBig("getUnsignedByteCount", [This()], instruction, state, ref place);
             Push(state, CalculateBig("getByteCount", This()));
             return true;

@@ -14,6 +14,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using Diesis.Cli;
@@ -509,6 +510,448 @@ public sealed class HandWrittenCodeTests
         }
     }
 
+    /// <summary>
+    /// The compiler makes a number small enough for its type before anybody takes it, and CIL can hand over 256 for a <c>byte</c>. A method that is called finds the lower bits of it. The model has to say the same, also of a
+    /// method of .NET that has a model of its own, or there is none.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(byte), 256)]
+    [InlineData(typeof(byte), -1)]
+    [InlineData(typeof(byte), 200)]
+    [InlineData(typeof(sbyte), 128)]
+    [InlineData(typeof(sbyte), -128)]
+    [InlineData(typeof(short), 65536)]
+    [InlineData(typeof(short), 40000)]
+    [InlineData(typeof(ushort), -1)]
+    [InlineData(typeof(ushort), 65601)]
+    public void A_number_that_does_not_fit_loses_its_upper_bits_where_it_is_taken(Type type, int number)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            foreach ((string name, Type wide) in Wide)
+            {
+                MethodInfo into = (wide.GetMethod("op_Implicit", [type]) ?? wide.GetMethod("op_Explicit", [type]))!, back = wide.GetMethods().Single(m => m.Name == "op_Explicit" && m.ReturnType == typeof(int) && m.GetParameters()[0].ParameterType == wide);
+                Method(user, name, Shared, typeof(int), [], (OpCodes.Ldc_I4, number), (OpCodes.Call, into), (OpCodes.Call, back));
+                Method(user, name + "Given", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0, (OpCodes.Call, into), (OpCodes.Call, back));
+            }
+            Method(user, "Least", Shared, typeof(int), [], (OpCodes.Ldc_I4, number), OpCodes.Ldc_I4_1, (OpCodes.Call, typeof(Math).GetMethod("Min", [type, type])!));
+            user.CreateType();
+            // A static constructor with a block that always ends the same way is run ahead.
+            TypeBuilder ahead = module.DefineType("Ahead", OnlyShared);
+            FieldBuilder least = ahead.DefineField("s_least", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly), large = ahead.DefineField("s_large", typeof(BigInteger), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            ILGenerator code = ahead.DefineTypeInitializer().GetILGenerator();
+            code.BeginExceptionBlock();
+            Write(code, [(OpCodes.Ldc_I4, number), OpCodes.Ldc_I4_1, (OpCodes.Call, typeof(Math).GetMethod("Min", [type, type])!), (OpCodes.Stsfld, least), (OpCodes.Ldc_I4, number), (OpCodes.Call, typeof(BigInteger).GetMethod("op_Implicit", [type])!), (OpCodes.Stsfld, large)]);
+            code.BeginFinallyBlock();
+            code.EndExceptionBlock();
+            code.Emit(OpCodes.Ret);
+            Method(ahead, "Least", Shared, typeof(int), [], (OpCodes.Ldsfld, least));
+            Method(ahead, "Large", Shared, typeof(int), [], (OpCodes.Ldsfld, large), (OpCodes.Call, typeof(BigInteger).GetMethods().Single(static m => m.Name == "op_Explicit" && m.ReturnType == typeof(int))));
+            ahead.CreateType();
+        }, (path, loaded) =>
+        {
+            foreach ((string name, _) in Wide)
+            {
+                SaysTheSame(path, loaded, "User." + name);
+                SaysTheSame(path, loaded, $"User.{name}Given", number);
+            }
+            SaysTheSame(path, loaded, "User.Least");
+            SaysTheSame(path, loaded, "Ahead.Least");
+            SaysTheSame(path, loaded, "Ahead.Large");
+        });
+
+    /// <summary>The compiler makes no number smaller behind <c>&amp;</c>, <c>|</c>, <c>^</c> and <c>~</c> of an enum, since what they give fits when their numbers do. So it can be put into an object, and a number that may not fit cannot.</summary>
+    [Theory]
+    [InlineData(typeof(byte), typeof(byte), false)]
+    [InlineData(typeof(byte), typeof(ushort), false)]
+    [InlineData(typeof(byte), typeof(short), true)]
+    [InlineData(typeof(byte), typeof(sbyte), true, false)]
+    [InlineData(typeof(ushort), typeof(short), true, false)]
+    [InlineData(typeof(sbyte), typeof(short), true)]
+    [InlineData(typeof(sbyte), typeof(sbyte), true)]
+    [InlineData(typeof(sbyte), typeof(byte), false, false)]
+    [InlineData(typeof(short), typeof(char), false, false)]
+    public void What_is_made_of_numbers_that_fit_fits(Type given, Type type, bool isSigned, bool fits = true)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            void One(string name, params object[] code) => Method(user, name, Shared, typeof(int), [given, given, typeof(int)], [.. code, (OpCodes.Box, type), (OpCodes.Unbox_Any, type)]);
+            One("And", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.And);
+            One("Or", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Or);
+            One("Xor", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Xor);
+            One("AndNot", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Not, OpCodes.And);
+            One("AndAny", OpCodes.Ldarg_0, OpCodes.Ldarg_2, OpCodes.And);
+            One("AnyAnd", OpCodes.Ldarg_2, OpCodes.Ldarg_0, OpCodes.And);
+            One("Not", OpCodes.Ldarg_0, OpCodes.Not);
+            One("OrNot", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Not, OpCodes.Or);
+            One("OrAny", OpCodes.Ldarg_0, OpCodes.Ldarg_2, OpCodes.Or);
+            One("XorAny", OpCodes.Ldarg_2, OpCodes.Ldarg_0, OpCodes.Xor);
+            One("Sum", OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Add);
+            // Each of these numbers is there twice in the next one.
+            One("Often", [OpCodes.Ldarg_0, .. Enumerable.Repeat<object[]>([OpCodes.Dup, OpCodes.Ldarg_1, OpCodes.Or, OpCodes.Xor], 60).SelectMany(static o => o)]);
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            string[] always = ["And", "Or", "Xor", "Often"], withSign = ["AndNot", "Not", "OrNot"], without = ["AndNot", "AndAny", "AnyAnd"];
+            string[] good = !fits ? [] : [.. always, .. isSigned ? withSign : without];
+            foreach (string name in (string[])[.. always, .. withSign, .. without, "OrAny", "XorAny", "Sum"])
+            {
+                if (!good.Contains(name))
+                {
+                    // Nothing is known of an object with such a number in it, so the number cannot be taken out.
+                    Assert.Equal("the instruction unbox.any", Reason(path, "User." + name));
+                    continue;
+                }
+                foreach ((int a, int b, int c) in (ReadOnlySpan<(int, int, int)>)[(0, 0, 0), (-1, 0, -1), (0x80, 0x7f, 0x12345678), (0x8001, 0x80, -2), (0x5a5a, -1, 0x10080)])
+                    SaysTheSame(path, loaded, "User." + name, Small(a, given), Small(b, given), c);
+            }
+        });
+
+    /// <summary>The lower bits of a number as one of a smaller type.</summary>
+    private static object Small(int number, Type type)
+    {
+        var one = Array.CreateInstance(type, 1);
+        Buffer.BlockCopy(new[] { number }, 0, one, 0, Buffer.ByteLength(one));
+        return one.GetValue(0)!;
+    }
+
+    private static readonly (string Name, Type Type)[] Wide = [("Large", typeof(BigInteger)), ("Exact", typeof(decimal)), ("Signed", typeof(Int128)), ("Unsigned", typeof(UInt128))];
+
+    /// <summary>When a number is taken out of an object right behind where it was put in, .NET leaves both out. So the number keeps its upper bits, and there is no model. One that fits has one.</summary>
+    [Theory]
+    [InlineData(typeof(byte), 256, 255)]
+    [InlineData(typeof(sbyte), 128, -128)]
+    [InlineData(typeof(short), 65536, 7)]
+    [InlineData(typeof(ushort), 65536, 65535)]
+    [InlineData(typeof(char), 65601, 65)]
+    [InlineData(typeof(bool), 256, 1)]
+    [InlineData(typeof(FileAccess), 65601, 65601)]
+    public void A_number_that_does_not_fit_has_no_model_in_an_object(Type type, int large, int fits)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            foreach ((string name, int number) in (ReadOnlySpan<(string, int)>)[("Large", large), ("Fits", fits)])
+            {
+                Method(user, name, Shared, typeof(int), [], (OpCodes.Ldc_I4, number), (OpCodes.Box, type), (OpCodes.Unbox_Any, type));
+                TypeBuilder one = module.DefineType("Ahead" + name, OnlyShared);
+                FieldBuilder kept = one.DefineField("s_kept", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+                ILGenerator code = one.DefineTypeInitializer().GetILGenerator();
+                code.BeginExceptionBlock();
+                Write(code, [(OpCodes.Ldc_I4, number), (OpCodes.Box, type), (OpCodes.Unbox_Any, type), (OpCodes.Stsfld, kept)]);
+                code.BeginFinallyBlock();
+                code.EndExceptionBlock();
+                code.Emit(OpCodes.Ret);
+                Method(one, "Kept", Shared, typeof(int), [], (OpCodes.Ldsfld, kept));
+                one.CreateType();
+            }
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            SaysTheSame(path, loaded, "User.Fits");
+            SaysTheSame(path, loaded, "AheadFits.Kept");
+            if (large == fits) return;
+            Assert.Equal(large, loaded.GetType("User")!.GetMethod("Large")!.Invoke(null, null));
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Large"));
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "AheadLarge.Kept"));
+        });
+
+    /// <summary>A <c>bool</c> that is 2 is <c>true</c> for .NET, and one that is 256 is <c>false</c>. No model says something else, so there is none.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(256, false)]
+    [InlineData(-1, false)]
+    public void A_bool_that_is_another_number_is_handed_to_no_method_of_NET(int number, bool hasModel)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            MethodBuilder count = user.DefineMethod("Count", Shared, typeof(int), [typeof(int)]);
+            ILGenerator code = count.GetILGenerator();
+            LocalBuilder large = code.DeclareLocal(typeof(BigInteger));
+            Write(code, [OpCodes.Ldarg_0, (OpCodes.Call, typeof(BigInteger).GetMethod("op_Implicit", [typeof(int)])!), (OpCodes.Stloc, large), (OpCodes.Ldloca, large), (OpCodes.Ldc_I4, number),
+                (OpCodes.Call, typeof(BigInteger).GetMethod("GetByteCount")!), OpCodes.Ret]);
+            Method(user, "Exact", Shared, typeof(int), [], OpCodes.Ldc_I4_1, OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_0, (OpCodes.Ldc_I4, number), OpCodes.Ldc_I4_0,
+                (OpCodes.Newobj, typeof(decimal).GetConstructor([typeof(int), typeof(int), typeof(int), typeof(bool), typeof(byte)])!), (OpCodes.Call, typeof(decimal).GetMethod("ToInt32", [typeof(decimal)])!));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Assert.Equal(unchecked((byte)number) == 0 ? 2 : 1, loaded.GetType("User")!.GetMethod("Count")!.Invoke(null, [128]));
+            Assert.Equal(unchecked((byte)number) == 0 ? 1 : -1, loaded.GetType("User")!.GetMethod("Exact")!.Invoke(null, null));
+            if (hasModel)
+            {
+                SaysTheSame(path, loaded, "User.Count", 128);
+                SaysTheSame(path, loaded, "User.Exact");
+                return;
+            }
+            Assert.Equal("a number that is used as a bool", Reason(path, "User.Count"));
+            Assert.Equal("a number that is used as a bool", Reason(path, "User.Exact"));
+        });
+
+    /// <summary>A <c>long</c> that is given for a smaller number, or a number of 32 bits for a larger one. What .NET does with it differs from one type to the next, and it may also refuse the method. So there is no model.</summary>
+    [Theory]
+    [InlineData(typeof(byte), true)]
+    [InlineData(typeof(sbyte), true)]
+    [InlineData(typeof(short), true)]
+    [InlineData(typeof(ushort), true)]
+    [InlineData(typeof(char), true)]
+    [InlineData(typeof(int), true)]
+    [InlineData(typeof(uint), true)]
+    [InlineData(typeof(long), false)]
+    [InlineData(typeof(ulong), false)]
+    public void A_number_of_another_width_than_its_parameter_has_no_model(Type type, bool isLong)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            MethodBuilder own = Method(user, "Own", Shared, typeof(int), [type], OpCodes.Ldarg_0, OpCodes.Conv_I4);
+            MethodInfo Into(Type wide) => wide.GetMethod("op_Implicit", [type]) ?? wide.GetMethod("op_Explicit", [type])!;
+            object constant = isLong ? (OpCodes.Ldc_I8, 256L) : OpCodes.Ldc_I4_M1;
+            void One(string name, object call)
+            {
+                Method(user, name + "Constant", Shared, typeof(void), [], constant, call, OpCodes.Pop);
+                Method(user, name, Shared, typeof(void), [isLong ? typeof(long) : typeof(int)], OpCodes.Ldarg_0, call, OpCodes.Pop);
+            }
+            One("Large", (OpCodes.Call, Into(typeof(BigInteger))));
+            One("Exact", (OpCodes.Call, Into(typeof(decimal))));
+            One("Signed", (OpCodes.Call, Into(typeof(Int128))));
+            One("Unsigned", (OpCodes.Call, Into(typeof(UInt128))));
+            One("Mine", (OpCodes.Call, own));
+            // `Math` has one of the two for each of these types but `char`.
+            MethodInfo? two = typeof(Math).GetMethods().FirstOrDefault(m => m.Name is "BigMul" or "Max" && m.GetParameters() is [var a, var b] && a.ParameterType == type && b.ParameterType == type);
+            Method(user, "Product", Shared, typeof(void), [], constant, OpCodes.Dup, (OpCodes.Call, two ?? own), OpCodes.Pop, two is null ? OpCodes.Pop : OpCodes.Nop);
+            user.CreateType();
+        }, (path, _) =>
+        {
+            foreach (string name in (string[])["Large", "Exact", "Signed", "Unsigned", "Mine", "LargeConstant", "ExactConstant", "SignedConstant", "UnsignedConstant", "MineConstant", "Product"])
+                Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
+        });
+
+    /// <summary>The same where a static constructor is run ahead, and a method of .NET is asked there.</summary>
+    [Theory]
+    [InlineData("PopCount", typeof(uint), 0x1_0000_0000L)]
+    [InlineData("PopCount", typeof(ulong), null)]
+    [InlineData("LeadingZeroCount", typeof(uint), 0x1_0000_0000L)]
+    [InlineData("TrailingZeroCount", typeof(uint), 0x2_0000_0000L)]
+    [InlineData("Log2", typeof(uint), 0x1_0000_0000L)]
+    public void A_number_of_another_width_has_no_model_in_a_constructor_that_is_run_ahead(string method, Type type, long? number)
+        => Check(module =>
+        {
+            foreach ((string name, object given) in (ReadOnlySpan<(string, object)>)[("Other", number is { } wide ? (OpCodes.Ldc_I8, wide) : OpCodes.Ldc_I4_M1), ("Same", number is null ? (OpCodes.Ldc_I8, -1L) : OpCodes.Ldc_I4_7)])
+            {
+                TypeBuilder one = module.DefineType(name, OnlyShared);
+                FieldBuilder kept = one.DefineField("s_kept", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+                ILGenerator code = one.DefineTypeInitializer().GetILGenerator();
+                code.BeginExceptionBlock();
+                Write(code, [given, (OpCodes.Call, typeof(BitOperations).GetMethod(method, [type])!), (OpCodes.Stsfld, kept)]);
+                code.BeginFinallyBlock();
+                code.EndExceptionBlock();
+                code.Emit(OpCodes.Ret);
+                Method(one, "Kept", Shared, typeof(int), [], (OpCodes.Ldsfld, kept));
+                one.CreateType();
+            }
+        }, (path, loaded) =>
+        {
+            SaysTheSame(path, loaded, "Same.Kept");
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "Other.Kept"));
+        });
+
+    /// <summary>.NET makes a number of 64 bits of an <c>int</c> that is given for a <c>nuint</c>, and runs no method in which a number is given for a text or an object.</summary>
+    [Fact]
+    public void A_number_for_a_nuint_a_text_or_an_object_has_no_model_in_a_constructor_that_is_run_ahead()
+    {
+        (string Name, int? Gives, object[] Code)[] all =
+        [
+            .. new (string, int)[] { ("PopCount", 64), ("LeadingZeroCount", 0), ("Log2", 63) }
+                .Select(static m => ($"{m.Item1}OfAnInt", (int?)m.Item2, (object[])[OpCodes.Ldc_I4_M1, (OpCodes.Call, typeof(BitOperations).GetMethod(m.Item1, [typeof(nuint)])!)])),
+            ("NoNull", null, [OpCodes.Ldc_I4_1, (OpCodes.Ldstr, "p"), (OpCodes.Call, typeof(ArgumentNullException).GetMethod("ThrowIfNull", [typeof(object), typeof(string)])!), OpCodes.Ldc_I4_5]),
+            ("InAList", null, [OpCodes.Ldc_I4_4, (OpCodes.Newobj, typeof(List<string>).GetConstructor([typeof(int)])!), OpCodes.Ldc_I4_1, (OpCodes.Callvirt, typeof(List<string>).GetMethod("Add")!), OpCodes.Ldc_I4_5]),
+            ("InADictionary", null, [(OpCodes.Newobj, typeof(Dictionary<int, string>).GetConstructor([])!), OpCodes.Ldc_I4_1, OpCodes.Ldc_I4_2, (OpCodes.Callvirt, typeof(Dictionary<int, string>).GetMethod("Add")!), OpCodes.Ldc_I4_5]),
+            ("InAListOfNumbers", 5, [OpCodes.Ldc_I4_4, (OpCodes.Newobj, typeof(List<int>).GetConstructor([typeof(int)])!), OpCodes.Ldc_I4_1, (OpCodes.Callvirt, typeof(List<int>).GetMethod("Add")!), OpCodes.Ldc_I4_5]),
+        ];
+        Check(module =>
+        {
+            foreach ((string name, _, object[] given) in all)
+            {
+                TypeBuilder one = module.DefineType(name, OnlyShared);
+                FieldBuilder kept = one.DefineField("s_kept", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+                Write(one.DefineTypeInitializer().GetILGenerator(), [.. given, (OpCodes.Stsfld, kept), OpCodes.Ret]);
+                Method(one, "Kept", Shared, typeof(int), [], (OpCodes.Ldsfld, kept));
+                one.CreateType();
+            }
+        }, (path, loaded) =>
+        {
+            foreach ((string name, int? gives, _) in all)
+            {
+                MethodInfo kept = loaded.GetType(name)!.GetMethod("Kept")!;
+                if (gives is not null) Assert.Equal(gives, kept.Invoke(null, null));
+                else Assert.IsType<InvalidProgramException>(Assert.IsType<TypeInitializationException>(Assert.Throws<TargetInvocationException>(() => kept.Invoke(null, null)).InnerException).InnerException);
+                if (name == "InAListOfNumbers") SaysTheSame(path, loaded, $"{name}.Kept");
+                else Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, $"{name}.Kept"));
+            }
+        });
+    }
+
+    /// <summary>More that .NET refuses, or does in its own way: a number of 64 bits for an <c>Int128</c>, a place in a text or a <c>bool</c>.</summary>
+    [Fact]
+    public void A_long_is_no_Int128_no_place_in_a_text_and_no_bool()
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            TypeBuilder thing = module.DefineType("Thing", TypeAttributes.Public);
+            MethodBuilder take = Method(thing, "Take", MethodAttributes.Public, typeof(void), [typeof(Int128)]);
+            thing.CreateType();
+            // .NET refuses the whole method, and does not come to the question about null.
+            Method(user, "OnNull", Shared, typeof(void), [], OpCodes.Ldnull, (OpCodes.Ldc_I8, -1L), (OpCodes.Callvirt, take));
+            Method(user, "OfAStruct", Shared, typeof(double), [], (OpCodes.Call, typeof(Int128).GetProperty("One")!.GetMethod!), OpCodes.Conv_R8);
+            Method(user, "OfAStructShort", Shared, typeof(float), [], (OpCodes.Call, typeof(Int128).GetProperty("One")!.GetMethod!), OpCodes.Conv_R4);
+            Method(user, "OfAStructUnsigned", Shared, typeof(double), [], (OpCodes.Call, typeof(UInt128).GetProperty("One")!.GetMethod!), OpCodes.Conv_R_Un);
+            Method(user, "InParts", Shared, typeof(string), [], OpCodes.Ldc_I4_2, (OpCodes.Newarr, typeof(string)), OpCodes.Dup, (OpCodes.Ldc_I8, 0L), (OpCodes.Ldstr, "a"), OpCodes.Stelem_Ref,
+                OpCodes.Dup, OpCodes.Ldc_I4_1, (OpCodes.Ldstr, "b"), OpCodes.Stelem_Ref, (OpCodes.Call, typeof(string).GetMethod("Concat", [typeof(string[])])!));
+            Method(user, "Wide", Shared, typeof(void), [], (OpCodes.Ldc_I8, -1L), (OpCodes.Call, typeof(BigInteger).GetMethod("op_Implicit", [typeof(Int128)])!), OpCodes.Pop);
+            Method(user, "Text", Shared, typeof(void), [], (OpCodes.Ldstr, "ABCD"), (OpCodes.Ldc_I8, 0x1_0000_0001L), (OpCodes.Call, typeof(string).GetMethod("Substring", [typeof(int)])!), OpCodes.Pop);
+            Method(user, "Exact", Shared, typeof(void), [], OpCodes.Ldc_I4_1, OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_0, (OpCodes.Ldc_I8, 256L), OpCodes.Ldc_I4_0,
+                (OpCodes.Newobj, typeof(decimal).GetConstructor([typeof(int), typeof(int), typeof(int), typeof(bool), typeof(byte)])!), OpCodes.Pop);
+            Method(user, "Root", Shared, typeof(void), [typeof(float)], OpCodes.Ldarg_0, (OpCodes.Call, typeof(Math).GetMethod("Abs", [typeof(double)])!), OpCodes.Pop);
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            foreach (string name in (string[])["Wide", "Text", "Exact", "Root", "OnNull"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
+            foreach (string name in (string[])["OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("arithmetic with objects", Reason(path, "User." + name));
+            // On x64 .NET refuses the three numbers that are made of an Int128 as well. On Arm64 it runs them, so what they give depends on the processor.
+            foreach (string name in (string[])["OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"])
+            {
+                Exception? thrown = Record.Exception(() => loaded.GetType("User")!.GetMethod(name)!.Invoke(null, null));
+                if (name != "OnNull" && RuntimeInformation.ProcessArchitecture == Architecture.Arm64) Assert.Null(thrown);
+                else Assert.IsType<InvalidProgramException>(Assert.IsType<TargetInvocationException>(thrown).InnerException);
+            }
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.InParts"));
+        });
+
+    /// <summary>When a <c>double</c> is put into an object as a <c>float</c> and taken out right behind it, .NET leaves both out, and nothing is rounded.</summary>
+    [Theory]
+    [InlineData(1.0000000000000002)]
+    [InlineData(1.5)]
+    public void A_double_that_is_put_into_an_object_as_a_float_has_no_model(double number)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            FieldBuilder kept = user.DefineField("s_kept", typeof(double), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            ILGenerator code = user.DefineTypeInitializer().GetILGenerator();
+            code.BeginExceptionBlock();
+            Write(code, [(OpCodes.Ldc_R8, number), (OpCodes.Box, typeof(float)), (OpCodes.Unbox_Any, typeof(float)), OpCodes.Conv_R8, (OpCodes.Stsfld, kept)]);
+            code.BeginFinallyBlock();
+            code.EndExceptionBlock();
+            code.Emit(OpCodes.Ret);
+            Method(user, "Kept", Shared, typeof(double), [], (OpCodes.Ldsfld, kept));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Assert.Equal(number, loaded.GetType("User")!.GetMethod("Kept")!.Invoke(null, null));
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Kept"));
+        });
+
+    /// <summary>The compiler writes a constant into the code that reads it, so it has no place while the program runs. An instruction that asks for one ends with an exception.</summary>
+    [Theory]
+    [InlineData("Read", false)]
+    [InlineData("Write", false)]
+    [InlineData("Place", false)]
+    [InlineData("Read", true)]
+    [InlineData("Write", true)]
+    [InlineData("Place", true)]
+    public void A_constant_that_is_used_as_a_field_has_no_model(string use, bool isInABlock)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            FieldBuilder constant = user.DefineField("Most", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.Literal), kept = user.DefineField("s_kept", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            constant.SetConstant(5);
+            ILGenerator code = user.DefineTypeInitializer().GetILGenerator();
+            if (isInABlock) code.BeginExceptionBlock();
+            Write(code, use switch
+            {
+                "Read" => [(OpCodes.Ldsfld, constant), (OpCodes.Stsfld, kept)],
+                "Write" => [OpCodes.Ldc_I4_7, (OpCodes.Stsfld, constant), OpCodes.Ldc_I4_7, (OpCodes.Stsfld, kept)],
+                _ => [(OpCodes.Ldsflda, constant), OpCodes.Ldind_I4, (OpCodes.Stsfld, kept)],
+            });
+            if (isInABlock)
+            {
+                code.BeginFinallyBlock();
+                code.EndExceptionBlock();
+            }
+            code.Emit(OpCodes.Ret);
+            Method(user, "Kept", Shared, typeof(int), [], (OpCodes.Ldsfld, kept));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Exception problem = Assert.Throws<TargetInvocationException>(() => loaded.GetType("User")!.GetMethod("Kept")!.Invoke(null, null)).InnerException!;
+            Assert.IsType<MissingFieldException>(Assert.IsType<TypeInitializationException>(problem).InnerException);
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Kept"));
+        });
+
+    /// <summary>Code that nobody calls does not matter to another method.</summary>
+    [Fact]
+    public void A_constant_that_other_code_uses_as_a_field_takes_no_model_away()
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared), other = module.DefineType("Other", OnlyShared);
+            FieldBuilder constant = other.DefineField("Most", typeof(int), FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.Literal), kept = user.DefineField("s_kept", typeof(int), FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
+            constant.SetConstant(5);
+            Method(other, "Read", Shared, typeof(int), [], (OpCodes.Ldsfld, constant));
+            other.CreateType();
+            Write(user.DefineTypeInitializer().GetILGenerator(), [OpCodes.Ldc_I4_7, (OpCodes.Stsfld, kept), OpCodes.Ret]);
+            Method(user, "Kept", Shared, typeof(int), [], (OpCodes.Ldsfld, kept));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            SaysTheSame(path, loaded, "User.Kept");
+            Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "Other.Read"));
+        });
+
+    /// <summary>In CIL a field of an object can be a constant. .NET loads its type, and every use of the field ends with an exception.</summary>
+    [Fact]
+    public void An_object_with_a_constant_in_it_has_no_model()
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+            FieldBuilder constant = user.DefineField("Most", typeof(int), FieldAttributes.Public | FieldAttributes.Literal), number = user.DefineField("Number", typeof(int), FieldAttributes.Public);
+            Method(user, "Read", Shared, typeof(int), [user], (OpCodes.Ldarga, 0), (OpCodes.Ldfld, constant));
+            Method(user, "Other", Shared, typeof(int), [user], (OpCodes.Ldarga, 0), (OpCodes.Ldfld, number));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Type user = loaded.GetType("User")!;
+            Assert.IsType<MissingFieldException>(Assert.Throws<TargetInvocationException>(() => user.GetMethod("Read")!.Invoke(null, [Activator.CreateInstance(user)])).InnerException);
+            foreach (string name in (string[])["Read", "Other"]) Assert.Equal("a type that .NET may not load", Reason(path, "User." + name));
+        });
+
+    /// <summary>The compiler writes a constant into the code that reads it. A field that is one and <c>readonly</c> is in no program, and .NET does not load its type.</summary>
+    [Theory]
+    [InlineData(FieldAttributes.InitOnly, true)]
+    [InlineData(FieldAttributes.InitOnly | FieldAttributes.Literal, false)]
+    public void A_field_is_a_constant_or_readonly_and_not_both(FieldAttributes attributes, bool isLoaded)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            FieldBuilder number = user.DefineField("s_number", typeof(int), FieldAttributes.Private | FieldAttributes.Static | attributes);
+            Method(user, "Use", Shared, typeof(int), [], (OpCodes.Ldsfld, number));
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            if (isLoaded) SaysTheSame(path, loaded, "User.Use");
+            else
+            {
+                Assert.Throws<TypeLoadException>(() => loaded.GetType("User", throwOnError: true)!.GetMethod("Use")!.Invoke(null, null));
+                Assert.Equal("a type that .NET may not load", Reason(path, "User.Use"));
+            }
+        });
+
+    private static void SaysTheSame(string path, Assembly loaded, string name, params object?[] input)
+    {
+        CodeModels models = CompiledCodeTests.ModelsOf(path, name);
+        MethodModel model = models.Methods.Select(static m => m.Model).Single(m => m.Method.Name == name[(name.IndexOf('.') + 1)..] && m.Method.Assembly.Name == "Written");
+        (ModelValue[] given, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(model, CompiledCodeSupport.Loaded(loaded, model.Method), input, static place => Assert.Fail($"it changes {place}"));
+        Assert.True(new ModelRunner(models).Agrees(model, given, result, exception, out string ends), $"{name}({string.Join(", ", input)}): the model {ends}, and .NET {exception ?? result?.ToString()}");
+    }
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, gives, takes);
@@ -524,6 +967,8 @@ public sealed class HandWrittenCodeTests
             {
                 case OpCode alone: code.Emit(alone); break;
                 case (OpCode operation, int number): code.Emit(operation, number); break;
+                case (OpCode operation, long number): code.Emit(operation, number); break;
+                case (OpCode operation, double number): code.Emit(operation, number); break;
                 case (OpCode operation, string text): code.Emit(operation, text); break;
                 case (OpCode operation, Label target): code.Emit(operation, target); break;
                 case (OpCode operation, LocalBuilder local): code.Emit(operation, local); break;

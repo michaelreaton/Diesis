@@ -103,6 +103,12 @@ public class CompiledCodeTests
     /// <summary>What a dictionary has for a key. The model of a method that is given the dictionary has a condition.</summary>
     private const string Lookups = "Diesis.Samples.Lookups Diesis.Samples.Prices";
 
+    /// <summary>A small number that is a <c>bool</c> on one way and nothing but a number on another one.</summary>
+    private const string Meeting = "Diesis.Samples.MeetingWays";
+
+    /// <summary>Calculations with a <c>long</c> that is 1 or 0 because of a condition.</summary>
+    private const string WideBools = "Diesis.Samples.WideBools";
+
     private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
@@ -137,6 +143,10 @@ public class CompiledCodeTests
     [InlineData(Derived, false, 40, 1000)]
     [InlineData(Written, true, 24, 400)]
     [InlineData(Written, false, 24, 400)]
+    [InlineData(Meeting, true, 40, 450)]
+    [InlineData(Meeting, false, 40, 450)]
+    [InlineData(WideBools, true, 40, 550)]
+    [InlineData(WideBools, false, 40, 550)]
     [InlineData(ArrayMethods, true, 24, 350)]
     [InlineData(ArrayMethods, false, 24, 350)]
     [InlineData(OfOneType, true, 24, 400)]
@@ -236,6 +246,10 @@ public class CompiledCodeTests
     [InlineData(Derived, true, 200, 5000)]
     [InlineData(Written, true, 200, 2500)]
     [InlineData(Written, false, 200, 2500)]
+    [InlineData(Meeting, true, 400, 2900)]
+    [InlineData(Meeting, false, 400, 2900)]
+    [InlineData(WideBools, true, 400, 4200)]
+    [InlineData(WideBools, false, 400, 4200)]
     [InlineData(ArrayMethods, true, 400, 4000)]
     [InlineData(ArrayMethods, false, 400, 4000)]
     [InlineData(OfOneType, true, 400, 6000)]
@@ -757,6 +771,8 @@ public class CompiledCodeTests
     [InlineData("AfterLoop", "a method that calls itself in a loop or after one")]
     [InlineData("InTry", "a method that calls itself in a try block")]
     [InlineData("OfText", "a method that calls itself with a place, an array or an object")]
+    [InlineData("OfObject", "a method that calls itself with a place, an array or an object")]
+    [InlineData("OfAnotherObject", "a method that calls itself with a place, an array or an object")]
     [InlineData("CaughtAround", "a call that can fail in a try block")]
     public void What_a_model_cannot_say_about_a_method_that_calls_itself_is_refused_by_name(string method, string construct)
     {

@@ -187,7 +187,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
     public string InWords(string quote = "") => Kind switch
     {
         ConditionKind.DifferentPlaces => $"{quote}{First}{quote} and {quote}{Second}{quote} are different places",
-        ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote} give the same each time, throw nothing and change nothing",
+        ConditionKind.SteadyProperties => $"the properties of every {quote}{First}{quote}, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing",
         ConditionKind.ExactClass => $"every {quote}{First}{quote} is of exactly this class and not of one derived from it",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
@@ -674,7 +674,14 @@ internal sealed partial class MethodTranslator
     /// <param name="IsElement">Whether it is any object in an array, or in one of its elements. No method writes there.</param>
     /// <param name="Field">The field it is in, if it is not what the parameter itself refers to or an element.</param>
     /// <param name="Owner">The object with that field, when it is an object and not a struct.</param>
-    private sealed record Reached(int Parameter, ImmutableArray<int> Path, ModelType Type, CilType Code, bool IsWithin, bool IsElement = false, ModelField? Field = null, Reached? Owner = null);
+    /// <param name="IsInABox">Whether it is the struct in an <c>object</c>. Nothing is around it there.</param>
+    private sealed record Reached(int Parameter, ImmutableArray<int> Path, ModelType Type, CilType Code, bool IsWithin, bool IsElement = false, ModelField? Field = null, Reached? Owner = null, bool IsInABox = false);
+
+    /// <summary>
+    /// Whether a parameter is an <c>object</c> that may have a struct or a number in it. That one has a place, too, and there are references to it without <c>unsafe</c>: a method of the struct that is called by way of an interface
+    /// has one as its <c>this</c>.
+    /// </summary>
+    private static bool IsBox(CodeParameter parameter) => parameter.IsTested && !parameter.Type.IsReference;
 
     /// <summary>
     /// Everything that is reached through a reference has its own value in the model. That is right as long as no two of these are the same thing, or none of them is written.
@@ -688,7 +695,7 @@ internal sealed partial class MethodTranslator
         for (int i = 0; i < _parameters.Count; i++)
         {
             CodeParameter parameter = _parameters[i];
-            if (!parameter.IsPlace && (!(parameter.Type.Kind is CilTypeKind.Named or CilTypeKind.Generic) || IsExceptionType(parameter.Type))) continue;
+            if (!parameter.IsPlace && !IsBox(parameter) && (!(parameter.Type.Kind is CilTypeKind.Named or CilTypeKind.Generic) || IsExceptionType(parameter.Type))) continue;
             ModelType type = TypeOfPlace(parameter);
             // Nobody has a reference to an object that is being made. Its fields begin with null, and each is only given what nobody else has.
             if (parameter is { IsThis: true, IsOnlyWritten: true } && type.CanBeNull) continue;
@@ -697,6 +704,7 @@ internal sealed partial class MethodTranslator
             // Behind ref, in and out is a variable, a field or an element, whatever it has. No model has one for an object that can change.
             Reached? there = parameter.IsPlace ? new Reached(i, [], type, parameter.Type, !type.IsReference && !(parameter.IsThis && type.CanBeNull)) : null;
             if (there is not null) all.Add(there);
+            if (IsBox(parameter)) all.Add(new Reached(i, [], type, parameter.Type, IsWithin: true, IsInABox: true));
             Nested(new Reached(i, [], type, parameter.Type, false, Owner: there));
         }
 
@@ -741,7 +749,7 @@ internal sealed partial class MethodTranslator
                 Element(type.Element!.Parts[1].Type, kept);
                 return;
             }
-            if (type.Element is { } element) Element(element, CodeTypes.ElementOfList(code) ?? CodeTypes.ElementOfSpan(code) ?? CodeTypes.ElementOfMemory(code) ?? code.Element!);
+            if (type.Element is { } element) Element(element, CodeTypes.ElementIn(code));
             for (int i = 0; i < type.Parts.Count; i++)
             {
                 ModelField field = type.Parts[i];
@@ -759,15 +767,27 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    /// <summary>Whether the types of two places let them be one, or one of them be in the other.</summary>
-    private static bool MayMeet(Reached a, Reached b)
+    /// <summary>
+    /// Whether two places can be one, or one of them be in the other. Behind <c>ref</c>, <c>in</c>, <c>out</c> and a span is something that is somewhere else, so two of these can be one unless there is a reason why not. An array or
+    /// an object is known by its type, and so is the array or the text behind a memory.
+    /// </summary>
+    private bool MayMeet(Reached a, Reached b)
     {
+        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
+        if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
+        // Only a reference or a span leads into a box. It is no array and in no other object.
+        if (a.IsInABox || b.IsInABox) return false;
         return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
 
-        // Behind ref, in and out is something that is somewhere else, and a span or memory is no array of its own either.
-        static bool MayLead(Reached from, Reached to)
-            => (from.IsWithin ? from.Type : CodeTypes.ElementShown(from.Code) is not null ? from.Type.Element : null) is { } shown
-                && (to.IsWithin ? CodeTypes.MayLeadTo(to.Type, shown) : CodeTypes.MayLeadInto(to.Type, shown));
+        static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
+
+        bool MayLead(Reached from, Reached to)
+        {
+            (ModelType Type, CilType Code) whole = (to.Type, to.Code);
+            bool isInArray = !from.IsWithin && CodeTypes.ElementOfMemory(from.Code) is not null;
+            return (from.IsWithin ? (from.Type, from.Code) : CodeTypes.ElementShown(from.Code) is { } element ? (from.Type.Element!, element) : ((ModelType, CilType)?)null) is { } shown
+                && (to.IsWithin ? CodeTypes.MayLeadTo(types, whole, shown, isInArray) : CodeTypes.MayLeadInto(types, whole, shown, isInArray));
+        }
     }
 
     /// <summary>
@@ -799,10 +819,13 @@ internal sealed partial class MethodTranslator
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
-    private void RequireApart(PlacesApart asked, ModelValue?[] given, CodeState state, CilInstruction instruction)
+    private void RequireApart(CilMethod? callee, PlacesApart asked, ModelValue?[] given, CodeState state, CilInstruction instruction)
     {
         // Nobody has a struct that is being made, and null is no place.
         if (given[asked.First] is not { } one || given[asked.Second] is not { } other || IsNoObjectOfType(one) || IsNoObjectOfType(other)) return;
+        // No reference leads to a struct that was put into an object here. When the object was given to this method, what the other one leads to was given, too, or nobody has both: `RequirePlacesApart` asks for each place that is
+        // written, also by a call, and each such object.
+        if (callee is not null && (IsBox(callee.Parameters[asked.First]) || IsBox(callee.Parameters[asked.Second]))) return;
         ModelPlace a = Below(one, PathOf(asked.First, asked.FirstPath)), b = Below(other, PathOf(asked.Second, asked.SecondPath));
         if (IsOutOfAContainer(a, state) is var isOutA && IsOutOfAContainer(b, state) is var isOutB && (isOutA || isOutB))
         {
@@ -1138,7 +1161,7 @@ internal sealed partial class MethodTranslator
                 record = record.Element!;
                 continue;
             }
-            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementOfList(type) ?? CodeTypes.ElementOfSpan(type) ?? CodeTypes.ElementOfMemory(type) ?? type.Element!, record.Element!);
+            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementIn(type), record.Element!);
         }
         return type;
     }
@@ -1342,14 +1365,15 @@ internal sealed partial class MethodTranslator
             if (!isForRounds && type.IsOptional && ways.Select((w, i) => Known(_values.IsNone(w), places[i])).All(answer => answer == _values.False)) return _values.Some(MeetIn([.. ways.Select(_values.Content)], name));
             RequireNullsWithFields(ways);
             if (type.HasParts) return OneOf(type, [.. type.Parts.Select((p, i) => MeetIn([.. ways.Select(w => _values.Part(w, i))], p.Name))], ways);
-            // On the stack a bool is a number. As a parameter it is a bool again.
+            // On the stack a bool is a number, and a variable or field of 8 or 16 bits can be made of one. As a parameter it is a bool again.
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = type != ModelType.Bool && !bools.Contains(null);
             ModelValue parameter = VariableFor(isBool ? ModelType.Bool : type, name, ways);
             join.Parameters.Add(parameter);
             _standsFor.Add(parameter, [.. ways]);
+            _meet.Add(parameter, ways);
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
-            return isBool ? _values.FromBool(parameter) : parameter;
+            return isBool ? _values.Resize(_values.FromBool(parameter), type.Width, signed: false) : parameter;
         }
     }
 
@@ -1436,6 +1460,7 @@ internal sealed partial class MethodTranslator
             ModelValue variable = VariableFor(value.Type, name, value);
             _standsFor.Add(variable, [value]);
             (changes ? loop.State : loop.Kept).Add(new LoopVariable(variable, value, number, path));
+            if (!changes) _sameInRounds.Add(variable, value);
             return variable;
         }
 
@@ -2566,13 +2591,14 @@ internal sealed partial class MethodTranslator
     private ModelValue? BitwiseOfBools(ILOpCode operation, ModelValue a, ModelValue b)
     {
         if (operation is ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul || (a.IsLiteral && b.IsLiteral)) return null;
-        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second) return null;
-        return _values.FromBool(operation switch
+        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second || a.Type != b.Type) return null;
+        // A `long` can be 1 or 0 because of a condition, too, and it stays as wide as it is.
+        return _values.Resize(_values.FromBool(operation switch
         {
             ILOpCode.And => _values.And(first, second),
             ILOpCode.Or => _values.Or(first, second),
             _ => _values.Not(_values.Equal(first, second)),
-        });
+        }), a.Type.Width, signed: false);
     }
 
     // ---- arithmetic that can fail ---------------------------------------------------------
@@ -2687,6 +2713,7 @@ internal sealed partial class MethodTranslator
         CilMethod constructor = Resolve(instruction);
         if (!constructor.IsConstructor) throw Refuse("a new object without a constructor", instruction);
         RequireAll(constructor.Signature.ParameterTypes.Length, state, instruction);
+        FitArguments(constructor, state, instruction);
         if (CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType)) return NewDelegate(constructor, instruction, state, ref place);
         // The runtime calls it while this method goes on, or later, and it can write to anything that the object has.
         if (!CodeTypes.IsStruct(constructor.Assembly, constructor.DeclaringType) && constructor.Assembly.HasFinalizer(constructor.DeclaringType)) throw Refuse("an object with a finalizer", instruction);
@@ -2736,6 +2763,8 @@ internal sealed partial class MethodTranslator
         }
         RequireAll(callee.Signature.ParameterTypes.Length + (callee.IsStatic ? 0 : 1), state, instruction);
         bool isOfValue = constrained is not null;
+        // .NET looks at the types of all that is given before anything runs, so this comes before the question about null.
+        FitArguments(callee, state, instruction);
         if (instruction.Operation == ILOpCode.Callvirt && !isOfValue && !callee.IsStatic && IsNullAt(callee.Signature.ParameterTypes.Length, state))
         {
             if (place is null) return false;
@@ -2875,7 +2904,7 @@ internal sealed partial class MethodTranslator
         if (model.GivesOwn && (model.GivesBack is not { } own || (given[own.Parameter] is { } from && from != _null && from.Place is null))) throw Refuse("a result that the caller may have already", instruction);
         RequireNotGivenAwayUnfinished(callee, model, given, state, instruction);
         _callIsHarmless = !HasEffect(model, isNew);
-        foreach (PlacesApart asked in model.Apart) RequireApart(asked, given, state, instruction);
+        foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
         _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
         AskKeysOf(model, given);
         bool isObject = isNew && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType);
@@ -3150,6 +3179,70 @@ internal sealed partial class MethodTranslator
 
     private static bool IsSigned(CilType type) => type.Kind == CilTypeKind.Primitive
         && type.Primitive is PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64;
+
+    /// <summary>Whether a number on the evaluation stack is one that its type has. The compiler takes care of that, and CIL can have <c>ldc.i4 256</c> for a <c>byte</c>.</summary>
+    private bool IsFitted(ModelValue value, CilType type)
+    {
+        if (value.Type != ModelType.Bits32) return true;
+        type = CodeTypes.Underlying(type);
+        if (type.Kind != CilTypeKind.Primitive || type.Primitive is not (>= PrimitiveTypeCode.Boolean and <= PrimitiveTypeCode.UInt16)) return true;
+        if (_fitted.TryGetValue((value, type.Primitive), out bool known)) return known;
+        bool isSigned = IsSigned(type), isBool = type.Primitive == PrimitiveTypeCode.Boolean;
+        int width = isBool ? 1 : CodeTypes.Of(type).Width;
+        return _fitted[(value, type.Primitive)] = value.Operation switch
+        {
+            ModelOperation.Literal => isBool ? value.Literal <= 1 : _values.Resize(_values.Resize(value, width, signed: false), 32, isSigned) == value,
+            ModelOperation.Select => IsFitted(value.Arguments[1], type) && IsFitted(value.Arguments[2], type),
+            // Of a bool that is no constant, the one who takes it asks whether it is the answer to a question.
+            _ when isBool => true,
+            ModelOperation.Variable => _meet.TryGetValue(value, out ModelValue[]? ways) && ways.All(w => IsFitted(w, type)),
+            // A number that had fewer bits. Without a sign it needs one bit more in a type that has a sign.
+            ModelOperation.ZeroExtend => value.Arguments[0].Type.Width <= (isSigned ? width - 1 : width),
+            ModelOperation.SignExtend => isSigned && value.Arguments[0].Type.Width <= width,
+            // The upper bits are all the same in a number that fits, and these instructions leave them so. The compiler makes no number smaller behind them.
+            ModelOperation.Or or ModelOperation.Xor => IsFitted(value.Arguments[0], type) && IsFitted(value.Arguments[1], type),
+            ModelOperation.And => isSigned ? IsFitted(value.Arguments[0], type) && IsFitted(value.Arguments[1], type) : IsFitted(value.Arguments[0], type) || IsFitted(value.Arguments[1], type),
+            ModelOperation.Complement => isSigned && IsFitted(value.Arguments[0], type),
+            _ => false,
+        };
+    }
+
+    /// <summary>What <see cref="IsFitted"/> has found, since one value can be a part of many.</summary>
+    private readonly Dictionary<(ModelValue Value, PrimitiveTypeCode Type), bool> _fitted = [];
+
+    /// <summary>What a variable has on each of the ways that meet before it.</summary>
+    private readonly Dictionary<ModelValue, ModelValue[]> _meet = [];
+
+    /// <summary>Whether a number is of the kind that its type has on the evaluation stack. In CIL a <c>long</c> can be given for a <c>byte</c>, and a number of 32 bits for an <c>Int128</c>.</summary>
+    private static bool IsOfKind(ModelValue value, CilType type)
+    {
+        if (!value.Type.IsBits && value.Type.Kind != ModelTypeKind.Real) return true;
+        ModelType known;
+        try
+        {
+            known = CodeTypes.Of(type);
+        }
+        catch (NotModeledException)
+        {
+            // Who takes it asks.
+            return true;
+        }
+        return known == ModelType.Bool ? value.Type == ModelType.Bits32 : known.IsBits ? value.Type == ModelType.Bits(Math.Max(known.Width, 32)) : known.Kind != ModelTypeKind.Real || value.Type == known;
+    }
+
+    /// <summary>A method that is called finds only the bits for which the types of its parameters have a place. Those of .NET that have a model of their own are given them here, and not each in its own way.</summary>
+    private void FitArguments(CilMethod callee, CodeState state, CilInstruction instruction)
+    {
+        ImmutableArray<CilType> types = callee.Signature.ParameterTypes;
+        for (int i = 0, at = state.Stack.Count - types.Length; i < types.Length && at >= 0; i++, at++)
+        {
+            if (!IsOfKind(state.Stack[at], types[i])) throw Refuse("a value of another type than its place", instruction);
+            if (IsFitted(state.Stack[at], types[i])) continue;
+            CilType type = CodeTypes.Underlying(types[i]);
+            if (type.Is(PrimitiveTypeCode.Boolean)) throw Refuse("a number that is used as a bool", instruction);
+            state.Stack[at] = _values.Resize(_values.Resize(state.Stack[at], CodeTypes.Of(type).Width, signed: false), 32, IsSigned(type));
+        }
+    }
 
     /// <summary>A variable's value as it is on the evaluation stack, where every number has 32 or 64 bits.</summary>
     private ModelValue Widen(ModelValue value, CilType type, CilInstruction instruction)

@@ -197,12 +197,25 @@ internal sealed partial class MethodTranslator
             return _nullOrOther.ContainsKey(value) ? throw Refuse("an object of a type that is not known", instruction) : _values.Some(_values.None(type.Element));
         }
         if (_boxed.TryGetValue(value, out (ModelValue Value, KnownType Type) box)) value = IsOfType(value, tested) ? box.Value : throw Refuse("an object of a type that is not known", instruction);
-        // It goes on without a question.
-        else if (value.Type == type) return value;
+        // It goes on without a question. Its type in the model is not enough: an `int` and a `uint` have one.
+        else if (value.Type == type && (tested.IsReference || IsTestedFor(value, tested))) return value;
         else if (tested.IsReference) value = AsBase(value, ContentOf(type), instruction, handed) ?? throw Refuse("an object of a type that is not known", instruction);
         else throw Refuse("an object of a type that is not known", instruction);
         return asksForNull ? _values.Some(_values.Some(value)) : _values.Some(value);
     }
+
+    /// <summary>Whether a value is what the method was given for a parameter that it tests for this type itself, and nobody has asked yet.</summary>
+    private bool IsTestedFor(ModelValue value, CilType type)
+    {
+        for (int i = 0; i < _parameters.Count; i++)
+            if (_parameters[i].IsTested && _parameters[i].Type.SameAs(type) && _given[i] == value) return true;
+        if (_sameInRounds.TryGetValue(value, out ModelValue? outside)) return IsTestedFor(outside, type);
+        // After a question about null, what goes on is the object without the mark that says whether it is there.
+        return value.Operation == ModelOperation.Content && value.Type.IsOptional && IsTestedFor(value.Arguments[0], type);
+    }
+
+    /// <summary>What a variable of a round has in each one, since no round changes it.</summary>
+    private readonly Dictionary<ModelValue, ModelValue> _sameInRounds = [];
 
     /// <summary>Whether what a call hands over has no place that the method could change.</summary>
     private bool IsNoObjectOfType(ModelValue given) => given == _null || _ofOtherType.ContainsKey(given) || _nullOrOther.ContainsKey(given);

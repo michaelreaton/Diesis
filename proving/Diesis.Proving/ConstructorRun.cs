@@ -158,7 +158,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                     case ILOpCode.Call or ILOpCode.Callvirt:
                     {
                         CilMethod called = CilMethod.Resolve(_assembly, CilStack.TokenOf(now), _context);
-                        object?[] given = Taken(called.Signature.ParameterTypes.Length + (called.IsStatic ? 0 : 1));
+                        object?[] given = Taken(called, called.IsStatic ? 0 : 1);
                         RequireInOrder(called);
                         // What is given only numbers and texts by .NET itself has nothing to write to.
                         if (called.Assembly.Name != "System.Private.CoreLib" || !given.All(static g => g is null or string or int or long or SomeNumber)) _writes++;
@@ -176,7 +176,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                         CilMethod called = CilMethod.Resolve(_assembly, CilStack.TokenOf(now), _context);
                         // Damaged code: .NET does not run it.
                         if (!called.IsConstructor) throw Refuse("an object that is made without a constructor");
-                        Push(_run.New(_assembly, called, Taken(called.Signature.ParameterTypes.Length)));
+                        Push(_run.New(_assembly, called, Taken(called, 0)));
                         break;
                     }
                     default:
@@ -199,10 +199,18 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                 && _code.Any(static i => i.Operation is ILOpCode.Ldloca or ILOpCode.Ldloca_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s))) throw Refuse($"the method {called.Display} behind another operand");
         }
 
-        private object?[] Taken(int count)
+        /// <summary>What a method is given. It finds only the bits of a small number for which the type of its parameter has a place, also when it is one of .NET that is not followed. A number of another width is refused.</summary>
+        private object?[] Taken(CilMethod called, int before)
         {
-            var taken = new object?[count];
-            for (int i = count - 1; i >= 0; i--) taken[i] = Pop();
+            ImmutableArray<CilType> types = called.Signature.ParameterTypes;
+            var taken = new object?[before + types.Length];
+            for (int i = taken.Length - 1; i >= 0; i--)
+            {
+                taken[i] = Pop();
+                if (i < before || !IsNumber(taken[i])) continue;
+                // A number of the size of an address is one there. Any other number is fitted to the type, or refused.
+                if (taken[i] is not Size || Plain(types[i - before]) is not { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr }) taken[i] = Fitted(taken[i], types[i - before]);
+            }
             return taken;
         }
 
@@ -338,7 +346,10 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                     if (IsForObjects(TypeAt(now))) break;
                     // Without a value there would be no object at all.
                     if (KnownTypeAt(now) is not { IsNullable: false } boxed) throw Refuse("a nullable value in an object");
-                    var made = new Boxed(Fitted(Pop(), TypeAt(now)), boxed);
+                    object? whole = Pop();
+                    var made = new Boxed(Fitted(whole, TypeAt(now)), boxed);
+                    // When a cast takes the number out again right behind it, .NET leaves both out, and the number keeps the bits for which the type has no place.
+                    if (whole is int ? !whole.Equals(made.Value) : whole is double or SomeNumber { Kind: NumberKind.Double } && made.Value is float or SomeNumber { Kind: NumberKind.Float }) throw Refuse("a number that does not fit its type");
                     _run._made.Add(made);
                     Push(made);
                     break;
