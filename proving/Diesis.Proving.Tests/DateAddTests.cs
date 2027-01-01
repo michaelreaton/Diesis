@@ -212,7 +212,7 @@ public class DateAddTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("date-add", isCollectible: true);
+        var context = LoadedCopies.New("date-add");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         var random = new Random(19);
@@ -231,7 +231,6 @@ public class DateAddTests
                 runs++;
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(methods >= 60, $"only {methods} methods");
         Assert.True(runs > 1000, $"only {runs} runs");
@@ -245,7 +244,7 @@ public class DateAddTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("date-add-edges", isCollectible: true);
+        var context = LoadedCopies.New("date-add-edges");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         int checks = 0;
@@ -396,7 +395,6 @@ public class DateAddTests
         CheckTimeSpanMethod("FromMicrosecondsDoubleInt", new object?[] { int.MinValue, -1, 0, 1, int.MaxValue });
         CheckTimeSpanMethod("FromMicrosecondsDoubleUInt", new object?[] { 0u, 1u, uint.MaxValue });
 
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {checks}: {string.Join("\n", wrong.Take(10))}");
         Assert.True(checks > 5000, $"only {checks} checks");
     }

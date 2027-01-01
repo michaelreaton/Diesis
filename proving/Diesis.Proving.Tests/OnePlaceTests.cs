@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -38,7 +37,7 @@ public sealed class OnePlaceTests
             string path = CompiledCodeSupport.Samples(optimized);
             using var library = CodeLibrary.Beside(path);
             CodeAssembly samples = library.Open(path);
-            var context = new AssemblyLoadContext("one-place", isCollectible: true);
+            var context = LoadedCopies.New("one-place");
             Assembly running = context.LoadFromAssemblyPath(path);
             CilMethod[] all = [.. samples.Metadata.TypeDefinitions.Where(t => samples.NameOf(t) == Samples + "PlaceFor" + kind).SelectMany(t => CilMethod.OfType(samples, t))];
             CilMethod[] asked = [.. all.Where(static m => m.Name.Contains("In", StringComparison.Ordinal) && !m.Name.EndsWith("Is", StringComparison.Ordinal))];
@@ -58,7 +57,6 @@ public sealed class OnePlaceTests
                 {
                 }
             }
-            context.Unload();
             Assert.True(wrong.Count == 0, string.Join("\n", wrong));
             Assert.True(conditions >= least, $"{conditions} models with a condition");
         }

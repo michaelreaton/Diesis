@@ -12,6 +12,7 @@
   <ItemGroup>
     <None Include="../prelude.trees" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Diesis.Largo.Machine/Diesis.Largo.Machine.csproj" />
+    <InternalsVisibleTo Include="Diesis.Largo.Tests" />
   </ItemGroup>
 
 </Project>

@@ -116,6 +116,7 @@ internal sealed class ProjectCheck : IDisposable
     private Answer Run()
     {
         if (WrongLean(_project) is { } wrong) return wrong;
+        _library.ProjectLean = LeanOf(_project);
         foreach ((string source, string compiled) in _project.EditedFolders)
             _edited.AddRange(EditedModule.In(compiled, source, _project.OwnFolders.Contains(compiled), Shown));
         if (!_edited.Exists(module => module.Own))
@@ -148,10 +149,17 @@ internal sealed class ProjectCheck : IDisposable
 
     // ---- which Lean
 
+    /// <summary>The version and commit of the project's Lean, as the first file of its library says.</summary>
+    internal static (string Version, string Commit) LeanOf(LeanProject project)
+    {
+        using CompiledFile first = CompiledFile.Open(Path.Combine(project.LeanFolder!, "lib", "lean", "Init.olean"), new OpenFiles());
+        return (first.LeanVersion, first.LeanGitHash);
+    }
+
     /// <summary>What to say when this is not the kernel for the project's Lean, or null when it is.</summary>
     public static Answer? WrongLean(LeanProject project)
     {
-        if (project.LeanFolder is not { } lean)
+        if (project.LeanFolder is null)
         {
             return new Answer
             {
@@ -165,20 +173,27 @@ internal sealed class ProjectCheck : IDisposable
             };
         }
 
-        string version, commit;
-        using (CompiledFile first = CompiledFile.Open(Path.Combine(lean, "lib", "lean", "Init.olean"), new OpenFiles()))
-        {
-            version = first.LeanVersion;
-            commit = first.LeanGitHash;
-        }
+        (string version, string commit) = LeanOf(project);
         if (CompiledLibrary.IsForThisKernel(version, commit)) return null;
+        if (CompiledLibrary.AskedFor is { } asked && asked != version)
+        {
+            return new Answer
+            {
+                ExitCode = CheckExport.ExitDeclined,
+                LeanVersion = version,
+                Summary = $"This project uses Lean {version}, and --lean asks for {asked}.",
+                Next = "run `diesis` without --lean, and it goes by the project",
+            };
+        }
         bool known = Array.IndexOf(LeanTool.Versions, version) >= 0;
         return new Answer
         {
             ExitCode = CheckExport.ExitDeclined,
             LeanVersion = version,
-            Summary = $"This project uses Lean {version}, and this is the kernel of Lean {LeanProfile.Version}.",
-            Next = known
+            Summary = version == LeanProfile.Version
+                ? $"This project uses a Lean {version} of its own ({commit}), and this is the kernel of the release ({LeanProfile.GitHash})."
+                : $"This project uses Lean {version}, and this is the kernel of Lean {LeanProfile.Version}.",
+            Next = version == LeanProfile.Version ? "use the release of Lean for this project" : known
                 ? "run `dotnet tool update --global Diesis` once and then `diesis` here: it picks the kernel by the project"
                 : $"there is no Diesis for Lean {version}; there is one for {string.Join(", ", LeanTool.Versions)}",
         };

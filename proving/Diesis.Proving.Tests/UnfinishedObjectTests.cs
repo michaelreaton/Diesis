@@ -379,10 +379,14 @@ public class UnfinishedObjectTests
         Assert.Equal(construct, refused);
     }
 
-    /// <summary>In C# a constructor writes the <c>readonly</c> fields of its own object only. Another tool can write those of any object of the class there.</summary>
+    /// <summary>
+    /// In C# a constructor writes the <c>readonly</c> fields of its own object only. Another tool can write those of any object of the class there. Then the field is one that can change, for every method of the program,
+    /// and the model says what .NET does.
+    /// </summary>
     [Fact]
     public void A_constructor_does_not_change_another_object()
     {
+        bool isRun = false;
         string? refused = RefusalOf([typeof(int)], (user, code) =>
         {
             FieldBuilder x = user.DefineField("X", typeof(int), FieldAttributes.Public | FieldAttributes.InitOnly);
@@ -409,8 +413,21 @@ public class UnfinishedObjectTests
             code.Emit(OpCodes.Newobj, second);
             code.Emit(OpCodes.Ldfld, x);
             code.Emit(OpCodes.Ret);
+        }, (models, model, compiled) =>
+        {
+            CodeAssembly own = model.Method.Assembly;
+            Assert.True(own.Library.StaticFields.MayBeWritten(own, Assert.Single(own.Metadata.FieldDefinitions, f => (own.Metadata.GetFieldDefinition(f).Attributes & FieldAttributes.InitOnly) != 0)));
+            var runner = new ModelRunner(models);
+            foreach (int number in (int[])[0, 7, -3, int.MinValue])
+            {
+                (ModelValue[] given, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(model, compiled, [number], static place => Assert.Fail(place));
+                Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"({number}): the model {ends}, the method {exception ?? "returns"}");
+                Assert.Equal(number, compiled.Invoke(null, [number]));
+            }
+            isRun = true;
         });
-        Assert.Equal("a readonly field of an object that is finished", refused);
+        Assert.Null(refused);
+        Assert.True(isRun);
     }
 
     private static readonly MethodInfo s_set = typeof(Unfinished.Still).GetProperty(nameof(Unfinished.Still.Set))!.SetMethod!;
@@ -445,7 +462,7 @@ public class UnfinishedObjectTests
     /// <summary>Why a method that is written here has no model, or null when it has one.</summary>
     private static string? RefusalOf(Type[] parameters, Action<ILGenerator> write) => RefusalOf(parameters, (_, code) => write(code));
 
-    private static string? RefusalOf(Type[] parameters, Action<TypeBuilder, ILGenerator> write)
+    private static string? RefusalOf(Type[] parameters, Action<TypeBuilder, ILGenerator> write, Action<CodeModels, MethodModel, MethodBase>? then = null)
     {
         string folder = Directory.CreateTempSubdirectory("diesis-written-").FullName;
         try
@@ -457,7 +474,13 @@ public class UnfinishedObjectTests
             user.CreateType();
             assembly.Save(path);
             using CodeLibrary library = CodeLibrary.Beside(Here);
-            new CodeModels().Add(Assert.Single(CodeModels.Find(library.Open(path), "Written.User.Use")));
+            var models = new CodeModels();
+            string name = models.Add(Assert.Single(CodeModels.Find(library.Open(path), "Written.User.Use")));
+            if (then is not null)
+            {
+                var context = LoadedCopies.New("written");
+                then(models, models.Methods.Single(m => m.Name == name).Model, CompiledCodeSupport.LoadCopy(context, path).GetType("Written.User")!.GetMethod("Use")!);
+            }
             return null;
         }
         catch (NotModeledException problem)

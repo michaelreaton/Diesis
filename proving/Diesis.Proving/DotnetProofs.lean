@@ -375,4 +375,95 @@ theorem bounds32 (x : BitVec 32) : x.toNat < 4294967296 ∧ -2147483648 ≤ x.to
 theorem bounds64 (x : BitVec 64) : x.toNat < 18446744073709551616 ∧ -9223372036854775808 ≤ x.toInt ∧ x.toInt < 9223372036854775808 := by
   have := range64 x; omega
 
+/-! ### Sorting -/
+
+theorem insertByKey_pairwise {κ α : Type} (le : κ → κ → Bool) (total : ∀ a b, le a b || le b a) (trans : ∀ a b c, le a b → le b c → le a c) (x : κ × α) (l : List (κ × α))
+    (h : l.Pairwise fun p q => le p.1 q.1) : (insertByKey le x l).Pairwise fun p q => le p.1 q.1 := by
+  induction l with
+  | nil => simp [insertByKey]
+  | cons y rest ih =>
+    rw [List.pairwise_cons] at h
+    unfold insertByKey
+    split
+    · next hxy =>
+      refine List.pairwise_cons.2 ⟨?_, List.pairwise_cons.2 h⟩
+      intro z hz
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact hxy
+      · exact trans _ _ _ hxy (h.1 z hz)
+    · next hxy =>
+      refine List.pairwise_cons.2 ⟨?_, ih h.2⟩
+      intro z hz
+      rcases List.mem_cons.1 ((insertByKey_perm le x rest).mem_iff.1 hz) with rfl | hz
+      · simpa [hxy] using total z.1 y.1
+      · exact h.1 z hz
+
+/-- What is sorted by itself is in order. -/
+theorem sortBy_self_pairwise {α : Type} (le : α → α → Bool) (total : ∀ a b, le a b || le b a) (trans : ∀ a b c, le a b → le b c → le a c) (a : Array α) :
+    (sortBy le a a).toList.Pairwise fun x y => le x y := by
+  have order : ∀ l : List (α × α), (l.foldr (insertByKey le) []).Pairwise fun p q => le p.1 q.1 := by
+    intro l
+    induction l with
+    | nil => exact .nil
+    | cons x rest ih => exact insertByKey_pairwise le total trans x _ ih
+  have same : ∀ p ∈ (a.toList.zip a.toList).foldr (insertByKey le) [], p.1 = p.2 := by
+    intro p hp
+    have := (foldr_insertByKey_perm le _).mem_iff.1 hp
+    rw [List.zip_eq_zipWith, List.zipWith_self] at this
+    simp at this
+    obtain ⟨y, _, rfl⟩ := this
+    rfl
+  simp only [sortBy, ↓reduceIte, List.pairwise_map]
+  refine (order _).imp_of_mem ?_
+  intro p q hp hq h
+  rw [← same p hp, ← same q hq]; exact h
+
+theorem sle_total {w : Nat} (a b : BitVec w) : a.sle b || b.sle a := by simp [BitVec.sle]; omega
+theorem sle_trans {w : Nat} (a b c : BitVec w) (h : a.sle b) (g : b.sle c) : a.sle c := by simp [BitVec.sle] at *; omega
+theorem ule_total {w : Nat} (a b : BitVec w) : a.ule b || b.ule a := by simp [BitVec.ule]; omega
+theorem ule_trans {w : Nat} (a b c : BitVec w) (h : a.ule b) (g : b.ule c) : a.ule c := by simp [BitVec.ule] at *; omega
+
+/-- In a sorted array no number stands before a smaller one. -/
+theorem sortBy_sle_le {w : Nat} (a : Array (BitVec w)) (i j : Nat) (hj : j < (sortBy BitVec.sle a a).size) (h : i ≤ j) :
+    ((sortBy BitVec.sle a a)[i]'(Nat.lt_of_le_of_lt h hj)).toInt ≤ (sortBy BitVec.sle a a)[j].toInt := by
+  rcases Nat.lt_or_eq_of_le h with h | rfl
+  · have := List.pairwise_iff_getElem.1 (sortBy_self_pairwise BitVec.sle sle_total sle_trans a) i j (Nat.lt_trans h (by simpa using hj)) (by simpa using hj) h
+    simpa [BitVec.sle] using this
+  · exact Int.le_refl _
+
+theorem sortBy_ule_le {w : Nat} (a : Array (BitVec w)) (i j : Nat) (hj : j < (sortBy BitVec.ule a a).size) (h : i ≤ j) :
+    ((sortBy BitVec.ule a a)[i]'(Nat.lt_of_le_of_lt h hj)).toNat ≤ (sortBy BitVec.ule a a)[j].toNat := by
+  rcases Nat.lt_or_eq_of_le h with h | rfl
+  · have := List.pairwise_iff_getElem.1 (sortBy_self_pairwise BitVec.ule ule_total ule_trans a) i j (Nat.lt_trans h (by simpa using hj)) (by simpa using hj) h
+    simpa [BitVec.ule] using this
+  · exact Nat.le_refl _
+
+/-- The first number of a sorted array is the smallest one of all. -/
+theorem sortBy_sle_first {w : Nat} (a : Array (BitVec w)) (h : 0 < (sortBy BitVec.sle a a).size) (x : BitVec w) (hx : x ∈ a) : (sortBy BitVec.sle a a)[0].toInt ≤ x.toInt := by
+  obtain ⟨j, hj, rfl⟩ := Array.getElem_of_mem ((mem_sortBy BitVec.sle a a x).2 hx)
+  exact sortBy_sle_le a 0 j hj (Nat.zero_le _)
+
+/-- And the last one is the largest. -/
+theorem sortBy_sle_last {w : Nat} (a : Array (BitVec w)) (h : (sortBy BitVec.sle a a).size - 1 < (sortBy BitVec.sle a a).size) (x : BitVec w) (hx : x ∈ a) :
+    x.toInt ≤ (sortBy BitVec.sle a a)[(sortBy BitVec.sle a a).size - 1].toInt := by
+  obtain ⟨j, hj, rfl⟩ := Array.getElem_of_mem ((mem_sortBy BitVec.sle a a x).2 hx)
+  exact sortBy_sle_le a j _ h (by omega)
+
+theorem scaled_total (a b : Int) (s t : Nat) : (!decide (b * 10 ^ s < a * 10 ^ t) || !decide (a * 10 ^ t < b * 10 ^ s)) := by
+  simp; omega
+
+theorem scaled_trans (a b c : Int) (s t u : Nat) (h : a * 10 ^ t ≤ b * 10 ^ s) (g : b * 10 ^ u ≤ c * 10 ^ t) : a * 10 ^ u ≤ c * 10 ^ s := by
+  have pos : ∀ n : Nat, (0 : Int) < 10 ^ n := fun n => Int.pow_pos (by decide)
+  refine Int.le_of_mul_le_mul_right ?_ (pos t)
+  have h' := Int.mul_le_mul_of_nonneg_right h (Int.le_of_lt (pos u))
+  have g' := Int.mul_le_mul_of_nonneg_right g (Int.le_of_lt (pos s))
+  rw [Int.mul_right_comm a, Int.mul_right_comm c]
+  refine Int.le_trans h' (Int.le_trans (Int.le_of_eq ?_) g')
+  exact Int.mul_right_comm ..
+
+theorem Decimal.le_total (a b : Decimal) : Decimal.le a b || Decimal.le b a := scaled_total ..
+theorem Decimal.le_trans (a b c : Decimal) (h : Decimal.le a b) (g : Decimal.le b c) : Decimal.le a c := by
+  simp only [Decimal.le, Decimal.lt, Bool.not_eq_true', decide_eq_false_iff_not, Int.not_lt] at *
+  exact scaled_trans _ _ _ _ _ _ h g
+
 end Dotnet

@@ -25,7 +25,7 @@ public sealed partial class Steps
             case Kinds.Constant:
                 int declared = Constants.Known(node.First).Type;
                 with = SubstituteLevels(declared, term);
-                type = After(with, declared);
+                type = AfterLevels(with, declared);
                 break;
             case Kinds.Number:
                 type = Constant(NatName, NoLevels);
@@ -152,7 +152,7 @@ public sealed partial class Steps
         int givesProof = way < 0 ? GivesProof(family.Constructors[0], _rules.Term(head).Second, node.Second, isType) : 0;
         int body = _rules.PairAt(family.Projections[node.Second]).Term, count = ArgumentCount(type);
         int values = Values(node.Third, AddArguments(NoValues, type, 0, count));
-        int withLevels = SubstituteLevels(body, head), open = After(withLevels, body);
+        int withLevels = SubstituteLevels(body, head), open = AfterLevels(withLevels, body);
         int projections = ProjectionsFact(node.First), field = FieldFact(node.First, node.Second);
         return Must(_rules.ProjectionTyped(term, typed, reduces, projections, field, family.EndSort, way, givesProof, withLevels, values, Substitute(open, values, count + 1)));
     }

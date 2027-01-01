@@ -50,7 +50,7 @@ public sealed class SlowTestsTests
     [Theory]
     [InlineData("SignOfEach", "CLAIM: it can be read as a claim.", "readable as a claim")]
     [InlineData("SignInWords", "MODELS: all that it calls has models. You have to write the claim.", "with models for all that is called")]
-    [InlineData("Sorted", "NO MODEL:\n                    Diesis.Samples.RefusedArrayMethods.SortsIntegers(int[]): ", "with a call that has no model")]
+    [InlineData("Sorted", "NO MODEL:\n                    Diesis.Samples.RefusedArrayMethods.SortsDecimals(System.Decimal[]): ", "with a call that has no model")]
     [InlineData("ForEither", "CLAIM: it can be read as a claim.", "readable as a claim")]
     [InlineData("ForAny", "NO MODEL:\n                    Diesis.Samples.Either.Of", "with a call that has no model")]
     [InlineData("OnlyOfDotnet", "NOTHING TO PROVE: ", "without a call that a claim could be about")]
@@ -74,7 +74,7 @@ public sealed class SlowTestsTests
     {
         string output = Ask(Results((Class, "SignOfEach", "00:00:06"), ($"{Class}+{inside}", "SignOfEach", "00:00:02"))).Output;
         Assert.Contains($"  {Class}.SignOfEach\n                  CLAIM: ", output, StringComparison.Ordinal);
-        Assert.Contains($"  {Class}.{inside}.SignOfEach\n                  NO MODEL:\n                    Diesis.Samples.RefusedArrayMethods.SortsIntegers(int[]): ", output, StringComparison.Ordinal);
+        Assert.Contains($"  {Class}.{inside}.SignOfEach\n                  NO MODEL:\n                    Diesis.Samples.RefusedArrayMethods.SortsDecimals(System.Decimal[]): ", output, StringComparison.Ordinal);
     }
 
     /// <summary>What the frameworks write for the cases of one test: the arguments behind the method, the type before it, the assembly or arguments behind the class, and a class that inherits the test.</summary>

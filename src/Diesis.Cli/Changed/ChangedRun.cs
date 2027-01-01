@@ -7,6 +7,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Diesis.Cli.Compare;
+using Diesis.Cli.Session;
+using Diesis.Load;
 using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Cli.Changed;
@@ -85,7 +87,7 @@ internal sealed class ChangedRun(ChangedOptions options)
     {
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ResourceGuard.MemoryLimitEnvironmentVariable)))
             return $"{ResourceGuard.MemoryLimitEnvironmentVariable} is set";
-        var host = new Host(TextWriter.Null, TextWriter.Null, null);
+        var host = new Host(TextWriter.Null, TextWriter.Null, null, null);
         return CheckExport.ReadLimitSettings(host) is { } limits
             ? CheckExport.WhyOnOneThread(limits, null, null, host)
             : "a setting cannot be read";
@@ -107,6 +109,7 @@ internal sealed class ChangedRun(ChangedOptions options)
         long started = Stopwatch.GetTimestamp();
         long length = RandomAccess.GetLength(export);
         byte[] header = HeaderOf(export, length, out Fingerprint firstLeaf);
+        if (!IsRead(header)) throw new NotCoveredException("the first line of the export says that it is not for this check");
         if (!header.AsSpan().SequenceEqual(record.Header))
             throw new NotCoveredException("the record is of an export with another first line, from another Lean or another exporter");
 
@@ -191,6 +194,22 @@ internal sealed class ChangedRun(ChangedOptions options)
             else high = middle;
         }
         return checked((int)low);
+    }
+
+    /// <summary>
+    /// Whether a whole check would take an export with this first line. The run that a record is from can have been one for another version of Lean.
+    /// </summary>
+    private static bool IsRead(byte[] header)
+    {
+        try
+        {
+            _ = new ExportReader(CheckedBase.ReaderOptions).Read(new MemoryStream(header));
+            return true;
+        }
+        catch (ExportFormatException)
+        {
+            return false;
+        }
     }
 
     private int CheckPart(Selection selection)
@@ -290,7 +309,7 @@ internal sealed class ChangedRun(ChangedOptions options)
         using var held = new StringWriter { NewLine = Console.Out.NewLine };
         try
         {
-            return CheckExport.RunCli(options.Path, null, _jobs, null, host: new Host(held, Console.Error, part));
+            return CheckExport.RunCli(options.Path, null, _jobs, null, host: new Host(held, Console.Error, part, Report.CheckedAll ? Report : null));
         }
         finally
         {
@@ -299,11 +318,18 @@ internal sealed class ChangedRun(ChangedOptions options)
     }
 
     /// <summary>The command line, with the report kept for later and only a part to check.</summary>
-    private sealed class Host(TextWriter report, TextWriter error, PartialCheck? part) : CheckHost
+    /// <param name="ofWhole">Is told how many declarations the export has, if all of them are checked.</param>
+    private sealed class Host(TextWriter report, TextWriter error, PartialCheck? part, ChangedReport? ofWhole) : CheckHost
     {
         public override TextWriter Out => report;
         public override TextWriter Error => error;
         public override PartialCheck? Part => part;
+
+        public override void Accepted(ExportFile file, TypeChecker checker, IResourceBudget? budget)
+        {
+            if (ofWhole is not null) ofWhole.Declarations = file.Declarations.Count;
+            base.Accepted(file, checker, budget);
+        }
     }
 
     // The export is accepted by now. That there is no record for the next run does not change it.

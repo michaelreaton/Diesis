@@ -249,6 +249,33 @@ theorem nameNumber_is (good : Good m) {E : Env} (env : At m._runner._trees m._en
   refine after (Loop.toInt32_is hk) fun q ⟨eq, _⟩ => ?_
   exact ⟨⟨⟨C, K, P, hP, r.after grows fixed tables _⟩, grows, rfl, rfl⟩, n, en.symm, by rw [eq, ← hk', hnum]⟩
 
+theorem gives_checkOpens {P : List Code} (hP : (fun i => P[i]?) = program) {env : Env} {field list : ConLeche.Expr} {v : Val} {t : Nat} (g : Gives P (.con t [enc env, enc field, enc list]) code_5 v) : v = enc (checkOpens env field list) := by
+  obtain ⟨n, g⟩ := g
+  rw [hP] at g
+  exact ok_5 silent (ConLeche.pureOps (.verified limit)) (silent_answers _) n env field list v g
+
+theorem opens_is (good : Good m) {E : Env} (env : At m._runner._trees m._environment (enc E)) {field list : BitVec 32} {a b : ConLeche.Expr} (ha : At m._runner._trees field (enc a)) (hb : At m._runner._trees list (enc b)) :
+    (m.Opens field list).ifReturns fun r => (Good r.2 ∧ Grows m r.2) ∧ (r.1 = true → bytesOfText E a = some b) := by
+  obtain ⟨C, K, P, hP, r⟩ := good
+  unfold Compiled.Diesis.Largo.Machine.Opens
+  refine ask (fun _ => ?_) fun _ => trivial
+  refine ask (fun _ => ?_) fun _ => trivial
+  refine ask (fun _ => ?_) fun _ => trivial
+  refine after (run_gives r (vs := [enc E, enc a, enc b]) ?_ rfl (by simp)) ?_
+  · intro j h
+    match j, h with
+    | 0, _ => exact ⟨_, by simp, env⟩
+    | 1, _ => exact ⟨_, by simp, ha⟩
+    | 2, _ => exact ⟨_, by simp, hb⟩
+  rintro ⟨x, r'⟩ ⟨w, isw, ⟨c, fc, g⟩, grows, fixed, tables⟩
+  cases code_at hP (d := code_5) fc rfl
+  have ew := gives_checkOpens hP g
+  refine after (Loop.runnerTag_ok tables.trees isw) fun y shape => ?_
+  refine ⟨⟨⟨C, K, P, hP, r.after grows fixed tables _⟩, grows, rfl, rfl⟩, fun one => ?_⟩
+  obtain ⟨vs, e⟩ := shape 1 (by decide) (of_decide_eq_true one)
+  obtain ⟨_, ok, _⟩ := Loop.answer_is (ew.symm.trans e)
+  exact checkOpens_ok ok
+
 theorem usePins_is (good : Good m) (i : BitVec 32) : (m.UsePins i).ifReturns fun k => Good k ∧ Loop.Grows m._runner._trees k._runner._trees ∧ k._environment = m._environment ∧ m._pins = 0#32 ∧ ∃ pins : List NatOpPinSet, At k._runner._trees k._pins (enc pins) := by
   obtain ⟨C, K, P, hP, r⟩ := good
   unfold Compiled.Diesis.Largo.Machine.UsePins

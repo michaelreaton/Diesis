@@ -294,6 +294,8 @@ internal sealed partial class MethodTranslator
             if (callee.Name == "op_Implicit" && types.Length == 1
                 && (types[0].Kind == CilTypeKind.Array || (isSpan ? CodeTypes.ElementOfSpan(types[0]) is not null : CodeTypes.ElementOfMemory(types[0]) is not null)))
             {
+                // Of null for an array .NET makes an empty one. A span is a struct, and only damaged code has null for it.
+                if (types[0].Kind != CilTypeKind.Array && state.Stack.Count > 0 && state.Stack[^1] == _null) throw Refuse("null in place of a span", instruction);
                 Push(state, NullOrSpanOf(Pop(state, instruction), returns, state, instruction));
                 return true;
             }
@@ -407,6 +409,15 @@ internal sealed partial class MethodTranslator
         {
             ModelValue span = SpanOf(Pop(state, instruction), state, instruction);
             Write(state, span, _values.Reverse(Read(state, span, instruction)), instruction);
+            return true;
+        }
+        if (callee is { Name: "Sort", TypeArguments.Count: 1 } && types is [var numbers] && CodeTypes.ElementOfSpan(numbers) is { } number)
+        {
+            if (OrderOf(number) is not { } order || order == KeyOrder.Decimal) throw Refuse($"the method {callee.Display}", instruction);
+            ModelValue span = SpanOf(Pop(state, instruction), state, instruction), content = Read(state, span, instruction);
+            if (content.Type.Element != TypeOf(number, instruction)) throw Refuse("a value of another type than its place", instruction);
+            // `Array.Sort` hands its elements to the same method of .NET.
+            Write(state, span, order is KeyOrder.Double or KeyOrder.Single ? _values.Calculate(RealFunction.Of(content.Type.Element!, "sort"), content) : _values.Sort(order, false, content, content), instruction);
             return true;
         }
         if (callee is { Name: "AsMemory", TypeArguments.Count: 1 } && types.Length is >= 1 and <= 3 && types[0].Kind == CilTypeKind.Array && types.Skip(1).All(static t => t.Is(PrimitiveTypeCode.Int32)))

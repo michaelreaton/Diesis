@@ -282,6 +282,7 @@ internal sealed partial class ClaimProof(MethodClaim claim, ProofFolder folder, 
             yield return new ProofWay("step by step, as plain numbers", kept + "by_its_steps");
         }
         if (claim.HasTexts) yield return new ProofWay("one question about a text after the other", unfolded + "by_its_texts");
+        if (HasNewOrder) yield return new ProofWay("with what is known of a sorted array", unfolded + "by_its_order");
         yield return new ProofWay("bit by bit", unfolded + "by_its_bits");
         yield return new ProofWay("as plain numbers", unfolded + "by_its_numbers");
         if (claim.Kind == ClaimKind.Same && (HasArray(claim.First.Result) || ReadsArray)) yield return new ProofWay("one place of an array after the other", unfolded + "by_its_places");
@@ -360,6 +361,9 @@ internal sealed partial class ClaimProof(MethodClaim claim, ProofFolder folder, 
     private static bool HasArray(ModelType type) => type.Kind == ModelTypeKind.Array || type.Parts.Any(static p => HasArray(p.Type));
 
     private bool ReadsArray => claim.Models.Methods.Any(static m => ValuesIn(m.Model.Root).Any(static v => v.Operation == ModelOperation.Element));
+
+    /// <summary>Whether an array is sorted or turned round.</summary>
+    private bool HasNewOrder => claim.Models.Methods.Any(static m => ValuesIn(m.Model.Root).Any(static v => v.Operation is ModelOperation.Sort or ModelOperation.Reverse));
 
     private bool UsesDecimal => claim.Models.Methods.Any(static m => PlacesIn(m.Model.Root).Any(static p => p.Step is CallStep { Function: { } function } && function.Arguments.Contains(ModelType.Decimal))
         || ValuesIn(m.Model.Root).Any(static v => v.Operation == ModelOperation.Calculate && v.Arguments.Any(static a => a.Type == ModelType.Decimal)));

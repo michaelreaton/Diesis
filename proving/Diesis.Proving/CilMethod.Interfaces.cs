@@ -114,15 +114,15 @@ internal sealed partial class CilMethod
         if (CodeTypes.IsInterface(assembly, type)) return null;
         CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
         List<Level> levels = LevelsOf(new Level(assembly, type, new CilContext(on.Arguments, [])));
-        string asked = CilContext.TextOf(wanted.Context.OfType);
+        string asked = CilContext.KeyOf(wanted.Context.OfType);
         if (FillerOf(wanted, levels, 0, doubt) is not null || !levels.SelectMany(l => ListedFor(l, wanted)).Select(static l => l.Arguments).Distinct().SequenceEqual([asked])) return null;
         var found = new List<(Level Interface, CilMethod Method)>();
-        foreach (Level one in levels.SelectMany(InterfacesOf).DistinctBy(static l => (l.Assembly, l.Type, CilContext.TextOf(l.Context.OfType))))
+        foreach (Level one in levels.SelectMany(InterfacesOf).DistinctBy(static l => (l.Assembly, l.Type, CilContext.KeyOf(l.Context.OfType))))
             found.AddRange(NamedFor(wanted, one, doubt).Distinct().Select(m => (one, m)));
         CilMethod[] last = found.Count == 0 ? [wanted] : [.. found.Where(f => found.TrueForAll(o => o == f || InterfacesOf(f.Interface).Any(i => IsOne(i, o.Interface)))).Select(static f => f.Method)];
         return last is not [{ IsAbstract: false } only] ? null : called.TypeArguments.Count == 0 ? only : new CilMethod(only.Assembly, only.Handle, only.Context with { OfMethod = called.TypeArguments });
 
-        static bool IsOne(Level a, Level b) => a.Assembly == b.Assembly && a.Type == b.Type && CilContext.TextOf(a.Context.OfType) == CilContext.TextOf(b.Context.OfType);
+        static bool IsOne(Level a, Level b) => a.Assembly == b.Assembly && a.Type == b.Type && CilContext.KeyOf(a.Context.OfType) == CilContext.KeyOf(b.Context.OfType);
     }
 
     /// <summary>The interfaces that a type lists, and those that these ask for.</summary>
@@ -135,7 +135,7 @@ internal sealed partial class CilMethod
             {
                 CilType listed = TypeAt(last.Assembly, last.Assembly.Metadata.GetInterfaceImplementation(handle).Interface, last.Context);
                 (CodeAssembly assembly, TypeDefinitionHandle found) = DefinitionOf(listed, last.Assembly);
-                if (!seen.Add((assembly, found, CilContext.TextOf(listed.Arguments)))) continue;
+                if (!seen.Add((assembly, found, CilContext.KeyOf(listed.Arguments)))) continue;
                 var one = new Level(assembly, found, new CilContext(listed.Arguments, []));
                 yield return one;
                 open.Push(one);
@@ -173,7 +173,7 @@ internal sealed partial class CilMethod
     private static (int At, CilMethod Method)? FillerOf(CilMethod wanted, List<Level> levels, int from, NotModeledException doubt)
     {
         // `C<T> : A<T>, I<string>` where `A<T>` has `I<T>`: when `string` stands for `T`, the two are one interface, and else they are not.
-        if (from == 0 && levels.SelectMany(l => ListedFor(l, wanted)).Any(l => l.Arguments != CilContext.TextOf(wanted.Context.OfType) && l.Of.Zip(wanted.Context.OfType).All(static p => AnyClass.MayBeOne(p.First, p.Second)))) throw doubt;
+        if (from == 0 && levels.SelectMany(l => ListedFor(l, wanted)).Any(l => l.Arguments != CilContext.KeyOf(wanted.Context.OfType) && l.Of.Zip(wanted.Context.OfType).All(static p => AnyClass.MayBeOne(p.First, p.Second)))) throw doubt;
         for (int i = from; i < levels.Count; i++)
         {
             CilMethod[] named = [.. NamedFor(wanted, levels[i], doubt).Distinct()];
@@ -183,8 +183,8 @@ internal sealed partial class CilMethod
             if (named.Length == 1) return (i, named[0]);
             // The place of a static method is always named.
             if (wanted.IsStatic || !isListed) continue;
-            string arguments = CilContext.TextOf(wanted.Context.OfType);
-            CilContext[] written = [.. ListedFor(levels[i], wanted).Where(l => l.Arguments == arguments).Select(static l => l.Declared).DistinctBy(static c => CilContext.TextOf(c.OfType))];
+            string arguments = CilContext.KeyOf(wanted.Context.OfType);
+            CilContext[] written = [.. ListedFor(levels[i], wanted).Where(l => l.Arguments == arguments).Select(static l => l.Declared).DistinctBy(static c => CilContext.KeyOf(c.OfType))];
             // The class lists it in two ways that only its type arguments make the same.
             if (written.Length != 1) throw doubt;
             MethodSignature<CilType> asked = new CilMethod(wanted.Assembly, wanted.Handle, written[0]).Signature;
@@ -226,7 +226,7 @@ internal sealed partial class CilMethod
     /// <summary>Whether a class lists the interface of a method itself, or one that asks for it.</summary>
     private static bool Lists(Level level, CilMethod wanted)
     {
-        string arguments = CilContext.TextOf(wanted.Context.OfType);
+        string arguments = CilContext.KeyOf(wanted.Context.OfType);
         return ListedFor(level, wanted).Any(l => l.Arguments == arguments);
     }
 
@@ -236,7 +236,7 @@ internal sealed partial class CilMethod
     private static bool ListsAVariant(Level level, CilMethod wanted)
     {
         MetadataReader metadata = wanted.Assembly.Metadata;
-        string arguments = CilContext.TextOf(wanted.Context.OfType);
+        string arguments = CilContext.KeyOf(wanted.Context.OfType);
         return metadata.GetTypeDefinition(wanted.DeclaringType).GetGenericParameters().Any(p => (metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)
             && ListedFor(level, wanted).Any(l => l.Arguments != arguments);
     }
@@ -261,13 +261,13 @@ internal sealed partial class CilMethod
                 }
                 (CodeAssembly assembly, TypeDefinitionHandle type) = DefinitionOf(listed, last.Level.Assembly);
                 CilContext declared = new(written.Arguments, []);
-                string arguments = CilContext.TextOf(listed.Arguments);
+                string arguments = CilContext.KeyOf(listed.Arguments);
                 if (assembly == wanted.Assembly && type == wanted.DeclaringType)
                 {
                     isFound = true;
                     yield return (arguments, listed.Arguments, declared);
                 }
-                if (seen.Add((assembly, type, arguments, CilContext.TextOf(written.Arguments)))) open.Push((new Level(assembly, type, new CilContext(listed.Arguments, [])), new Level(assembly, type, declared)));
+                if (seen.Add((assembly, type, arguments, CilContext.KeyOf(written.Arguments)))) open.Push((new Level(assembly, type, new CilContext(listed.Arguments, [])), new Level(assembly, type, declared)));
             }
         }
         if (isOpen && (!isFound || wanted.Assembly.Metadata.GetTypeDefinition(wanted.DeclaringType).GetGenericParameters().Count > 0)) throw new NotModeledException($"a call of {wanted.Name} through an interface of a class that has others whose file is not there");

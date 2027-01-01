@@ -2,13 +2,135 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
-## Changes in 2.2.0 (not released yet)
+## Changes in 2.4.0
+
+- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
+  while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
+  the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
+  end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
+
+**Methods that have a model now:**
+
+- More of LINQ: `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Last`, `Single` and their relatives with `OrDefault`
+  ([142](https://github.com/michaelreaton/Diesis/issues/142)), `Max` and `Min` for all whole numbers up to 64 bits and for `char`, and LINQ over the characters of a
+  `string`, as in `s.All(char.IsAsciiDigit)` and `string.Concat(s.Reverse())`. We compared .NET 10 and 11 call by call, also with the smaller LINQ that a trimmed
+  program gets. Where they call the lambdas for different elements, a lambda that can fail or that changes something is refused.
+- `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `OrderDescending` and `Reverse` of LINQ, by numbers, enums, `char` and `bool`, and `Array.Sort`,
+  `List.Sort` and `Sort` of a span for whole numbers, enums, `char` and `bool`. With LINQ, equal ones stay as they were. For `double` and `float`, `Array.Sort` and the
+  other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
+  sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
+  ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+
+## Changes in 2.3.0
+
+**Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as
+known. We and our reviewers found the others beside them, and no user has reported one:
+
+- **Types that are written in one way and are not the same** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
+  `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. A type can have the name `@int`, and `A<int>.B` is not `A.B<int>`. Diesis
+  compared types by their text in many places: where a type stands for a type parameter, in casts and `is`, where it looks for the method that an interface or a `virtual`
+  call leads to, and where a proof takes the place of an old test. Now it asks in which library a type is defined, and where. When a library is not there, or one assembly refers to it in two
+  versions, nobody can tell two of its types apart, and a method for which that matters is refused.
+- **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)). With
+  `Fill(this, ref _count)` in a constructor or an `init` setter, the method that is called sees the field change. Its theorem now asks that both are different places, as for
+  other fields: `(apart : DifferentPlaces "box" "count")`. The test `CodeProofs` names the methods that you have to state again. The same goes for a constructor that keeps its object
+  somewhere before, so that the method could know it from there. Only a constructor that uses `this` for nothing but its fields and the constructor below it is taken for one that does not. And if
+  a program calls a constructor of a class for an object that is finished, or that somebody has already, no `readonly` field in the whole program counts as fixed. CIL can do that with a plain call, and C# only with
+  `[UnsafeAccessor]`. With that attribute a program can also get a `ref` to a field. No field with the name that it gives counts as fixed any more, or as one that only its own library can name. And where a library has the
+  attribute `IgnoresAccessChecksTo`, which .NET obeys although it has no such class itself, every field of the program counts as one that all its libraries can name.
+- **A `static readonly` field that a method reads too early.** While a static constructor runs, a method that it calls can find a field without its value. The model of the method had the last
+  value. Diesis refuses it now, if the field changed after it was read.
+- **A claim about a type of another library with the same name.** `CodeProofs` checked the claim with the first type of that name. Now what a theorem says about a type in `AboutTypes` has to be about that
+  type in its own library. Other methods in the statement are looked for in the libraries that the claim names, then in those that these refer to, and a claim is refused when two fit.
+- **An old test that a proof did not replace.** A theorem about an object says nothing about the fields that its structure leaves out, nothing about `static` ones, and nothing about objects of another type or with other type arguments. An old test that
+  reads such a field, by its name or through a property without a body, an event or the `==` of a record, was called replaced, and so was one in which code of the compiler calls a method that Diesis cannot name.
+  The same happened when it calls such a method by way of an interface or of a class above, and for an object that it gets from a method: `Shop.Newest().ToString()` names only `object.ToString`. `CheckByRunning` did not name
+  these properties either. Such a test has to stay now, or the claim names the type in `ApartTypes`. `CheckByRunning` still takes a theorem about `Box<int>` for one about every `Box<T>`: .NET does not say which one ran.
+- **An old test with an object whose class its code does not name** ([271](https://github.com/michaelreaton/Diesis/issues/271)). `Shop.Newest().Cost() + new Gift().Cost()` was called replaced by a theorem that says nothing about
+  `Price.Cost`: `Newest` gives back an interface, and the gift, the only class with a `Cost` that the test names, stood for the price. Now such an object counts as one of every class of the project below its declared type. That
+  goes for what a method or a field of the project gives, an `out` variable, the parameter of a lambda, an exception that is caught, and what a cast finds. Such a test stays, and the message names the method of
+  the interface. Write the class into the test, as in `((Price)Shop.Newest()).Cost()`, and the message names `Price.Cost` in its place.
+  **Some ways are left**, and `Check` can still miss a method there: a field of the test that a helper of the test fills, when other code calls the helper with an object of another class; an object that the test
+  has given to the project before, and gets back; a list that a generic method of the project changes, or one that casts it; `TryGet<T>(out T value)` of a package; a type parameter with a class of
+  the project as its limit; and a class that is a list of its own type. `CheckByRunning` finds these, because it sees what runs. The next version goes by another rule: an object has a known class only where the code shows how it was made.
+- **Two types of exceptions with one name, in two libraries.** A model says of an exception only what its type is called, so two methods that throw one of these each could be
+  proved to be the same. Models of both have no place in one file any more.
+- **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
+- **A library that is signed with a key of .NET and is not from there.** The secret half of one of these keys is public, and NumSharp, for example, uses it. Diesis took such a library for a part of .NET and did not
+  look at what its code does to its own `readonly` fields. Now a library is a part of .NET only when it was also built from the same state of the sources as the core library.
+- **An attribute that .NET knows by its name.** The runtime finds `InlineArrayAttribute` and a few others by the name and the namespace beside it, also when the attribute stands in another type or is generic. Diesis
+  went by the whole name, and took such a struct for a plain one. For these attributes, and for `InternalsVisibleTo`, it compares as the runtime does now. No C# compiler writes such an attribute by itself.
+- **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
+  itself, which can fail.
+
+**`diesis --propose` finds more examples with texts** ([263](https://github.com/michaelreaton/Diesis/issues/263)). It puts characters in front of the texts that the code names, and joins two of them. So it finds
+`"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`. It also tries two records
+that are equal, or differ in one part only.
+
+**A request when it finds a bug.** Beneath the first example against a claim about your code, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
+and others learn that their code can be checked, too. [It is a request and not a condition](../README.md#credit), and the licence is the same as before.
+
+**Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
+for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
+([details](lean-versions.md#lean-4331-to-4350)).
+
+**`--lean` holds a file to the version it names.** The tool `diesis` has one kernel for Lean 4.35.0 and 4.36.0, and now for 4.33.1 to 4.34.1 too. With `--lean 4.35.0`
+it still took a file that said 4.36.0, and the other way round, although the documents say that a file of another version is declined. The two have
+the same rules, so no verdict was wrong. For 4.33.1 to 4.34.1 it would matter, and now the kernel knows which version was asked for and declines every other one. That holds for `--changed` too,
+which has a record of an earlier run. Only `--arena-export` and `--show` still [read other versions](design.md#17-one-tool-for-all-lean-versions).
+
+**In a project, every module has to come from the project's own Lean.** `diesis` compared the compiled modules with each other, and Lean's own `Init.olean` only with the versions that it knows.
+
+**`diesis --why` and `diesis --seal`** find the version of an export by themselves now, as the other commands do. Before, they declined an export of Lean 4.37 or 4.38 unless `--lean` named the version.
+
+**Old headers of the Arena.** The kernel of 4.36.0 took some exports of 4.29.1 and 4.34.0-rc2, and of 4.34.1 and 4.35.0 without their commit, because the Lean Kernel
+Arena has such files. Now only `--arena-export` does. Make an export of 4.29.1 again with Lean 4.33.1 or later.
+
+**A file without a declaration** is still accepted, because nothing in it is wrong. But the last line said "every declaration was checked", which sounds like more
+than it is. It says "the file has no declaration, so nothing was checked" now, in every command and in the library, and the reason in a JSON report is
+`no-declarations`. The report of `diesis --changed` has a `reason` now, as the others have.
+
+**Diesis Largo is faster.** [Largo](../proving/largo/README.md), our checker with a proof of consistency in Lean, accepts Mathlib in 1,923 s by the clock and 1,898 s of
+processor time. With 2.2.0 it was 2,805 s and 2,580 s. The clock runs inside the checker, from the reading of its own basic library to the answer, and the processor time is that of the
+whole process.
+The library of con-leche takes 132 s of processor time in place of 309 s, because the rules can open the bytes of a text now. These are single runs with one
+thread, less than a day apart, on a computer that was overloaded with other work. Measured on the same day, 100,000 declarations of Mathlib take 27% fewer instructions than with 2.2.0.
+[All numbers](../proving/largo/DETAILS.md#what-it-accepts)
+
+- What Largo proves is the same, and so are its answers for the tests of the Lean Kernel Arena: 551 of 564 right, 13 declined, none wrong.
+- It needs a little more memory for Mathlib, 12.1 GiB in place of 11.6, and more for cslib, 6.1 in place of 4.5. It keeps what the levels of a constant make of its type.
+- A search finds the steps of a check, and what it does not find goes a slower way. After one constant that was too deep for the stack, and sometimes after one that was too large, 2.2.0 did not
+  search any more in the rest of the file. No answer was wrong because of it. Now only that constant is left out.
+- The search asks for no product that could have more than 128 MiB. Before, a much larger one ended the check with an exception. One that would just fit is not asked for either, so a
+  theorem about two numbers that together have one bit more than that can be declined now.
+- With `--trees`, a damaged line ended the program with an exception. The file is declined now, and so is an empty one, as an empty export is.
+- `--why` and `--trace` print MiB and say so. They called it MB.
+- The list of [what you trust](../proving/largo/README.md#what-you-trust) names every file of the reader. It had left out `LineReader.cs`, `Trees.cs` and `TreeFile.cs`.
+
+## Changes in 2.2.0
 
 This version is about [proofs of C# methods](../proving/docs/compiled-code.md): more methods have a model, more claims are proved without help, and the
-models that 2.1.1 had wrong are refused.
+models that 2.1.1 had wrong are refused. The kernel does the same checks with [fewer instructions](performance.md#changes-for-220).
 
-**Please update if you prove C# methods with 2.1.1 or older.** In eleven cases a proof could say something false about the method. We found them ourselves, by
-attacking our own models; no user has reported one.
+**Please update, whatever you use Diesis for.** This version repairs a wrong verdict of the kernel, and models of C# methods that did not say what .NET does.
+
+**Several workers could accept a proof of `False`.** When more than one worker checks an exported file, 2.0.0, 2.1.0 and 2.1.1 can accept a false theorem without
+naming an axiom. Several workers check with `--jobs`, with `--changed`, in the [GitHub Action](github-action.md), and in the library with `Threads`. `--changed` and
+the action take up to eight by themselves. The file has to be made for it: with 1.4 million terms or more, and none of them in its last 64 KB. Diesis gives every
+loaded term a number, so that it knows quickly which terms are the same. Without a term near the end it guesses from the size of the file how many there are. It
+guessed too many here, and the places that were left over stood for terms that it made later, all with one number.
+
+- Lean's own exporter can write a file that ends like that, if its last declaration is a type with several hundred constructors: with 900 of them, the last 133 KB had no term. So somebody who
+  wants to mislead you may get there with a Lean project as well. We have not built one. The verdict on an honest file was right all the same: where every proof is right, there is nothing
+  wrong to accept. For `Init` and for the first 100,000 declarations of Mathlib every number belongs to a loaded term.
+- One worker refuses the file, and so does 1.7.4, the version before 2.0.0. The second kernel refuses it too, but 2.1.1 asks it about a file of this size only with `--second all`.
+- `diesis` in a project folder is not affected. It reads what Lean has compiled, without these numbers.
+
+We found this ourselves on 31 December 2026, in a review before this version. A model of another maker suspected the place, and two more made files that show it.
+There are numbers for loaded terms only now, and `PlacesWithoutATermTests` checks such files with a right and with a false proof.
+
+**If you prove C# methods:** in eleven cases a proof could say something false about the method. We found them ourselves, by
+looking for examples where a model and .NET differ; no user has reported one. Two more are known and not repaired yet. They are the last ones in this list.
 
 **An object that is not finished** ([217](https://github.com/michaelreaton/Diesis/issues/217)). We asked for a model of 161,766 methods of 85 public
 libraries, and none of the 33,262 that get one is of this kind:
@@ -81,6 +203,18 @@ Next(int x) => x + x;` in the interface, the type that stands for `T` can have a
 there. Such a method is refused now. For a method that is given such an object, the documents now say what its model takes for granted: that somebody else
 keeps the object until the method ends.
 
+**A `Memory<T>` or span that a method reads before it writes it.** C# does not allow that, but Visual Basic does. .NET gives an empty one, and the model had null for it,
+which a `Memory<T>` cannot be. Such a method is refused now.
+
+**Known, and not repaired in this version.** Both need unusual code, and 2.1.1 has them, too. We found them in the last review and did not want to keep the
+repair of the kernel waiting for them:
+
+- **Two types that look the same to Diesis** ([259](https://github.com/michaelreaton/Diesis/issues/259)). Two libraries of a program can each have an
+  `internal enum Level` in one namespace, made of `byte` in one and of `sbyte` in the other. Where both stand for a type parameter, as in `Level?`, or where an object is
+  asked whether it is one, Diesis can take the second for the first. The same goes for a type with the name `@int`, and for `A<int>.B` beside `A.B<int>`.
+- **A `readonly` field that a constructor hands on by `ref` or `out`, together with its object** ([260](https://github.com/michaelreaton/Diesis/issues/260)).
+  With `Fill(this, ref _count)` in a constructor or an `init` setter, the model of `Fill` takes for granted that `_count` of the object stays as it is.
+
 **A tool that ended with an error:** a method that carries a number in an object over a loop, as in `object box = x`, has a model now
 ([223](https://github.com/michaelreaton/Diesis/issues/223)). A loop after which a variable may have no object any more, as in
 `for (…) last = given;` with a `Stamp? given`, ended with an internal error. It is refused with its reason now
@@ -142,16 +276,16 @@ compares with `==`. Before, a claim could take the place of such a test without 
 - Static constructors with loops, tables and calls of the program's own methods. They are followed to their end.
 - A private array that an object made for itself needs no condition about different places any more.
 
-Of the 161,766 methods of the 85 public libraries, 36,865 have a model now, 3,659 more than with 2.1.1, and none of them has lost its model. We ran 33,565 of
-them on .NET 11 and 33,424 on .NET 10 beside their models, more than two million runs on each, and all gave the same. The others could not be run here,
-most of them because a library that they need was not there.
+Of the 202,185 methods of 99 public libraries, 47,873 have a model now, 8,237 more than with 2.1.1. 93 that had one are refused now, 66 of them for one struct of
+one library. The [progress report](../proving/docs/progress.md) has the count for each library. For 85 of them we ran the methods beside their models, 36,591 on .NET 11 and
+36,450 on .NET 10, with more than two million inputs on each, and all gave the same. The others could not be run here, most of them because a library that they need was not there.
 
 **More claims proved without help.** The new tactic `by_its_walk` goes through a method in the order in which it runs, and finds by itself what holds before
 every round of a loop. Of 500 true claims about public libraries that we work with it proves 393, and of 113 others that we had kept aside 74
 ([209](https://github.com/michaelreaton/Diesis/issues/209)).
 
 **Diesis Largo is fast enough for whole libraries** ([205](https://github.com/michaelreaton/Diesis/issues/205)). [Largo](../proving/largo/README.md) is our checker with
-a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now it accepts Mathlib in 2,580 s with 11.9 GB of memory, and gives the right answer
+a proof of consistency in Lean. 2.1.1 was too slow for the large libraries. Now it accepts Mathlib in 2,580 s of processor time with 11.6 GiB of memory, and gives the right answer
 for 551 of 564 tests of the Lean Kernel Arena, up from 542. The other 13 are declined, and none is wrong. The rules of con-leche stand as methods in C# now, each
 one proved, and a search without a proof asks for one after the other. The claim is about what a theorem says, not about which proof of it was checked.
 

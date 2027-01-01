@@ -108,7 +108,7 @@ public class SpanTests
         string path = CompiledCodeSupport.Samples(true);
         CodeModels models = CompiledCodeTests.ModelsOf(path, "Diesis.Samples.Spans." + method);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         MethodModel model = models.Methods.Single(m => m.Model.Method.Name == method).Model;
         System.Reflection.MethodBase compiled = CompiledCodeSupport.Loaded(context.LoadFromAssemblyPath(path), model.Method);
         int exceptions = 0, results = 0;
@@ -122,7 +122,6 @@ public class SpanTests
                     if (exception is null) results++;
                     else exceptions++;
                 }
-        context.Unload();
         Assert.True(results > 50 && exceptions > 300, $"{results} results, {exceptions} exceptions");
     }
 

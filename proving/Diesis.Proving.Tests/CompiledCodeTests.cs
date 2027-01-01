@@ -56,7 +56,11 @@ public class CompiledCodeTests
     private const string Conditions = "Diesis.Samples.Conditions Diesis.Samples.Valve";
     /// <summary>LINQ over arrays and lists.</summary>
     private const string Queries = "Diesis.Samples.Queries Diesis.Samples.Cart Diesis.Samples.Busy.Add Diesis.Samples.Busy.ReadsItsOwnList Diesis.Samples.Busy.TakesAnotherArray Diesis.Samples.Busy.CountsItsCalls";
+    private const string QueriesOfAPart = "Diesis.Samples.QueriesOfAPart";
     private const string QueriesOfReals = "Diesis.Samples.QueriesOfReals";
+    private const string QueriesInOrder = "Diesis.Samples.QueriesInOrder";
+    private const string QueriesOfTexts = "Diesis.Samples.QueriesOfTexts";
+    private const string QueriesInOrderOfReals = "Diesis.Samples.QueriesInOrderOfReals";
     /// <summary>Views of arrays. .NET cannot hand over a span by reflection, so methods that are given one are run by those that are given an array.</summary>
     private const string Spans = "Diesis.Samples.Spans";
 
@@ -174,7 +178,7 @@ public class CompiledCodeTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = HasConditions(type) ? ModelsWithConditionsOf(path, type) : ModelsOf(path, type);
         // Both builds have one name, so each is loaded on its own.
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         int runs = 0;
         var wrong = new List<string>();
@@ -200,7 +204,6 @@ public class CompiledCodeTests
                 }
             }
         });
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -261,8 +264,16 @@ public class CompiledCodeTests
     [InlineData(Recursions, false, 200, 2500)]
     [InlineData(Queries, true, 200, 5000)]
     [InlineData(Queries, false, 200, 5000)]
+    [InlineData(QueriesOfAPart, true, 300, 5000)]
+    [InlineData(QueriesOfAPart, false, 300, 5000)]
     [InlineData(QueriesOfReals, true, 300, 1000)]
     [InlineData(QueriesOfReals, false, 300, 1000)]
+    [InlineData(QueriesInOrder, true, 300, 10000)]
+    [InlineData(QueriesInOrder, false, 300, 10000)]
+    [InlineData(QueriesOfTexts, true, 300, 5000)]
+    [InlineData(QueriesOfTexts, false, 300, 5000)]
+    [InlineData(QueriesInOrderOfReals, true, 1000, 3000)]
+    [InlineData(QueriesInOrderOfReals, false, 1000, 3000)]
     [InlineData(Spans, true, 400, 4500)]
     [InlineData(Spans, false, 400, 4500)]
     [InlineData(Texts, true, 1000, 25000)]
@@ -276,7 +287,7 @@ public class CompiledCodeTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = HasConditions(type) ? ModelsWithConditionsOf(path, type) : ModelsOf(path, type);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(3);
         int runs = 0;
@@ -293,7 +304,6 @@ public class CompiledCodeTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception ?? result?.Literal.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -363,7 +373,11 @@ public class CompiledCodeTests
     [InlineData(Processors)]
     [InlineData(Bits)]
     [InlineData(Queries)]
+    [InlineData(QueriesOfAPart)]
     [InlineData(QueriesOfReals)]
+    [InlineData(QueriesInOrder)]
+    [InlineData(QueriesInOrderOfReals)]
+    [InlineData(QueriesOfTexts)]
     public void A_method_has_one_model_however_the_compiler_wrote_it(string type)
         => Assert.Equal((HasConditions(type) ? ModelsWithConditionsOf(CompiledCodeSupport.Samples(true), type) : ModelsOf(CompiledCodeSupport.Samples(true), type)).Write(),
             (HasConditions(type) ? ModelsWithConditionsOf(CompiledCodeSupport.Samples(false), type) : ModelsOf(CompiledCodeSupport.Samples(false), type)).Write());
@@ -615,7 +629,7 @@ public class CompiledCodeTests
     [InlineData("Twins", "two references that may be to one place")]
     [InlineData("TwinOfRows", "two references that may be to one place")]
     [InlineData("TwinOfArray", "two references that may be to one place")]
-    [InlineData("Sorted", "the method System.Collections.Generic.List<int>.Sort()")]
+    [InlineData("Sorted", "the method System.Collections.Generic.List<System.Decimal>.Sort()")]
     [InlineData("SameSpot", "a comparison of objects")]
     [InlineData("Room", "a new array of objects")]
     [InlineData("Caught", "a call that can fail in a try block")]
@@ -829,7 +843,8 @@ public class CompiledCodeTests
     [InlineData("OfRows", "a new array of objects")]
     [InlineData("ByAName", "the method System.Array.Sort<string>(string[])")]
     [InlineData("WithLongNumbers", "the method System.Array.Copy(System.Array, System.Array, long)")]
-    [InlineData("SortsIntegers", "the method System.Array.Sort<int>(int[])")]
+    [InlineData("SortsDecimals", "the method System.Array.Sort<System.Decimal>(System.Decimal[])")]
+    [InlineData("SortsDecimalsInASpan", "the method System.MemoryExtensions.Sort<System.Decimal>(System.Span<System.Decimal>)")]
     [InlineData("IntoTheCallers", "two references that may be to one place")]
     [InlineData("AddsRows", "an array or object that others have in a list or dictionary")]
     [InlineData("AddsSacks", "an array or object that others have in a list or dictionary")]
@@ -883,13 +898,29 @@ public class CompiledCodeTests
     [InlineData("PlainSum", "a sum of whole numbers that .NET adds in another order on each kind of processor (Sum(x => x) goes from the first to the last)")]
     [InlineData("PlainSumOfAList", "a sum of whole numbers that .NET adds in another order on each kind of processor (Sum(x => x) goes from the first to the last)")]
     [InlineData("MeanOfLongs", "a sum of whole numbers that .NET adds in another order on each kind of processor (Sum(x => x) goes from the first to the last)")]
-    [InlineData("AnySelected", "the question whether a Select gives anything")]
+    [InlineData("AnySelected", "Any of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("LastThatCanFail", "Last of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("LastLetterThatCanFail", "Last of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("JoinedWords", "a LINQ pipeline that is used by something else than LINQ")]
+    [InlineData("DifferentPrices", "System.Linq.Enumerable.Distinct<System.Decimal>(System.Collections.Generic.IEnumerable<System.Decimal>) of a type with an equality of its own")]
+    [InlineData("LastThatCounts", "Last of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("PartOfWhatFails", "Sum of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("TwiceAPart", "Count of a query with a lambda that can fail or change something, which LINQ does not always call")]
+    [InlineData("DifferentDeals", "System.Linq.Enumerable.Distinct<Diesis.Samples.Deal>(System.Collections.Generic.IEnumerable<Diesis.Samples.Deal>) of a type with an equality of its own")]
     [InlineData("Given", "a LINQ pipeline that is given back")]
     [InlineData("HandedOn", "a LINQ pipeline that is used by something else than LINQ")]
     [InlineData("WalkedByHand", "a LINQ pipeline that is used by something else than LINQ")]
     [InlineData("WithIndex", "the method System.Linq.Enumerable.Where<int>(System.Collections.Generic.IEnumerable<int>, System.Func<int, int, bool>)")]
-    [InlineData("LastOne", "the method System.Linq.Enumerable.Last<int>(System.Collections.Generic.IEnumerable<int>)")]
-    [InlineData("Ordered", "the method System.Linq.Enumerable.OrderBy<int, int>(System.Collections.Generic.IEnumerable<int>, System.Func<int, int>)")]
+    [InlineData("OrderedTexts", "an order of texts, which is another one for each culture")]
+    [InlineData("OrderedByWhatFails", "ToArray of a query with an order and a lambda that can fail or change something, which LINQ calls in an order of its own")]
+    [InlineData("FailsBehindAnOrder", "ToArray of a query with an order and a lambda that can fail or change something, which LINQ calls in an order of its own")]
+    [InlineData("CountsKeys", "First of a query with an order and a lambda that can fail or change something, which LINQ calls in an order of its own")]
+    [InlineData("OrderedByAComparer", "an interface")]
+    [InlineData("OrderedByAStruct", "System.Linq.Enumerable.ThenBy<System.ValueTuple<int, Diesis.Samples.Line>, System.ValueTuple<int, int>>(System.Linq.IOrderedEnumerable<System.ValueTuple<int, Diesis.Samples.Line>>, System.Func<System.ValueTuple<int, Diesis.Samples.Line>, System.ValueTuple<int, int>>) with a key that has an order of its own")]
+    [InlineData("OrderedAndGiven", "a LINQ pipeline that is given back")]
+    [InlineData("OrderOfAnother", "an interface")]
+    [InlineData("ChangesAfterAnOrder", "a new array of objects")]
+    [InlineData("ChangesTheLowest", "a result that the caller may have already")]
     [InlineData("LargestRealOfAList", "the method System.Linq.Enumerable.Max(System.Collections.Generic.IEnumerable<double>)")]
     [InlineData("MadeOutsideOfTheLoop", "a loop that changes which array or object a variable has")]
     [InlineData("EitherOne", "a choice between objects")]
@@ -908,6 +939,21 @@ public class CompiledCodeTests
             Assert.Equal(construct, Assert.Throws<NotModeledException>(() => ModelsOf(CompiledCodeSupport.Samples(optimized), "Diesis.Samples.RefusedQueries." + method)).Construct);
     }
 
+    /// <summary>
+    /// A lambda that gives back what it is given need not be called to know the order, and <c>Any</c> does not need what a <c>Select</c> gives. But it can ask on the way whether something is there, and .NET calls it.
+    /// </summary>
+    [Theory]
+    [InlineData("RefusedQueries.OrderedWhileAFieldIsAsked", "the field Tag that is null")]
+    [InlineData("RefusedQueries.OrderedAgainWhileAFieldIsAsked", "the field Tag that is null")]
+    [InlineData("RefusedQueries.OrderedWhileAFieldIsRead", "the field Tag that is null")]
+    [InlineData("RefusedQueries.AnyThatIsAsked", "a call of a method that asks whether something is there")]
+    [InlineData("OrderedBeforeItIsWhole.new", "the field Sorted that is null")]
+    public void A_lambda_that_asks_for_something_is_not_left_out(string method, string construct)
+    {
+        foreach (bool optimized in new[] { true, false })
+            Assert.Equal(construct, Assert.Throws<NotModeledException>(() => ModelsOf(CompiledCodeSupport.Samples(optimized), "Diesis.Samples." + method)).Construct);
+    }
+
     /// <summary>.NET says that a list was changed while something went through it, and sees what is written into the array. No model does.</summary>
     [Theory]
     [InlineData("ChangesItsOwnList")]
@@ -919,11 +965,13 @@ public class CompiledCodeTests
     }
 
     /// <summary>.NET 11 asks a span, and .NET 10 asks LINQ.</summary>
-    [Fact]
-    public void The_largest_double_is_refused()
+    [Theory]
+    [InlineData("LargestReal")]
+    [InlineData("LargestAnswer")]
+    public void The_largest_of_numbers_with_NaN_and_of_answers_is_refused(string method)
     {
         foreach (bool optimized in new[] { true, false })
-            Assert.Contains(".Max", Assert.Throws<NotModeledException>(() => ModelsOf(CompiledCodeSupport.Samples(optimized), "Diesis.Samples.RefusedQueries.LargestReal")).Construct, StringComparison.Ordinal);
+            Assert.Contains(".Max", Assert.Throws<NotModeledException>(() => ModelsOf(CompiledCodeSupport.Samples(optimized), "Diesis.Samples.RefusedQueries." + method)).Construct, StringComparison.Ordinal);
     }
 
     /// <summary>A span that only reads is no reference through which anybody writes, unless somebody makes one of it.</summary>
@@ -968,13 +1016,12 @@ public class CompiledCodeTests
         {
             string path = CompiledCodeSupport.Samples(optimized);
             Assert.Equal("a static field for an array that other code can change", Assert.Throws<NotModeledException>(() => ModelsOf(path, "Diesis.Samples.RefusedTablesInSpans.Of" + name)).Construct);
-            var context = new System.Runtime.Loader.AssemblyLoadContext("tables", isCollectible: true);
+            var context = LoadedCopies.New("tables");
             Type compiled = context.LoadFromAssemblyPath(path).GetType("Diesis.Samples.RefusedTablesInSpans")!;
             MethodInfo read = compiled.GetMethod("Of" + name)!;
             Assert.Equal(3, read.Invoke(null, [0]));
             compiled.GetMethod("Write" + name)!.Invoke(null, null);
             Assert.NotEqual(3, read.Invoke(null, [0]));
-            context.Unload();
         }
     }
 

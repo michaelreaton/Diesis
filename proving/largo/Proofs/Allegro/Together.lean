@@ -110,7 +110,7 @@ theorem Is.back {a b : M} (g : Good nm D env a) (le : (table a).Le (table b)) {t
 
 /-- All that the invariant of the rules looks at. -/
 def core (m : M) :=
-  (m._nodes, m._nodeCount, m._facts, m._factCount, m._numbers, m._numberCount, m._constants, m._session, m._subject, m._valueCount, m._values, m._rows, m._rowCount, m._numberType, m._zeroName, m._successorName, m._true, m._false, m._textType)
+  (m._nodes, m._nodeCount, m._facts, m._factCount, m._numbers, m._numberCount, m._constants, m._session, m._subject, m._valueCount, m._values, m._rows, m._rowCount, m._numberType, m._zeroName, m._successorName, m._true, m._false, m._textType, m._levelFacts, m._levelFactCount)
 
 theorem table_core {a b : M} (h : core b = core a) : table b = table a := by
   simp only [core, Prod.mk.injEq] at h
@@ -122,14 +122,14 @@ theorem table_core {a b : M} (h : core b = core a) : table b = table a := by
 theorem Good.sameCore {a b : M} (g : Good nm D env a) (h : core b = core a) : Good nm D env b := by
   have T := table_core h
   simp only [core, Prod.mk.injEq] at h
-  obtain ⟨e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, e16, e17, e18, e19⟩ := h
+  obtain ⟨e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, e16, e17, e18, e19, e20, e21⟩ := h
   have n : ∀ t, node b t = node a t := fun t => by simp only [node, e1, e2]
   have v : ∀ t, big b t = big a t := fun t => by simp only [big, e5, e6]
   have f : ∀ t, Allegro.fact b t = Allegro.fact a t := fun t => by simp only [Allegro.fact, e3, e4]
   have c : ∀ t, Allegro.constant b t = Allegro.constant a t := fun t => by simp only [Allegro.constant, e7]
   have r : ∀ t, row b t = row a t := fun t => by simp only [row, e12]
   refine ⟨e2 ▸ g.some, by rw [e2, e1]; exact g.room, e1 ▸ g.size, by rw [n]; exact g.first, fun t k => ?_, fun t k => ?_, by rw [e6, e5]; exact g.roomNumbers, e5 ▸ g.sizeNumbers, e4 ▸ g.someFacts, by rw [e4, e3]; exact g.roomFacts,
-    e3 ▸ g.sizeFacts, fun t k => ?_, by rw [f]; exact g.firstFact, e13 ▸ g.someRows, by rw [e13, e12]; exact g.roomRows, e12 ▸ g.sizeRows, by rw [r]; exact g.firstRow, ?_, ?_, ?_⟩
+    e3 ▸ g.sizeFacts, fun t k => ?_, by rw [f]; exact g.firstFact, e13 ▸ g.someRows, by rw [e13, e12]; exact g.roomRows, e12 ▸ g.sizeRows, by rw [r]; exact g.firstRow, ?_, ?_, ?_, by rw [T]; exact g.kept.grow (.refl _) e20 e21 fun x k => by rw [c]; exact k⟩
   · rw [T]; exact g.nodes t (n t ▸ k)
   · rw [n] at k ⊢; rw [v, e6]; exact g.numbers t k
   · rw [f] at k ⊢; rw [T]; exact g.facts t k
@@ -184,7 +184,7 @@ theorem Good.laterReleased {j' : M} (g : Good nm D env (released j)) (g' : Good 
     (nodes : ∀ i, i < j._nodeCount.toNat → j'._nodes.getD i nothing = j._nodes.getD i nothing) (values : ∀ i, i < j._numberCount.toNat → j'._numbers.getD i (BigInteger.of 0) = j._numbers.getD i (BigInteger.of 0))
     (more : j._nodeCount.toNat ≤ j'._nodeCount.toNat) (more' : j._numberCount.toNat ≤ j'._numberCount.toNat) : Good nm D env (released j') := by
   simp only [setup, Prod.mk.injEq] at s
-  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, _, _, _, _, _, _, _, s9⟩ := s
+  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, _, _, _, _, _, _, _, s9, s10, s11⟩ := s
   have n : ∀ t, node (released j') t = node (released j) t := fun t => by
     rw [released_node_if, released_node_if, s7]
     split
@@ -204,7 +204,7 @@ theorem Good.laterReleased {j' : M} (g : Good nm D env (released j)) (g' : Good 
     have := g'.someFacts
     rw [fact_if, fact_if, ite_eq_left (show (0#32).toNat < (released j')._factCount.toNat from Nat.zero_lt_one), ite_eq_left (show (0#32).toNat < _ from this)]; rfl
   refine ⟨by have := g.some; simpa only [released, s7] using this, ?_, g'.size, by rw [n]; exact g.first, fun t k => ?_, fun t k => ?_, ?_, g'.sizeNumbers, Nat.le_refl 1, Nat.le_trans g'.someFacts g'.roomFacts, g'.sizeFacts, fun t k => ?_,
-    by rw [f]; exact g'.firstFact, Nat.le_refl 1, Nat.le_trans g'.someRows g'.roomRows, g'.sizeRows, g'.firstRow, .none (show 0#32 ≠ 1#32 by decide) (show 0#32 ≠ 2#32 by decide), ?_, ?_⟩
+    by rw [f]; exact g'.firstFact, Nat.le_refl 1, Nat.le_trans g'.someRows g'.roomRows, g'.sizeRows, g'.firstRow, .none (show 0#32 ≠ 1#32 by decide) (show 0#32 ≠ 2#32 by decide), ?_, ?_, by rw [T]; exact LevelFactsOk.grow (m := released j) (m' := released j') (.refl _) s10 s11 (fun x k => by rw [c]; exact k) g.kept⟩
   · have := g'.room; simp only [released, s7]; omega
   · rw [T]; exact g.nodes t (n t ▸ k)
   · rw [n] at k ⊢; rw [v]
@@ -233,7 +233,7 @@ theorem Joined.kept {j' : M} (h : Joined E j) (k : ∀ nm, Agrees j nm → Kept 
   have s := k0.setup
   have s' := s
   simp only [setup, Prod.mk.injEq] at s'
-  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16⟩ := s'
+  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, _, _⟩ := s'
   have back : ∀ nm, Agrees j' nm → Agrees j nm := fun nm a k z l => by
     have := a k z (by rw [s11]; exact l)
     simpa only [V, s9, s10] using this

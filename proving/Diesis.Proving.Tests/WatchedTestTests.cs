@@ -26,7 +26,7 @@ public sealed class CompilationGroup
 [Collection(CompilationGroup.Name)]
 public class WatchedTestTests
 {
-    private static ClaimResult Run(string oldTest, params Type[] apart)
+    internal static ClaimResult Run(string oldTest, params Type[] apart)
     {
         (string states, string print) = Agreed("Claims.sign_is_one_of_three");
         return CodeProofsTests.Proofs.CheckByRunning(new CodeClaim
@@ -54,10 +54,9 @@ public class WatchedTestTests
         int calls = 0;
         AppContext.SetData("Diesis.Samples.Others", () =>
         {
-            var others = new System.Runtime.Loader.AssemblyLoadContext("others", isCollectible: true);
+            var others = LoadedCopies.New("others");
             Type integers = others.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers", throwOnError: true)!;
             Assert.Equal(3, integers.GetMethod("Midpoint")!.Invoke(null, [2, 4]));
-            others.Unload();
             calls++;
         });
         try
@@ -78,7 +77,7 @@ public class WatchedTestTests
     {
         AppContext.SetData("Diesis.Samples.Others", static () =>
         {
-            var others = new System.Runtime.Loader.AssemblyLoadContext("others", isCollectible: true);
+            var others = LoadedCopies.New("others");
             MethodInfo midpoint = others.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers", throwOnError: true)!.GetMethod("Midpoint")!;
             var call = new DynamicMethod("call", typeof(int), [], typeof(WatchedTestTests).Module, skipVisibility: true);
             ILGenerator code = call.GetILGenerator();
@@ -87,7 +86,6 @@ public class WatchedTestTests
             code.Emit(OpCodes.Call, midpoint);
             code.Emit(OpCodes.Ret);
             Assert.Equal(3, call.CreateDelegate<Func<int>>()());
-            others.Unload();
         });
         try
         {
@@ -111,11 +109,10 @@ public class WatchedTestTests
         {
             while (!stop.IsCancellationRequested)
             {
-                var context = new System.Runtime.Loader.AssemblyLoadContext("others", isCollectible: true);
+                var context = LoadedCopies.New("others");
                 context.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true));
                 Type tests = context.LoadFromAssemblyPath(path).GetTypes().Single(static t => t.GetMethod("Busy") is not null);
                 Assert.Equal(3, tests.GetMethod("Busy")!.Invoke(null, [3]));
-                context.Unload();
             }
         }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
         try
@@ -136,6 +133,22 @@ public class WatchedTestTests
         Assert.Equal(["Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()"], LeftOut(Run("SignAndHidden", Sample("Shelf"))));
         Assert.Equal(["Diesis.Samples.Shelf.ToString()", "Diesis.Samples.Shelf.new(int)"], LeftOut(Run("SignAndHidden", Sample("Counter"))));
         Assert.DoesNotContain("Another test", Run("SignAndHidden", Sample("Shelf")).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The compiler has written the methods of these properties. The theorem says nothing about the fields behind them, and the code of the old test does not name them.</summary>
+    [Fact]
+    public void A_property_that_only_reflection_uses_is_found_when_the_old_test_runs()
+        => Assert.Equal(["Diesis.Samples.Cell.get_Row()", "Diesis.Samples.ForATypeParameter.Middle..cctor()", "Diesis.Samples.ForATypeParameter.Middle.get_Last()", "Diesis.Samples.ForATypeParameter.Middle.set_Last(int)", "Diesis.Samples.Integers.Midpoint(int, int)"], LeftOut(Run("SignAndHiddenProperties")));
+
+    /// <summary>The theorem speaks about payments, and so about the two properties of one.</summary>
+    [Fact]
+    public void A_property_of_what_the_theorem_speaks_about_needs_no_mention_when_the_old_test_runs()
+    {
+        const string Theorem = "Claims.payments_add_in_any_order";
+        Type payment = Sample("Payment");
+        (string states, string print) = Agreed(Theorem, payment);
+        ClaimResult result = CodeProofsTests.Proofs.CheckByRunning(new CodeClaim { Theorem = Theorem, States = states, Fingerprint = print, AboutTypes = [payment], Otherwise = Old("PaymentsAdd") });
+        Assert.Equal(["Diesis.Samples.Payment.new(long, string)"], LeftOut(result));
     }
 
     [Fact]

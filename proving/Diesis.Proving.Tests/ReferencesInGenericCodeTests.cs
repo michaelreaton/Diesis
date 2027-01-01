@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -51,7 +50,7 @@ public sealed class ReferencesInGenericCodeTests
         {
             string path = CompiledCodeSupport.Samples(optimized);
             using var library = CodeLibrary.Beside(path);
-            var context = new AssemblyLoadContext("references", isCollectible: true);
+            var context = LoadedCopies.New("references");
             CilMethod method = Assert.Single(CodeModels.Find(library.Open(path), Samples + "KnownReferences." + name));
             var models = new CodeModels();
             models.AddWithCondition(method);
@@ -64,7 +63,6 @@ public sealed class ReferencesInGenericCodeTests
                 (ModelValue[] given, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(model, compiled, input, place => Assert.Fail($"{call} changes {place}"));
                 Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"{call}: the model {ends}");
             }
-            context.Unload();
         }
     }
 

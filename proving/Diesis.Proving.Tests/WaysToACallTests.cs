@@ -50,7 +50,7 @@ public class WaysToACallTests
     public void On_each_way_the_method_of_the_object_runs(bool optimized, string above, string below, string expectedKnown, string expectedExact)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("ways", isCollectible: true);
+        var context = LoadedCopies.New("ways");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -100,7 +100,6 @@ public class WaysToACallTests
                     }
                 }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong.DistinctBy(static w => w[..w.IndexOf(" on (", StringComparison.Ordinal)]))}");
         string[] expected = expectedExact.Split(' ');
         Assert.True(expected.Order(StringComparer.Ordinal).SequenceEqual(exact.Order(StringComparer.Ordinal)), $"no longer with a condition: {string.Join(" ", expected.Except(exact))}\nnew with one: {string.Join(" ", exact.Except(expected))}\nknown: {string.Join(" ", known)}");

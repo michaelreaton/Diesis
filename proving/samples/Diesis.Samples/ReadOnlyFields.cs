@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -260,6 +262,243 @@ internal static class RefusedReadOnlyFields
 
     internal static class ReadsABox { private static readonly int X; static ReadsABox() { for (int i = 0; i < 1; i++) X += Box<int>.Value; } public static int Of() => X; }
     internal static class ReadsAnAssignedBox { private static readonly int X; static ReadsAnAssignedBox() { for (int i = 0; i < 1; i++) X += AssignedBox<int>.Value; } public static int Of() => X; }
+}
+
+/// <summary>
+/// Constructors that hand on a reference to a <c>readonly</c> field of their object while they run. Whoever is given the object as well sees the field change. <c>Seen</c> is what such a method gave.
+/// </summary>
+internal static class FieldsHandedOn
+{
+    public static int Beside(Counting it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInASetter(Setting it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInAnother(Holder it, ref int number) { number = 5; return it.Of.Value; }
+    public static int BesideOfItself(Filling it, ref int number) => it.Fill(ref number);
+    public static int Alone(Placed it, ref int number) { number = 5; return it.Value; }
+    public static int AloneInAStruct(Placed it, ref Spot spot) { spot = new Spot(5); return it.First; }
+    public static int BesideInACollection(Finding it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInAQuestion(Asking<Answer> it, ref Answer answer) { answer = new Answer(5); return it.Of.Number; }
+    public static int BesideOfAKnownOne(KnownToAll it, ref int number) { number = 5; return it.Value; }
+    public static int BesideOfAHandle(ByAHandle it, ref int number) { number = 5; return it.Value; }
+    public static int BesideInABaseClass(BelowAKnownOne it, ref int number) { number = 5; return it.Value; }
+    public static int BesideByADistance(ByADistance it, ref int number) { number = 5; return it.Value; }
+    public static int AloneWhileItReads(Read it, ref int number) { number = 5; return it.Value; }
+
+    internal readonly struct Spot(int value)
+    {
+        public int Value { get; } = value;
+    }
+
+    internal sealed class Counting
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Counting(int value) { _value = value; Seen = Beside(this, ref _value); }
+    }
+
+    internal sealed class Setting
+    {
+        private readonly int _value;
+        public static int Seen { get; private set; }
+        public int Value { get => _value; init { _value = value; Seen = BesideInASetter(this, ref _value); } }
+        public Setting(int value) => _value = value;
+    }
+
+    internal sealed class Held
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Held(int value) { _value = value; Seen = BesideInAnother(new Holder(this), ref _value); }
+    }
+
+    internal sealed class Holder(Held of)
+    {
+        public Held Of { get; } = of;
+    }
+
+    internal sealed class Filling
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Filling(int value) { _value = value; Seen = Fill(ref _value); }
+        public int Fill(ref int number) { number = 5; return _value; }
+    }
+
+    /// <summary>Nobody here has the object beside a field of it. The place of a struct goes to its constructor in every such line of C#.</summary>
+    internal sealed class Placed
+    {
+        private readonly int _value;
+        private readonly Spot _spot;
+        public int Value => _value;
+        public int First => _spot.Value;
+        public Placed(int value) { Set(ref _value, value); _spot = new Spot(value); }
+        private static void Set(ref int number, int value) => number = value;
+    }
+
+    /// <summary>.NET says only what a collection can do. What this one does stands here, and it has the object.</summary>
+    internal sealed class Finding
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public Finding(int value)
+        {
+            _value = value;
+            var all = new Finder(this);
+            ((IReadOnlyDictionary<int, int>)all).TryGetValue(0, out _value);
+            Seen = all.Seen;
+        }
+    }
+
+    internal sealed class Finder(Finding of) : IReadOnlyDictionary<int, int>
+    {
+        public int Seen { get; private set; }
+        public bool TryGetValue(int key, out int value) { value = 0; Seen = BesideInACollection(of, ref value); return true; }
+        public int this[int key] => key;
+        public IEnumerable<int> Keys => [];
+        public IEnumerable<int> Values => [];
+        public int Count => 0;
+        public bool ContainsKey(int key) => false;
+        public IEnumerator<KeyValuePair<int, int>> GetEnumerator() => Enumerable.Empty<KeyValuePair<int, int>>().GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>A question of .NET that a struct answers where it stands, in the field.</summary>
+    internal sealed class Asking<T> where T : struct, IEquatable<Asking<T>>
+    {
+        private readonly T _of;
+        public T Of => _of;
+        public bool IsAnswered { get; }
+        public Asking(T of) { _of = of; IsAnswered = _of.Equals(this); }
+    }
+
+    internal struct Answer(int number) : IEquatable<Asking<Answer>>
+    {
+        public int Number { get; } = number;
+        public static int Seen { get; private set; }
+        public bool Equals(Asking<Answer>? other) { Seen = BesideInAQuestion(other!, ref this); return true; }
+    }
+
+    internal sealed class KnownToAll
+    {
+        private static KnownToAll? s_last;
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public KnownToAll(int value) { _value = value; s_last = this; Seen = Ask(ref _value); }
+        private static int Ask(ref int number) => BesideOfAKnownOne(s_last!, ref number);
+    }
+
+    internal sealed class ByAHandle
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public ByAHandle(int value)
+        {
+            _value = value;
+            var handle = GCHandle.Alloc(this);
+            Seen = Ask(GCHandle.ToIntPtr(handle), ref _value);
+            handle.Free();
+        }
+        private static int Ask(nint handle, ref int number) => BesideOfAHandle((ByAHandle)GCHandle.FromIntPtr(handle).Target!, ref number);
+    }
+
+    /// <summary>It gives away how far its field is from the beginning of the memory. With that anybody can find the field, until .NET moves the object. So no test does it.</summary>
+    internal sealed class ByADistance
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public nint Distance { get; }
+        public ByADistance(int value) { _value = value; Distance = To(ref _value); }
+        private static nint To(ref int number) => Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref number);
+    }
+
+    internal class AKnownOne
+    {
+        protected static AKnownOne? Last { get; private set; }
+        public AKnownOne() => Last = this;
+    }
+
+    internal sealed class BelowAKnownOne : AKnownOne
+    {
+        private readonly int _value;
+        public int Value => _value;
+        public int Seen { get; }
+        public BelowAKnownOne(int value) { _value = value; Seen = Ask(ref _value); }
+        private static int Ask(ref int number) => BesideInABaseClass((BelowAKnownOne)Last!, ref number);
+    }
+
+    /// <summary>What most programs do: the object is nobody's yet, and .NET or another method writes the field.</summary>
+    internal sealed class Read : Named
+    {
+        private readonly int _value;
+        private readonly int _other;
+        public int Value => _value + _other;
+        public Read(string text, Dictionary<string, int> known)
+            : base(text)
+        {
+            if (!int.TryParse(text, out _value)) known.TryGetValue(text, out _other);
+        }
+    }
+
+    internal abstract class Named(string name)
+    {
+        public string Name { get; } = name;
+    }
+}
+
+/// <summary>Fields that a method reads while the static constructor has not written them for the last time. What a model says of the method is what it does from then on.</summary>
+internal static class StillStarting
+{
+    public static int OfReadTooEarly() => ReadTooEarly.Of();
+    public static int OfReadThroughAPlace() => ReadThroughAPlace.Of();
+    public static int OfTableReadTooEarly(int at) => TableReadTooEarly.Of(at);
+    public static int OfReadInTime() => ReadInTime.Of();
+    public static int OfTableReadInTime(int at) => TableReadInTime.Of(at);
+
+    internal static class ReadTooEarly
+    {
+        private static readonly int X;
+        public static readonly int Seen;
+        static ReadTooEarly() { X = 1; Seen = Of(); X = 10; }
+        public static int Of() => X;
+    }
+
+    internal static class ReadThroughAPlace
+    {
+        private static readonly int X;
+        public static readonly int Seen;
+        static ReadThroughAPlace() { X = 1; Seen = Change(ref X); }
+        private static int Change(ref int number) { int before = Of(); number = 5; return before; }
+        public static int Of() => X;
+    }
+
+    internal static class TableReadTooEarly
+    {
+        private static readonly int[] Table = new int[4];
+        public static readonly int Seen;
+        static TableReadTooEarly() { Seen = Of(2); for (int i = 0; i < Table.Length; i++) Table[i] = i * i; }
+        public static int Of(int at) => Table[at & 3];
+    }
+
+    internal static class ReadInTime
+    {
+        private static readonly int X;
+        public static readonly int Seen;
+        static ReadInTime() { X = 1; X = 10; Seen = Of(); }
+        public static int Of() => X;
+    }
+
+    internal static class TableReadInTime
+    {
+        private static readonly int[] Table = new int[4];
+        public static readonly int Seen;
+        static TableReadInTime() { for (int i = 0; i < Table.Length; i++) Table[i] = i * i; Seen = Of(2); }
+        public static int Of(int at) => Table[at & 3];
+    }
 }
 
 /// <summary>Fields that other assemblies can name. The one with the old tests reads all of them, and writes to some.</summary>

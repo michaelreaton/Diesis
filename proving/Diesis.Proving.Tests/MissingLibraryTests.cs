@@ -124,17 +124,10 @@ public class MissingLibraryTests
     private static void WithSamples(bool optimized, bool isThere, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
         string folder = Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain"), path = Path.Combine(folder, Here + ".dll");
-        var context = new AssemblyLoadContext(Here, isCollectible: true);
-        try
-        {
-            CompiledCodeSupport.LoadCopy(context, Path.Combine(folder, Missing + ".dll"));
-            string runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-            using var library = new CodeLibrary(name => new[] { folder, runtime }.Select(f => Path.Combine(f, name + ".dll")).FirstOrDefault(p => File.Exists(p) && (isThere || name != Missing)));
-            run(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
-        }
-        finally
-        {
-            context.Unload();
-        }
+        AssemblyLoadContext context = LoadedCopies.New(Here);
+        CompiledCodeSupport.LoadCopy(context, Path.Combine(folder, Missing + ".dll"));
+        string runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        using var library = new CodeLibrary(name => new[] { folder, runtime }.Select(f => Path.Combine(f, name + ".dll")).FirstOrDefault(p => File.Exists(p) && (isThere || name != Missing)));
+        run(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
     }
 }

@@ -360,7 +360,7 @@ internal sealed partial class ClassesGiven
 
     /// <summary>The class of all objects of <c>Type</c> that .NET makes for types that exist.</summary>
     private CilType TypeOfTypes(CodeAssembly core)
-        => _typeOfTypes ??= core.TryFindType("System.RuntimeType", out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, (byte)SignatureTypeKind.Class)) : throw new NotModeledException("the type System.RuntimeType");
+        => _typeOfTypes ??= core.TryFindType("System.RuntimeType", out TypeDefinitionHandle type) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, 0)) : throw new NotModeledException("the type System.RuntimeType");
 
     private static bool IsOpen(CilType type) => (type.Kind == CilTypeKind.Other && type.Text.StartsWith('!')) || (type.Element is { } element && IsOpen(element)) || type.Arguments.Any(IsOpen);
 

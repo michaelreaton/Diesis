@@ -37,7 +37,7 @@ internal static partial class CodeTypes
                     if (ReservedNames.Contains(wish)) throw new NotModeledException("a name that is taken");
                     if (!names.Add(wish) && !names.Add(wish += "_of_" + LeanNames.Part(WithoutNumbers(home.NameOf(type))[(home.NameOf(type).LastIndexOf('.') + 1)..]))) throw new NotModeledException("a name that is taken");
                     int mark = model.CanBeNull ? MarkFor(home.NullMarkOf(getter), declared) : 0;
-                    fields.Add(new ModelField(wish, mark == 2 ? ModelType.OptionalOf(model) : model, gives) { Getter = (home, getter, CilContext.TextOf(of)), IsReadOnly = true, IsNeverNull = mark == 1 });
+                    fields.Add(new ModelField(wish, mark == 2 ? ModelType.OptionalOf(model) : model, gives) { Getter = (home, getter, CilContext.KeyOf(of)), IsReadOnly = true, IsNeverNull = mark == 1 });
                 }
                 catch (NotModeledException problem)
                 {
@@ -59,7 +59,7 @@ internal static partial class CodeTypes
     private static List<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType> Arguments)> WithAskedFor(CodeAssembly assembly, TypeDefinitionHandle handle, IReadOnlyList<CilType> arguments)
     {
         var all = new List<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType> Arguments)> { (assembly, handle, arguments) };
-        var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string)> { (assembly, handle, CilContext.TextOf(arguments)) };
+        var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string)> { (assembly, handle, CilContext.KeyOf(arguments)) };
         for (int i = 0; i < all.Count; i++)
         {
             (CodeAssembly from, TypeDefinitionHandle type, IReadOnlyList<CilType> of) = all[i];
@@ -68,7 +68,7 @@ internal static partial class CodeTypes
                 CilType declared = CilMethod.TypeAt(from, from.Metadata.GetInterfaceImplementation(asked).Interface, new CilContext(of, []));
                 CilType named = declared.Kind == CilTypeKind.Generic ? declared.Element! : declared;
                 (CodeAssembly home, TypeDefinitionHandle found) = named.Assembly!.Resolve(named.Handle);
-                if (seen.Add((home, found, CilContext.TextOf(declared.Arguments)))) all.Add((home, found, declared.Arguments));
+                if (seen.Add((home, found, CilContext.KeyOf(declared.Arguments)))) all.Add((home, found, declared.Arguments));
             }
         }
         return all;

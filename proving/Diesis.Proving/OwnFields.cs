@@ -38,7 +38,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
     private bool _hasLooked;
 
     /// <summary>Whether nobody has what is in a field but the object with the field.</summary>
-    public bool IsOwn(FieldDefinitionHandle field) => FactsOf(field).Own.Contains(field);
+    public bool IsOwn(FieldDefinitionHandle field) => CodeTypes.IsHidden(assembly, field) && FactsOf(field).Own.Contains(field);
 
     /// <summary>Whether a call can hand to a method what is in a field.</summary>
     /// <param name="field">A field for which <see cref="IsOwn"/> is true.</param>
@@ -110,7 +110,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
             if (method.RelativeVirtualAddress == 0)
             {
                 // Such a method gives a reference to a private field.
-                if (assembly.HasAttribute(method.GetCustomAttributes(), "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) throw new NotModeledException("a method that reaches private fields");
+                if (assembly.HasAttributeOfDotnet(method.GetCustomAttributes(), "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) throw new NotModeledException("a method that reaches private fields");
                 continue;
             }
             foreach (CilInstruction instruction in CilCode.Read(assembly.BodyAt(method.RelativeVirtualAddress).GetILReader(), ""))

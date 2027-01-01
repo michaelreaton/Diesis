@@ -132,6 +132,8 @@ public class VirtualCallsTests
     [InlineData("OfAFieldThatIsFilled", "Tariff")]
     [InlineData("OnlyRead", "Tariff")]
     [InlineData("FeeBeforeAText", "Tariff")]
+    [InlineData("OrderedWhileItIsAsked", "Tariff")]
+    [InlineData("AnyThatIsAsked", "Tariff")]
     public void The_condition_names_the_class_of_every_object_that_is_given(string method, string expected)
     {
         foreach (bool optimized in (bool[])[true, false])
@@ -248,7 +250,7 @@ public class VirtualCallsTests
         (CodeModels models, CodeLibrary library) = ModelsOf(path, of);
         using CodeLibrary _ = library;
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(7);
         int runs = 0;
@@ -269,7 +271,6 @@ public class VirtualCallsTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -329,7 +330,7 @@ public class VirtualCallsTests
         (CodeModels models, CodeLibrary library) = ModelsOf(path, Samples);
         using CodeLibrary _ = library;
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(11);
         int runs = 0;
@@ -340,7 +341,8 @@ public class VirtualCallsTests
             if ((compiled.DeclaringType!.IsAbstract && !compiled.IsStatic) || compiled.Name == "OfHalfDone") continue;
             CodeAssembly samples = model.Method.Assembly;
             // Never two places for what an object made for itself: no call has that twice, and a model does not ask for it.
-            var sharing = new SameObjects(random, static _ => true, f => f.Module.Assembly == loaded && samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))) { OnlyOfTheVeryType = true };
+            var sharing = new SameObjects(random, f => !f.IsInitOnly || (f.Module.Assembly == loaded && CompiledCodeSupport.MayBeWrittenByReference(samples, (FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))),
+                f => f.Module.Assembly == loaded && samples.OwnFields.IsOwn((FieldDefinitionHandle)MetadataTokens.EntityHandle(f.MetadataToken))) { OnlyOfTheVeryType = true };
             int tried = 0, shared = 0;
             foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, 300))
             {
@@ -355,7 +357,6 @@ public class VirtualCallsTests
             }
             runs += shared;
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > 500, $"only {runs} runs");
     }
@@ -440,7 +441,7 @@ public class VirtualCallsTests
     public void The_method_that_is_found_is_the_one_that_the_runtime_takes(string name)
     {
         bool isSample = name == "Diesis.Samples";
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = isSample ? context.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)) : Assembly.Load(name);
         using CodeLibrary library = CodeLibrary.Beside(loaded.Location, Path.GetDirectoryName(typeof(object).Assembly.Location));
         var types = new RuntimeTypes(library, library.Open(loaded.Location), loaded);
@@ -488,7 +489,6 @@ public class VirtualCallsTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {compared}: {string.Join("\n", wrong.Take(20))}");
         Assert.True(others > 30 && refused * 1000 <= compared, $"{compared} compared, {others} of them taken by others, {refused} refused");
 

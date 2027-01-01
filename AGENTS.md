@@ -28,3 +28,5 @@ Rules that are not up for a shortcut:
 5. **Ask for a second look.** Before you open a pull request, have a frontier model of another maker review the change, if you can reach one. Give it the
    change and not your conclusion, and write down what it found.
 6. **Say what you measured, and what you did not.** No number goes into the documents that did not come from a run.
+7. **A release brings our reports up to date.** The count of C#, our own kernel and the list of bugs. See
+   [CONTRIBUTING.md](CONTRIBUTING.md#before-a-release-or-a-new-entry-in-the-arena-bring-our-reports-up-to-date).

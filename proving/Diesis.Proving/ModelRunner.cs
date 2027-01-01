@@ -633,7 +633,7 @@ internal sealed class ModelRunner(CodeModels models)
             ulong elements = value.Operation switch
             {
                 ModelOperation.NewArray => Low(a[0]),
-                ModelOperation.Fill or ModelOperation.Push or ModelOperation.SetElement or ModelOperation.Reverse => (ulong)((object[])a[0]).Length,
+                ModelOperation.Fill or ModelOperation.Push or ModelOperation.SetElement or ModelOperation.Reverse or ModelOperation.Sort => (ulong)((object[])a[0]).Length,
                 ModelOperation.Append => (ulong)((object[])a[0]).Length + (ulong)((object[])a[1]).Length,
                 ModelOperation.Copy => (ulong)((object[])a[2]).Length,
                 _ => 0,
@@ -676,6 +676,7 @@ internal sealed class ModelRunner(CodeModels models)
                 case ModelOperation.Fill: return Enumerable.Repeat(a[1], ((object[])a[0]).Length).ToArray();
                 case ModelOperation.Append: return (object[])[.. (object[])a[0], .. (object[])a[1]];
                 case ModelOperation.Reverse: return ((object[])a[0]).AsEnumerable().Reverse().ToArray();
+                case ModelOperation.Sort: return InOrder((KeyOrder)(int)(value.Literal >> 1), (value.Literal & 1) != 0, (object[])a[0], (object[])a[1], of.Element!);
                 case ModelOperation.Copy:
                 {
                     // As Dotnet.copy says it, and not as .NET does it.
@@ -731,6 +732,38 @@ internal sealed class ModelRunner(CodeModels models)
             object Bits(BigInteger number) => (UInt128)(((number % (BigInteger.One << value.Type.Width)) + (BigInteger.One << value.Type.Width)) % (BigInteger.One << value.Type.Width));
             bool Leaves(BigInteger number) => number < -(size / 2) || number >= size / 2;
             static BigInteger Signed(BigInteger number, int width) => number >> (width - 1) == 1 ? number - (BigInteger.One << width) : number;
+        }
+
+        /// <summary>As <c>Dotnet.sortBy</c> says it: each element, from the last one on, goes before the first one with a key that is not smaller. Halves find that one.</summary>
+        private static object[] InOrder(KeyOrder order, bool isDown, object[] keys, object[] elements, ModelType key)
+        {
+            if (keys.Length != elements.Length) throw new InvalidOperationException("A model sorts an array with another number of keys.");
+            var sorted = new List<int>(keys.Length);
+            for (int i = keys.Length - 1; i >= 0; i--)
+            {
+                int first = 0, last = sorted.Count;
+                while (first < last)
+                {
+                    int middle = (first + last) / 2;
+                    (object one, object other) = isDown ? (keys[sorted[middle]], keys[i]) : (keys[i], keys[sorted[middle]]);
+                    if (IsBeforeOrEqual(one, other)) last = middle;
+                    else first = middle + 1;
+                }
+                sorted.Insert(first, i);
+            }
+            return [.. sorted.Select(i => elements[i])];
+
+            bool IsBeforeOrEqual(object one, object other) => order switch
+            {
+                KeyOrder.Signed => Signed((UInt128)one) <= Signed((UInt128)other),
+                KeyOrder.Unsigned => (UInt128)one <= (UInt128)other,
+                KeyOrder.Bool => !(bool)one || (bool)other,
+                KeyOrder.Double => double.IsNaN((double)one) || (double)one <= (double)other,
+                KeyOrder.Single => float.IsNaN((float)one) || (float)one <= (float)other,
+                _ => (decimal)one <= (decimal)other,
+            };
+
+            Int128 Signed(UInt128 number) => (Int128)(number << (128 - key.Width)) >> (128 - key.Width);
         }
 
         /// <summary>The same for at most 64 bits, where 128 are enough for every result.</summary>

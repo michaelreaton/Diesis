@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -194,15 +193,7 @@ public class MemoryRunTests
     private static void WithSamples(string name, bool optimized, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
         string path = System.IO.Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll");
-        var context = new AssemblyLoadContext(name, isCollectible: true);
-        try
-        {
-            using CodeLibrary library = CodeLibrary.Beside(path);
-            run(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
-        }
-        finally
-        {
-            context.Unload();
-        }
+        using CodeLibrary library = CodeLibrary.Beside(path);
+        run(library, library.Open(path), CompiledCodeSupport.LoadCopy(LoadedCopies.New(name), path));
     }
 }

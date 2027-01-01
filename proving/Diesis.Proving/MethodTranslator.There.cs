@@ -150,7 +150,7 @@ internal sealed partial class MethodTranslator
                 case ModelOperation.Calculate or ModelOperation.Units:
                 // Arrays that an instruction makes, or that were used.
                 case ModelOperation.NewArray or ModelOperation.EmptyArray or ModelOperation.Elements or ModelOperation.Constant or ModelOperation.SetElement or ModelOperation.Push or ModelOperation.Fill
-                    or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Copy:
+                    or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Sort or ModelOperation.Copy:
                     return true;
                 case ModelOperation.Select:
                     Open([value.Arguments[1], value.Arguments[2]], false);
@@ -186,7 +186,7 @@ internal sealed partial class MethodTranslator
                     Open([value.Arguments[1], value.Arguments[2]], true);
                     return true;
                 // The other arguments are numbers.
-                case ModelOperation.SetElement or ModelOperation.Push or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Copy or ModelOperation.Fill or ModelOperation.Elements or ModelOperation.NewArray:
+                case ModelOperation.SetElement or ModelOperation.Push or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Sort or ModelOperation.Copy or ModelOperation.Fill or ModelOperation.Elements or ModelOperation.NewArray:
                     Open(value.Arguments, true);
                     return true;
                 default:

@@ -18,9 +18,9 @@ namespace Diesis.Proving.Tests;
 /// Makes calls of a method in which two references are to one object, in which two <c>ref</c> parameters are to one place, or in which a span or memory shows a field of an object, a field of an element, or the bytes of
 /// an array. A model that states no condition has to be right for such a call too.
 /// </summary>
-/// <param name="mayBeReferredTo">Whether some code can make a reference to a field. Reflection can do so for each.</param>
+/// <param name="mayBeWritten">Whether some code can write to a field with a reference while a method runs that is given the object as well. Reflection can do so for each.</param>
 /// <param name="isOwn">Whether what is in a field is never anywhere else, whatever is called. No call has it twice then.</param>
-internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeReferredTo, Func<FieldInfo, bool> isOwn)
+internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWritten, Func<FieldInfo, bool> isOwn)
 {
     /// <summary>Somewhere a reference is: a parameter, a field of an object or an element of an array.</summary>
     /// <param name="Name">How one gets there: the number of the parameter, then fields and elements.</param>
@@ -237,7 +237,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeRefe
             if (owner is Array { Length: > 0, Rank: 1 } && owner.GetType().GetElementType() == element) yield return new Place(k, null);
             else if (owner is not Array)
                 foreach (FieldInfo field in FieldsOf(owner.GetType()))
-                    if (field.FieldType == element && !field.IsInitOnly && mayBeReferredTo(field)) yield return new Place(k, field);
+                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field);
         }
     }
 
@@ -251,7 +251,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeRefe
             if (owner is Array && inside is null) continue;
             if (inside is null || inside is { IsValueType: true, IsPrimitive: false, IsEnum: false })
                 foreach (FieldInfo field in FieldsOf(inside ?? owner.GetType()))
-                    if (field.FieldType == element && !field.IsInitOnly && mayBeReferredTo(field)) yield return new Place(k, field);
+                    if (field.FieldType == element && mayBeWritten(field)) yield return new Place(k, field);
             if (inside is not null && inside != element && IsWhole(inside) && IsWhole(element)) yield return new Place(k, null);
         }
 
@@ -319,7 +319,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeRefe
         List<Slot> slots = SlotsOf(given, types);
         _given = given;
         _after = slots.ToDictionary(static s => s.Way, static s => s.Get());
-        (Slot At, object There)[] places = [.. slots.Select(static s => (s, Behind(s.Get(), isWhole: true)!)).Where(static p => p.Item2 is not null && CanChange(p.Item2))];
+        (Slot At, object There)[] places = [.. slots.Select(static s => (s, Behind(s.Get(), isWhole: true)!)).Where(p => p.Item2 is not null && CanChange(p.Item2))];
         foreach (IGrouping<object, (Slot At, object There)> same in places.GroupBy(static p => p.There, ReferenceEqualityComparer.Instance))
             if (same.Count() > 1) _twice.Add([.. same.Select(p => (p.At, !_before.Exists(b => b.Owner == p.At.Owner && b.Member == p.At.Member && Behind(b.There, isWhole: true) == p.There)))]);
         if (result is null) return;
@@ -330,9 +330,9 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeRefe
             if (Behind(slot.Get(), isWhole: true) is { } inside && CanChange(inside) && places.FirstOrDefault(p => p.There == inside) is { At: { } at }) ResultIsAlso = at.Name;
     }
 
-    private static bool CanChange(object there)
+    private bool CanChange(object there)
         // What stands behind an interface here gives the same each time.
-        => there is Array array ? array.Length > 0 : there is not DispatchProxy && (there.GetType().Assembly == typeof(object).Assembly ? there is System.Collections.ICollection : FieldsOf(there.GetType()).Any(static f => !f.IsInitOnly));
+        => there is Array array ? array.Length > 0 : there is not DispatchProxy && (there.GetType().Assembly == typeof(object).Assembly ? there is System.Collections.ICollection : FieldsOf(there.GetType()).Any(f => !f.IsInitOnly || mayBeWritten(f)));
 
     /// <summary>The same value in a box of its own. <see cref="RuntimeHelpers.GetObjectValue"/> gives a plain number back in the box that it is in.</summary>
     private static object Copy(object value)
