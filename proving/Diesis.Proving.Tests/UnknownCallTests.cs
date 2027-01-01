@@ -127,6 +127,14 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Null(Assert.Single(call.Untouched).Count);
     }
 
+    [Fact]
+    public void A_call_on_null_throws_before_anybody_is_asked()
+    {
+        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(nameof(UnknownInsideSamples.Ends))!);
+        Assert.Single(UnknownIn(model));
+        Assert.Contains("System.NullReferenceException", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(nameof(UnknownInsideSamples.KeepsACopyOfAStruct))]
     [InlineData(nameof(UnknownInsideSamples.KeepsWhatItCopiesFrom))]
