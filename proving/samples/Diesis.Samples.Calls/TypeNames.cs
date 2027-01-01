@@ -51,19 +51,5 @@ public static class ArrayOfTypeSamples
 
     public static Array OfNothing() => Array.CreateInstance(typeof(void), 0);
 
-    public static object?[] OfTheClassOf(object a)
-    {
-        var made = (object?[])Array.CreateInstance(a.GetType(), 2);
-        made[0] = a;
-        return made;
-    }
-
-    public static Exception?[] OfExceptions(Exception a, Exception b)
-    {
-        var made = (Exception?[])Array.CreateInstance(a.GetType(), 2);
-        made[1] = b;
-        return made;
-    }
-
     public static bool IsOfObjects(Type a) => Array.CreateInstance(a, 1) is object[] { Length: 1 } made && made[0] is null;
 }
