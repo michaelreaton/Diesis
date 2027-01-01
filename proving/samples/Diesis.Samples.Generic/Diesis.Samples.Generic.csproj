@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Generic methods, for the models that speak of every class at once. They stand in an assembly of their own: a model asks the whole program for the classes that can come to a call. Beside the tests these would be
+    those of all libraries that test, and the model of a method that looks into a set would be one of thousands of methods.
+  -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Proving.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Diesis.Proving.Tests" />
+    <!-- Classes that the tests write while they run. -->
+    <InternalsVisibleTo Include="MadeUp" />
+  </ItemGroup>
+
+</Project>

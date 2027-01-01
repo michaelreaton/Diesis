@@ -20,6 +20,9 @@ internal sealed partial class RealMemory
     /// <summary>Who decides each of these calls, when a run is to show that it is so.</summary>
     public IReadOnlyDictionary<MemoryCallStep, Decider>? Deciders { get; init; }
 
+    /// <summary>The objects that the method is given where its parameter is of a class that is sealed. Whoever calls it has written the code of none of them, except when it is a delegate.</summary>
+    public HashSet<ulong> GivenAsSealed { get; } = [];
+
     /// <summary>What has run.</summary>
     public List<string> Ran { get; } = [];
 
@@ -52,8 +55,9 @@ internal sealed partial class RealMemory
         Decider who = Deciders.GetValueOrDefault(call);
         if (who == Decider.Nobody) return "a run comes to a call to which no way leads";
         // An object that the method has made itself has such a number, and one that another method has made has none.
-        return who == Decider.Caller && call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) && given.SkipWhile(static g => g is string).FirstOrDefault() is UInt128 on && on >= RunMemory.FirstNew
-            ? "the caller decides a call on an object that the method has made" : null;
+        if (who != Decider.Caller || !call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) || given.SkipWhile(static g => g is string).FirstOrDefault() is not UInt128 on) return null;
+        if (on >= RunMemory.FirstNew) return "the caller decides a call on an object that the method has made";
+        return GivenAsSealed.Contains((ulong)on) ? "the caller decides a call on an object of a class from which nobody can derive another one" : null;
     }
 
     /// <summary>What a type has for a static method of an interface.</summary>

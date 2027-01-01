@@ -545,6 +545,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         // Without such a call only the method itself can change them, and .NET keeps there what it has made for the program of this run.
         if (MayRun is not null) LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
+        // For a model for any class, whoever calls the method chooses the class.
+        for (int i = 0; Types.Count == 0 && i < given.Length; i++) if (given[i] is { } one && call.Given[i] is { IsValueType: false, IsSealed: true, IsArray: false } type && !type.IsAssignableTo(typeof(Delegate))) world.GivenAsSealed.Add(world.NumberOf(one));
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
         why = ended.Ended ? "" : ended.Why ?? "the model does not end within the steps";

@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 
+// Code that nobody has seen can derive from the samples here and write to their fields as well. What a model may say of an assembly with such a friend is less.
 [assembly: InternalsVisibleTo("MadeUp")]
 
 namespace Diesis.Proving.Tests;
