@@ -117,7 +117,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         string[] chosen = ChoicesOf(name).Split("; ");
         Assert.Equal("System.DayOfWeek", chosen[0]);
         // The others are those of this assembly.
-        Assert.All(chosen[1..], one => Assert.True(_loaded.GetType(one.Replace("Samples.", "Samples+", StringComparison.Ordinal))!.IsEnum));
+        Assert.All(chosen[1..], one => Assert.True(_loaded.GetTypes().Single(t => t.FullName?.Replace('+', '.') == one).IsEnum));
     }
 
     private string ChoicesOf(string name)

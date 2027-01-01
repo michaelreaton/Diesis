@@ -458,6 +458,42 @@ internal static unsafe class OneMemorySamples
         }
     }
 
+    /// <summary>Each condition asks something of the exception without a variable for it: what is inside, what it says, and what its class is called.</summary>
+    public static int AsksTheException(string? message, int value)
+    {
+        try
+        {
+            if (value > 1) throw new InvalidOperationException(message, value > 5 ? null : new NotSupportedException(message));
+            if (value < 0) throw new FormatException(message);
+            return 0;
+        }
+        catch (InvalidOperationException outside) when (outside.InnerException is not null)
+        {
+            return 1;
+        }
+        catch (InvalidOperationException outside) when (outside.GetType() == typeof(InvalidOperationException))
+        {
+            return 2;
+        }
+        catch (Exception any) when (any.GetType().Name == "FormatException")
+        {
+            return 3;
+        }
+    }
+
+    /// <summary>The flag of a task is a field that other threads write to.</summary>
+    public static int AsksATask(System.Threading.Tasks.Task? task, int value)
+    {
+        try
+        {
+            return 100 / value;
+        }
+        catch (DivideByZeroException) when (task is { IsCanceled: true })
+        {
+            return -1;
+        }
+    }
+
     private static bool HasMany(int[] all)
     {
         int sum = 0;
@@ -581,6 +617,16 @@ internal static unsafe class OneMemorySamples
         sum += next;
         return sum.ToString("G").Length + next[0];
     }
+
+    /// <summary>The only thing that is done with the vector is that a method gets its place.</summary>
+    public static int GivesPlaceOfLongVector(int value)
+    {
+        if (value < 0) return value;
+        FillLongVector(value, out Vector<int> all);
+        return all[0];
+    }
+
+    private static void FillLongVector(int value, out Vector<int> all) => all = new Vector<int>(value);
 
     /// <summary>Each part can be the next one after each other part. To write a loop for each of them would take too much.</summary>
     public static int GoesAnywhere(int value, int rounds)
@@ -932,6 +978,69 @@ internal static unsafe class OneMemorySamples
                 if (ReferenceEquals(one[i], other[k])) equal += 1 << (i * 3) + k;
         return equal;
     }
+
+    // ---- where the fields of a struct with references stand ----------------------------------
+
+    /// <summary>The second field stands first in memory: .NET puts objects before structs, whatever the order in the code.</summary>
+    public struct ObjectBehind
+    {
+        public Only Struct;
+        public object? Object;
+    }
+
+    public struct Only
+    {
+        public object? It;
+    }
+
+    [InlineArray(3)]
+    public struct ThreeObjects
+    {
+        private object? _first;
+    }
+
+    [InlineArray(2)]
+    public struct TwoObjects
+    {
+        private object? _first;
+    }
+
+    /// <summary>A generic struct in two ways. In one its second field stands first, in the other its first one.</summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct TwoOrders
+    {
+        [FieldOffset(0)] public KeyValuePair<Only, object?> One;
+        [FieldOffset(0)] public KeyValuePair<object?, Only> Other;
+    }
+
+    public static object? FirstByType(ObjectBehind all, bool isAsked) => isAsked ? Unsafe.As<ObjectBehind, object?>(ref all) : all.Struct.It;
+
+    public static bool IsFirstByPointer(ObjectBehind all, bool isAsked)
+    {
+        if (!isAsked) return all.Object is null;
+        unsafe
+        {
+            return Unsafe.AsPointer(ref all) == Unsafe.AsPointer(ref all.Struct);
+        }
+    }
+
+    public static object? OnlyOne(Only one, object? other)
+    {
+        Unsafe.As<Only, object?>(ref one) ??= other;
+        return Unsafe.As<object?, Only>(ref one.It).It;
+    }
+
+    public static object? SomeOfThem(object? one, object? other, int index)
+    {
+        var all = new ThreeObjects();
+        all[0] = one;
+        all[1] = other;
+        return Unsafe.As<ThreeObjects, TwoObjects>(ref all)[index & 1];
+    }
+
+    public static int LengthOfMemory(Memory<char> text) => Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text).Length;
+
+    internal static object? KeyOfOther(object? one, object? other) => new TwoOrders { One = new(new Only { It = one }, other) }.Other.Key;
 
     public static string WritesThree(int number, bool isBig, char letter) => string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}-{1}-{2}", number, isBig, letter);
 
