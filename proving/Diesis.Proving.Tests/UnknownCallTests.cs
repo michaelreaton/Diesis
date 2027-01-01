@@ -64,6 +64,16 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal(wanted.Keeps, calls.Min(static c => c.Untouched.Count(static u => u.Count is null)));
     }
 
+    /// <summary>No file has code of .NET for these, so what they do is decided outside of all that a model could be made of.</summary>
+    [Theory]
+    [InlineData(nameof(CallsNativeCode), "what the function OfNoLibrary of diesis-has-no-such-library does, which is not written for .NET")]
+    [InlineData(nameof(Advises), "what the function madvise of libc does, which is not written for .NET")]
+    [InlineData(nameof(KeepsAnError), "what the function getppid of libc does, which is not written for .NET")]
+    [InlineData(nameof(AsHexadecimal), null)]
+    [InlineData(nameof(GivesTheSameTwice), null)]
+    public void A_call_says_what_it_asks_outside_of_NET(string name, string? asks)
+        => Assert.All(UnknownIn(ModelOf(Methods().Single(m => m.Name == name))), c => Assert.Equal(asks, c.Asks));
+
     /// <summary>.NET makes such methods itself, as for a compiled <c>Regex</c>. They belong to no type and have no name that a model could say.</summary>
     [Fact]
     public void A_run_says_of_a_delegate_for_a_method_made_at_run_time_that_no_model_knows_it()

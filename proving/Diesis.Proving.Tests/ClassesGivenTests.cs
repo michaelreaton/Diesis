@@ -46,7 +46,7 @@ public sealed class ClassesGivenTests : IDisposable
 
     /// <summary>What the code says of the methods that are called there. <c>?</c> stands for any class, and a number for an argument of the method.</summary>
     [Theory]
-    [InlineData("UpTo", "<UpTo>d__4")]
+    [InlineData("UpTo", "<UpTo>d__5")]
     [InlineData("Maker.Create", "Two")]
     [InlineData("Maker.Perhaps", "null, One")]
     [InlineData("Link.Itself", "0")]

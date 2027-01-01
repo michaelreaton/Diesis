@@ -23,37 +23,34 @@ internal sealed partial class MemoryTranslator
         Push(state, StackKind.Native, t.Plus(begin, t.Times(t._values.Resize(call.Given[1].Single, 64, signed: false), t.SizeOf(call.TypeArgument, call.Instruction))));
     }
 
-    /// <summary>A handle is a number of which nobody knows anything. With one that pins, the object stays where it is until the handle is freed.</summary>
-    private static void MakeHandle(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-    {
-        ModelValue handle = t.Answer("the number of a new handle", state);
-        // GCHandleType.Pinned
-        if (call.Given[1].Single is { IsLiteral: true } kind && kind.Literal == 3 && call.Given[0].Kind == StackKind.Object) state.Pins = state.Pins.SetItem(handle, call.Given[0].Single);
-        Push(state, StackKind.Native, handle);
-    }
-
-    /// <summary>What .NET does with a number that is no handle, or was freed before, is not said anywhere. So it has to be one that was made here.</summary>
-    private static void FreeHandle(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
-    {
-        if (!state.Pins.ContainsKey(call.Given[0].Single)) throw t._code.FreesHandles ? new NeedsOwnHandle() : t.Refuse(MemoryCode.HandleOfAnother, call.Instruction);
-        state.Pins = state.Pins.Remove(call.Given[0].Single);
-    }
-
     // ---- functions of the C library -------------------------------------------------------
 
     private static Meaning? MeaningOfForeign(CilMethod called, string library, string name) => (library, name, called.Signature.ParameterTypes.Length) switch
     {
         ("QCall", "ThreadNative_GetThreadState", 1) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("what a thread does now", s), 32, signed: false)),
+        ("QCall", "ExceptionNative_GetFrozenStackTrace", 2) => GiveTrace,
         // What a debugger does then is not said anywhere.
         ("QCall", "DebugDebugger_CustomNotification" or "DebugDebugger_Break", _) => SaysNothing,
         // What a thread is called and how it is treated stands in no object. The code asks for it each time.
         ("QCall", "ThreadNative_SetIsBackground" or "ThreadNative_InformThreadNameChange", _) => Nothing,
         // The new thread runs beside this one, and the condition says that it changes nothing that this one sees.
-        ("QCall", "ThreadNative_Start", _) when called.Signature.ReturnType.IsValueType => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? at) =>
+        ("QCall", "ThreadNative_Start", _) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             t._conditions.Add(ConditionKind.OneThread);
-            if (t.Require(t.Says("whether the system starts a new thread", s), ref at, Lost, s)) Push(s, StackKind.Int32, t._values.Literal(32, 1));
+            if (!t.Fails(t.Says("whether a thread was started before", s), "System.Threading.ThreadStateException", s, ref at) || !t.Fails(t.Says("whether the system has no room for a new thread", s), "System.OutOfMemoryException", s, ref at)) return;
+            if (c.Method.Signature.ReturnType.Is(PrimitiveTypeCode.Void)) return;
+            // Since .NET 11 it says so, and the one that calls it throws this.
+            if (t.Fails(t.Says("whether a new thread has failed before it began", s), "System.Threading.ThreadStartException", s, ref at)) Push(s, StackKind.Int32, t._values.Literal(32, 1));
         },
+        ("QCall", "ThreadNative_Sleep", 1) => Sleep,
+        // Nobody gets here while no other thread has a lock. It enters all the same.
+        ("QCall", "Monitor_TryEnter_Slowpath", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            if (t.ObjectBehind(c, 0, s, ref at) is not { } on) return;
+            t.TakeFreeLock(on, s);
+            Push(s, StackKind.Int32, t._values.Literal(32, 1));
+        },
+        ("QCall", "ThreadNative_Join", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.FromBool(t.EndsInTime(c.Given[1].Single, s))),
         ("QCall", "GCInterface_WaitForPendingFinalizers", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState _, ref StepPlace? _) => t._conditions.Add(ConditionKind.OneThread),
         ("QCall", "DebugDebugger_IsManagedDebuggerAttached", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.FromBool(t.Says("whether there is a debugger", s))),
         // It changes no object that anybody can still ask for. What becomes of the others is asked where somebody can see it.
@@ -61,6 +58,7 @@ internal sealed partial class MemoryTranslator
         ("QCall", "GCInterface_GetTotalMemory", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("how many bytes the collector has", s)),
         ("libSystem.Native", "SystemNative_GetSystemTimeAsTicks", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time in ticks", s)),
         ("libSystem.Native", "SystemNative_GetTimestamp", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int64, t.Answer("the time of the clock that never goes back", s)),
+        ("libSystem.Native", _, var count) when MeaningOfSystemMemory(name, count) is { } ofMemory => ofMemory,
         ("libc", "madvise", 3) when called.Signature.ReturnType.Is(PrimitiveTypeCode.Int32) => AdviseMemory,
         _ => null,
     };
@@ -91,7 +89,11 @@ internal sealed partial class MemoryTranslator
             case 4:
             {
                 // Which object it is about is known when its address was taken here, and it is sure to be there still when it is held.
-                if (ObjectOf(from) is not { } begin || !state.Pins.ContainsValue(begin.Arguments[1])) throw t.Refuse("memory that is given back, of which nobody knows which object it is", call.Instruction);
+                if (ObjectOf(from) is not { } begin || !state.Pins.ContainsValue(begin.Arguments[1]))
+                {
+                    t.CallAsItIs(call, state, ref at);
+                    return;
+                }
                 (ModelValue on, ModelValue cell) = (begin.Arguments[1], begin.Arguments[2]);
                 // The system goes on to the end of the last page.
                 ModelValue page = t._values.Resize(t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize")), 64, signed: false), last = t.Plus(page, t._values.Literal(64, ulong.MaxValue));

@@ -56,7 +56,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     public static IEnumerable<MemoryAnswer> Calculations(Random random, int each)
     {
         var values = new ModelValues();
-        foreach (RealFunction function in RealFunction.All.Where(static f => f.Name.StartsWith("Dotnet.Vector.", StringComparison.Ordinal) || f.Name.StartsWith("Dotnet.BitOperations.", StringComparison.Ordinal)))
+        foreach (RealFunction function in RealFunction.All.Where(static f => f.Name.StartsWith("Dotnet.Vector.", StringComparison.Ordinal) || f.Name.StartsWith("Dotnet.BitOperations.", StringComparison.Ordinal) || f.Name.StartsWith("Dotnet.Instruction.", StringComparison.Ordinal)))
         {
             ModelValue[] variables = [.. function.Arguments.Select((t, i) => values.Variable(t, $"a{i}"))];
             for (int i = 0; i < each; i++)
@@ -69,6 +69,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
         UInt128 Some(int width)
         {
+            if (width == 128) return Some(64) << 64 | Some(64);
             ulong ones = ulong.MaxValue >> (64 - width), any = (ulong)random.NextInt64(long.MinValue, long.MaxValue);
             // Bytes from 0 to 23 are numbers of bytes to pick, and a few ones are a mask.
             return ones & (random.Next(5) switch { 0 => (ulong)random.Next(70), 1 => ones - (ulong)random.Next(3), 2 => any & 0x1717_1717_1717_1717, 3 => any & (ulong)random.NextInt64() & (ulong)random.NextInt64(), _ => any });
@@ -80,7 +81,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(31))
+        switch (random.Next(37))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
@@ -165,6 +166,17 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 else Do("learnNumber", on, cell, Pick([1UL, 2UL, 4UL, 8UL]), (ulong)random.Next(200));
                 break;
             }
+            case 30: Do("addBlock", (ulong)random.Next(20)); break;
+            case 31 when Of("memory of the system") is [_, ..] blocks: Do("freeBlock", Pick(blocks)); break;
+            case 32 when Of("System.Action") is [_, ..] first: Do("addCombined", Pick(first), Pick(first)); break;
+            case 33 when Of("System.Action") is [_, ..] from:
+            {
+                (ulong all, ulong some) = (Pick(from), Pick(from));
+                Tell("withoutCalls", all, some);
+                Do("removeCalls", all, some);
+                break;
+            }
+            case 34 when Of("System.Action") is [_, ..] of: Do("addCallList", Pick(of)); break;
             default:
             {
                 int size = 1 << random.Next(5);
@@ -201,6 +213,23 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             if (Of("string") is [_, _, ..] texts) Tell("sameText", Pick(texts), Pick(texts));
         }
         Tell("sameText", Object(), 0UL);
+        foreach (ulong block in Of("memory of the system")) Tell("sizeOfBlock", block);
+        if (Of("System.Action") is [_, ..] calls)
+        {
+            Tell("callsOne", Pick(calls));
+            Tell("callAt", Pick(calls), (uint)random.Next(4));
+            Tell("isSameDelegate", Pick(calls), Pick(calls));
+        }
+        // Which objects an array takes only the types say. Null goes into each, and it is in each that nobody has written to.
+        if (Of("X.Pair[]") is [_, ..] arrays)
+        {
+            ulong array = Pick(arrays);
+            RunObject pairs = _memory.Find(array)!;
+            int from = random.Next(pairs.Cells.Length + 1), nulls = pairs.Cells.Skip(from).TakeWhile(static c => c is 0UL).Count();
+            Tell("canHold", array, 0UL);
+            Tell("fitting", array, array, (ulong)from, (ulong)nulls);
+            Tell("holdsObjects", array, "X.Pair[]", (ulong)random.Next(4), (ulong)random.Next(2), (ulong)random.Next(4));
+        }
         ulong handle = (ulong)random.Next(4);
         Tell("isHandle", handle);
         Tell("targetOf", handle);

@@ -415,7 +415,7 @@ internal sealed partial class MemoryTranslator
         ModelValue memory = WithoutWrites(state.Memory);
         return _values.Or(inOneCell, _values.And(_values.Equal(a.Leaves[0]!, b.Leaves[0]!), _values.And(IsElement(a), IsElement(b))));
 
-        ModelValue IsElement(MemorySlot place) => Of("holdsCells", memory, place.Leaves[0]!, array, place.Leaves[1]!, place.Leaves[2]!, Number(0), Number(1));
+        ModelValue IsElement(MemorySlot place) => HoldsElements(memory, place.Leaves[0]!, array, place.Leaves[1]!, place.Leaves[2]!, Number(0), null);
     }
 
     /// <summary>Whether an object, or a reference, stands in a place.</summary>
@@ -734,14 +734,21 @@ internal sealed partial class MemoryTranslator
     }));
 
     /// <summary>
-    /// An array of objects can be one of a more exact type: a <c>string[]</c> in a variable of the type <c>object[]</c>. To write another object there is an exception, and so is a reference to an element. The model asks whether the
-    /// array is exactly what the variable says, and says nothing where it is not.
+    /// An array of objects can be one of a more exact type: a <c>string[]</c> in a variable of the type <c>object[]</c>. Who wants a reference to an element, which takes any object of the variable's type, gets an exception for such a one.
     /// </summary>
+    /// <returns>False when the way ends here.</returns>
     private bool AskForExactArray(ModelValue array, CilType type, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+        => !CanBeOfDerived(type) || Fails(_values.Not(IsExactly(state, array, type, instruction)), "System.ArrayTypeMismatchException", state, ref at);
+
+    private bool CanBeOfDerived(CilType array) => _layouts.Of(array.Element!).IsObject && !IsSealed(array.Element!);
+
+    /// <summary>The same for an object that is written to an element: an array of a more exact type takes only some.</summary>
+    private bool AskForRoom(ModelValue array, CilType? type, ModelValue value, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        if (!_layouts.Of(type.Element!).IsObject || IsSealed(type.Element!)) return true;
-        ModelValue isExact = IsExactly(state, array, type, instruction);
-        return Require(isExact, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state);
+        if (type is not null && !CanBeOfDerived(type) || value.IsLiteral && value.Literal == 0) return true;
+        ModelValue takes = Of("canHold", WithoutWrites(state.Memory), array, value);
+        // What the compiler lets the code write fits into an array that is exactly what the variable says.
+        return Fails(_values.Not(type is null ? takes : _values.Or(IsExactly(state, array, type, instruction), takes)), "System.ArrayTypeMismatchException", state, ref at);
     }
 
     /// <summary>Whether no other class can be derived from a type, so that an array of it is exactly that.</summary>
@@ -764,9 +771,8 @@ internal sealed partial class MemoryTranslator
             if (number.Operation is ModelOperation.SignExtend or ModelOperation.ZeroExtend && number.Arguments[0].Type == ModelType.Bits32) number = number.Arguments[0];
             else
             {
-                if (!Fails(Less(ModelOperation.SignedLess, number, Number(0)), "System.OverflowException", state, ref at)) return;
-                // No array has more elements. What .NET throws then depends on the memory that there is.
-                if (!Require(UnsignedLess(number, Number(1UL << 31)), ref at, Lost, state)) return;
+                // No array has more elements, and a number below 0 is one more of those here.
+                if (!Fails(_values.Not(UnsignedLess(number, Number(1UL << 31))), "System.OverflowException", state, ref at)) return;
                 number = _values.Resize(number, 32, signed: false);
             }
         }
@@ -989,6 +995,7 @@ internal sealed partial class MemoryTranslator
             }
 
             case ILOpCode.Ldfld:
+                if (state.Stack is [.., { Known: SeenAs { IsSure: true } sure }]) state.Stack[^1] = sure.Place with { Layout = null, Slot = null };
                 LoadField(instruction, state, ref at);
                 if (at is not null) NoteClassOfField(instruction, state);
                 return;
@@ -1018,8 +1025,9 @@ internal sealed partial class MemoryTranslator
                 return;
             }
 
-            case ILOpCode.Ldobj or ILOpCode.Ldind_ref when _readAsAnother is { } read && read.Offset == instruction.Offset:
-                LoadAsAnother(PopPlace(state, instruction), read.From, read.To, instruction, state, ref at);
+            case ILOpCode.Ldobj or ILOpCode.Ldind_ref when PopSeenAs(state) is { } seen:
+                if (operation == ILOpCode.Ldobj ? LayoutOf(TypeAt(instruction), instruction) != seen.To : !seen.To.IsObject) throw Refuse(AsAnotherClass, instruction);
+                LoadAsAnother(seen.Place, seen.From, seen.To, instruction, state, ref at);
                 return;
             case ILOpCode.Ldobj:
                 Load(PopPlace(state, instruction), LayoutOf(TypeAt(instruction), instruction), instruction, state, ref at);
@@ -1035,12 +1043,19 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Stobj:
             {
                 MemorySlot value = Pop(state, instruction);
-                Store(PopPlace(state, instruction), LayoutOf(TypeAt(instruction), instruction), value, instruction, state, ref at);
+                if (PopSeenAs(state) is { } seen) StoreAsAnother(seen, LayoutOf(TypeAt(instruction), instruction), value, instruction, state, ref at);
+                else Store(PopPlace(state, instruction), LayoutOf(TypeAt(instruction), instruction), value, instruction, state, ref at);
                 return;
             }
             case (>= ILOpCode.Stind_ref and <= ILOpCode.Stind_r8) or ILOpCode.Stind_i:
             {
                 MemorySlot value = Pop(state, instruction);
+                if (PopSeenAs(state) is { } seen)
+                {
+                    if (operation != ILOpCode.Stind_ref) throw Refuse(AsAnotherClass, instruction);
+                    StoreAsAnother(seen, seen.To, value, instruction, state, ref at);
+                    return;
+                }
                 MemorySlot into = PopPlace(state, instruction);
                 // Of a pointer the instruction says that it is a native number.
                 Store(into, MissingAt(into) is { } missing ? missing : operation == ILOpCode.Stind_i && IsPointer(value) ? _layouts.Of(_method.Assembly.Types.GetPointerType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Void))) : ElementOf(instruction), value, instruction, state, ref at);
@@ -1166,7 +1181,7 @@ internal sealed partial class MemoryTranslator
         if (value.Kind != StackKind.Object) throw Refuse("a value that is no object where one has to be", instruction);
         MemoryLayout element = ElementOf(instruction with { Operation = ILOpCode.Ldelem_ref });
         if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
-        if (!(value.Single.IsLiteral && value.Single.Literal == 0) && !IsArrayFor(array, instruction, state, ref at)) return;
+        if (!AskForRoom(array.Single, array.Layout?.Type is { Kind: CilTypeKind.Array } type ? type : null, value.Single, instruction, state, ref at)) return;
         KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
         // From here on somebody can find the one that is written.
@@ -1175,11 +1190,6 @@ internal sealed partial class MemoryTranslator
         if (index.Single.IsLiteral) state.Filled = state.Filled.SetItem(array.Single, filled.SetItem((ulong)index.Single.Literal, value.Single));
         else state.Forget([array.Single]);
     }
-
-    /// <summary>Whether an array takes the object that the compiler lets the code write to it. That is so when it is exactly of the type that the code knows.</summary>
-    private bool IsArrayFor(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at)
-        => array.Layout?.Type is { Kind: CilTypeKind.Array } type ? AskForExactArray(array.Single, type, instruction, state, ref at)
-            : throw Refuse("an object that is written to an array of which the code does not say the type", instruction);
 
     /// <summary>A number or an object of which nobody knows which one it is.</summary>
     private ModelValue AnyValue(MemoryLeaf leaf, CilInstruction instruction, MemoryState state)
@@ -1296,6 +1306,7 @@ internal sealed partial class MemoryTranslator
             return _values.Literal(x.Type.Width, operation == ILOpCode.And ? x.Literal & y.Literal : operation == ILOpCode.Or ? x.Literal | y.Literal : x.Literal ^ y.Literal);
         if (x.Type == ModelType.Bits32 && _values.AsBool(x) is { } first && _values.AsBool(y) is { } second)
             return _values.FromBool(operation == ILOpCode.And ? _values.And(first, second) : operation == ILOpCode.Or ? _values.Or(first, second) : _values.Not(_values.Equal(first, second)));
+        if (operation == ILOpCode.And && x.Type.Width == 64 && ((y.IsLiteral ? PartOfHandle(x, (ulong)y.Literal) : x.IsLiteral ? PartOfHandle(y, (ulong)x.Literal) : null) is { } part)) return part;
         return _values.Binary(operation == ILOpCode.And ? ModelOperation.And : operation == ILOpCode.Or ? ModelOperation.Or : ModelOperation.Xor, x, y);
     }
 

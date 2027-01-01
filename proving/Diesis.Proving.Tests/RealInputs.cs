@@ -159,7 +159,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     {
         for (Type? type = made.GetType(); type is not null; type = type.BaseType)
             foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer) Set(field, made, InField(field, depth + 1));
+                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer && !IsOfRuntime(field)) Set(field, made, InField(field, depth + 1));
     }
 
     private object? InField(FieldInfo field, int depth)
@@ -205,6 +205,9 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         return known;
     }
 
+    /// <summary>Where an exception was thrown stands there as addresses, and the runtime trusts them.</summary>
+    private static bool IsOfRuntime(FieldInfo field) => field.DeclaringType == typeof(Exception) && field.Name is "_stackTrace" or "_xptrs" or "_ipForWatsonBuckets";
+
     /// <summary>The first field that is written lets .NET run the static constructor of its type.</summary>
     private static void Set(FieldInfo field, object of, object? to)
     {
@@ -220,7 +223,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
 
     private object? Object(Type type, int depth)
     {
-        if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Call(type, depth);
+        if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Calls(type, depth);
         if (type.IsAssignableTo(typeof(Delegate)) || type.IsAssignableTo(typeof(MemberInfo)) || type == typeof(Array) || type.Namespace is { } space && (space.StartsWith("System.Threading", StringComparison.Ordinal) || space.StartsWith("System.IO", StringComparison.Ordinal) || space.StartsWith("System.Reflection", StringComparison.Ordinal))) return null;
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(4) != 0) return found[random.Next(found.Count)];
         // .NET alone can make one that works.
@@ -232,6 +235,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : type.GetArrayRank() > 1 ? OfDimensions(type, depth) : null;
         if (depth > 5) return null;
         if (type == typeof(object)) return random.Next(3) switch { 0 => Number(typeof(int)), 1 => Object(typeof(string), depth + 1), _ => Object(typeof(int[]), depth + 1) };
+        if (type == typeof(Array)) return Object(random.Next(5) switch { 0 => typeof(int[]), 1 => typeof(object[]), 2 => typeof(string[]), 3 => typeof(object[,]), _ => typeof(long[,]) }, depth);
         if (type.IsAbstract || type.IsInterface)
         {
             if (!_below.TryGetValue(type, out Type[]? below))
@@ -272,6 +276,20 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     }
 
     private readonly Dictionary<Type, MethodInfo[]> _calls = [];
+
+    /// <summary>A new delegate, one that is there already, or one that calls all that two others call.</summary>
+    private Delegate? Calls(Type type, int depth)
+    {
+        List<object> there = _there.TryGetValue(type, out List<object>? known) ? known : _there[type] = [];
+        Delegate? made = random.Next(4) switch
+        {
+            0 when there.Count > 0 => (Delegate)there[random.Next(there.Count)],
+            1 when there.Count > 0 => Delegate.Combine((Delegate)there[random.Next(there.Count)], Call(type, depth)),
+            _ => Call(type, depth),
+        };
+        if (made is not null) there.Add(made);
+        return made;
+    }
 
     /// <summary>A delegate of one of the lambdas of the assembly.</summary>
     private Delegate? Call(Type type, int depth)

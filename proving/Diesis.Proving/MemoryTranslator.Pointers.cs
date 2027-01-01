@@ -42,8 +42,16 @@ internal sealed partial class MemoryTranslator
     private MemorySlot PointerTo(ModelValue address, MemoryState state)
     {
         if (address.IsLiteral && address.Literal == 0) return NullPlace();
+        if (BlockAt(address) is { } block) return block;
         ModelValue place = Of("placeAt", state.Memory, address);
         return PlaceAt(_values.Part(place, 0), _values.Part(place, 1), _values.Part(place, 2), null) with { IsPinned = true };
+    }
+
+    /// <summary>The place in a block of this method that an address leads to. Null for another address, and when nobody knows it.</summary>
+    private MemorySlot? BlockAt(ModelValue address)
+    {
+        (ModelValue begin, ModelValue offset) = address is { Operation: ModelOperation.Add, Arguments: [{ } first, { } more] } ? (first, more) : (address, Number(0));
+        return begin.Operation == ModelOperation.Calculate && RealFunction.All[(int)begin.Literal].Name == "Dotnet.Memory.addressOf" && _ofSystem.Contains(begin.Arguments[1]) ? PlaceAt(begin.Arguments[1], begin.Arguments[2], offset, null) with { IsPinned = true } : null;
     }
 
     /// <summary>The number that a pointer was made from, with what was added to it since then. Null for one that was not made from a number.</summary>

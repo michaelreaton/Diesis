@@ -147,6 +147,11 @@ internal interface IRunWorld
     /// <summary>A number that only the system or the runtime knows.</summary>
     ulong Answer(string question, ulong time);
 
+    /// <summary>A part of what the next answer is about: the name of what is called, or something that it is given.</summary>
+    /// <param name="what">A name, a number or a memory.</param>
+    /// <param name="memory">The memory in which it is asked.</param>
+    void Told(object what, RunMemory memory) { }
+
     /// <summary>The number of the object that .NET has for a type.</summary>
     ulong TypeOf(string type);
 
@@ -170,6 +175,9 @@ internal interface IRunWorld
 
     /// <summary>What <c>RuntimeHelpers.GetHashCode</c> gives for an object.</summary>
     int IdentityHash(ulong number);
+
+    /// <summary>What <c>GetHashCode</c> gives for a delegate.</summary>
+    int HashOfDelegate(ulong number) => throw new NotSupportedException("the hash code of a delegate");
 
     /// <summary>Where a cell of an object stands.</summary>
     ulong AddressOf(ulong number, ulong cell);
@@ -197,6 +205,9 @@ internal sealed class RunMemory
     /// <summary>The type of a text of which nobody knows what it says. In the memory of a model it is a <c>string</c>.</summary>
     public const string UnknownText = "a text of .NET";
 
+    /// <summary>The type of a block that the system gives outside of all objects of .NET.</summary>
+    public const string Block = "memory of the system";
+
     /// <summary>The assembly in which the text without a character is.</summary>
     public const string CoreLibrary = "System.Private.CoreLib";
 
@@ -208,6 +219,9 @@ internal sealed class RunMemory
         public IRunWorld World { get; } = world;
 
         public Dictionary<ulong, RunObject?> Objects { get; } = [];
+
+        /// <summary>The cells of which somebody has the address as a number.</summary>
+        public HashSet<(ulong Number, ulong Cell)> WithAddress { get; } = [];
 
         public RunObject? Find(ulong number)
         {
@@ -356,7 +370,45 @@ internal sealed class RunMemory
         return _store.Find(number);
     }
 
+    // ---- delegates ------------------------------------------------------------------------
+
+    /// <summary>The delegates that one is made of.</summary>
+    private ulong[] Calls(ulong @delegate) => Find(@delegate) is { Length: > 0 } several ? [.. several.Cells.Skip(2).Select(static c => (ulong)c!)] : [@delegate];
+
+    private bool IsSameCall(ulong a, ulong b) => CellAt(a, 1) is RunCode first && CellAt(b, 1) is RunCode second && first == second && Equals(CellAt(a, 0), CellAt(b, 0));
+
+    private RunMemory AddCalls(ulong like, ulong[] calls) => Add(new RunObject(TypeNameOf(like), (uint)calls.Length, [CellAt(calls[^1], 0), new RunCode(""), .. calls.Select(static c => (object?)c)]));
+
+    /// <summary>What is left without the last place where all of another one stands.</summary>
+    private ulong[] CallsWithout(ulong from, ulong which)
+    {
+        ulong[] all = Calls(from), some = Calls(which);
+        for (int i = all.Length - some.Length; i >= 0; i--)
+            if (all.Skip(i).Zip(some).All(p => IsSameCall(p.First, p.Second))) return [.. all[..i], .. all[(i + some.Length)..]];
+        return all;
+    }
+
+    /// <summary>The type of the elements of an array is what stands before its last brackets.</summary>
+    private bool CanHold(ulong array, ulong value) => value == 0 || (TypeNameOf(array) is var type && _store.World.IsBelow(TypeNameOf(value), type[..type.LastIndexOf('[')]));
+
+    private string TypeNameOf(ulong number) => Find(number) is { } one ? TypeOf(one) : "";
+
     private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && found.Place(cell) is var at && at < found.Cells.Length ? found.Cells[at] : null;
+
+    /// <summary>Where a number leads that was calculated from the address of a cell. Null for any other. The end of one cell can be the beginning of another.</summary>
+    private RunPlace? PlaceAt(ulong address)
+    {
+        RunPlace? end = null;
+        foreach ((ulong number, ulong cell) in _store.WithAddress)
+        {
+            if (number == 0 || CellAt(number, cell) is not byte[] all) continue;
+            ulong offset = address - _store.World.AddressOf(number, cell);
+            if (offset > (ulong)all.Length) continue;
+            if (offset < (ulong)all.Length) return new RunPlace(number, cell, offset);
+            end = new RunPlace(number, cell, offset);
+        }
+        return end;
+    }
 
     private Span<byte> BytesAt(ulong number, ulong cell, ulong offset, ulong size)
         => CellAt(number, cell) is byte[] all && offset <= (ulong)all.Length && size <= (ulong)all.Length - offset ? all.AsSpan((int)offset, (int)size)
@@ -440,11 +492,19 @@ internal sealed class RunMemory
                     byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
                     _ => c,
                 })]), asked: Asked + 1);
-            case "ask" or "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory": return With(null, asked: Asked + 1);
+            case "ask": return With(null, asked: Asked + 1);
+            case "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory":
+            {
+                RunMemory told = With(null, asked: Asked + 1);
+                _store.World.Told(a[0], told);
+                return told;
+            }
             case "askUnless": return (bool)a[0] ? this : With(null, asked: Asked + 1);
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
-            case "addressOf": return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
+            case "addressOf":
+                _store.WithAddress.Add((U(0), U(1)));
+                return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
             case "forgetCells":
             {
                 // Of cells that the object does not have, or that nobody knows, there is nothing to forget.
@@ -501,7 +561,7 @@ internal sealed class RunMemory
             }
             case "length": return (UInt128)(Find(U(0)) is { } measured ? measured.Type == UnknownText ? throw new NotSupportedException("the length of a text of .NET") : measured.Length : throw Outside("a length"));
             case "isOf": return Find(U(0)) is { } asked && TypeOf(asked) == (string)a[1];
-            case "placeAt": return U(0) == 0 ? Parts(default) : throw new NotSupportedException("where an address leads");
+            case "placeAt": return U(0) == 0 ? Parts(default) : Parts(PlaceAt(U(0)) ?? throw new NotSupportedException("where an address leads"));
             case "typeOf": return (UInt128)(Find(U(0)) is { } typed ? _store.World.TypeOf(TypeOf(typed)) : 0);
             case "isSameType": return Find(U(0)) is { } left && Find(U(1)) is { } right && TypeOf(left) == TypeOf(right);
             case "next": return (UInt128)Next;
@@ -571,6 +631,10 @@ internal sealed class RunMemory
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
             case "push": return With(new NewObject(Top, new RunObject("variables", 0, Cells((string)a[0]))), top: Top - 1);
             case "pushBytes": return With(new NewObject(Top, new RunObject("variables", 0, [new byte[Bounded(U(0))]])), top: Top - 1);
+            case "addBlock": return Add(new RunObject(Block, 0, [new byte[Bounded(U(0))]]));
+            case "freeBlock" when U(0) == 0: return this;
+            case "freeBlock": return With(new NewObject(U(0), new RunObject(Find(U(0))?.Type ?? "", 0, [])));
+            case "sizeOfBlock": return (UInt128)(CellAt(U(0), 0) is byte[] block ? (ulong)block.Length : 0);
             case "drop":
             {
                 ulong last = U(0);
@@ -594,11 +658,24 @@ internal sealed class RunMemory
             case "addDelegate": return Add(new RunObject((string)a[0], 0, [U(1), new RunCode((string)a[2])]));
             case "virtualCode": return Find(U(0)) is { } self ? _store.World.CodeFor(TypeOf(self), (string)a[1]) : throw Outside("a virtual method");
             case "isCode": return CellAt(U(0), 1) is RunCode code && code.Method == (string)a[1];
+            case "callsOne": return Find(U(0)) is not { Length: > 0 };
+            case "callAt": return (UInt128)(U(1) < (ulong)Calls(U(0)).Length ? Calls(U(0))[(int)U(1)] : 0);
+            case "isSameDelegate": return TypeNameOf(U(0)) == TypeNameOf(U(1)) && Calls(U(0)) is var ones && Calls(U(1)) is var others && ones.Length == others.Length && ones.Zip(others).All(p => IsSameCall(p.First, p.Second));
+            case "addCombined": return AddCalls(U(0), [.. Calls(U(0)), .. Calls(U(1))]);
+            case "withoutCalls": return (UInt128)(CallsWithout(U(0), U(1)) switch { [] => 0, [ulong one] => one, var several => several.Length == Calls(U(0)).Length ? U(0) : Next });
+            case "removeCalls": return CallsWithout(U(0), U(1)) is [_, _, ..] rest && rest.Length < Calls(U(0)).Length ? AddCalls(U(0), rest) : this;
+            case "addCallList": return Add(new RunObject("System.Delegate[]", (uint)Calls(U(0)).Length, [.. Calls(U(0)).Select(static c => (object?)c)]));
+            case "hashOfDelegate": return (UInt128)(uint)_store.World.HashOfDelegate(U(0));
+            case "canHold": return CanHold(U(0), U(1));
+            case "fitting": return (UInt128)(ulong)Enumerable.Range(0, Bounded(U(3))).TakeWhile(i => CanHold(U(0), CellAt(U(1), U(2) + (ulong)i) as ulong? ?? 0)).Count();
+            case "isBelowTypeOf": return _store.World.IsBelow(TypeNameOf(U(0)), TypeNameOf(U(1)));
+            case "holdsObjects": return Find(U(0)) is { } objects && (TypeOf(objects) == (string)a[1] || _store.World.IsBelow(TypeOf(objects), (string)a[1])) && U(3) == 0 && (UInt128)U(2) + U(4) <= objects.Length;
             case "enter": return With(null, locks: Locks.SetItem(U(0), Locks.GetValueOrDefault(U(0)) + 1));
             case "exit": return With(null, locks: Locks.SetItem(U(0), Math.Max(0, Locks.GetValueOrDefault(U(0)) - 1)));
             case "isEntered": return Locks.GetValueOrDefault(U(0)) > 0;
             // As other numbers of which nobody knows anything. None is that of a handle that was there before.
             case "newHandle": return (UInt128)(_store.World.Answer("the number of a new handle", Asked) | 1);
+            case "newGCHandle": return (UInt128)(((_store.World.Answer("the number of a new handle", Asked) & 0xff_ffff_ffff_ffff) + 1) << 3);
             case "setHandle": return U(0) == 0 ? this : With(null, handles: Handles.SetItem(U(0), (U(1), U(2))));
             case "freeHandle": return With(null, handles: Handles.SetItem(U(0), null));
             case "isHandle": return HandleOf(U(0)) is not null;

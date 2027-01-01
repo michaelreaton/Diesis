@@ -45,7 +45,7 @@ public class MemoryLibraryTests
             }
             Assert.Empty(wrong);
             // Each question that has one answer was asked.
-            Assert.Equal(["bitsOfDouble", "bitsOfSingle", "dependentOf", "dimension", "firstIndex", "holds", "holdsCells", "holdsObject", "holdsPlace", "isCode", "isEntered", "isHandle", "isKind", "isOf", "length", "next", "overlaid", "read128", "read16", "read32", "read64", "read8", "readObject", "readPlace", "sameBytes", "sameText", "targetOf", "top"],
+            Assert.Equal(["bitsOfDouble", "bitsOfSingle", "callAt", "callsOne", "canHold", "dependentOf", "dimension", "firstIndex", "fitting", "holds", "holdsCells", "holdsObject", "holdsObjects", "holdsPlace", "isCode", "isEntered", "isHandle", "isKind", "isOf", "isSameDelegate", "length", "next", "overlaid", "read128", "read16", "read32", "read64", "read8", "readObject", "readPlace", "sameBytes", "sameText", "sizeOfBlock", "targetOf", "top", "withoutCalls"],
                 asked.Order(StringComparer.Ordinal));
         });
 }

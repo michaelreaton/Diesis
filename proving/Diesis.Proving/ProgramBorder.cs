@@ -57,6 +57,9 @@ internal static class ProgramBorder
     public static bool IsFollowed(CilMethod caller, MemoryCallStep call)
         => call.Unknown is null && !call.IsForOneClass && (caller.Assembly.Library.IsOfProgram(caller.Assembly) || !caller.Assembly.Library.IsOfProgram(call.Method.Assembly));
 
+    /// <summary>Whether such a name is for a call of which the object, or a type parameter, decides which method runs.</summary>
+    public static bool IsOfAnyClass(string name) => name.StartsWith("virtual ", StringComparison.Ordinal) || name.StartsWith("static virtual ", StringComparison.Ordinal);
+
     /// <summary>What a call is named of which nobody knows what it does.</summary>
     /// <param name="called">The method that the code names.</param>
     /// <param name="isNew">Whether it makes the object.</param>

@@ -40,7 +40,7 @@ internal sealed record VariablePlace(int Variable, int First, MemoryLayout Layou
 /// <param name="From">Where it was after that: an offset in bytes, or the number of a cell of an array.</param>
 /// <param name="Beyond">How many bytes or cells it is behind that, in a field of what stands there.</param>
 /// <param name="Array">For an array with cells, its type and how many cells an element has.</param>
-internal sealed record PlaceMove(ModelValue From, int Beyond, (ModelValue Name, int Each)? Array);
+internal sealed record PlaceMove(ModelValue From, int Beyond, (ModelValue Name, int? Each)? Array);
 
 /// <summary>
 /// Where the value of a struct comes from. .NET leaves out the variables, and the calls of small methods, through which a value goes on its way, and copies it in pieces from the place where it was read to the one where it is written.
@@ -227,9 +227,6 @@ internal sealed partial class MemoryTranslator
         public Beginning What => what;
     }
 
-    /// <summary>A method of .NET that frees a handle stands in the place of its call, and the handle was not made here. The method is followed again then, with the call.</summary>
-    private sealed class NeedsOwnHandle : Exception;
-
     /// <summary>What a method does with the memory that it gets, before its first instruction.</summary>
     [Flags]
     private enum Beginning
@@ -257,7 +254,23 @@ internal sealed partial class MemoryTranslator
     private readonly CilMethod _method;
     private readonly MemoryCode _code;
     private readonly CodeBlocks _blocks;
-    private readonly MemoryLayouts _layouts;
+    private readonly LayoutsOfMethod _layouts;
+
+    /// <summary>The layouts of types, and the condition that goes with some of them.</summary>
+    private readonly struct LayoutsOfMethod(MemoryLayouts all, HashSet<ConditionKind> conditions)
+    {
+        public MemoryLayout Of(CilType type) => Noted(all.Of(type));
+
+        public MemoryLayout OfObject(CilType type) => Noted(all.OfObject(type));
+
+        public MemoryLayout OfStatics(CilType type) => Noted(all.OfStatics(type));
+
+        private MemoryLayout Noted(MemoryLayout layout)
+        {
+            if (layout.IsOfProcessor) conditions.Add(ConditionKind.LongVectors);
+            return layout;
+        }
+    }
     private readonly ModelValues _values = new();
     private readonly StepPlace _root = new(null);
     private readonly MemoryLayout _returns;
@@ -316,7 +329,7 @@ internal sealed partial class MemoryTranslator
         _code = code;
         _blocks = blocks;
         _method = code.Method;
-        _layouts = _method.Assembly.Library.MemoryLayouts;
+        _layouts = new LayoutsOfMethod(_method.Assembly.Library.MemoryLayouts, _conditions);
         _returns = _layouts.Of(_method.Signature.ReturnType);
         _result = ResultOf(_returns);
         _reserves = rows.Count > 0 || code.Instructions.Exists(static i => i.Operation == ILOpCode.Localloc);
@@ -341,11 +354,7 @@ internal sealed partial class MemoryTranslator
     {
         try
         {
-            return Followed(method, freesHandles: method.Assembly.Library.IsOfProgram(method.Assembly));
-        }
-        catch (NeedsOwnHandle)
-        {
-            return Followed(method, freesHandles: false);
+            return Followed(method);
         }
         catch (Exception fault) when (fault is ArgumentException or InvalidOperationException or IndexOutOfRangeException or NullReferenceException or InvalidCastException or KeyNotFoundException)
         {
@@ -354,16 +363,16 @@ internal sealed partial class MemoryTranslator
         }
     }
 
-    private static MethodModel Followed(CilMethod method, bool freesHandles)
+    private static MethodModel Followed(CilMethod method)
     {
-        MemoryCode code = MemoryCode.Read(method, HasMeaning, freesHandles);
+        MemoryCode code = MemoryCode.Read(method, HasMeaning);
         CodeBlocks blocks = Read();
         if (blocks.JumpIntoLoop is not null)
         {
             var copiedFrom = new Dictionary<int, int>();
             // When there are too many ways into it, a model ends where they meet.
             if (new LoopEntries(code.Instructions, copiedFrom, Handlers).MakeSingle()) code.Copied(copiedFrom);
-            else code = MemoryCode.Read(method, HasMeaning, freesHandles);
+            else code = MemoryCode.Read(method, HasMeaning);
             var ended = new HashSet<int>();
             for (blocks = Read(); blocks.JumpIntoLoop is { } entry; blocks = Read())
             {
@@ -506,7 +515,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), StartedTypes = _started, Notes = _notes };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), HasLongVectors = _conditions.Contains(ConditionKind.LongVectors), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), StartedTypes = _started, Notes = _notes };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
@@ -614,6 +623,7 @@ internal sealed partial class MemoryTranslator
         CilType => "a type as a value",
         CilMethod or VirtualCode => "the address of a method",
         LargeValue => "a value with more than 256 parts",
+        SeenAs => AsAnotherClass,
         _ => "a value of which no model speaks",
     };
 
@@ -936,7 +946,7 @@ internal sealed partial class MemoryTranslator
         if (value.Moved is not { } moved) return value;
         (ModelValue on, ModelValue cell) = (value.Leaves[0]!, value.Leaves[1]!);
         ModelValue inside = moved.Array is { } array
-            ? Of("holdsCells", WithoutWrites(state.Memory), on, array.Name, moved.From, value.Leaves[2]!, Number((ulong)moved.Beyond), Number((ulong)array.Each))
+            ? HoldsElements(WithoutWrites(state.Memory), on, array.Name, moved.From, value.Leaves[2]!, Number((ulong)moved.Beyond), array.Each)
             : Of("holds", WithoutNumbers(state.Memory), on, cell, moved.From, Number((ulong)moved.Beyond));
         // With an empty array or span, `fixed` gives a null pointer. Nothing added to it is null again, and so the end of what is empty is its beginning.
         if (moved is { Array: null, Beyond: 0 } && (!IsNumber(cell) || IsNullOnAWay(on))) inside = _values.Or(inside, IsNullPlace(value));

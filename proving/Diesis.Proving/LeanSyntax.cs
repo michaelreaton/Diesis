@@ -62,6 +62,9 @@ internal static class LeanSyntax
             ".value {0}", LeanTightness.Application, (result, LeanTightness.Atom));
     }
 
+    /// <summary>A call that neither returns nor throws.</summary>
+    public static LeanTerm NoEnd(LeanTerm type) => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.unfinished"), type), ".unfinished", LeanTightness.Atom);
+
     public static LeanTerm Throws(ModelType type, string exception) => Throws(TypeOf(type), exception);
 
     public static LeanTerm Throws(LeanTerm type, string exception)
@@ -279,8 +282,7 @@ internal static class LeanSyntax
     public static LeanTerm NoCalls(ModelRecord methods)
         => MethodsOf(methods, static type =>
         {
-            LeanTerm end = TypeOf(type.Element!), nothing = LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.unfinished"), end), ".unfinished", LeanTightness.Atom);
-            return LeanTerm.Lambda([new LeanBinder("_", GivenTo(type))], nothing);
+            return LeanTerm.Lambda([new LeanBinder("_", GivenTo(type))], NoEnd(TypeOf(type.Element!)));
         });
 
     /// <summary>One call of each of such methods.</summary>
@@ -739,6 +741,9 @@ internal static class LeanSyntax
     /// <summary>That .NET leaves out no operand of <c>Math.Max</c> or <c>Math.Min</c>.</summary>
     public static LeanTerm OperandsKept { get; } = LeanTerm.Const("Dotnet.OperandsKept");
 
+    /// <summary>That a <c>Vector&lt;T&gt;</c> has 32 bytes.</summary>
+    public static LeanTerm LongVectors { get; } = LeanTerm.Const("Dotnet.LongVectors");
+
     /// <summary>That the culture of the thread is one of .NET, and that what .NET keeps of it is there.</summary>
     public static LeanTerm PlainCulture { get; } = LeanTerm.Const("Dotnet.PlainCulture");
 
@@ -811,6 +816,7 @@ internal static class LeanSyntax
         yield return ReturnedArraysRest;
         yield return StructsApart;
         yield return OperandsKept;
+        yield return LongVectors;
         yield return PlainCulture;
         yield return StartedType("");
         yield return UsualKeys;
@@ -976,10 +982,10 @@ internal static class LeanNames
             CilMethod[] alike = [.. same.Where(m => m.Signature.GenericParameterCount == declared.Signature.GenericParameterCount && PlainText(m.Signature.ReturnType.Text) == PlainText(declared.Signature.ReturnType.Text))];
             if (alike.Length > 1)
             {
-                // One can take a reference where the other one takes a pointer.
+                // One can take a reference where the other one takes a pointer, or the address of code with other parameters. Of those that are written alike in all of that, each but the first has its number.
                 string[] exact = ExactTextsOf(declared);
-                if (alike.Count(m => ExactTextsOf(m).SequenceEqual(exact)) > 1) throw new NotModeledException("two methods with one name in Lean", method.Display);
-                name = string.Join('_', [method.IsConstructor ? "new" : method.Name, .. exact]);
+                int number = Array.FindIndex([.. alike.Where(m => ExactTextsOf(m).SequenceEqual(exact))], m => m.Handle == declared.Handle) + 1;
+                name = string.Join('_', [method.IsConstructor ? "new" : method.Name, .. exact, .. number > 1 ? [$"no{number.ToString(CultureInfo.InvariantCulture)}"] : Array.Empty<string>()]);
             }
             name = $"{name}_to_{PlainText(declared.Signature.ReturnType.Text)}";
         }
@@ -1042,7 +1048,13 @@ internal static class LeanNames
     private static IEnumerable<string> TextsOf(CilMethod method) => method.Signature.ParameterTypes.Select(static p => PlainText(p.Text));
 
     private static string[] ExactTextsOf(CilMethod method)
-        => [.. method.Signature.ParameterTypes.Select(static p => PlainText(p.Text.Replace("&", "_ref", StringComparison.Ordinal).Replace("*", "_ptr", StringComparison.Ordinal)))];
+        => [.. method.Signature.ParameterTypes.Select(static p => PlainText(ExactText(p).Replace("&", "_ref", StringComparison.Ordinal).Replace("*", "_ptr", StringComparison.Ordinal)))];
+
+    /// <summary>The text of a type, with what the code at an address is given and gives back.</summary>
+    private static string ExactText(CilType type)
+        => type.Called.Length > 0 ? string.Join(' ', [type.IsUnmanaged ? "unmanaged delegate" : "delegate", .. type.Called.Select(ExactText)])
+            : type is { Kind: not CilTypeKind.Generic, Element: { } element } && type.Text.StartsWith(element.Text, StringComparison.Ordinal) ? ExactText(element) + type.Text[element.Text.Length..]
+            : type.Text;
 
     private static string PlainText(string type)
     {

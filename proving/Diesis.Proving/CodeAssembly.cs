@@ -657,9 +657,6 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
 
-    /// <summary>The short methods of which it is known whether they free a handle, by themselves or by other short ones.</summary>
-    public Dictionary<CilMethod, bool> FreesHandle { get; } = [];
-
     /// <summary>The methods of which it is known whether a <c>finally</c> block can run in them after an exception was thrown.</summary>
     public Dictionary<CilMethod, bool> LastBlocks { get; } = [];
 
@@ -1287,6 +1284,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// <summary>Whether no class further down can have another method in its place.</summary>
     public bool IsFinal => (Definition.Attributes & MethodAttributes.Final) != 0;
 
+    /// <summary>Whether its name says more than a name, as that of the code of a property.</summary>
+    public bool IsSpecialName => (Definition.Attributes & MethodAttributes.SpecialName) != 0;
+
     /// <summary>Whether a derived class in any assembly can see it.</summary>
     public bool IsForDerivedClasses => (Definition.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem;
 
@@ -1361,17 +1361,12 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool ReturnsText => Signature.ReturnType.Is(PrimitiveTypeCode.String);
 
-    /// <summary>The library and the function outside of .NET that a method stands for, or null. Null as well when its errors are kept for the caller.</summary>
-    public (string Library, string Function)? Foreign
-    {
-        get
-        {
-            if ((Definition.Attributes & MethodAttributes.PinvokeImpl) == 0) return null;
-            MethodImport from = Definition.GetImport();
-            if (from.Module.IsNil || (from.Attributes & MethodImportAttributes.SetLastError) != 0) return null;
-            return (Assembly.Metadata.GetString(Assembly.Metadata.GetModuleReference(from.Module).Name), Assembly.Metadata.GetString(from.Name));
-        }
-    }
+    /// <summary>The library and the function outside of .NET that a method stands for, or null.</summary>
+    public (string Library, string Function)? Outside
+        => (Definition.Attributes & MethodAttributes.PinvokeImpl) != 0 && Definition.GetImport() is { Module.IsNil: false } from ? (Assembly.Metadata.GetString(Assembly.Metadata.GetModuleReference(from.Module).Name), Assembly.Metadata.GetString(from.Name)) : null;
+
+    /// <summary>The same, but null when its errors are kept for the caller. Such a call does more than the function.</summary>
+    public (string Library, string Function)? Foreign => Outside is { } all && (Definition.GetImport().Attributes & MethodImportAttributes.SetLastError) == 0 ? all : null;
 
     public int Address => Definition.RelativeVirtualAddress;
 

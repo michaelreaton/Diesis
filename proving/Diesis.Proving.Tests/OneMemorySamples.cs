@@ -722,7 +722,7 @@ internal static unsafe class OneMemorySamples
 
     public static Expression<Func<Measure, float>> ReadsSmall() => static one => one.Small;
 
-    /// <summary>How long such a vector is depends on the processor. Up to there all is known.</summary>
+    /// <summary>How long such a vector is depends on the processor.</summary>
     public static int AddsLongVectors(int[] all)
     {
         if (all.Length < 100) return all.Length;

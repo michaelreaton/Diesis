@@ -195,7 +195,7 @@ internal sealed class UntouchedObjects
         int spared = name switch
         {
             "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeObject" or "Dotnet.Memory.writePlace" or "Dotnet.Memory.writeDouble" or "Dotnet.Memory.writeSingle" => 1,
-            "Dotnet.Memory.forget" or "Dotnet.Memory.forgetCells" or "Dotnet.Memory.learnObject" or "Dotnet.Memory.learnNumber" or "Dotnet.Memory.clear" or "Dotnet.Memory.clearCells" or "Dotnet.Memory.fill" or "Dotnet.Memory.addCopy" => 1,
+            "Dotnet.Memory.forget" or "Dotnet.Memory.forgetCells" or "Dotnet.Memory.learnObject" or "Dotnet.Memory.learnNumber" or "Dotnet.Memory.clear" or "Dotnet.Memory.clearCells" or "Dotnet.Memory.fill" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.freeBlock" => 1,
             "Dotnet.Memory.copy" or "Dotnet.Memory.copyCells" or "Dotnet.Memory.overlaid" => 1,
             _ => 0,
         };
@@ -208,7 +208,7 @@ internal sealed class UntouchedObjects
         switch (name)
         {
             // Texts and delegates stay as they are in any case.
-            case "Dotnet.Memory.addObject" or "Dotnet.Memory.addObjectFrom" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addArrayOf" or "Dotnet.Memory.addBytes" or "Dotnet.Memory.addUnits" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
+            case "Dotnet.Memory.addObject" or "Dotnet.Memory.addObjectFrom" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addArrayOf" or "Dotnet.Memory.addBytes" or "Dotnet.Memory.addUnits" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" or "Dotnet.Memory.addBlock" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
                 return own.SetItem(InOrder(made), new Own(null));
             case "Dotnet.Memory.push" when Made("Dotnet.Memory.top", before) is { } frame:
                 return own.SetItem(InOrder(frame), new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));

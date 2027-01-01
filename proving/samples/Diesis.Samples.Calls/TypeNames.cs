@@ -38,6 +38,20 @@ public static class ArrayOfTypeSamples
 
     public static string[] OfTexts(sbyte length) => (string[])Array.CreateInstance(typeof(string), length);
 
+    public static object?[] OfTheClassOf(object a)
+    {
+        var made = (object?[])Array.CreateInstance(a.GetType(), 2);
+        made[0] = a;
+        return made;
+    }
+
+    public static Exception?[] OfExceptions(Exception a, Exception b)
+    {
+        var made = (Exception?[])Array.CreateInstance(a.GetType(), 2);
+        made[1] = b;
+        return made;
+    }
+
     public static (int, string)[] OfPairs(string a)
     {
         var made = ((int, string)[])Array.CreateInstance(typeof((int, string)), 2);

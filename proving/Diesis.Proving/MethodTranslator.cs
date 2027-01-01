@@ -48,6 +48,9 @@ internal sealed record MethodModel(
     /// <summary>Whether .NET can leave out something that the method does, as <see cref="ConditionKind.OperandsKept"/> says it.</summary>
     public bool KeepsOperands { get; init; }
 
+    /// <summary>Whether the method has a <c>Vector&lt;T&gt;</c>, which is as long as the processor has it.</summary>
+    public bool HasLongVectors { get; init; }
+
     /// <summary>Whether the method asks for the culture of the thread, or for what .NET keeps of a culture, as <see cref="ConditionKind.PlainCulture"/> says it.</summary>
     public bool AsksCulture { get; init; }
 
@@ -111,7 +114,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || AsksCulture || StartedTypes.Count > 0 || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || AsksCulture || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -142,6 +145,7 @@ internal sealed record MethodModel(
         if (RentsArrays) yield return new ModelCondition(ConditionKind.ReturnedArrays);
         if (PassesStructs) yield return new ModelCondition(ConditionKind.StructsApart);
         if (KeepsOperands) yield return new ModelCondition(ConditionKind.OperandsKept);
+        if (HasLongVectors) yield return new ModelCondition(ConditionKind.LongVectors);
         if (AsksCulture) yield return new ModelCondition(ConditionKind.PlainCulture);
         foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
@@ -192,6 +196,7 @@ internal enum ConditionKind
     StartedType,
     StructsApart,
     OperandsKept,
+    LongVectors,
     PlainCulture,
 }
 
@@ -213,6 +218,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StartedType => "started",
         ConditionKind.StructsApart => "whole",
         ConditionKind.OperandsKept => "kept",
+        ConditionKind.LongVectors => "long",
         ConditionKind.PlainCulture => "plain",
         _ => "fit",
     };
@@ -228,6 +234,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StartedType => LeanSyntax.StartedType(First!),
         ConditionKind.StructsApart => LeanSyntax.StructsApart,
         ConditionKind.OperandsKept => LeanSyntax.OperandsKept,
+        ConditionKind.LongVectors => LeanSyntax.LongVectors,
         ConditionKind.PlainCulture => LeanSyntax.PlainCulture,
         _ => LeanSyntax.BigIntegersFit,
     };
@@ -244,6 +251,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.ReturnedArrays => "nobody uses an array any more that was given back to an ArrayPool",
         ConditionKind.StructsApart => "no struct that is given, returned or kept in a variable is written to a place that lies partly over the one where it was read before",
         ConditionKind.OperandsKept => ".NET leaves out no operand of Math.Max or Math.Min that does something",
+        ConditionKind.LongVectors => "a Vector<T> has 32 bytes, as on a processor with AVX2",
         ConditionKind.PlainCulture => "the culture of the thread is one of .NET and of no class derived from CultureInfo, and what .NET keeps of a culture was asked for before",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
@@ -846,6 +854,7 @@ internal sealed partial class MethodTranslator
             : model.RentsArrays ? "an array of a pool, which somebody else may still use"
             : model.PassesStructs ? "a struct that may be copied partly over itself"
             : model.KeepsOperands ? "Math.Min or Math.Max with NaN and an operand that has an effect"
+            : model.HasLongVectors ? "a vector that is as long as the processor has it"
             : model.AsksCulture ? "a culture, which can be of a class of the program"
             : BigIntegerMayExceedLimit;
 
