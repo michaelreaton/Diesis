@@ -18,7 +18,7 @@ namespace Diesis.Proving;
 /// </summary>
 internal sealed class OperandTypes
 {
-    public const string OtherType = "a value of another type than its variable", OtherDepth = "ways that bring different numbers of values";
+    public const string OtherType = "a value of another type than its variable", OtherDepth = "ways that bring different numbers of values", NoVariable = "a variable that does not exist";
 
     /// <summary>C# writes that, too. No model has pointers, so this is what the method is refused for.</summary>
     private const string Pointer = "a reference, a pointer or a type parameter";
@@ -72,6 +72,9 @@ internal sealed class OperandTypes
     {
         // A damaged method can have no code. That is refused elsewhere.
         if (code.Count == 0) return null;
+        // For .NET that is a damaged method, too, also when no way leads to the instruction.
+        int arguments = method.Signature.ParameterTypes.Length + (method.IsStatic ? 0 : 1);
+        if (code.FindIndex(i => CilStack.LocalOf(i) >= locals.Length || CilStack.ArgumentOf(i) >= arguments) is >= 0 and var none) return (code[none], NoVariable);
         var types = new OperandTypes(method, locals, code);
         for (int i = 0; i < code.Count; i++) types._at.Add(code[i].Offset, i);
         types.Come(code[0].Offset, []);

@@ -251,6 +251,37 @@ public class OperandTypeTests
             return [user];
         });
 
+    /// <summary>A property that only gives an array is looked at where somebody asks for it, and in a damaged one the instruction can name an argument or a variable that is not there.</summary>
+    [Theory]
+    [InlineData("its object", null)]
+    [InlineData("an argument", "a variable that does not exist")]
+    [InlineData("a variable", "a variable that does not exist")]
+    [InlineData("a variable that is written", "a variable that does not exist")]
+    public void A_damaged_property_is_refused_where_it_is_asked(string names, string? construct)
+        => KeptDelegateTests.Check(construct, "Array", module =>
+        {
+            TypeBuilder shelf = KeptDelegateTests.Class(module, "Shelf", false);
+            FieldBuilder items = shelf.DefineField("_items", typeof(int[]), FieldAttributes.Private);
+            MethodBuilder given = shelf.DefineMethod("get_Items", MethodAttributes.Public, typeof(int[]), []);
+            ILGenerator code = given.GetILGenerator();
+            if (names == "a variable that is written")
+            {
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Stloc_1);
+            }
+            code.Emit(names == "an argument" ? OpCodes.Ldarg_3 : names == "a variable" ? OpCodes.Ldloc_2 : OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Ldfld, items);
+            code.Emit(OpCodes.Ret);
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
+            code = user.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [shelf]).GetILGenerator();
+            code.Emit(OpCodes.Ldarg_0);
+            code.Emit(OpCodes.Callvirt, given);
+            code.Emit(OpCodes.Ldlen);
+            code.Emit(OpCodes.Conv_I4);
+            code.Emit(OpCodes.Ret);
+            return [shelf, user];
+        });
+
     /// <summary>In a damaged file a method can have no code, and an instruction can call a type. Both are refused, and end in no other error.</summary>
     [Theory]
     [InlineData(true, "code that runs past its end")]
