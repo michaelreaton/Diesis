@@ -49,6 +49,8 @@ The newest come first. Lines about speed are explained in [performance](performa
 - **What the constructor of an exception does** ([305](https://github.com/michaelreaton/Diesis/issues/305)). A model says of an exception that it is thrown, and nothing of its constructor. So Diesis looked for what such a constructor must not do, and did not find everything:
   a `Source` or `HelpLink` that a class of its own overrides, a `struct` that is not written, and a `static` field that is written as if it belonged to the object. Now it is the other way round: a constructor is accepted when each of its
   instructions is one of those that are known to do nothing else. In the 99 libraries with which we count, the same 840 of 1,147 constructors are accepted as before.
+- **A message of .NET with one of your values in it** ([310](https://github.com/michaelreaton/Diesis/issues/310)). `ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)` and its relatives write both values into the message before they throw. For a type of your own that is its `ToString`, which can
+  throw something else or change something, and the model did not say so. Such a call is refused now, and so is one with a `DateTime`, which the calendar of the culture may not have. With numbers, `bool`, `char`, enums and texts it has a model as before.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.

@@ -31,12 +31,19 @@ internal sealed partial class MethodTranslator
     /// <summary>
     /// The error texts of .NET itself, which it reads from its resource files. Each of its assemblies has a class of its own for them. Which text it is does not matter: the result can
     /// only become part of an exception's message, and every other use of it is refused. A class of the same name in another assembly is followed like any other code.
+    /// What goes into such a text is asked for its own one. For a type of a program that is code of the program, which can throw something else or change something: <c>ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)</c> does so for both.
     /// </summary>
     private bool CallOfMessage(CilMethod callee, CilInstruction instruction, CodeState state)
     {
         if (callee is not { TypeName: "System.SR", IsStatic: true, Assembly.IsPartOfDotnet: true } && !IsNameOfArgument(callee)) return false;
         if (!callee.Signature.ReturnType.Is(PrimitiveTypeCode.String)) return false;
-        for (int i = 0; i < callee.Signature.ParameterTypes.Length; i++) Pop(state, instruction);
+        foreach (CilType type in callee.Signature.ParameterTypes.Reverse())
+        {
+            ModelValue written = Pop(state, instruction);
+            if (IsString(type) || callee.TypeName != "System.SR") continue;
+            ModelValue?[] all = state.FormatArrays is not null && state.FormatArrays.TryGetValue(written, out ModelValue?[]? items) ? items : [written];
+            if (!all.All(value => IsHarmlessFormatArg(value, false, instruction))) throw Refuse("a message of .NET with a value whose text may fail or change something", instruction);
+        }
         Push(state, _opaque);
         return true;
     }
