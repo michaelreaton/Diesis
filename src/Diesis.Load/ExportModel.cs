@@ -1,6 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 
 namespace Diesis.Load;
@@ -45,6 +46,9 @@ public abstract class ExportedDeclaration
 
     public NameId Name { get; }
     public NameId[] LevelParams { get; }
+
+    /// <summary>How many universe parameters it has.</summary>
+    public int LevelParameterCount => LevelParams.Length;
 }
 
 public sealed class ExportedAxiom(NameId name, NameId[] levelParams, ExprId type, bool isUnsafe)
@@ -180,6 +184,12 @@ public sealed class ExportedInductive(InductiveType[] types, ConstructorInfo[] c
     public InductiveType[] Types { get; } = types;
     public ConstructorInfo[] Ctors { get; } = ctors;
     public RecursorInfo[] Recs { get; } = recs;
+
+    /// <summary>The types that are declared together.</summary>
+    public ReadOnlySpan<InductiveType> Members => Types;
+
+    /// <summary>The constructors of all of them.</summary>
+    public ReadOnlySpan<ConstructorInfo> Constructors => Ctors;
 }
 
 /// <summary>Provenance recorded in the export file's leading metadata record.</summary>
@@ -203,4 +213,13 @@ public sealed class ExportFile(
     public LevelArena Levels { get; } = levels;
     public ExprArena Exprs { get; } = exprs;
     public List<ExportedDeclaration> Declarations { get; } = declarations;
+
+    /// <summary>The version of Lean that wrote the file.</summary>
+    public string LeanVersion => Metadata.LeanVersion;
+
+    /// <summary>How many declarations it has.</summary>
+    public int Count => Declarations.Count;
+
+    /// <summary>A declaration by its place in the file.</summary>
+    public ExportedDeclaration this[int place] => Declarations[place];
 }

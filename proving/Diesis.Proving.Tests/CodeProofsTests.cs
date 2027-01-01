@@ -961,11 +961,11 @@ public class CodeProofsTests
             CompiledCodeSupport.WithExport(path, export =>
             {
                 ExportFile file = export.File;
-                string version = file.Metadata.LeanVersion;
+                string version = file.LeanVersion;
                 versions.Add(version);
                 var words = new KernelTerms(file.Exprs, file.Names);
                 foreach (LeanTerm word in LeanSyntax.Vocabulary()) words.Of(word);
-                foreach (string name in words.Constants.Union(file.Declarations.Select(d => LeanName.Format(file.Names, d.Name)).Where(static n => n.StartsWith("Dotnet.", StringComparison.Ordinal))))
+                foreach (string name in words.Constants.Union(CompiledCodeSupport.NamesIn(file).Where(static n => n.StartsWith("Dotnet.", StringComparison.Ordinal))))
                     lines.Add($"{version} {name} {(LeanName.TryParse(file.Names, name, out NameId id) ? export.FingerprintOf(id) : null)!.Value.ToHex()}");
             });
         }
@@ -991,7 +991,7 @@ public class CodeProofsTests
     {
         string path = CompiledCodeSupport.LibraryExport;
         List<string> names = [];
-        CompiledCodeSupport.WithExport(path, export => names = [.. export.File.Declarations.Select(d => LeanName.Format(export.File.Names, d.Name))]);
+        CompiledCodeSupport.WithExport(path, export => names = [.. CompiledCodeSupport.NamesIn(export.File)]);
         string[] InOrder(IEnumerable<string> order)
         {
             string[] prints = [];

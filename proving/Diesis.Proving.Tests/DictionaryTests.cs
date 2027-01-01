@@ -45,37 +45,33 @@ public class DictionaryTests
             var context = LoadedCopies.New("samples");
             var compiled = (MethodInfo)CompiledCodeSupport.Loaded(context.LoadFromAssemblyPath(path), model.Method);
             var runner = new ModelRunner(models);
-            CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+            var kernel = new KernelCalculation(models: models.Definitions, rounds: 3000);
+            foreach (int[] writes in Writes)
             {
-                KernelTerms terms = CompiledCodeSupport.WithLoopsOfAtMost(3000, export.File, export.Checker);
-                foreach (LeanDefinition one in models.Definitions)
-                    export.Checker.AddDeclaration(ConstantKind.Definition, terms.Name(one.Name), [], terms.Of(one.Type), terms.Of(one.Value));
-                foreach (int[] writes in Writes)
+                var written = new WrittenPairs<int, int>();
+                var made = new Dictionary<int, int>();
+                for (int i = 0; i < writes.Length; i += 2) written[writes[i]] = made[writes[i]] = writes[i + 1];
+                object?[] rest = [7, .. compiled.GetParameters().Length > 2 ? (object[])[-1] : []];
+                object? result = null;
+                string? exception = null;
+                try
                 {
-                    var written = new WrittenPairs<int, int>();
-                    var made = new Dictionary<int, int>();
-                    for (int i = 0; i < writes.Length; i += 2) written[writes[i]] = made[writes[i]] = writes[i + 1];
-                    object?[] rest = [7, .. compiled.GetParameters().Length > 2 ? (object[])[-1] : []];
-                    object? result = null;
-                    string? exception = null;
-                    try
-                    {
-                        result = compiled.Invoke(null, [made, .. rest]);
-                    }
-                    catch (TargetInvocationException thrown)
-                    {
-                        exception = thrown.InnerException!.GetType().FullName;
-                    }
-                    var values = new ModelValues();
-                    ModelValue[] given = [.. model.Parameters.Zip((object?[])[written, .. rest], (p, v) => CompiledCodeSupport.ValueOf(values, p.Type, v))];
-                    ModelValue? expected = exception is null ? CompiledCodeSupport.ValueOf(values, model.Result, result) : null;
-                    string call = $"{method} after [{string.Join(", ", writes)}]";
-                    Assert.True(runner.Agrees(model, given, expected, exception, out string ends), $"{call}: the model {ends}, the method {exception ?? result}");
-                    LeanTerm got = LeanTerm.Apply(LeanTerm.Const(name), [.. given.Select(CompiledCodeSupport.Term)]);
-                    LeanTerm wanted = expected is null ? LeanSyntax.Throws(model.Result, exception!) : LeanSyntax.Value(model.Result, CompiledCodeSupport.Term(expected));
-                    Assert.True(export.Checker.IsDefEq(terms.Of(got), terms.Of(wanted)), $"{call} is not {wanted.Write()}");
+                    result = compiled.Invoke(null, [made, .. rest]);
                 }
-            });
+                catch (TargetInvocationException thrown)
+                {
+                    exception = thrown.InnerException!.GetType().FullName;
+                }
+                var values = new ModelValues();
+                ModelValue[] given = [.. model.Parameters.Zip((object?[])[written, .. rest], (p, v) => CompiledCodeSupport.ValueOf(values, p.Type, v))];
+                ModelValue? expected = exception is null ? CompiledCodeSupport.ValueOf(values, model.Result, result) : null;
+                string call = $"{method} after [{string.Join(", ", writes)}]";
+                Assert.True(runner.Agrees(model, given, expected, exception, out string ends), $"{call}: the model {ends}, the method {exception ?? result}");
+                LeanTerm got = LeanTerm.Apply(LeanTerm.Const(name), [.. given.Select(CompiledCodeSupport.Term)]);
+                LeanTerm wanted = expected is null ? LeanSyntax.Throws(model.Result, exception!) : LeanSyntax.Value(model.Result, CompiledCodeSupport.Term(expected));
+                kernel.Compare(LeanSyntax.Outcome(model.Result), got, wanted, $"{call} is not {wanted.Write()}");
+            }
+            Assert.Empty(kernel.Wrong());
         }
     }
 

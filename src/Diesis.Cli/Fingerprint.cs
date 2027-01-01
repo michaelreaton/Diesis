@@ -504,6 +504,13 @@ public sealed class Fingerprinter
         }
     }
 
+    /// <summary>The fingerprint of what a theorem says.</summary>
+    public Fingerprint OfStatement(ExportedTheorem theorem)
+    {
+        ArgumentNullException.ThrowIfNull(theorem);
+        return OfStatement(theorem.LevelParams, theorem.Type);
+    }
+
     /// <summary>
     /// The fingerprint of a statement: its universe parameters and its type, with every
     /// constant it names covered by that constant's declaration fingerprint.
