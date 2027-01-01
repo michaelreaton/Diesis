@@ -221,6 +221,34 @@ public static class EnumFlags
 
     public static bool ClosedGenericRef(ref LongMarks value, in LongMarks flag) => GenericFlagHelpers.RefHasFlag(ref value, in flag);
 
+    public static bool NewInByte(ByteMarks next, ByteMarks before, ByteMarks flag) => (next & ~before).HasFlag(flag);
+
+    public static bool OneOfByte(ByteMarks next, ByteMarks before, ByteMarks flag) => (next ^ before).HasFlag(flag);
+
+    public static bool AnyOfByte(ByteMarks next, ByteMarks before, ByteMarks flag) => (next | before | ByteMarks.First).HasFlag(flag | ByteMarks.Sign);
+
+    public static bool NewInSByte(SByteMarks next, SByteMarks before, SByteMarks flag) => (next & ~before).HasFlag(flag);
+
+    public static bool OneOfSByte(SByteMarks next, SByteMarks before, SByteMarks flag) => (next ^ before).HasFlag(flag);
+
+    public static bool AnyOfSByte(SByteMarks next, SByteMarks before, SByteMarks flag) => (next | before | SByteMarks.First).HasFlag(flag | SByteMarks.Sign);
+
+    public static bool NewInShort(ShortMarks next, ShortMarks before, ShortMarks flag) => (next & ~before).HasFlag(flag);
+
+    public static bool OneOfShort(ShortMarks next, ShortMarks before, ShortMarks flag) => (next ^ before).HasFlag(flag);
+
+    public static bool AnyOfShort(ShortMarks next, ShortMarks before, ShortMarks flag) => (next | before | ShortMarks.First).HasFlag(flag | ShortMarks.Sign);
+
+    public static bool NewInUShort(UShortMarks next, UShortMarks before, UShortMarks flag) => (next & ~before).HasFlag(flag);
+
+    public static bool OneOfUShort(UShortMarks next, UShortMarks before, UShortMarks flag) => (next ^ before).HasFlag(flag);
+
+    public static bool AnyOfUShort(UShortMarks next, UShortMarks before, UShortMarks flag) => (next | before | UShortMarks.First).HasFlag(flag | UShortMarks.Sign);
+
+    public static bool NoneOfSByte(SByteMarks value, SByteMarks flag) => (~value).HasFlag(~flag);
+
+    public static bool NoneOfByte(ByteMarks value, ByteMarks flag) => (~value).HasFlag(~flag);
+
     public static bool HasFlagItself(byte a, byte b)
         => ((IntMarks)(a % 16)).HasFlag((IntMarks)(b % 16)) == ((a % 16 & b % 16) == b % 16);
 }

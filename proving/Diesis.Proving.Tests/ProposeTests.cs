@@ -337,6 +337,89 @@ internal sealed class Receipt
     }
 }
 
+/// <summary>Methods that look alike in a model, where an <c>int</c> and a <c>uint</c> have one type. They are read in their compiled form.</summary>
+internal static class ProposedLookalikes
+{
+    public static int OrMinusOne(object? a) => a is int n ? n : -1;
+    public static int OrMinusOneAsked(object? a) { if (a is not int) return -1; return (int)a; }
+    public static int OrMinusOneUnsigned(object? a) => a is uint u ? (int)u : -1;
+    public static int OrMinusOneGiven(int? a) => a ?? -1;
+    public static int OrMinusTwoUnsigned(object? a) => a is uint and not 7 and var u ? (int)u : a is uint ? -2 : -1;
+
+    public static bool IsNotSeven(object? a) => !(a is uint u && u == 7);
+    public static bool IsNotMinusSeven(object? a) => !(a is long u && u == -7);
+    public static bool IsNotSevenSigned(object? a) => !(a is int n && n == 7);
+    public static bool IsNotAHalf(object? a) => !(a is float n && n == 0.5f);
+
+    public static bool IsSmall(int a) => a < 10;
+    public static bool IsSmallUnsigned(uint a) => (int)a < 10;
+    public static int Half(int a) => a >> 1;
+    public static uint HalfUnsigned(int a) => (uint)(a >> 1);
+
+    public static int OfShort(short a) => a;
+    public static short ToShort(int a) => (short)a;
+    public static char ToChar(int a) => (char)a;
+
+    public static void WriteFirst(ref int x, ref int y) => x = 5;
+    public static void WriteSecond(ref int x, ref int y) => y = 5;
+    public static void WriteFirstAgain(ref int x, ref int y) { int five = 2 + 3; x = five; }
+
+    public static int Count(int[] a) => a.Length;
+    public static int CountList(List<int> a) => a.Count;
+    public static int CountSpan(ReadOnlySpan<int> a) => a.Length;
+    public static int CountUnsigned(uint[] a) => a.Length;
+
+    public static void Turn(int[] a) { for (int i = 0; i < a.Length; i++) a[i] = ~a[i]; }
+    public static void TurnUnsigned(uint[] a) { for (int i = 0; i < a.Length; i++) a[i] = ~a[i]; }
+
+    // A text or an object that a method does not look at is not in its model.
+    public static int LengthOfTheFirst(string a, string b) => a.Length;
+    public static int LengthOfTheSecond(string a, string b) => b.Length;
+    public static int LengthOfTheFirstAgain(string a, string b) { int length = a.Length; return length; }
+    public static int FirstOrMinusOne(object? a, object? b) => a is int n ? n : -1;
+    public static int SecondOrMinusOne(object? a, object? b) => b is int n ? n : -1;
+    public static string First(string a, string b) => a;
+    public static string Second(string a, string b) => b;
+    public static int OneMore(int a) => a + 1;
+    public static int OneMoreNamed(int a, string name) => a + 1;
+    public static int OneLess(int a) => a - 1;
+    public static int OneLessNamed(int a, string name) => a - 1;
+
+    public static void TakeAway(int a, out int b) => b = -a;
+    public static int Negative(int a) => -a;
+
+    public static int[] Copied(int[] a) { var copy = new int[a.Length]; for (int i = 0; i < a.Length; i++) copy[i] = a[i]; return copy; }
+    public static List<int> CopiedToAList(int[] a) { var copy = new List<int>(); for (int i = 0; i < a.Length; i++) copy.Add(a[i]); return copy; }
+    public static void Note(Dictionary<int, int> a, int b) => a[b] = b;
+    public static void NoteInAny(IDictionary<int, int> a, int b) => a[b] = b;
+
+    public static int Read(ProposedGauge gauge) => gauge.Value;
+
+    public static bool IsNotTheLast(object? a) => !(a is Far n && n == Far.Last);
+    public static bool IsNotTheLastGiven(Far a) => a != Far.Last;
+    public static bool IsNotTheLeast(object? a) => !(a is Int128 n && n == Int128.MinValue);
+    public static bool IsNotTheLeastGiven(Int128 a) => a != Int128.MinValue;
+    public static bool IsNotTheGreatest(object? a) => !(a is UInt128 n && n == UInt128.MaxValue);
+    public static bool IsNotMinusEight(Int128 a) => a != -8;
+    public static bool IsNotFar(object? a) => !(a is BigInteger n && n == new BigInteger(1UL << 63));
+}
+
+internal enum Far : sbyte { None, Last = -1 }
+
+internal class ProposedGauge
+{
+    public int Value { get; init; }
+
+    public virtual int Read() => Value;
+
+    public int ReadAtOnce() => Value;
+}
+
+internal sealed class ProposedLouderGauge : ProposedGauge
+{
+    public override int Read() => Value + 1;
+}
+
 /// <summary>From methods and old tests to a claim and to an example against it. No Lean is run here: scripts/propose.sh does that.</summary>
 public sealed class ProposeTests
 {
@@ -485,6 +568,124 @@ public sealed class ProposeTests
         var search = new ClaimSearch(Claim(kind == "same" ? ClaimKind.Same : ClaimKind.Back, first, second, null));
         Assert.Null(search.Run(2_000));
         Assert.True(search.Tried > 100, $"only {search.Tried} inputs");
+    }
+
+    /// <summary>What one of them is given could not be given to the other one, or is something else there. In the model it looks the same.</summary>
+    [Theory]
+    [InlineData("OrMinusOne", "OrMinusOneUnsigned", "same")]
+    [InlineData("OrMinusOne", "OrMinusOneGiven", "same")]
+    [InlineData("IsSmall", "IsSmallUnsigned", "same")]
+    [InlineData("Half", "HalfUnsigned", "same")]
+    [InlineData("WriteFirst", "WriteSecond", "same")]
+    [InlineData("Count", "CountUnsigned", "same")]
+    [InlineData("Turn", "TurnUnsigned", "same")]
+    [InlineData("OfShort", "ToChar", "back")]
+    [InlineData("Turn", "TurnUnsigned", "back")]
+    [InlineData("OrMinusOne", "OrMinusOneUnsigned", null)]
+    [InlineData("LengthOfTheFirst", "LengthOfTheSecond", "same")]
+    [InlineData("FirstOrMinusOne", "SecondOrMinusOne", "same")]
+    [InlineData("OneMore", "OneMoreNamed", "same")]
+    [InlineData("First", "Second", "back")]
+    [InlineData("OneMore", "OneLessNamed", "back")]
+    public void Two_methods_with_other_types_or_that_write_something_else_are_not_compared(string first, string second, string? kind)
+    {
+        string type = typeof(ProposedLookalikes).FullName!;
+        (int exit, string text) = Propose([$"{type}.{first}", $"{type}.{second}", .. kind is null ? (string[])[] : ["--claim", kind]]);
+        Assert.Equal(CheckExport.ExitRefused, exit);
+        Assert.Contains(kind == "same" ? "a comparison with a method that has other parameters or another result than" : "the way back from", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("OrMinusOne", "OrMinusOneAsked", "same", "For every object a: ")]
+    [InlineData("WriteFirst", "WriteFirstAgain", "same", "For every int _x, int _y, where x and y are different places: ")]
+    [InlineData("Count", "CountList", "same", "For every int[] a: ")]
+    [InlineData("Count", "CountSpan", "same", "For every int[] a: ")]
+    [InlineData("OfShort", "ToShort", "back", "For every short a: ")]
+    [InlineData("Turn", "Turn", "back", "For every int[] a: ProposedLookalikes.Turn makes a again of what ProposedLookalikes.Turn(a) leaves.")]
+    [InlineData("LengthOfTheFirst", "LengthOfTheFirstAgain", "same", "For every string a, string b: ProposedLookalikes.LengthOfTheFirst(a, b) gives the same as ProposedLookalikes.LengthOfTheFirstAgain(a, b), or ")]
+    [InlineData("OneMoreNamed", "OneLess", "back", "For every int a, string name: ProposedLookalikes.OneLess(ProposedLookalikes.OneMoreNamed(a, name)) gives a back.")]
+    [InlineData("TakeAway", "Negative", "back", "For every int a: ProposedLookalikes.Negative makes a again of what ProposedLookalikes.TakeAway(a, out b) leaves.")]
+    public void Two_methods_with_the_same_types_are_compared(string first, string second, string kind, string begins)
+    {
+        string type = typeof(ProposedLookalikes).FullName!;
+        (int exit, string text) = Propose($"{type}.{first}", $"{type}.{second}", "--claim", kind);
+        Assert.StartsWith(begins, text, StringComparison.Ordinal);
+        Assert.Equal(CheckExport.ExitAccepted, exit);
+    }
+
+    /// <summary>Without a word about the kind of the claim. Where C# has two types for the same content, the sentence says so.</summary>
+    [Theory]
+    [InlineData("Count", "CountList", "CountList takes a as System.Collections.Generic.List<int> with the same content.")]
+    [InlineData("Count", "CountSpan", "CountSpan takes a as System.ReadOnlySpan<int> with the same content.")]
+    [InlineData("Copied", "CopiedToAList", "Its result is System.Collections.Generic.List<int> with the same content.")]
+    [InlineData("Note", "NoteInAny", "NoteInAny takes a as System.Collections.Generic.IDictionary<int, int> with the same content.", "a, b")]
+    public void Two_methods_that_take_the_same_content_are_compared_without_asking_for_it(string first, string second, string says, string given = "a")
+    {
+        string type = typeof(ProposedLookalikes).FullName!;
+        (int exit, string text) = Propose($"{type}.{first}", $"{type}.{second}");
+        Assert.Equal(CheckExport.ExitAccepted, exit);
+        Assert.Contains($"ProposedLookalikes.{first}({given}) gives the same as ProposedLookalikes.{second}({given}), or throws the same exception.", text, StringComparison.Ordinal);
+        Assert.Contains(says, text, StringComparison.Ordinal);
+    }
+
+    /// <summary>The proof is about the method that is named. A class below it can have another one.</summary>
+    [Fact]
+    public void A_claim_about_a_method_that_can_be_overridden_says_that_it_is_about_this_one()
+    {
+        string gauge = typeof(ProposedGauge).FullName!, read = $"{typeof(ProposedLookalikes).FullName}.Read";
+        const string Beside = " This is about ProposedGauge.Read itself, and not about a method that another class has in its place.";
+        foreach (string[] two in (string[][])[[$"{gauge}.Read", read], [read, $"{gauge}.Read"]])
+        {
+            (int exit, string text) = Propose([.. two, "--claim", "same"]);
+            Assert.Equal(CheckExport.ExitAccepted, exit);
+            Assert.Contains(Beside, text, StringComparison.Ordinal);
+        }
+        (int all, string plain) = Propose($"{gauge}.ReadAtOnce", read);
+        Assert.Equal(CheckExport.ExitAccepted, all);
+        Assert.DoesNotContain("itself", plain, StringComparison.Ordinal);
+        ProposedGauge louder = new ProposedLouderGauge { Value = 1 };
+        Assert.NotEqual(louder.Read(), ProposedLookalikes.Read(louder));
+    }
+
+    public static TheoryData<string, object, string> ExamplesThatAreHardToWrite => new()
+    {
+        { "IsNotTheLast", Far.Last, "(Diesis.Proving.Tests.Far)(-1)" },
+        { "IsNotTheLastGiven", Far.Last, "(Diesis.Proving.Tests.Far)(-1)" },
+        { "IsNotTheLeast", Int128.MinValue, "System.Int128.Parse(\"-170141183460469231731687303715884105728\")" },
+        { "IsNotTheLeastGiven", Int128.MinValue, "System.Int128.Parse(\"-170141183460469231731687303715884105728\")" },
+        { "IsNotTheGreatest", UInt128.MaxValue, "System.UInt128.Parse(\"340282366920938463463374607431768211455\")" },
+        { "IsNotMinusEight", (Int128)(-8), "-8" },
+        { "IsNotFar", new BigInteger(1UL << 63), "System.Numerics.BigInteger.Parse(\"9223372036854775808\")" },
+    };
+
+    /// <summary>C# has no way to write some numbers, and wants brackets around one below zero behind the name of a type.</summary>
+    [Theory]
+    [MemberData(nameof(ExamplesThatAreHardToWrite))]
+    public void An_example_is_written_so_that_CSharp_reads_it(string method, object given, string written)
+    {
+        (int exit, string text) = Propose($"{typeof(ProposedLookalikes).FullName}.{method}");
+        Assert.Equal(CheckExport.ExitRejected, exit);
+        Assert.Contains($"NO: {nameof(ProposedLookalikes)}.{method}({written}) returns false", text, StringComparison.Ordinal);
+        Assert.Equal(false, typeof(ProposedLookalikes).GetMethod(method)!.Invoke(null, [given]));
+    }
+
+    /// <summary>In an <c>object</c> a <c>7</c> is an <c>int</c>. For a method that asks for a <c>uint</c> it would be no example.</summary>
+    [Theory]
+    [InlineData("IsNotSeven", null, 7u, "IsNotSeven((uint)7) returns false")]
+    [InlineData("IsNotMinusSeven", null, -7L, "IsNotMinusSeven((long)(-7)) returns false")]
+    [InlineData("IsNotSevenSigned", null, 7, "IsNotSevenSigned(7) returns false")]
+    [InlineData("IsNotAHalf", null, 0.5f, "IsNotAHalf(0.5f) returns false")]
+    [InlineData("OrMinusOneUnsigned", "OrMinusTwoUnsigned", 7u, "OrMinusOneUnsigned((uint)7) gives 7, but OrMinusTwoUnsigned gives -2")]
+    public void An_example_with_an_object_has_the_type_of_the_number(string first, string? second, object given, string says)
+    {
+        string type = typeof(ProposedLookalikes).FullName!;
+        (int exit, string text) = Propose([$"{type}.{first}", .. second is null ? (string[])[] : [$"{type}.{second}"]]);
+        Assert.Equal(CheckExport.ExitRejected, exit);
+        Assert.StartsWith("For every object a: ", text, StringComparison.Ordinal);
+        Assert.Contains($"NO: {nameof(ProposedLookalikes)}.{says}", text, StringComparison.Ordinal);
+        object? one = typeof(ProposedLookalikes).GetMethod(first)!.Invoke(null, [given]);
+        Assert.Equal(second is null ? false : 7, one);
+        if (second is not null) Assert.Equal(-2, typeof(ProposedLookalikes).GetMethod(second)!.Invoke(null, [given]));
     }
 
     /// <summary>More time is only advised where the time was used up, and for the bits of a <c>BigInteger</c> the theorems are named.</summary>

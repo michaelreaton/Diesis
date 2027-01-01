@@ -525,7 +525,7 @@ internal sealed partial class MethodTranslator
         AskKeysOf(model, given);
         if (model.Written.Count > 0 || model.WrittenPlaces.Count > 0) throw Refuse("an exception from a method that changes state", instruction);
         if (_handled.Count > 0) RequireRoom(model, instruction);
-        foreach (PlacesApart asked in model.Apart) RequireApart(asked, given, state, instruction);
+        foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
 
         var arguments = new Dictionary<ModelValue, ModelValue>();
         var handed = new List<ModelType>();
