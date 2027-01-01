@@ -206,7 +206,7 @@ public class CompiledCodeTests
             var random = new Random(optimized ? 1 : 2);
             foreach ((MethodModel model, string name) in models.Methods)
             {
-                if (model.Method.Assembly.Path != path || IsGivenASpan(model)) continue;
+                if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
                 MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
                 foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
                 {
@@ -313,7 +313,7 @@ public class CompiledCodeTests
         var wrong = new List<string>();
         foreach ((MethodModel model, _) in models.Methods)
         {
-            if (model.Method.Assembly.Path != path || IsGivenASpan(model)) continue;
+            if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
             MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
             foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
             {
@@ -1343,7 +1343,8 @@ public class CompiledCodeTests
         return [.. bodies];
     }
 
-    private static bool IsGivenASpan(MethodModel model) => model.Method.Signature.ParameterTypes.Any(static p => p.Text.StartsWith("System.Span<", StringComparison.Ordinal) || p.Text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal));
+    /// <summary>Reflection calls no method that is given a span or gives one. Its callers are compared.</summary>
+    private static bool HasSpan(MethodModel model) => model.Method.Signature.ParameterTypes.Add(model.Method.Signature.ReturnType).Any(static p => p.Text.StartsWith("System.Span<", StringComparison.Ordinal) || p.Text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal));
 
     internal static CodeModels ModelsOf(string path, string name) => ModelsOf(path, name, "");
 

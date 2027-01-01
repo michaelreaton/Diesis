@@ -299,8 +299,7 @@ internal sealed partial class MethodTranslator
         }
 
         MethodBodyBlock body = _assembly.BodyAt(method.Address);
-        _localTypes = body.LocalSignature.IsNil ? []
-            : [.. metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(_assembly.Types, method.Context)];
+        _localTypes = method.LocalsOf(body);
         _localsAreZero = body.LocalVariablesInitialized;
         List<CilInstruction> code = CilCode.Read(body.GetILReader(), method.Display);
         _assembly.Library.LoadedTypes.Require(method, body, code, _localTypes);
@@ -312,15 +311,17 @@ internal sealed partial class MethodTranslator
         // For .NET that is a damaged method, also when no way leads to the instruction.
         int arguments = method.Signature.ParameterTypes.Length + (method.IsStatic ? 0 : 1);
         if (code.FindIndex(i => CilStack.LocalOf(i) >= _localTypes.Length || CilStack.ArgumentOf(i) >= arguments) is >= 0 and var none) throw Refuse("a variable that does not exist", code[none]);
-        if (OperandTypes.FindOther(method, _localTypes, body, code) is { } other) throw Refuse("a value of another type than its variable", other);
+        List<CilInstruction> asWritten = [.. code];
         ForgetKeptDelegates(body, code);
         ReadRegions(body, code);
+        if (OperandTypes.FindOther(method, _localTypes, body, asWritten) is var (other, construct)) throw Refuse(construct, other);
         Dictionary<int, bool>? directOnly = null;
         for (int i = 0; i < _localTypes.Length; i++)
         {
-            bool isPart = CodeTypes.ElementOfSpan(_localTypes[i]) is not null || CodeTypes.ElementOfMemory(_localTypes[i]) is not null;
+            bool isPart = CodeTypes.ElementShown(_localTypes[i]) is not null;
             if (isPart || (IsInterpolatedStringHandler(_localTypes[i]) && !_localTypes.Any(static t => t.IsPlace))) (directOnly ??= []).Add(_parameters.Count + i, isPart);
         }
+        int[] references = [.. Enumerable.Range(0, _localTypes.Length).Where(i => _localTypes[i] is { IsPlace: true, Element: { } there } && CodeTypes.ElementShown(there) is not null).Select(i => _parameters.Count + i)];
         _blocks = ReadBlocks();
         if (_blocks.JumpIntoLoop is not null)
         {
@@ -339,7 +340,7 @@ internal sealed partial class MethodTranslator
             _madeAt.Clear();
             foreach (CilInstruction instruction in code)
                 if (instruction.Operation is ILOpCode.Newarr or ILOpCode.Newobj or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Stfld or ILOpCode.Ldflda or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Initobj) _madeAt.Add(instruction.Offset, _parameters.Count + _madeAt.Count);
-            return new CodeBlocks(code, _parameters.Count, _localTypes.Length, _parameters.Count + _madeAt.Count, method.Display, _handled.Count == 0 ? null : HandlersOf, directOnly);
+            return new CodeBlocks(code, _parameters.Count, _localTypes.Length, _parameters.Count + _madeAt.Count, method.Display, _handled.Count == 0 ? null : HandlersOf, directOnly, references);
         }
     }
 
@@ -960,7 +961,7 @@ internal sealed partial class MethodTranslator
         for (int i = 0; i < state.Stack.Count; i++) state.Stack[i] = Moved(state.Stack[i])!;
 
         ModelValue? Moved(ModelValue? value) => value?.Pipeline is { } pipeline ? WithPlaces(pipeline, Moved) : value is not null && IsFunction(value) ? On(value, Moved(ObjectOf(value))) : value?.Place is { } at && at.IsIn(from)
-            ? _values.Address(to with { Path = to.Path.AddRange(at.Path.AsSpan()[from.Path.Length..]) }) : value;
+            ? _values.Address(to with { Path = to.Path.AddRange(at.Path.AsSpan()[from.Path.Length..]), IsReadOnly = to.IsReadOnly || at.IsReadOnly }) : value;
     }
 
     /// <summary>
@@ -1104,8 +1105,7 @@ internal sealed partial class MethodTranslator
         if (value == _null) throw Refuse("a place that is given null", instruction);
         if (_staticFields.ContainsValue(place.Variable)) throw Refuse("a change in an array of a static field", instruction);
         if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
-        // C# gives such a place to nobody who could write there.
-        if (_immutableArrays.Contains(place.Variable) && _values.Length(state.Variable(place.Variable)!) is var length && !(length.IsLiteral && length.Literal == 0)) throw Refuse("a change in a text or in a table of the code", instruction);
+        RequireWritable(place, state, instruction);
         if (_givenAway.Contains(place.Variable)) throw Refuse("a change in an array or object that a list or dictionary has", instruction);
         if (EnumeratorsOf(state).Any(e => ListOf(e) is var list && (list.IsIn(place) || place.IsIn(list)))) throw Refuse("a change in a list while a loop goes through it", instruction);
         // The caller has the same array.

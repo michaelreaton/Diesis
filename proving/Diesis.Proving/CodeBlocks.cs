@@ -49,7 +49,8 @@ internal sealed class CodeBlocks
     /// <param name="method">Its name, for a refusal.</param>
     /// <param name="handlers">For an instruction, where the blocks begin that catch its exceptions. Null in a method without any.</param>
     /// <param name="directOnly">Locals whose address is only taken for a call, where the code names them. With each, whether that is known in loops, too. One that is still read later, by a reference, has no value then, and the method is refused.</param>
-    public CodeBlocks(List<CilInstruction> code, int arguments, int locals, int places, string method, Func<int, int[]>? handlers = null, Dictionary<int, bool>? directOnly = null)
+    /// <param name="references">Locals with a reference to one of those that are known in loops, as <c>ref Span&lt;T&gt;</c>. Where such a one may still be read, they may be, too. C# writes <c>part[2..]</c> with one that is not read for long.</param>
+    public CodeBlocks(List<CilInstruction> code, int arguments, int locals, int places, string method, Func<int, int[]>? handlers = null, Dictionary<int, bool>? directOnly = null, int[]? references = null)
     {
         _code = code;
         _arguments = arguments;
@@ -80,7 +81,7 @@ internal sealed class CodeBlocks
         if (JumpIntoLoop is not null) return;
         foreach ((int v, bool alsoInLoops) in directOnly ?? [])
             if (v < _liveReferred.Length && (alsoInLoops || !inLoop.Contains(v))) _liveReferred[v] = false;
-        FindLive(arguments);
+        FindLive(arguments, references ?? [], [.. (directOnly ?? []).Where(d => d.Value && d.Key < _liveReferred.Length).Select(static d => d.Key)]);
 
         int IndexOf(int offset) => _indexAt.TryGetValue(offset, out int index) ? index
             : throw new NotModeledException("a branch into the middle of an instruction", method);
@@ -373,7 +374,7 @@ internal sealed class CodeBlocks
         return touchedInLoop;
     }
 
-    private void FindLive(int arguments)
+    private void FindLive(int arguments, int[] references, int[] shown)
     {
         _live = new bool[Count][];
         for (int b = 0; b < Count; b++) _live[b] = [.. _liveReferred];
@@ -397,6 +398,8 @@ internal sealed class CodeBlocks
                 if (_handlers.TryGetValue(_first[b], out int[]? handlers))
                     foreach (int handler in handlers)
                         for (int v = 0; v < live.Length; v++) live[v] |= _live[_blockAt[handler]][v];
+                if (references.Any(r => live[r]))
+                    foreach (int v in shown) live[v] = true;
                 if (live.AsSpan().SequenceEqual(_live[b])) continue;
                 _live[b] = live;
                 changed = true;

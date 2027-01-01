@@ -1293,12 +1293,19 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// The instructions of <see cref="BodyToFollow"/> that do something, for whoever knows what a method does when they are the ones that a compiler writes. There are none with a <c>try</c> block: the same instructions can
     /// say something else in it, and .NET does not run each of them there.
     /// </summary>
-    /// <exception cref="NotModeledException">The method names a type that .NET may not load.</exception>
+    /// <exception cref="NotModeledException">The method names a type that .NET may not load, or puts a value where one of another type belongs.</exception>
     public CilInstruction[] CodeToFollow()
     {
         MethodBodyBlock body = BodyToFollow();
-        return body.ExceptionRegions.Length > 0 ? [] : [.. CilCode.Read(body.GetILReader(), Display).Where(static i => i.Operation != ILOpCode.Nop)];
+        if (body.ExceptionRegions.Length > 0) return [];
+        List<CilInstruction> code = CilCode.Read(body.GetILReader(), Display);
+        if (OperandTypes.FindOther(this, LocalsOf(body), body, code) is var (_, construct)) throw new NotModeledException(construct, Display);
+        return [.. code.Where(static i => i.Operation != ILOpCode.Nop)];
     }
+
+    /// <summary>The types of the local variables.</summary>
+    public CilType[] LocalsOf(MethodBodyBlock body)
+        => body.LocalSignature.IsNil ? [] : [.. Assembly.Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(Assembly.Types, Context)];
 
     public MethodImplAttributes Implementation => Definition.ImplAttributes;
 

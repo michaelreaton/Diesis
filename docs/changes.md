@@ -20,6 +20,9 @@ The newest come first. Lines about speed are explained in [performance](performa
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
 - **A `bool` that is 2** ([285](https://github.com/michaelreaton/Diesis/issues/285)). In CIL a static constructor can write 2 into a `static readonly bool` or into an array of `bool`. .NET keeps the 2, and the model said
   `true`, which is 1 as a number. Such a field is refused now. The C# compiler writes no such code.
+- **An array where a list belongs.** An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. In CIL, a method can hand an array to a parameter for a list. .NET then reads the array as if it were a list, and
+  the model gave the length of the array. The same went for a span or memory in place of an array, for an instruction that names another type than what is there, and for a write through a `ReadOnlySpan<T>`, which can end the
+  process when a text or a table of the program is behind it. Such methods are refused now. The C# compiler writes no such code.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
@@ -36,7 +39,7 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 - Writes through a part of an array, as in `BinaryPrimitives.WriteUInt32BigEndian(to.AsSpan(at), n)`, and loops that go on with the rest of a span or memory, as in
-  `rest = rest[1..]` ([250](https://github.com/michaelreaton/Diesis/issues/250)).
+  `rest = rest[1..]` ([250](https://github.com/michaelreaton/Diesis/issues/250)). The array may be null. A part of a `string` that a loop has cut can be given back.
 
 ## Changes in 2.3.0
 

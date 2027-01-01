@@ -133,11 +133,16 @@ internal sealed partial class MethodTranslator
         return element is { CanBeNull: false, HasReferences: false } ? element : throw Refuse("a span of objects", instruction);
     }
 
+    /// <summary>Whether a span or memory, which may be a part itself, is over characters or numbers that nobody can change.</summary>
+    private bool IsImmutable(ModelValue span) => span.Place is { } place && _immutableArrays.Contains(place.Variable);
+
+    private static bool IsReadOnlySpan(CilType type) => type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1" };
+
     /// <summary>A part of an array.</summary>
     private bool PartOf(ModelValue span, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         ModelValue content = Read(state, span, instruction);
-        bool sourceImmutable = span.Place is { Path.IsEmpty: true } srcPlace && _immutableArrays.Contains(srcPlace.Variable);
+        bool sourceImmutable = IsImmutable(span);
         if (!_partsArePlaces || span.Place is not { } array) return PartOfContent(content, sourceImmutable, span.Place?.Variable, start, length, type, instruction, state, ref place);
         if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
@@ -213,7 +218,13 @@ internal sealed partial class MethodTranslator
     private bool PartOfNullOrSpan(ModelValue raw, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         if (raw == _null)
-            return PartOfContent(_values.EmptyArray(EmptyElementOf(type, instruction)), sourceImmutable: true, sourceVar: null, start, length, type, instruction, state, ref place);
+        {
+            // Of null there is only the empty part, whatever the two numbers are called.
+            ModelValue empty = _values.EmptyArray(EmptyElementOf(type, instruction));
+            if (!IsPartOf(empty, start, ref length, instruction, ref place)) return false;
+            if (place is not null) MakeImmutableSpan(empty, type, instruction, state);
+            return true;
+        }
         return PartOf(ExactSpanOf(raw, type, state, instruction), start, length, type, instruction, state, ref place);
     }
 
@@ -423,7 +434,7 @@ internal sealed partial class MethodTranslator
                 Push(state, Self());
                 Push(state, index);
                 if (ElementPlace(state, instruction, ref place) is not { } element) return false;
-                Push(state, element);
+                Push(state, IsReadOnlySpan(selfType) ? _values.Address(element.Place! with { IsReadOnly = true }) : element);
                 return true;
             }
             case ("Slice", 1 or 2) when types.All(static t => t.Is(PrimitiveTypeCode.Int32)):

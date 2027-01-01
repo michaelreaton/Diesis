@@ -12,6 +12,8 @@ internal sealed class Spool { public int[] Items = new int[6]; public int Head; 
 internal static class PartsGiven
 {
     public static void Added(Span<int> to, ReadOnlySpan<int> from) { for (int i = 0; i < to.Length && i < from.Length; i++) to[i] += from[i]; }
+    public static ReadOnlySpan<char> Behind(string text, char c) { ReadOnlySpan<char> rest = text; while (rest.Length > 0 && rest[0] == c) rest = rest[1..]; return rest; }
+    public static ReadOnlySpan<char> BehindWithoutSpaces(string text, char c) { ReadOnlySpan<char> rest = text; while (rest.Length > 0 && rest[0] == c) rest = rest[1..]; return rest.Trim(); }
     public static int TryDigits(Span<char> to, int n, out int written) { written = 0; while (n > 0) { if (written == to.Length) { written = 0; return -1; } to[written++] = (char)('0' + n % 10); n /= 10; } to[..written].Reverse(); return written; }
 }
 
@@ -66,6 +68,22 @@ internal static class Parts
     public static int Fields(byte[] message) { int sum = 0; ReadOnlySpan<byte> rest = message; while (rest.Length >= 2) { int n = rest[0]; if (n + 1 > rest.Length) throw new FormatException(); foreach (byte b in rest.Slice(1, n)) sum += b; rest = rest.Slice(n + 1); } return sum; }
     public static int InAMemory(int[] a) { Memory<int> rest = a; int sum = 0; while (rest.Length > 0) { rest.Span[0]++; sum += rest.Span[0]; rest = rest[1..]; } return sum; }
     public static int WhileItFails(int[] a) { Span<int> part = a; int faults = 0; for (int k = 0; k < 4; k++) { try { part = part[1..]; part[0]++; } catch (ArgumentOutOfRangeException) { faults += 100; } catch (IndexOutOfRangeException) { faults++; } } return faults; }
+
+    public static int ThroughAReferenceToAPart(int[] a) { Span<int> part = a.AsSpan(1); ref Span<int> rest = ref part; int sum = 0; for (int i = 0; i < rest.Length; i++) { rest[i]++; sum += rest[i]; } return sum; }
+    // With such a variable, older compilers write `rest[4..]`. It is not read in the next round.
+    public static int CutByAReference(int[] a) { Span<int> rest = a; int sum = 0; while (rest.Length >= 4) { ref Span<int> whole = ref rest; int length = whole.Length; Span<int> behind = whole.Slice(2, length - 2); sum += behind[0] - behind[1]; rest = whole.Slice(4, length - 4); } return sum; }
+
+    // ---- what never changes is given back ----
+    public static string BehindAll(string text, char c) => PartsGiven.Behind(text, c).ToString();
+    public static int LeftBehindAll(string text, char c) => PartsGiven.BehindWithoutSpaces(text, c).Length;
+
+    // ---- null has no part but the empty one ----
+    public static int ClearedOrNull(int[]? a, int i, int n) { a.AsSpan(i, n).Clear(); return a is null ? -1 : a.Length; }
+    public static void FilledOrNull(int[]? a, int i, int n, int value) => a.AsSpan(i, n).Fill(value);
+    public static void FilledBehindOrNull(int[]? a, int i, int value) => a.AsSpan(i).Fill(value);
+    public static void CopiedIntoOrNull(int[]? a, int i, int n, int value) { Span<int> two = stackalloc int[2]; two[1] = value; two.CopyTo(a.AsSpan(i, n)); }
+    public static int WrittenOrNull(int[]? a, int i, int n) { Span<int> part = a.AsSpan(i, n); part[0] = 7; return part.Length; }
+    public static int InAMemoryOrNull(int[]? a, int i, int n) { Memory<int> part = a.AsMemory(i, n); part.Span[0] = 7; return part.Length; }
 
     // ---- nothing yet ----
     public static int Nothing() { Span<int> none = default; return none.Length; }

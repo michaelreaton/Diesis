@@ -739,7 +739,7 @@ internal sealed partial class ModelValues
 
     public ModelValue Address(ModelPlace place)
     {
-        string key = $"{place.Variable}: {string.Join(' ', place.Path.Select(static s => s.Index is { } i ? $"[{i.Id}{(s.Count is { } count ? $"+{count.Id}" : "")}]" : s.Field.ToString(CultureInfo.InvariantCulture)))}";
+        string key = $"{place.Variable}{(place.IsReadOnly ? " read" : "")}: {string.Join(' ', place.Path.Select(static s => s.Index is { } i ? $"[{i.Id}{(s.Count is { } count ? $"+{count.Id}" : "")}]" : s.Field.ToString(CultureInfo.InvariantCulture)))}";
         if (!_addresses.TryGetValue(key, out ModelValue? address))
             _addresses.Add(key, address = new ModelValue(ModelOperation.Address, ModelType.Address, [], 0, null, NextId) { Place = place });
         return address;

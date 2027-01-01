@@ -378,8 +378,8 @@ that changes something is refused.
 ### Spans
 
 A span or `Memory<T>` over all of an array is the array itself in a model, so a write through one is seen through the other. One over a part of an array, as `Slice`, `[1..3]`, `AsSpan(start, length)` or `AsMemory(start, length)` give it, is a
-copy of that part as long as the method changes no array with elements of that type. When it does, itself or in a method that it calls, the part is a place in the array: where it begins, and how many elements it has. What is written through it is
-written to the array. Here `Dotnet.copy` puts the bytes of `b` behind those of `a`:
+copy of that part when a model can be made that way. It cannot when the method changes an array with elements of that type, itself or in a method that it calls, or when a loop goes on with another part. Then the part is a place in the array: where it
+begins, and how many elements it has. What is written through it is written to the array. Here `Dotnet.copy` puts the bytes of `b` behind those of `a`:
 
 ```csharp
 static byte[] Joined(byte[] a, byte[] b) { byte[] both = new byte[a.Length + b.Length]; a.CopyTo(both.AsSpan()); b.CopyTo(both.AsSpan(a.Length)); return both; }
@@ -387,11 +387,15 @@ static int Sum(ReadOnlySpan<int> rest) { int sum = 0; while (rest.Length > 0) { 
 ```
 
 A loop can go on with another part of the same array, as `Sum` does: each round hands on where the part begins and how long it is. Two parts of one array may have elements in common. So where a called method needs
-[two places](#two-places-and-not-one), they are refused, unless one begins where the other ends, as `a.AsSpan(0, n)` and `a.AsSpan(n)`.
+[two places](#two-places-and-not-one), they are refused, unless one begins where the other ends, as `a.AsSpan(0, n)` and `a.AsSpan(n)`. What `Trim`, its relatives and `Path.GetFileName` make of a span is always a copy. So they are refused beside a change of such an array.
 
-Refused is a method that gives a part back, also inside of something: in a list, an object, a struct or a tuple that is its result or that it was given. Refused too are a loop in which a span is over one array first and over another one
-later, `a.AsSpan(1..3)` and `a.AsSpan(^2)` (`a.AsSpan()[1..3]` has a model), a span or memory of objects, `ref Span<T>`, `ref Memory<T>`, a span in a field,
-`Memory<T>.Pin`, and searches over elements that are floating-point numbers, `decimal`s, arrays or objects other than texts, or that have an `IEquatable<T>` of their own (or with `SearchValues<T>`, an `IEqualityComparer<T>` other than null and `EqualityComparer<T>.Default`, or any `StringComparison` other than `Ordinal`).
+Refused is a method that gives a part of an array back, also inside of something: in a list, an object, a struct or a tuple that is its result or that it was given. A part of a `string` can be given back, also when a loop has cut it: nobody can change it.
+Refused too are a loop in which a span is over one array first and over another one
+later, `a.AsSpan(1..3)` and `a.AsSpan(^2)` (`a.AsSpan()[1..3]` has a model), a span or memory of objects, a parameter `ref Span<T>` or `ref Memory<T>`, a span in a field,
+`Memory<T>.Pin`, a write through a `ReadOnlySpan<T>`, for which C# needs `Unsafe` or `MemoryMarshal`, and searches over elements that are floating-point numbers, `decimal`s, arrays or objects other than texts, or that have an `IEquatable<T>` of their own (or with `SearchValues<T>`, an `IEqualityComparer<T>` other than null and `EqualityComparer<T>.Default`, or any `StringComparison` other than `Ordinal`).
+
+An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. So a method has a model only when each of them goes where one of its own type belongs, or where .NET takes it without a question, as an array for an
+`IReadOnlyList<T>`. C# sees to that. In CIL that no C# compiler wrote, an array can stand where a list belongs, and .NET reads the one as the other. Such a method is refused.
 
 A span or memory shows memory that is somewhere else: an array, but also a field of an object (`new Span<int>(ref stock.Count)`), a field of a struct in an array, or the same bytes as numbers of another type (`MemoryMarshal.AsBytes(values)`). So the
 rule for two references holds for it and for everything in which it could lie. A method that writes to one of the two has a model for a caller that gives it two different places, and one [for calls with different places](#two-places-and-not-one).

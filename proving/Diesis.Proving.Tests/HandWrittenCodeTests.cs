@@ -431,7 +431,7 @@ public sealed class HandWrittenCodeTests
         return method;
     }
 
-    private static void Write(ILGenerator code, IEnumerable<object> instructions)
+    internal static void Write(ILGenerator code, IEnumerable<object> instructions)
     {
         foreach (object one in instructions)
         {

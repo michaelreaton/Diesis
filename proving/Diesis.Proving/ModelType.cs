@@ -238,6 +238,11 @@ internal sealed class ModelRecord(string name, string about, IReadOnlyList<Model
 /// <summary>A place where a value is: a variable of the code, then the fields and array elements that lead from it to the value.</summary>
 internal sealed record ModelPlace(int Variable, ImmutableArray<PlaceStep> Path)
 {
+    /// <summary>
+    /// Whether a <c>ReadOnlySpan&lt;T&gt;</c> gave the reference to this place, or to what this place is in. What is there can be a text, or a table in the file of the program. C# lets nobody write through such a reference.
+    /// </summary>
+    public bool IsReadOnly { get; init; }
+
     public ModelPlace Below(PlaceStep step) => this with { Path = Path.Add(step) };
 
     public ModelPlace Below(int field) => Below(new PlaceStep(field, null));

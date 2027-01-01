@@ -42,7 +42,7 @@ public class OperandTypeTests
     [InlineData("a span for the parameter of a method", Other)]
     [InlineData("a span through a reference to the array", Other)]
     [InlineData("a span as the object of a method", Other)]
-    [InlineData("a span in an array of arrays", "the instruction stelem.ref")]
+    [InlineData("a span in an array of arrays", Other)]
     [InlineData("a span where no way leads to", Other)]
     [InlineData("a reference to a number for the span", Other)]
     [InlineData("a reference to a number for the array", Other)]
@@ -220,8 +220,8 @@ public class OperandTypeTests
     /// <summary>A <c>ReadOnlySpan&lt;T&gt;</c> gives a place, too, and .NET lets an instruction write there. In C# nobody can.</summary>
     [Theory]
     [InlineData(false, "a change in a text or in a table of the code")]
-    [InlineData(true, null)]
-    public void Nothing_is_written_into_a_text(bool isOfAnArray, string? construct)
+    [InlineData(true, "a change through a ReadOnlySpan")]
+    public void Nothing_is_written_into_a_text(bool isOfAnArray, string construct)
         => KeptDelegateTests.Check(construct, "Use", module =>
         {
             TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
