@@ -852,7 +852,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether a function only counts a question.</summary>
-    private static bool IsQuestion(string name) => name == "Dotnet.Memory.ask" || name.StartsWith("Dotnet.Memory.tell", StringComparison.Ordinal);
+    private static bool IsQuestion(string name) => name is "Dotnet.Memory.ask" or "Dotnet.Memory.askUnless" || name.StartsWith("Dotnet.Memory.tell", StringComparison.Ordinal);
 
     /// <summary>The memory before anything was written to its objects. No write changes the type or the length of one.</summary>
     private static ModelValue WithoutWrites(ModelValue memory)

@@ -45,7 +45,7 @@ Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnali
 - `.value r m'`: the call returns `r`.
 - `.throws e m'`: it throws the exception with the number `e`. What was written before the exception is in `m'`, and `catch` and `finally` see it.
 - `.lost`: the call reads or writes outside of an object, through a pointer or by `Unsafe`. .NET does not look there, and may read anything or end the program. **Every claim about a result is false of it.** Whoever proves one has to prove that no way
-  leads there, and that is memory safety. The model also ends so where a virtual call meets a class whose method has no model: it says nothing there and names the method.
+  leads there, and that is memory safety. The model also ends so where a virtual call meets a class whose method has no model: it says nothing there and names the method in its comment.
 
 ## What nobody knows
 
@@ -97,7 +97,7 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 
 ## What it leaves out
 
-- The order in which the collector moves objects. A comparison of two references into different objects is lost, except whether they are the same.
+- The order in which the collector moves objects. Which of two references into different objects is the lower one, and how far apart they are, is an answer that nobody knows. Whether they are the same is known where both lead to a value.
 - How long anything takes, and what other programs see.
 - How .NET searches for the text of one of its own messages, and what it notes meanwhile in the static fields of `System.SR`.
 - Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.

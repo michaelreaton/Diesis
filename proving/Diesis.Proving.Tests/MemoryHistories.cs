@@ -75,6 +75,9 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         }
     }
 
+    /// <summary>Whether the bytes that nobody knows are zeros for the one who answers, too. Otherwise a history writes to them before it asks for them.</summary>
+    public bool HasUnknown { get; init; }
+
     private static readonly string[] s_layouts = ["4", "8 o", "o p 16", "o", "p", "1 o 2", "4=3735928559 o 8=258"];
 
     private void Change()
@@ -109,6 +112,17 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 ulong size = Pick([1UL, 2UL, 4UL, 8UL]);
                 // A model gives it a value of that size, and no more.
                 Do("fill", on, cell, offset, ulong.MaxValue >> (int)(64 - (8 * size)) & (ulong)random.NextInt64(long.MinValue, long.MaxValue), size, count / size);
+                break;
+            }
+            case 23 when Bytes(1) is var (on, cell, to, count) && random.Next((int)(to + count)) is var from:
+            {
+                ulong size = Math.Min(count, to + count - (ulong)from), by = to - (ulong)from;
+                Do("fill", on, cell, 0UL, (ulong)random.Next(1, 256), 1UL, to + count);
+                Do("overlaid", on, cell, to, random.Next(5) == 0 ? on + 1 : on, cell, (ulong)from, size);
+                // What was read behind the first byte that the copy had written already, in the one direction or in the other.
+                if (!HasUnknown && by != 0 && by < size) Do("clear", on, cell, to + by, size - by);
+                if (!HasUnknown && by != 0 && 0 - by < size) Do("clear", on, cell, to, size + by);
+                for (ulong i = 0; i < size; i++) Tell("read8", on, cell, to + i);
                 break;
             }
             case 21 when Array() is var (on, type, cells, each): Do("clearCells", on, 0UL, (ulong)(random.Next(cells.Length / each + 1) * each), new Cells(LayoutOf(type))); break;
@@ -327,7 +341,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     bool IRunWorld.IsBelow(string type, string above) => throw new NotSupportedException();
 
-    byte IRunWorld.Leftover(ulong question) => throw new NotSupportedException();
+    byte IRunWorld.Leftover(ulong question) => 0;
 
     bool IRunWorld.Says(string question, ulong time) => throw new NotSupportedException();
 

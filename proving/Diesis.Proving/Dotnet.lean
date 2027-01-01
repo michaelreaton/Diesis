@@ -2171,4 +2171,7 @@ def Memory.overlaid (m : Memory) (object cell offset source cell' offset' size :
     else m
   else m
 
+/-- The memory after a question, where there was one: two references into one cell need no address to be compared. -/
+def Memory.askUnless (m : Memory) (isKnown : Bool) : Memory := if isKnown then m else m.ask
+
 end Dotnet

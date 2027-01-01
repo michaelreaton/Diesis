@@ -623,26 +623,29 @@ internal sealed partial class MemoryTranslator
         else Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = place.IsInObject });
     }
 
-    /// <summary>How many bytes lie between two places in one cell.</summary>
+    /// <summary>How many bytes lie between two places. Of two in different cells it is the difference of their addresses, which nobody knows.</summary>
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at, ModelValue? objects = null)
     {
         if ((from.Variable ?? to.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         if (Sure(from, state, ref at) is null || Sure(to, state, ref at) is null) return null;
+        if (IsStructBesideField(from, to, state)) throw Refuse("whether a struct and one of its fields stand at the same place", _now);
+        ModelValue isKnown = InOneCell(from, to, at), known = Between(to.Leaves[2]!, from.Leaves[2]!);
+        if (isKnown == _values.True) return known;
         if (objects is not null)
-        {
-            if (!AskForOneArray(from, to, objects, state, ref at)) return null;
-            ModelValue cells = _values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!);
-            return Plus(Times(cells, 8), _values.Binary(ModelOperation.Subtract, to.Leaves[2]!, from.Leaves[2]!));
-        }
-        if (!AskForOneCell(from, to, state, ref at)) return null;
-        (ModelValue a, ModelValue b) = (to.Leaves[2]!, from.Leaves[2]!);
-        return a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
+            (isKnown, known) = (InOneArray(from, to, objects, isKnown, state), Plus(Times(_values.Binary(ModelOperation.Subtract, to.Leaves[1]!, from.Leaves[1]!), 8), known));
+        ModelValue others = Between(AddressIn(state, to), AddressIn(state, from));
+        state.Memory = Of("askUnless", state.Memory, isKnown);
+        return _values.Select(isKnown, known, others);
+
+        ModelValue Between(ModelValue a, ModelValue b)
+            => a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
     }
 
     private void PushPlacesCompared(ILOpCode question, MemoryCall call, MemoryState state, ref StepPlace? at, bool isNot = false)
     {
-        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, ArrayOfObjects(call.TypeArgument, call.Instruction)) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
+        CilType? of = call.Method.TypeArguments is [var only] ? only : null;
+        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, of) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
     }
 
     private static void SameObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
