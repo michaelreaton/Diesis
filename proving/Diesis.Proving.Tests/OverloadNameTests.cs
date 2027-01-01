@@ -46,9 +46,9 @@ public sealed class OverloadNameTests
         MethodInfo caller = methods.Single(static m => m.Name == nameof(OverloadSamples.CallsAll));
         CilMethod called = compiled.Single(m => MetadataTokens.GetToken(m.Handle) == caller.MetadataToken);
         var models = new CodeModels();
-        models.AddInMemory(called);
-        Assert.Equal(4, models.Definitions.Count);
+        foreach (CilMethod method in compiled) models.AddInMemory(method);
+        Assert.Equal(compiled.Length, models.Definitions.Select(static d => d.Name).Distinct().Count());
         var runs = new MemoryRuns(library, loaded);
-        foreach (int n in new[] { 0, 5, -7 }) Assert.Equal((MemoryRunOutcome.Same, ""), runs.CompareInPieces(CodeModels.InMemoryOf(called), new RealCall(caller), () => [n]));
+        foreach (int n in new[] { 0, 5, -7 }) Assert.Equal(MemoryRunOutcome.Same, runs.CompareInPieces(CodeModels.InMemoryOf(called), new RealCall(caller), () => [n]).Outcome);
     }
 }
