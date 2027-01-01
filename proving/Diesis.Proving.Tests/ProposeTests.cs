@@ -501,7 +501,7 @@ public sealed class ProposeTests
     [InlineData("AnOrderHasTenCharactersWrong", null, "NO: ProposedTexts.AnOrderHasTenCharactersWrong(\"order-eu\") returns false")]
     [InlineData("AnOrderHasNoSpaceWrong", null, "NO: ProposedTexts.AnOrderHasNoSpaceWrong(\"order- -eu\") returns false")]
     [InlineData("Parts", "PartsWrong", "NO: ProposedTexts.Parts(\"JPY\") gives 1, but PartsWrong gives 100")]
-    [InlineData("Sum", "SumWrong", ") throws System.InvalidOperationException, but SumWrong gives new Diesis.Proving.Tests.Priced { Cents = 0, Currency = \"")]
+    [InlineData("Sum", "SumWrong", ") throws System.InvalidOperationException, but SumWrong gives new Diesis.Proving.Tests.Priced(0, \"")]
     public void A_wrong_claim_about_texts_gets_an_example_with_texts(string first, string? second, string says)
     {
         string[] names = [.. new[] { first, second }.OfType<string>().Select(static n => "Diesis.Proving.Tests.ProposedTexts." + n)];
@@ -597,7 +597,7 @@ public sealed class ProposeTests
 
     [Theory]
     [InlineData("OrMinusOne", "OrMinusOneAsked", "same", "For every object a: ")]
-    [InlineData("WriteFirst", "WriteFirstAgain", "same", "For every int _x, int _y, where x and y are different places: ")]
+    [InlineData("WriteFirst", "WriteFirstAgain", "same", "For every int x, int y, where x and y are different places: ")]
     [InlineData("Count", "CountList", "same", "For every int[] a: ")]
     [InlineData("Count", "CountSpan", "same", "For every int[] a: ")]
     [InlineData("OfShort", "ToShort", "back", "For every short a: ")]

@@ -81,18 +81,20 @@ internal sealed partial class ClaimLimit
         string plain = text.Replace("_", "", StringComparison.Ordinal);
         if (BigInteger.TryParse(plain, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger number)) return new Side(-1, false, number, null);
         Match match = Name().Match(text);
-        if (match.Success)
+        if (match.Success && InputOf(match.Groups["name"].Value, inputs) is var i and >= 0)
         {
-            for (int i = 0; i < inputs.Count; i++)
-            {
-                if (inputs[i].Name != match.Groups["name"].Value) continue;
-                bool isLength = match.Groups["length"].Success;
-                if (isLength != (inputs[i].Type.Kind == ModelTypeKind.Array) || (!isLength && !inputs[i].Type.IsBits)) break;
-                BigInteger more = match.Groups["more"].Success ? BigInteger.Parse(match.Groups["more"].Value.Replace(" ", "", StringComparison.Ordinal), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) : 0;
-                return new Side(i, isLength, more, inputs[i]);
-            }
+            bool isLength = match.Groups["length"].Success;
+            BigInteger more = match.Groups["more"].Success ? BigInteger.Parse(match.Groups["more"].Value.Replace(" ", "", StringComparison.Ordinal), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) : 0;
+            if (isLength == (inputs[i].Type.Kind == ModelTypeKind.Array) && (isLength || inputs[i].Type.IsBits)) return new Side(i, isLength, more, inputs[i]);
         }
-        throw new FormatException($"\"{text}\" is neither a whole number nor one of the inputs {string.Join(", ", inputs.Select(static i => i.Type.Kind == ModelTypeKind.Array ? i.Name + ".Length" : i.Name))}.");
+        throw new FormatException($"\"{text}\" is neither a whole number nor one of the inputs {string.Join(", ", inputs.Select(static i => i.Type.Kind == ModelTypeKind.Array ? i.InCode + ".Length" : i.InCode))}.");
+    }
+
+    /// <summary>Which input has a name: the one that the sentence says, with or without an <c>@</c>, or else the one of the theorem. Less than zero when there is none.</summary>
+    private static int InputOf(string name, IReadOnlyList<ClaimInput> inputs)
+    {
+        int said = inputs.TakeWhile(i => i.InCode.TrimStart('@') != name.TrimStart('@')).Count();
+        return said < inputs.Count ? said : inputs.TakeWhile(i => i.Name != name).Count() is var written && written < inputs.Count ? written : -1;
     }
 
     public bool Holds(object[] values)
@@ -115,6 +117,6 @@ internal sealed partial class ClaimLimit
     [GeneratedRegex(@"\s*(<=|>=|==|!=|<|>)\s*")]
     private static partial Regex Signs();
 
-    [GeneratedRegex(@"^(?<name>\w+)(?<length>\.(Length|Count))?(\s*(?<more>[+-]\s*\d+))?$")]
+    [GeneratedRegex(@"^(?<name>@?\w+)(?<length>\.(Length|Count))?(\s*(?<more>[+-]\s*\d+))?$")]
     private static partial Regex Name();
 }

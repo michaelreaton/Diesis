@@ -155,6 +155,6 @@ public class DictionaryTests
         string type = typeof(ProposedPriceLists).FullName!;
         (int exit, string text) = ProposeTests.Propose($"{type}.{method}", $"{type}.{other}", "--claim", "same");
         Assert.True(exit == (isTrue ? CheckExport.ExitAccepted : CheckExport.ExitRejected), text);
-        Assert.Contains(isTrue ? "(keys1 : UsualKeys)" : $"NO: {nameof(ProposedPriceLists)}.{method}(", text, StringComparison.Ordinal);
+        Assert.Contains(isTrue ? "(keys1 : UsualKeys)" : $"NO: System.Collections.Generic.Dictionary<int, int> prices = new System.Collections.Generic.Dictionary<int, int>(); {nameof(ProposedPriceLists)}.{method}(prices, ", text, StringComparison.Ordinal);
     }
 }
