@@ -3083,4 +3083,8 @@ def Memory.addArrayOf (m : Memory) (type : BitVec 64) (length : BitVec 32) : Mem
     | .inr cells => m.addArray (nameOfType type ++ "[]") cells length
   else m.addArray (nameOfType type ++ "[]") [.object 0#64] length
 
+/-- In every call that a theorem speaks about, the class of an object says which interfaces it has. In .NET an object can also say it itself, by `IDynamicInterfaceCastable`, or ask COM, and then it need not say the same each time. A model has this in its name `.when` where it asks an object for an interface
+and does not know its class. Nothing can prove it. -/
+opaque InterfacesByClass : Prop
+
 end Dotnet

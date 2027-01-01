@@ -114,7 +114,13 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public int BytesOf(string type) => TypeNamed(type) is { } one ? RuntimeHelpers.SizeOf(one.TypeHandle) : throw new NotSupportedException($"how many bytes {type} takes");
 
-    public bool IsBelow(string type, string above) => TypeNamed(type) is { } one && TypeNamed(above) is { } other ? other.IsAssignableFrom(one) : throw new NotSupportedException($"whether {type} is {above}");
+    public bool IsBelow(string type, string above)
+    {
+        if (TypeNamed(type) is not { } one || TypeNamed(above) is not { } other) throw new NotSupportedException($"whether {type} is {above}");
+        // A model that asks this has the condition that there is no such object.
+        if (other.IsInterface && !other.IsAssignableFrom(one) && one.IsAssignableTo(typeof(IDynamicInterfaceCastable))) throw new NotSupportedException("an object that says itself which interfaces it has");
+        return other.IsAssignableFrom(one);
+    }
 
     // ---- what only the system knows -------------------------------------------------------
 

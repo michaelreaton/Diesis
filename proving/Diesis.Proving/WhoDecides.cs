@@ -563,7 +563,7 @@ internal sealed partial class WhoDecides
     {
         try
         {
-            return CodeLibrary.IsOne(type, above) || MemoryTranslator.MayBeBelow(type, above);
+            return CodeLibrary.IsOne(type, above) || MemoryTranslator.CanBe(type, above);
         }
         catch (NotModeledException)
         {

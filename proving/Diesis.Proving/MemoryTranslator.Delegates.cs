@@ -45,7 +45,7 @@ internal sealed partial class MemoryTranslator
             if (!t.Fails(t._values.Not(t._values.Or(hasNone, t.OfDelegate("isSameType", s, first, second))), "System.ArgumentException", s, ref at)) return;
             ModelValue combined = t._values.Select(hasNone, first, t.Of("next", s.Memory));
             t._new.Add(combined);
-            if (t.ExactOf(first, s) is { } type) IsOfClass(combined, type, s);
+            if (t.ExactOf(first, s) is { } type) t.IsOfClass(combined, type, s);
             s.Memory = t._values.Select(hasNone, s.Memory, t.Of("addCombined", s.Memory, first, second));
             Push(s, t.OnObject(c.Method.Signature.ReturnType, combined));
         },
@@ -61,7 +61,7 @@ internal sealed partial class MemoryTranslator
         {
             if (t.AskForDelegate(c, s, ref at) is not { } on) return;
             ModelValue list = t.New(s);
-            IsOfClass(list, c.Method.Signature.ReturnType, s);
+            t.IsOfClass(list, c.Method.Signature.ReturnType, s);
             s.Memory = t.Of("addCallList", s.Memory, on);
             Push(s, t.OnObject(c.Method.Signature.ReturnType, list));
         },

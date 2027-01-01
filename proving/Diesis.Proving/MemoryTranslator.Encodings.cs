@@ -126,7 +126,7 @@ internal sealed partial class MemoryTranslator
         }
         CilType type = MemoryCode.TypeOf(call.Method);
         ModelValue made = t.New(state);
-        IsOfClass(made, type, state);
+        t.IsOfClass(made, type, state);
         MemoryLayout layout = t.ObjectLayout(type, call.Instruction);
         state.Memory = t.Of("addObject", state.Memory, t.NameIn(type, call.Instruction), t._values.Cells(MemoryLayout.TextOf(layout.Cells)));
         CilMethod answer = CilMethod.OfType(call.Method.Assembly, call.Method.DeclaringType).Single(static m => m.Name == "SetDefaultFallbacks");

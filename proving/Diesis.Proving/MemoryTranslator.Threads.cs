@@ -218,7 +218,7 @@ internal sealed partial class MemoryTranslator
         if (!t.Fails(t._values.Not(t.UnsignedLess(length, t.Number(0x3fff_ffe0))), "System.OutOfMemoryException", state, ref at)) return;
         ModelValue made = t.New(state);
         CilType text = call.Method.Signature.ReturnType;
-        IsOfClass(made, text, state);
+        t.IsOfClass(made, text, state);
         state.Memory = t.Of("addBlankText", state.Memory, t._values.Resize(length, 32, signed: false));
         Push(state, t.OnObject(text, made));
     }
