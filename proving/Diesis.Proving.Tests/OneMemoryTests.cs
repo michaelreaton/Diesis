@@ -62,12 +62,16 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
-        [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large",
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
         [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
+
+    /// <summary>The same for what the model knows with a version of .NET before 11.</summary>
+    private static readonly Dictionary<string, string> s_unknownFrom11 = new() { [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large" };
+
+    private static bool IsUnknown(string name) => s_unknown.ContainsKey(name) || (Environment.Version.Major >= 11 && s_unknownFrom11.ContainsKey(name));
 
     private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(OneMemorySamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
@@ -92,16 +96,16 @@ public sealed class OneMemoryTests : IDisposable
             (MemoryRunOutcome outcome, string about) = runs.Compare(model, call, given);
             string shown = $"{name}({string.Join(", ", given.Select(static g => g is null ? "null" : g is Array all ? $"[{string.Join(", ", all.Cast<object>())}]" : g.ToString()))}): {about}";
             Assert.False(outcome == MemoryRunOutcome.Different, shown);
-            Assert.False(outcome == MemoryRunOutcome.NotRun && !s_unknown.ContainsKey(name), "not run: " + shown);
+            Assert.False(outcome == MemoryRunOutcome.NotRun && !IsUnknown(name), "not run: " + shown);
             if (outcome == MemoryRunOutcome.NotRun) unknown++;
             else if (outcome == MemoryRunOutcome.Lost) lost++;
             else same++;
             Assert.True(lost == 0 || s_lost.ContainsKey(name), "lost: " + shown);
         }
-        Assert.True(same > 0 || s_lost.ContainsKey(name) || s_unknown.ContainsKey(name), "no input could be compared");
+        Assert.True(same > 0 || s_lost.ContainsKey(name) || IsUnknown(name), "no input could be compared");
         // A reason that is not one any more leaves the list.
         Assert.True(lost > 0 || !s_lost.ContainsKey(name), "the model is lost no more");
-        Assert.True(unknown > 0 || !s_unknown.ContainsKey(name), "the model knows it now");
+        Assert.True(unknown > 0 || !IsUnknown(name), "the model knows it now");
     }
 
     /// <summary>What nobody knows of a call hangs on its name, and what a delegate calls is told by it. So two methods with one name would be one method.</summary>

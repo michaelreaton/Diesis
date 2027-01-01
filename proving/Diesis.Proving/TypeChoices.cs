@@ -67,6 +67,14 @@ internal static partial class TypeChoices
         }
     }
 
+    /// <summary>Some choices that fit a method for which only structs can stand somewhere. What its assembly uses is not looked at, as that takes a look at all of its code.</summary>
+    public static IEnumerable<CilMethod> ExamplesFor(CilMethod method)
+    {
+        GenericParameter[] parameters = [.. AnyClass.ParametersIn(method).Select(static p => p.Parameter)];
+        bool[] canBeClass = [.. parameters.Select(p => AnyClass.CanBeClass(method.Assembly, p))];
+        return TriedOut(method, parameters, canBeClass, parameters.Where((_, i) => !canBeClass[i]).Any(p => NamesOther(method.Assembly, p)), []).Take(Usual.Length).Select(types => AnyClass.Of(method, types));
+    }
+
     /// <summary>
     /// Choices of types for the parameters of a method that .NET lets stand there. First one struct is tried for all parameters for which only a struct can stand, and any class for the others. If none fits, the interfaces that are asked say which
     /// structs there are.

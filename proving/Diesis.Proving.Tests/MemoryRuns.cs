@@ -566,10 +566,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 {
                     if (Match((ulong)(UInt128)model[i], to.Object, path) is { } wrong) return wrong;
                 }
-                else if (!real[i].Equals(model[i])) return $"{path}: the model gives {model[i]:x}, the method {real[i]:x} (part {i})";
+                else if (!real[i].Equals(model[i])) return $"{path}: the model gives {Shown(model[i])}, the method {Shown(real[i])} (part {i})";
             }
             return Rest();
         }
+
+        /// <summary>A real number with its bits. Before .NET 11 none of them has the format <c>x</c>.</summary>
+        private static string Shown(object part) => part switch
+        {
+            double number => $"{number:R} ({BitConverter.DoubleToUInt64Bits(number):x})",
+            float number => $"{number:R} ({BitConverter.SingleToUInt32Bits(number):x})",
+            _ => $"{part:x}",
+        };
 
         /// <summary>The objects that were there before, and the static fields.</summary>
         public string? FindInOld()
