@@ -59,7 +59,7 @@ into a lambda or an iterator that uses the variable, through the arguments and t
 type that the code names.
 
 A field has what the code puts there, in whatever test that is. Where a method writes its argument into the field, as the setter of a property does, or a constructor, or `With(item)` of a builder, nobody asks who calls it, and the object is unknown. It is unknown, too, when something else could write to the field: an
-attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection, or the test project allows `unsafe` code. The attributes of xUnit, NUnit and MSTest on a class with tests do no harm.
+attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection. A field that is not `static` is unknown, too, when the test project or the project allows `unsafe` code, or takes objects for others with `Unsafe.As`. In the project that does no harm to the variables of a lambda, unless some code uses `Delegate.Target` or the lambda is an expression tree. The attributes of xUnit, NUnit and MSTest on a class with tests do no harm.
 
 | The test has | and a theorem is asked for about |
 |---|---|

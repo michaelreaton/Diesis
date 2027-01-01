@@ -69,14 +69,27 @@ internal sealed partial class ObjectsInCode
         bool isPrivate = CodeTypes.IsHidden(assembly, field) && ((declared.Attributes & FieldAttributes.FieldAccessMask) == FieldAttributes.Private || (assembly.IsMadeByCompiler(owner) && assembly.HasHiddenName(owner)));
         bool isReadOnly = (declared.Attributes & FieldAttributes.InitOnly) != 0 && !assembly.Library.IsNothingHidden && !assembly.Library.ReachesField(assembly, field);
         if ((!isPrivate && !isReadOnly) || assembly.NamesItself || assembly.ReferredFields.Contains(field) || assembly.ShownFields.Contains(field)) return false;
-        // What is taken for another object has other fields. A static field is in none, and no address leads to it but its own.
-        if (assembly.IsUnsafe && (declared.Attributes & FieldAttributes.Static) == 0) return false;
+        // A static field is in no object, and no address leads to it but its own.
+        if ((declared.Attributes & FieldAttributes.Static) == 0 && CanHaveAFalseName(owner)) return false;
         TypeDefinition around = assembly.Metadata.GetTypeDefinition(owner);
         // The field of an array in a struct stands for all its elements, and code writes to these without its name.
         if (OwnFields.TellsOthers(assembly, declared.GetCustomAttributes()) || OwnFields.TellsOthers(assembly, around.GetCustomAttributes(), ForTestFrameworks) || (around.Attributes & OwnFields.Serializable) != 0
             || assembly.HasAttributeOfDotnet(around.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return false;
         string name = assembly.Metadata.GetString(declared.Name);
         return !_isAnyFieldSet.Value && !program.Homes.Any(home => home.Texts.Contains(name));
+    }
+
+    /// <summary>
+    /// Whether code of the program could take an object or a struct for one of another type, and write to its fields under other names. The project does not know the types of the test, but a helper in it can do so with any object
+    /// that it gets. The one with the variables of a lambda it gets only as the target of a delegate, or in an expression tree, and there the code has the name of one of its fields. An iterator is one that the caller gets.
+    /// </summary>
+    private bool CanHaveAFalseName(TypeDefinitionHandle type)
+    {
+        if (assembly.IsUnsafe) return true;
+        if (!program.Homes.Any(static h => h.IsUnsafe)) return false;
+        TypeDefinition declared = assembly.Metadata.GetTypeDefinition(type);
+        bool isOfLambda = assembly.IsMadeByCompiler(type) && assembly.HasHiddenName(type) && declared.GetInterfaceImplementations().Count == 0;
+        return !isOfLambda || program.Homes.Any(static h => h.AsksForTargets) || declared.GetFields().Any(assembly.ShownFields.Contains);
     }
 
     /// <summary>Whether the program can write to a field that it does not name. One assembly can find it, and another one put it into an expression tree.</summary>

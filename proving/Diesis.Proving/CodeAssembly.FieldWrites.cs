@@ -66,7 +66,10 @@ internal sealed partial class CodeAssembly
     /// <summary>Whether the code here puts a field into an expression tree, which can write to it. C# does so for a variable around a lambda, and then the code has the name of the field.</summary>
     public bool PutsFieldsIntoExpressions => _putsFieldsIntoExpressions ??= NamesOneOf(FieldsInExpressions);
 
-    private bool? _setsFoundFields, _findsFields, _putsFieldsIntoExpressions;
+    /// <summary>Whether the code here asks a delegate for its object.</summary>
+    public bool AsksForTargets => _asksForTargets ??= MethodsNamed("System.Delegate.get_Target").Any();
+
+    private bool? _setsFoundFields, _findsFields, _putsFieldsIntoExpressions, _asksForTargets;
 
     private bool NamesOneOf(HashSet<string> names) => names.Any(n => MethodsNamed(n).Any());
 

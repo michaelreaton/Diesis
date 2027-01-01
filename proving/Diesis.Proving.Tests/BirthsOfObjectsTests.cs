@@ -208,6 +208,7 @@ public class BirthsOfObjectsTests
     // No false name leads to a static field.
     [InlineData("code with pointers, and the field is static", true)]
     [InlineData("an object under a false name, and the field is static", true)]
+    [InlineData("a library with pointers, and the field is static", true)]
     // Whoever gets an object can write to its public fields.
     [InlineData("public", false)]
     [InlineData("a library that can name what is private", false)]
@@ -228,6 +229,8 @@ public class BirthsOfObjectsTests
     [InlineData("an object under a false name", false)]
     [InlineData("a struct under a false name", false)]
     [InlineData("the name of its own assembly", false)]
+    [InlineData("a library with pointers", false)]
+    [InlineData("a library that takes any object for one of its own", false)]
     public void A_field_has_what_the_code_puts_there_only_if_nobody_else_can_write_to_it(string who, bool isKnown)
         => TwinTypesTests.InAFolder(folder =>
         {
@@ -282,7 +285,8 @@ public class BirthsOfObjectsTests
             if (who.StartsWith("a library", StringComparison.Ordinal)) SaveBeside(folder, "Beside", who switch
             {
                 "a library that sets what it finds" => typeof(FieldInfo).GetMethod("SetValueDirect"),
-                "a library that can name what is private" or "a library with an accessor" => null,
+                "a library that can name what is private" or "a library with an accessor" or "a library with pointers" => null,
+                "a library that takes any object for one of its own" => typeof(Unsafe).GetMethods().Single(static m => m.Name == "As" && m.GetGenericArguments().Length == 1).MakeGenericMethod(typeof(Version)),
                 _ => typeof(Type).GetMethod("GetFields", []),
             }, who);
             if (who.EndsWith("expressions", StringComparison.Ordinal)) SaveBeside(folder, "More", typeof(Expression).GetMethod("Field", [typeof(Expression), typeof(FieldInfo)]), who);
@@ -293,6 +297,7 @@ public class BirthsOfObjectsTests
     private static void SaveBeside(string folder, string name, MemberInfo? names, string who) => SaveProgram(folder, name, module =>
     {
         if (who == "a library that can name what is private") ((AssemblyBuilder)module.Assembly).SetCustomAttribute(SaveMark(folder, "System.Runtime.CompilerServices.IgnoresAccessChecksToAttribute"), [1, 0, 0, 0]);
+        if (who == "a library with pointers") module.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Security.UnverifiableCodeAttribute).GetConstructor([])!, []));
         TypeBuilder type = module.DefineType(name + "s", OnlyShared);
         if (names is not null) Method(type, "Look", Shared, typeof(void), [], (OpCodes.Ldftn, names), (OpCodes.Pop, null));
         if (who == "a library with an accessor")
@@ -303,6 +308,35 @@ public class BirthsOfObjectsTests
         }
         type.CreateType();
     });
+
+    /// <summary>The compiler puts the variables of a lambda into an object of a class with a name that nobody can write. Code without checks in the project gets to that one only from a delegate or an expression tree, and an iterator is handed out.</summary>
+    [Theory]
+    [InlineData("a library with pointers", false, true)]
+    [InlineData("a library that asks for targets", false, true)]
+    [InlineData("a library with pointers that asks for targets", false, false)]
+    [InlineData("a library with pointers", true, false)]
+    [InlineData("a library that asks for targets", true, true)]
+    [InlineData("a library with pointers, and an expression tree with another variable", false, false)]
+    public void A_variable_of_a_lambda_is_out_of_reach_as_long_as_nobody_asks_for_its_object(string who, bool isIterator, bool isKnown)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, Type gift, _) = SaveProject(folder);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                TypeBuilder around = type.DefineNestedType("<>c__DisplayClass0_0", TypeAttributes.NestedPrivate | TypeAttributes.Sealed, typeof(object), isIterator ? [typeof(IDisposable)] : []);
+                around.SetCustomAttribute(new CustomAttributeBuilder(typeof(CompilerGeneratedAttribute).GetConstructor([])!, []));
+                FieldBuilder kept = around.DefineField("item", item, FieldAttributes.Public), other = around.DefineField("other", typeof(int), FieldAttributes.Public);
+                if (isIterator) Method(around, "Dispose", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot, typeof(void), []);
+                MethodBuilder fill = Method(type, "Fill", Hidden, typeof(void), [around], (OpCodes.Ldarg_0, null), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Stfld, kept));
+                Method(type, "Use", Shared, typeof(int), [around], (OpCodes.Ldarg_0, null), (OpCodes.Call, fill), (OpCodes.Ldarg_0, null), (OpCodes.Ldfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")));
+                if (who.Contains("expression", StringComparison.Ordinal)) Method(type, "Others", Shared, typeof(void), [], (OpCodes.Ldtoken, other), (OpCodes.Pop, null));
+                type.CreateType();
+                around.CreateType();
+            });
+            SaveBeside(folder, "Beside", who.EndsWith("targets", StringComparison.Ordinal) ? typeof(Delegate).GetProperty("Target")!.GetMethod : null, who.StartsWith("a library with pointers", StringComparison.Ordinal) ? "a library with pointers" : who);
+            Assert.Equal(isKnown ? OnlyAGift : AnyItem, UsesOf(folder, "Tests.Use", "Project", "Beside"));
+        });
 
     /// <summary>Each of these methods is one of .NET, and a field does not count any more when the code names it. One that finds a field and one that puts it into an expression do that only together.</summary>
     [Fact]
