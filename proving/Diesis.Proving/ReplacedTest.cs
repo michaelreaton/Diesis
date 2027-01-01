@@ -154,8 +154,8 @@ internal sealed partial class ReplacedTest
     public static IEnumerable<CodeUse> ReadRan(CodeAssembly own, IEnumerable<MethodDefinitionHandle> ran, Func<string, bool> isProject)
     {
         var read = new ReplacedTest(own, isProject, []);
-        foreach (MethodDefinitionHandle method in ran) read.Follow(new CilMethod(own, method), false);
-        return read._uses.Values.Where(static u => u is { Method: null, Refusal: null });
+        foreach (MethodDefinitionHandle method in ran) read.NoteNames(new CilMethod(own, method));
+        return read._uses.Values.Where(static u => u is { Method: null, Refusal: null, IsUnread: false });
     }
 
     private MetadataReader Metadata => _own.Metadata;
@@ -191,21 +191,24 @@ internal sealed partial class ReplacedTest
 
     private void Follow(CilMethod method, bool isGiven)
     {
+        NoteNames(method);
+        if (method.Address != 0) CallAll(Runs.WalkOf(method, isGiven), method, false);
+        else if (_own.AccessorOf(method.Handle) is { } reached) CallBehind(method, reached.Kind, reached.Name);
+        else if (!method.IsAbstract && !CodeTypes.IsDelegate(_own, method.DeclaringType)) AddUnread(method, "which has no code here");
+    }
+
+    /// <summary>Notes the types and the fields that a method of the test names.</summary>
+    private void NoteNames(CilMethod method)
+    {
         Mention(method.DeclaringType, method.Context.OfType, true);
         Mention([method.Signature.ReturnType, .. method.Signature.ParameterTypes]);
-        if (method.Address == 0)
-        {
-            if (_own.AccessorOf(method.Handle) is { } reached) CallBehind(method, reached.Kind, reached.Name);
-            else if (!method.IsAbstract && !CodeTypes.IsDelegate(_own, method.DeclaringType)) AddUnread(method, "which has no code here");
-            return;
-        }
+        if (method.Address == 0) return;
         MethodBodyBlock body = _own.BodyAt(method.Address);
         // The state of an async method is only a local variable.
         if (!body.LocalSignature.IsNil) Mention(Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(_own.Types, method.Context));
         foreach (ExceptionRegion region in body.ExceptionRegions)
             if (!region.CatchType.IsNil) Mention(region.CatchType, method.Context);
-        TestWalk walk = Runs.WalkOf(method, isGiven);
-        foreach (CilInstruction instruction in walk.Instructions)
+        foreach (CilInstruction instruction in CilCode.Read(body.GetILReader(), method.Display))
         {
             if (!HasToken(instruction.Operation)) continue;
             EntityHandle token = CilStack.TokenOf(instruction);
@@ -228,7 +231,6 @@ internal sealed partial class ReplacedTest
                     break;
             }
         }
-        CallAll(walk, method, false);
     }
 
     /// <summary>Notes a method of the test that cannot be followed, and the methods that its code names. What it does with objects stays open.</summary>
