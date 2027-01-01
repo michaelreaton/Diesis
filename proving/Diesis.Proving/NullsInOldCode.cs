@@ -13,8 +13,8 @@ namespace Diesis.Proving;
 /// <summary>
 /// Which own fields of an assembly are null at some time, as its code shows: it asks whether they are, it puts null there, or a constructor can end without having written to them. For code that was compiled
 /// without <c>#nullable</c> nothing else says so. Each method is followed along all of its ways, with what is known of the values on the stack and in the variables. A parameter has null when another method
-/// of the assembly hands it over, and what a call gives has it when that method of the assembly gives it back. Null that comes out of an array, another field, a delegate, an <c>out</c> or <c>ref</c>, <c>as</c>, <c>default</c>
-/// of a type parameter or another assembly is not seen.
+/// of the assembly hands it over, and what a call gives has it when that method of the assembly gives it back. What only goes through such a method, as in <c>Same(x) => x</c>, is the same before and after it. Null that comes out of an
+/// array, another field, a delegate, an override, an <c>out</c> or <c>ref</c>, <c>as</c>, <c>default</c> of a type parameter or another assembly is not seen.
 /// </summary>
 /// <remarks>It can be too many: a helper of the constructor may fill the field. Then a model has a case that never comes.</remarks>
 internal sealed class NullsInOldCode
@@ -25,18 +25,25 @@ internal sealed class NullsInOldCode
     private readonly Dictionary<MethodDefinitionHandle, HashSet<int>> _given = [];
     private readonly Dictionary<MethodDefinitionHandle, HashSet<MethodDefinitionHandle>> _callers = [];
     private readonly HashSet<MethodDefinitionHandle> _giveNull = [];
+
+    /// <summary>The arguments that a method gives back, as <see cref="Value.Arguments"/> has them.</summary>
+    private readonly Dictionary<MethodDefinitionHandle, ulong> _giveArguments = [];
     private readonly Queue<MethodDefinitionHandle> _open = new();
     private readonly HashSet<MethodDefinitionHandle> _isOpen = [];
     private readonly Dictionary<EntityHandle, FieldDefinitionHandle?> _fields = [];
     private readonly Dictionary<EntityHandle, CalledMethod> _called = [];
 
     [Flags]
-    private enum Kinds { None = 0, Null = 1, Other = 2, This = 4, Place = 8, OfThis = 16 }
+    private enum Kinds { None = 0, Null = 1, Other = 2, This = 4, Place = 8, OfThis = 16, NullOfItsOwn = 32 }
 
     /// <summary>What a value can be.</summary>
-    /// <param name="Is">Null, something else or both; whether it is certainly the object of the method; whether it is the place of a field and not what is in it, and whether that is a field of this object.</param>
+    /// <param name="Is">
+    /// Null, something else or both, and whether a null can come from somewhere else than from an argument; whether it is certainly the object of the method; whether it is the place of a field and not what is in it, and whether that is a
+    /// field of this object.
+    /// </param>
     /// <param name="Fields">The fields that it can come from.</param>
-    private readonly record struct Value(Kinds Is, ImmutableHashSet<FieldDefinitionHandle> Fields)
+    /// <param name="Arguments">The arguments that it can be, one bit for each. The last bit stands for all from the 64th on.</param>
+    private readonly record struct Value(Kinds Is, ImmutableHashSet<FieldDefinitionHandle> Fields, ulong Arguments = 0)
     {
         public bool HasNull => (Is & Kinds.Null) != 0;
         public bool IsOnlyNull => (Is & (Kinds.Null | Kinds.Other)) == Kinds.Null;
@@ -45,7 +52,9 @@ internal sealed class NullsInOldCode
     }
 
     private static readonly Value Other = new(Kinds.Other, []);
-    private static readonly Value Null = new(Kinds.Null, []);
+    private static readonly Value Null = new(Kinds.Null | Kinds.NullOfItsOwn, []);
+
+    private static ulong BitOf(int argument) => 1UL << Math.Min(argument, 63);
 
     /// <summary>What is known before an instruction.</summary>
     /// <param name="Stack">The values on the stack.</param>
@@ -101,11 +110,27 @@ internal sealed class NullsInOldCode
         if (arguments.Add(argument)) Open(method);
     }
 
-    /// <summary>Notes that a method gives null back at some time. Then those that call it are looked at again.</summary>
-    private void GiveBack(MethodDefinitionHandle method)
+    /// <summary>Notes what a method gives back at some time: a null of its own, or an argument. Then those that call it are looked at again.</summary>
+    private void GiveBack(MethodDefinitionHandle method, Value result)
     {
-        if (!_giveNull.Add(method) || !_callers.TryGetValue(method, out HashSet<MethodDefinitionHandle>? callers)) return;
-        foreach (MethodDefinitionHandle caller in callers) Open(caller);
+        ulong known = _giveArguments.GetValueOrDefault(method);
+        bool isNew = (result.Is & Kinds.NullOfItsOwn) != 0 && _giveNull.Add(method);
+        if ((result.Arguments & ~known) != 0) _giveArguments[method] = known | result.Arguments;
+        else if (!isNew) return;
+        foreach (MethodDefinitionHandle caller in _callers.GetValueOrDefault(method) ?? []) Open(caller);
+    }
+
+    /// <summary>Whether a method can give back an array or object that it was given.</summary>
+    private bool CanGiveArgument(MethodDefinition method)
+    {
+        BlobReader signature = _metadata.GetBlobReader(method.Signature);
+        SignatureHeader header = signature.ReadSignatureHeader();
+        if (header.IsGeneric) signature.ReadCompressedInteger();
+        if (signature.ReadCompressedInteger() == 0) return false;
+        SignatureTypeCode result = signature.ReadSignatureTypeCode();
+        for (; result is SignatureTypeCode.OptionalModifier or SignatureTypeCode.RequiredModifier; result = signature.ReadSignatureTypeCode()) signature.ReadTypeHandle();
+        return result is SignatureTypeCode.String or SignatureTypeCode.Object or SignatureTypeCode.SZArray or SignatureTypeCode.Array or SignatureTypeCode.TypeHandle or SignatureTypeCode.GenericTypeInstance
+            or SignatureTypeCode.GenericTypeParameter or SignatureTypeCode.GenericMethodParameter;
     }
 
     private void NoteCall(MethodDefinitionHandle method, MethodDefinitionHandle caller)
@@ -200,6 +225,7 @@ internal sealed class NullsInOldCode
         private List<CilInstruction> _code = [];
         private ImmutableArray<ExceptionRegion> _regions = [];
         private int _arguments;
+        private bool _canGiveArgument;
 
         /// <summary>For a constructor, the fields that its object has. Null for every other method.</summary>
         private ImmutableHashSet<FieldDefinitionHandle>? _toWrite;
@@ -217,6 +243,7 @@ internal sealed class NullsInOldCode
                 _toWrite = [.. nulls._metadata.GetTypeDefinition(_method.GetDeclaringType()).GetFields().Where(f => (nulls._metadata.GetFieldDefinition(f).Attributes & FieldAttributes.Static) == 0)];
             foreach (CilInstruction call in _code.Where(static i => i.Operation is ILOpCode.Call or ILOpCode.Callvirt))
                 if (nulls.MethodAt(call).Own is { } own) nulls.NoteCall(own, handle);
+            _canGiveArgument = nulls.CanGiveArgument(_method);
             if (_toWrite is null && !_code.Any(Shows)) return;
 
             for (int i = 0; i < _code.Count; i++)
@@ -229,7 +256,7 @@ internal sealed class NullsInOldCode
             _arguments = _code.Max(static i => CilStack.ArgumentOf(i) ?? -1) + 1;
             var variables = new Value[_arguments + _code.Max(static i => CilStack.LocalOf(i) ?? -1) + 1];
             for (int i = 0; i < variables.Length; i++)
-                variables[i] = i == 0 && _arguments > 0 && !isStatic ? Other with { Is = Kinds.Other | Kinds.This } : i < _arguments && _given.Contains(i) ? Null with { Is = Kinds.Null | Kinds.Other } : Other;
+                variables[i] = i == 0 && _arguments > 0 && !isStatic ? Other with { Is = Kinds.Other | Kinds.This } : i < _arguments ? Other with { Is = _given.Contains(i) ? Kinds.Null | Kinds.Other : Kinds.Other, Arguments = BitOf(i) } : Other;
             Come(_code[0].Offset, new State([], variables, []));
             while (_ways.TryPop(out int at)) Follow(at);
         }
@@ -237,9 +264,10 @@ internal sealed class NullsInOldCode
         /// <summary>Whether an instruction can say something about null. In most methods none does.</summary>
         private bool Shows(CilInstruction instruction) => instruction.Operation switch
         {
+            >= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3 or ILOpCode.Ldarg or ILOpCode.Ldarg_s => _canGiveArgument && (CilStack.ArgumentOf(instruction) != 0 || (_method.Attributes & MethodAttributes.Static) != 0),
             ILOpCode.Ldnull or ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s => true,
             ILOpCode.Stfld or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj when _given.Count > 0 => true,
-            ILOpCode.Call or ILOpCode.Callvirt => nulls.MethodAt(instruction) is var called && (called.AsksForNull || (called.Own is { } own && nulls._giveNull.Contains(own))),
+            ILOpCode.Call or ILOpCode.Callvirt => nulls.MethodAt(instruction) is var called && (called.AsksForNull || (called.Own is { } own && (nulls._giveNull.Contains(own) || nulls._giveArguments.ContainsKey(own)))),
             _ => false,
         };
 
@@ -310,12 +338,13 @@ internal sealed class NullsInOldCode
 
         private static Value Both(Value one, Value other, ref bool hasChanged)
         {
-            Kinds kinds = ((one.Is | other.Is) & (Kinds.Null | Kinds.Other)) | (one.Is & other.Is & (Kinds.This | Kinds.Place | Kinds.OfThis));
+            Kinds kinds = ((one.Is | other.Is) & (Kinds.Null | Kinds.Other | Kinds.NullOfItsOwn)) | (one.Is & other.Is & (Kinds.This | Kinds.Place | Kinds.OfThis));
             // The place of a field is not what is in a field.
             ImmutableHashSet<FieldDefinitionHandle> fields = one.IsPlace == other.IsPlace ? one.Fields.Union(other.Fields) : [];
-            if (kinds == one.Is && fields.Count == one.Fields.Count) return one;
+            ulong arguments = one.Arguments | other.Arguments;
+            if (kinds == one.Is && fields.Count == one.Fields.Count && arguments == one.Arguments) return one;
             hasChanged = true;
-            return new Value(kinds, fields);
+            return new Value(kinds, fields, arguments);
         }
 
         private void Follow(int offset)
@@ -332,7 +361,7 @@ internal sealed class NullsInOldCode
                 }
                 if (instruction.Operation == ILOpCode.Ret && _toWrite is not null) nulls._found.UnionWith(_toWrite.Except(state.Written));
                 // What `calli` takes is not known here.
-                if (instruction.Operation == ILOpCode.Ret && state.Stack is [.., { HasNull: true }]) nulls.GiveBack(handle);
+                if (instruction.Operation == ILOpCode.Ret && state.Stack is [.., var result]) nulls.GiveBack(handle, result);
                 if (instruction.Operation is ILOpCode.Ret or ILOpCode.Calli or ILOpCode.Jmp) return;
                 if (_regions.Length > 0) Handle(instruction.Offset, state);
                 Step(instruction, ref state);
@@ -452,8 +481,17 @@ internal sealed class NullsInOldCode
             if (_toWrite is not null && !isNew && called.Own is { } next && given is [{ IsThis: true }, ..] && nulls._metadata.GetMethodDefinition(next) is var other && other.GetDeclaringType() == _method.GetDeclaringType()
                 && CilMethod.IsNamedByTheRuntime(other)) state = state with { Written = _toWrite };
             if (puts == 0) return;
-            bool givesNull = !isNew && called.Own is { } giver && nulls._giveNull.Contains(giver);
-            state.Stack.Add(new Value(givesNull ? Kinds.Null | Kinds.Other : Kinds.Other, called.Gives is { } gives ? [gives] : []));
+            var result = new Value(Kinds.Other, called.Gives is { } gives ? [gives] : []);
+            if (!isNew && called.Own is { } giver)
+            {
+                if (nulls._giveNull.Contains(giver)) result = result with { Is = result.Is | Null.Is };
+                ulong back = nulls._giveArguments.GetValueOrDefault(giver);
+                bool hasMore = false;
+                // What is given back as it was is no place, even if it was one: then it is a reference, and no model has a method that gives one.
+                for (int i = 0; i < given.Count; i++)
+                    if ((back & BitOf(i)) != 0 && !given[i].IsPlace) result = Both(result, given[i], ref hasMore);
+            }
+            state.Stack.Add(result);
         }
 
         private bool IsOut(MethodDefinitionHandle called, int argument)

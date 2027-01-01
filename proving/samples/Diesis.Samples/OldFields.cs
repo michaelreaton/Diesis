@@ -55,6 +55,25 @@ internal sealed class GivenBackByTwo { public int[] IsNull; public GivenBackByTw
 
 internal sealed class NoneGivenBack { public int[] IsThere; public NoneGivenBack(int value) { IsThere = Find(value); } private static int[] Find(int value) { if (value > 2) return new int[2]; return [value]; } public int Length() => IsThere.Length; }
 
+/// <summary>A method that gives back what it was given: null goes through it, and something else, too.</summary>
+internal static class Echo
+{
+    public static int[] Same(int[] items) => items;
+    public static T Any<T>(T one) => one;
+    public static int[] Twice(int[] items) { int[] same = Any(items); return Same(same); }
+    public static int[] When(bool isFirst, int[] items, int[] others) => isFirst ? items : others;
+}
+
+internal sealed class ThroughAMethod { public int[] IsNull, IsThere; public ThroughAMethod() { IsNull = Echo.Same(null); IsThere = Echo.Same([1]); } public int Length() => IsNull.Length + IsThere.Length; }
+
+internal sealed class ThroughThreeMethods { public int[] IsNull = [1], IsThere; public ThroughThreeMethods() { IsThere = Echo.Twice([2]); } public void Clear() => IsNull = Echo.Twice(null); public int Length() => IsNull.Length + IsThere.Length; }
+
+internal sealed class OnOneWay { public int[] IsNull, IsThere; public OnOneWay(bool clear) { IsNull = Echo.When(clear, null, [1]); IsThere = Echo.When(clear, [1], [2]); } public int Length() => IsNull.Length + IsThere.Length; }
+
+internal sealed class FoundAndHandedOn { public int[] IsNull; public FoundAndHandedOn(int value) { IsNull = Echo.Any(Find(value)); } private static int[] Find(int value) => value > 2 ? [value] : null; public int Length() => IsNull.Length; }
+
+internal sealed class AskedBehindAMethod { public int[] IsNull, IsThere = [1]; public AskedBehindAMethod(int[] items) { IsNull = items; } public bool HasNone() => Echo.Same(IsNull) == null; public int Length() => Echo.Same(IsThere).Length; }
+
 internal sealed record OldStamp(int[] IsNull, int Number) { public OldStamp Empty() => this with { IsNull = null }; public int Length() => IsNull.Length; }
 
 internal sealed class AskedInASwitch { public int[] IsNull; public AskedInASwitch(int[] items) { IsNull = items; } public int Length() => IsNull switch { null => -1, _ => IsNull.Length }; public int Count() => IsNull.Length; }
