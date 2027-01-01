@@ -843,8 +843,7 @@ internal sealed partial class MemoryTranslator
                 if (operation == ILOpCode.Ldsflda) Push(state, place);
                 else if (operation == ILOpCode.Ldsfld)
                 {
-                    if (LoadOnce(owner, assembly, handle, place, instruction, state)) return;
-                    Load(place, FieldLayout(instruction), instruction, state, ref at);
+                    if (!LoadOnce(owner, assembly, handle, place, instruction, state)) Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
                     if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1], state);
                 }
