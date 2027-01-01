@@ -196,6 +196,7 @@ Dotnet.Exn.other
 Dotnet.Exn.overflow
 Dotnet.Memory
 Dotnet.Memory.addArray
+Dotnet.Memory.addArrayOf
 Dotnet.Memory.addBlankText
 Dotnet.Memory.addBytes
 Dotnet.Memory.addCopy

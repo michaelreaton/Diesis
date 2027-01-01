@@ -50,10 +50,16 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public RunObject? Load(ulong number)
     {
-        if (!_objects.TryGetValue(number, out object? one)) return null;
+        return _objects.TryGetValue(number, out object? one) ? Load(one) : null;
+    }
+
+    private RunObject Load(object one)
+    {
         (string type, uint length, object?[] cells) = Read(one);
         return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one), Begin = BeginOf(one) };
     }
+
+    public RunObject NewArray(ulong type, uint length) => Load(Array.CreateInstance((Type)_objects[type], (int)length));
 
     /// <summary>For an array with several dimensions, how many elements each has, and its first index.</summary>
     public static (uint Count, uint First)[] DimensionsOf(object one)
@@ -198,7 +204,20 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public bool TypeSays(ulong type, string question, ulong other)
         => question.StartsWith("HasNo", StringComparison.Ordinal) ? TypeText(type, question["HasNo".Length..]) is null
+            : question == "CannotBeElement" ? CannotBeElement((Type)_objects[type])
             : (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+
+    private static bool CannotBeElement(Type type)
+    {
+        try
+        {
+            return Array.CreateInstance(type, 0) is null;
+        }
+        catch (NotSupportedException)
+        {
+            return true;
+        }
+    }
 
     public string CodeFor(string type, string method)
     {
@@ -258,7 +277,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     private static IEnumerable<Assembly> NearestTo(Assembly loaded) => [loaded, .. AssemblyLoadContext.GetLoadContext(loaded)?.Assemblies ?? [], .. AppDomain.CurrentDomain.GetAssemblies()];
 
     /// <summary>What a type of .NET is called in a memory.</summary>
-    private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
+    private string NameOf(Type type) => type.IsPointer ? NameOf(type.GetElementType()!) + "*" : type.IsSZArray ? NameOf(type.GetElementType()!) + "[]" : library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
     /// <param name="loaded">The assembly.</param>
@@ -268,6 +287,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     {
         if (known?.Invoke(name) is { } there) return there;
         if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2], known)?.MakeArrayType();
+        if (name.EndsWith(",]", StringComparison.Ordinal) && name.LastIndexOf('[') is var begin) return TypeNamed(loaded, name[..begin], known)?.MakeArrayType(name.Length - begin - 1);
+        if (name.EndsWith('*')) return TypeNamed(loaded, name[..^1], known)?.MakePointerType();
         if (name.EndsWith('>') && Opening(name) is > 0 and var at)
         {
             var parts = new List<Type?>();
@@ -292,7 +313,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return name switch
         {
             "string" => typeof(string), "object" => typeof(object), "bool" => typeof(bool), "char" => typeof(char), "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
-            "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
+            "void" => typeof(void), "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
             _ => null,
         };
 
@@ -333,9 +354,11 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         else if (type.IsArray && type.GetArrayRank() > 1) found = core.Types.GetArrayType(TypeOf(type.GetElementType()!), new ArrayShape(type.GetArrayRank(), [], []));
         else if (type == typeof(object)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         else if (type == typeof(string)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
+        else if (type == typeof(void)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Void);
+        else if (type.IsPointer) found = core.Types.GetPointerType(TypeOf(type.GetElementType()!));
         else if (type.IsPrimitive) found = core.Types.GetPrimitiveType(Enum.Parse<PrimitiveTypeCode>(type.Name));
         else if (type.IsGenericType) found = core.Types.GetGenericInstantiation(Definition(type.GetGenericTypeDefinition()), [.. type.GetGenericArguments().Select(TypeOf)]);
-        else if (type.IsArray || type.IsPointer || type.IsByRef || type.IsGenericParameter || type.IsFunctionPointer) throw new NotSupportedException($"the type {type}");
+        else if (type.IsArray || type.IsByRef || type.IsGenericParameter || type.IsFunctionPointer) throw new NotSupportedException($"the type {type}");
         else found = CodeTypes.AsInSignature(Definition(type));
         _types.Add(type, found);
         return found;

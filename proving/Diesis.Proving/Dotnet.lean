@@ -2880,4 +2880,20 @@ opaque typeText (type : BitVec 64) (question : String) : Array (BitVec 16)
 /-- The object of such a text. .NET keeps it, but the collector can take it, and then the next call makes another one. So nothing says that two calls give the same object. -/
 opaque Memory.keptTypeText (m : Memory) (type : BitVec 64) (question : String) : BitVec 64
 
+/-! Arrays whose elements are of a type that only the running program knows. -/
+
+/-- The full name of a type by its object: `typeOf` the other way round. -/
+opaque nameOfType (type : BitVec 64) : String
+
+/-- What an element of an array is that is no object: so many bytes, or these cells, without a value. -/
+opaque elementOf (type : BitVec 64) : BitVec 64 ⊕ List Cell
+
+/-- `Array.CreateInstance` for a type and a length. Every element is null, or a struct or an address in which everything is zero. -/
+def Memory.addArrayOf (m : Memory) (type : BitVec 64) (length : BitVec 32) : Memory :=
+  if typeSays type "IsValueType" 0#64 || typeSays type "IsPointer" 0#64 || typeSays type "IsFunctionPointer" 0#64 then
+    match elementOf type with
+    | .inl size => m.addNumbers (nameOfType type ++ "[]") size length
+    | .inr cells => m.addArray (nameOfType type ++ "[]") cells length
+  else m.addArray (nameOfType type ++ "[]") [.object 0#64] length
+
 end Dotnet

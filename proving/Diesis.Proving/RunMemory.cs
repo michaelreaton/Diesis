@@ -66,6 +66,11 @@ internal interface IRunWorld
     /// <summary>The number of the text that .NET keeps for a small number.</summary>
     ulong KeptNumber(ulong number);
 
+    /// <summary>A new array of a type that is given by its object.</summary>
+    /// <param name="type">The number of the object.</param>
+    /// <param name="length">How many elements it has.</param>
+    RunObject NewArray(ulong type, uint length);
+
     /// <summary>The number of the culture that the thread has.</summary>
     ulong CurrentCulture { get; }
 
@@ -553,6 +558,9 @@ internal sealed class RunMemory
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
             case "addArray": return Add(ArrayOf());
+            case "addArrayOf":
+                Bounded(U(1) * 8);
+                return Add(_store.World.NewArray(U(0), (uint)U(1)));
             case "pushArray": return With(new NewObject(Top, ArrayOf()), top: Top - 1);
             case "addObjectFrom": return Add(new RunObject((string)a[0], 0, Cells((string)a[2])) { Begin = U(1) });
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
