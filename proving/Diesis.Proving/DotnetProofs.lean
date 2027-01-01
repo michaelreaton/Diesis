@@ -732,6 +732,113 @@ theorem sameIgnoringCase_any' (a : Array (BitVec 16)) (ks : List (BitVec 16)) (a
     sameIgnoringCase ks.toArray a = (decide (a.size = ks.length) && letters a 0#32 ks) := by rw [sameIgnoringCase_comm, sameIgnoringCase_any a ks ascii few]
 end Unicode
 
+/-- When two texts of the code differ, it is known on which side of zero the number is. -/
+theorem Unicode.compareIgnoringCase_slt (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .lt) : (Unicode.compareIgnoringCase a b).slt 0#32 = true := by
+  unfold Unicode.compareIgnoringCase; rw [h]; exact Unicode.belowZero_slt _
+theorem Unicode.compareIgnoringCase_sgt (a b : Array (BitVec 16)) (h : Unicode.order (Unicode.upper a.toList) (Unicode.upper b.toList) = some .gt) : (0#32).slt (Unicode.compareIgnoringCase a b) = true := by
+  unfold Unicode.compareIgnoringCase; rw [h]; exact Unicode.aboveZero_slt _
+
+namespace Ordinal
+theorem order_eq : ∀ a b : List (BitVec 16), order a b = .eq ↔ a = b
+  | [], [] => by simp [order]
+  | [], _ :: _ => by simp [order]
+  | _ :: _, [] => by simp [order]
+  | x :: a, y :: b => by
+    unfold order
+    split
+    · next h => simp [h, order_eq a b]
+    · next h => simp only [List.cons.injEq, h, false_and, iff_false]; split <;> simp
+
+theorem order_swap : ∀ a b : List (BitVec 16), order b a = (order a b).swap
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | x :: a, y :: b => by
+    unfold order
+    by_cases h : x = y
+    · subst h; simp [order_swap a b]
+    · have h' : ¬ y = x := fun e => h e.symm
+      simp only [h, h', ↓reduceIte]
+      have : x.toNat ≠ y.toNat := fun e => h (BitVec.eq_of_toNat_eq e)
+      simp only [BitVec.ult, decide_eq_true_eq]
+      split <;> split <;> first | rfl | omega
+
+/-- What stands before a second text, which stands before a third one, stands before that, too. -/
+theorem order_trans : ∀ a b c : List (BitVec 16), order a b = .lt → order b c = .lt → order a c = .lt
+  | [], [], _ => by simp [order]
+  | [], _ :: _, [] => by simp [order]
+  | [], _ :: _, _ :: _ => by simp [order]
+  | _ :: _, [], _ => by simp [order]
+  | _ :: _, _ :: _, [] => by simp [order]
+  | x :: a, y :: b, z :: c => by
+    unfold order
+    intro h g
+    by_cases hxy : x = y
+    · subst hxy
+      by_cases hxz : x = z
+      · subst hxz; simp only [↓reduceIte] at *; exact order_trans a b c h g
+      · simpa [hxz] using g
+    · by_cases hyz : y = z
+      · subst hyz; simpa [hxy] using h
+      · simp only [hxy, hyz, ↓reduceIte, ite_eq_left_iff, reduceCtorEq, imp_false, BitVec.ult, decide_eq_true_eq, Nat.not_lt] at h g
+        have differs : ¬ x = z := by rintro rfl; omega
+        have less : x.toNat < z.toNat := by omega
+        simp [differs, BitVec.ult, less]
+
+theorem signed_eq_zero (o : Ordering) (n : BitVec 32) : signed o n = 0#32 ↔ o = .eq := by cases o <;> simp [signed, Unicode.belowZero_ne, Unicode.aboveZero_ne]
+theorem signed_slt (o : Ordering) (n : BitVec 32) : (signed o n).slt 0#32 = (o == .lt) := by
+  cases o <;> simp only [signed]
+  · exact Unicode.belowZero_slt n
+  · decide
+  · have := Unicode.aboveZero_slt n
+    rw [show (Ordering.gt == .lt) = false from rfl]
+    simp only [BitVec.slt, decide_eq_true_eq, decide_eq_false_iff_not] at *; omega
+theorem signed_sgt (o : Ordering) (n : BitVec 32) : (0#32).slt (signed o n) = (o == .gt) := by
+  cases o <;> simp only [signed]
+  · have := Unicode.belowZero_slt n
+    rw [show (Ordering.lt == .gt) = false from rfl]
+    simp only [BitVec.slt, decide_eq_true_eq, decide_eq_false_iff_not] at *; omega
+  · decide
+  · exact Unicode.aboveZero_slt n
+
+/-- The number is 0 for equal texts, and for no others. -/
+theorem compare_eq_zero (a b : Array (BitVec 16)) : compare a b = 0#32 ↔ a = b := by unfold compare; rw [signed_eq_zero, order_eq, Array.toList_inj]
+theorem compareSpans_eq_zero (a b : Array (BitVec 16)) : compareSpans a b = 0#32 ↔ a = b := by unfold compareSpans; rw [signed_eq_zero, order_eq, Array.toList_inj]
+
+/-- On which side of zero it is says which text comes first. -/
+theorem compare_slt (a b : Array (BitVec 16)) : (compare a b).slt 0#32 = (order a.toList b.toList == .lt) := signed_slt _ _
+theorem compare_sgt (a b : Array (BitVec 16)) : (0#32).slt (compare a b) = (order a.toList b.toList == .gt) := signed_sgt _ _
+theorem compareSpans_slt (a b : Array (BitVec 16)) : (compareSpans a b).slt 0#32 = (order a.toList b.toList == .lt) := signed_slt _ _
+theorem compareSpans_sgt (a b : Array (BitVec 16)) : (0#32).slt (compareSpans a b) = (order a.toList b.toList == .gt) := signed_sgt _ _
+theorem compareNull_slt (text : Array (BitVec 16)) : (compareNull text).slt 0#32 = true := Unicode.belowZero_slt _
+theorem compareWithNull_slt (text : Array (BitVec 16)) : (0#32).slt (compareWithNull text) = true := Unicode.aboveZero_slt _
+
+theorem swapped (o : Ordering) : (o.swap == .gt) = (o == .lt) ∧ (o.swap == .lt) = (o == .gt) := by cases o <;> decide
+
+/-- Two texts are equal when both are null, and when none is and they have the same characters. -/
+theorem same_texts (a b : Text) : decide (a = b) = (a.isNull && b.isNull || !a.isNull && !b.isNull && decide (a.units = b.units)) := by
+  rw [Bool.eq_iff_iff, Bool.or_eq_true, Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true, decide_eq_true_iff, decide_eq_true_iff]; cases a <;> cases b <;> simp
+theorem same_as_text (a : Text) (b : Array (BitVec 16)) : decide (a = .of b) = (!a.isNull && decide (a.units = b)) := by
+  rw [Bool.eq_iff_iff, Bool.and_eq_true, decide_eq_true_iff, decide_eq_true_iff]; cases a <;> simp
+
+/-- Two texts beside each other, and the same the other way round. -/
+theorem sides (a b : Array (BitVec 16)) : decide (compare a b = 0#32) = decide (a = b) ∧ (0#32).slt (compare b a) = (compare a b).slt 0#32 ∧ (compare b a).slt 0#32 = (0#32).slt (compare a b) := by
+  refine ⟨by rw [decide_eq_decide]; exact compare_eq_zero a b, ?_, ?_⟩
+  · rw [compare_sgt, compare_slt, order_swap a.toList, (swapped _).1]
+  · rw [compare_sgt, compare_slt, order_swap a.toList, (swapped _).2]
+theorem sidesOfSpans (a b : Array (BitVec 16)) :
+    decide (compareSpans a b = 0#32) = decide (a = b) ∧ (0#32).slt (compareSpans b a) = (compareSpans a b).slt 0#32 ∧ (compareSpans b a).slt 0#32 = (0#32).slt (compareSpans a b) := by
+  refine ⟨by rw [decide_eq_decide]; exact compareSpans_eq_zero a b, ?_, ?_⟩
+  · rw [compareSpans_sgt, compareSpans_slt, order_swap a.toList, (swapped _).1]
+  · rw [compareSpans_sgt, compareSpans_slt, order_swap a.toList, (swapped _).2]
+
+/-- For two texts of the code the order is calculated. -/
+theorem compare_less (a b : Array (BitVec 16)) (h : order a.toList b.toList = .lt) : (compare a b).slt 0#32 = true := by rw [compare_slt, h]; rfl
+theorem compare_more (a b : Array (BitVec 16)) (h : order a.toList b.toList = .gt) : (0#32).slt (compare a b) = true := by rw [compare_sgt, h]; rfl
+theorem compareSpans_less (a b : Array (BitVec 16)) (h : order a.toList b.toList = .lt) : (compareSpans a b).slt 0#32 = true := by rw [compareSpans_slt, h]; rfl
+theorem compareSpans_more (a b : Array (BitVec 16)) (h : order a.toList b.toList = .gt) : (0#32).slt (compareSpans a b) = true := by rw [compareSpans_sgt, h]; rfl
+end Ordinal
+
 /-- Two texts beside each other: the question is the same both ways, and equal ones have one length. -/
 theorem Unicode.sides (a b : Array (BitVec 16)) : Unicode.sameIgnoringCase a b = Unicode.sameIgnoringCase b a ∧ (Unicode.sameIgnoringCase a b = true → BitVec.ofNat 32 a.size = BitVec.ofNat 32 b.size) :=
   ⟨Unicode.sameIgnoringCase_comm a b, fun h => by rw [Unicode.size_eq_of_sameIgnoringCase h]⟩
@@ -745,7 +852,7 @@ theorem Unicode.nearer_to_the_end (x : BitVec 32) (k : Nat) : x - BitVec.ofNat 3
   rw [← BitVec.toNat_inj]; simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat]; have := x.isLt; omega
 
 open Lean Meta in
-/-- The questions in a claim that compare two texts without regard to case. The proof that a condition can be decided is left out: it says the condition as it was before it was simplified. -/
+/-- The questions in a claim that compare two texts without regard to case, or ask which comes first. The proof that a condition can be decided is left out: it says the condition as it was before it was simplified. -/
 partial def Unicode.pairsIn (pairs : IO.Ref (Array Expr)) (t : Expr) : MetaM Unit :=
   t.forEach' fun e => do
     if e.isAppOfArity ``ite 5 then
@@ -754,27 +861,49 @@ partial def Unicode.pairsIn (pairs : IO.Ref (Array Expr)) (t : Expr) : MetaM Uni
     if e.isAppOfArity ``Decidable.decide 2 then
       pairsIn pairs (e.getArg! 0)
       return false
-    if (e.isAppOfArity ``sameIgnoringCase 2 || e.isAppOfArity ``compareIgnoringCase 2 || e.isAppOfArity ``compareNull 1 || e.isAppOfArity ``compareWithNull 1) && !e.hasLooseBVars && !(← pairs.get).contains e then
-      pairs.modify (·.push e)
+    let asks := [(``sameIgnoringCase, 2), (``compareIgnoringCase, 2), (``compareNull, 1), (``compareWithNull, 1), (``Ordinal.compare, 2), (``Ordinal.compareSpans, 2), (``Ordinal.compareNull, 1), (``Ordinal.compareWithNull, 1)]
+    if asks.any (fun (name, given) => e.isAppOfArity name given) && !e.hasLooseBVars && !(← pairs.get).contains e then pairs.modify (·.push e)
     return true
 
 open Lean Meta Elab Tactic in
 /-- For every two texts that the claim compares without regard to case: beside one that stands in the code, the comparison becomes questions about single characters. Otherwise it is said that the comparison is the same both
-ways, and that equal texts have one length. Of a number from `string.Compare` it is said when it is 0, and with null on which side of zero it is. -/
+ways, and that equal texts have one length. Of a number from `string.Compare` it is said when it is 0, and with null or for two texts of the code on which side of zero it is. -/
 elab "pairs_of_texts" : tactic => withMainContext do
   let pairs ← IO.mkRef (#[] : Array Expr)
   for t in (← (← getMainGoal).getType) :: (← (← getLCtx).getFVarIds.toList.mapM (·.getType)) do
     Unicode.pairsIn pairs (← instantiateMVars t)
   let (nulls, texts) := (← pairs.get).partition (·.getAppNumArgs == 1)
-  let (orders, found) := texts.partition (·.isAppOf ``Unicode.compareIgnoringCase)
+  let (found, orders) := texts.partition (·.isAppOf ``Unicode.sameIgnoringCase)
+  let written (e : Expr) : Bool := e.isAppOfArity ``List.toArray 2 && e.appArg!.listLit?.isSome
   let mut all := found
   let mut known := #[]
-  let mut facts ← nulls.mapM fun e => mkAppM (if e.isAppOf ``Unicode.compareNull then ``Unicode.compareNull_slt else ``Unicode.compareWithNull_slt) e.getAppArgs
+  let mut facts ← nulls.mapM fun e => do mkAppM (if e.isAppOf ``Unicode.compareNull then ``Unicode.compareNull_slt else if e.isAppOf ``Unicode.compareWithNull then ``Unicode.compareWithNull_slt
+    else if e.isAppOf ``Ordinal.compareNull then ``Ordinal.compareNull_slt else ``Ordinal.compareWithNull_slt) e.getAppArgs
   for order in orders do
-    let pair ← mkAppM ``Unicode.sameIgnoringCase order.getAppArgs
-    if !all.contains pair then all := all.push pair
-    facts := facts.push (← mkAppM ``Unicode.compared order.getAppArgs)
-  let written (e : Expr) : Bool := e.isAppOfArity ``List.toArray 2 && e.appArg!.listLit?.isSome
+    let given := order.getAppArgs
+    let rules ← if order.isAppOf ``Unicode.compareIgnoringCase then do
+        let pair ← mkAppM ``Unicode.sameIgnoringCase given
+        if !all.contains pair then all := all.push pair
+        facts := facts.push (← mkAppM ``Unicode.compared given)
+        pure [``Unicode.compareIgnoringCase_slt, ``Unicode.compareIgnoringCase_sgt]
+      else if order.isAppOf ``Ordinal.compare then do
+        facts := facts.push (← mkAppM ``Ordinal.sides given)
+        pure [``Ordinal.compare_less, ``Ordinal.compare_more]
+      else do
+        facts := facts.push (← mkAppM ``Ordinal.sidesOfSpans given)
+        pure [``Ordinal.compareSpans_less, ``Ordinal.compareSpans_more]
+    if !order.isAppOf ``Unicode.compareIgnoringCase then
+      let text (e : Expr) : Option Expr := if e.isAppOfArity ``Text.units 1 then some e.appArg! else none
+      match text given[0]!, text given[1]! with
+      | some a, some b => facts := facts.push (← mkAppM ``Ordinal.same_texts #[a, b])
+      | some a, none => facts := facts.push (← mkAppM ``Ordinal.same_as_text #[a, given[1]!])
+      | none, some b => facts := facts.push (← mkAppM ``Ordinal.same_as_text #[b, given[0]!])
+      | none, none => pure ()
+    if given.all written then
+      for rule in rules do
+        let fact := mkAppN (mkConst rule) given
+        let .forallE _ asked _ _ ← inferType fact | continue
+        if (← withDefault (whnf (← mkDecide asked))).isConstOf ``Bool.true then facts := facts.push (mkApp fact (← mkDecideProof asked))
   for pair in all do
     let proof ← [``Unicode.sameIgnoringCase_part, ``Unicode.sameIgnoringCase_start, ``Unicode.sameIgnoringCase_known, ``Unicode.sameIgnoringCase_known', ``Unicode.sameIgnoringCase_any, ``Unicode.sameIgnoringCase_any'].findSomeM? fun rule => withNewMCtxDepth do
       let (given, _, says) ← forallMetaTelescope (← getConstInfo rule).type
@@ -815,27 +944,41 @@ elab "sizes_in_bits" : tactic => do
     evalTactic (← `(tactic| (obtain ⟨n, size⟩ := size_in_bits _ $(mkIdent limit):ident; simp only [size, BitVec.ofNat_toNat, BitVec.setWidth_eq, ← BitVec.ult_iff_toNat_lt] at *)))
 
 open Lean Meta Elab Tactic in
-/-- A name for each character that is read from a text, and for each question after a length that nobody knows a limit of: what is left is about these alone. -/
-elab "characters" : tactic => withMainContext do
-  let reads ← IO.mkRef (#[] : Array Expr)
+/-- A name for each of these expressions in the claim and in what is known. -/
+def giveNames (isWanted : Expr → Bool) : TacticM Unit := withMainContext do
+  let found ← IO.mkRef (#[] : Array Expr)
   let given := (← getLCtx).foldl (fun all h => if h.isImplementationDetail then all else all.push h) #[]
   for t in #[← (← getMainGoal).getType] ++ given.map (·.type) do
     (← instantiateMVars t).forEach fun e => do
-      let isRead := match e.getAppFnArgs with
-        | (``Array.getD, #[type, _, _, _]) => type.isAppOfArity ``BitVec 1
-        | (``Decidable.decide, #[asked, _]) => match asked.getAppFnArgs with
-          | (``Eq, #[_, size, _]) => size.isAppOf ``Array.size
-          | _ => false
-        | _ => false
-      if isRead && !e.hasLooseBVars && !(← reads.get).contains e then reads.modify (·.push e)
-  for e in ← reads.get do
+      if isWanted e && !e.hasLooseBVars && !(← found.get).contains e then found.modify (·.push e)
+  for e in ← found.get do
     liftMetaTactic fun g => g.withContext do
       let about ← (← getLCtx).foldlM (init := #[]) fun all h => do
         if h.isImplementationDetail then return all
         return if (← kabstract (← instantiateMVars h.type) e).hasLooseBVars then all.push h.fvarId else all
       return [(← g.generalizeHyp #[{ expr := e }] about).2.2]
 
-/-- For claims about texts without regard to case. -/
+open Lean Meta Elab Tactic in
+/-- A name for each character that is read from a text, and for each question after a length that nobody knows a limit of: what is left is about these alone. -/
+elab "characters" : tactic => giveNames fun e => match e.getAppFnArgs with
+  | (``Array.getD, #[type, _, _, _]) => type.isAppOfArity ``BitVec 1
+  | (``Decidable.decide, #[asked, _]) => match asked.getAppFnArgs with
+    | (``Eq, #[_, size, _]) => size.isAppOf ``Array.size
+    | _ => false
+  | _ => false
+
+open Lean Meta Elab Tactic in
+/-- The same for each question whether two texts are equal, where it is known which of them comes first. Fails when there is none. -/
+elab "equal_texts" : tactic => withMainContext do
+  let known ← (← getLCtx).foldlM (init := false) fun known h => return known || ((← instantiateMVars h.type).find? fun e => e.isConstOf ``Ordinal.compare || e.isConstOf ``Ordinal.compareSpans).isSome
+  unless known do throwError "no two texts in order"
+  giveNames fun e => match e.getAppFnArgs with
+    | (``Decidable.decide, #[asked, _]) => match asked.getAppFnArgs with
+      | (``Eq, #[type, _, _]) => type.isConstOf ``Text || type.isAppOfArity ``Array 1
+      | _ => false
+    | _ => false
+
+/-- For claims about texts without regard to case, and about their order. -/
 macro "in_any_case" : tactic => `(tactic| (
   try simp only [Text.units_of, Text.isNull_of, List.size_toArray, List.length_cons, List.length_nil, Nat.reduceAdd, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.zero_mod, Unicode.sameIgnoringCase_self,
     Unicode.compareIgnoringCase_eq_zero] at *

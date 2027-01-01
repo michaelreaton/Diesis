@@ -181,6 +181,10 @@ Dotnet.Exn.notSupported
 Dotnet.Exn.nullReference
 Dotnet.Exn.other
 Dotnet.Exn.overflow
+Dotnet.Ordinal.compare
+Dotnet.Ordinal.compareNull
+Dotnet.Ordinal.compareSpans
+Dotnet.Ordinal.compareWithNull
 Dotnet.Outcome
 Dotnet.Outcome.bind
 Dotnet.Outcome.ifReturns

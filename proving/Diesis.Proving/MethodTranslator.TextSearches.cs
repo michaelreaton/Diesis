@@ -24,7 +24,7 @@ internal sealed partial class MethodTranslator
             ("Contains", "c" or "s") or ("Replace", "ss") => true,
             ("IndexOf", "c" or "ci" or "cii") or ("LastIndexOf", "c") => true,
             ("Replace", "cc") or ("Trim" or "TrimStart" or "TrimEnd", "" or "c") => !saysHow,
-            ("IndexOf", "s" or "si" or "sii") or ("LastIndexOf" or "StartsWith" or "EndsWith", "s") => saysHow,
+            ("IndexOf", "s" or "si" or "sii") or ("LastIndexOf", "s") or ("StartsWith" or "EndsWith", "c" or "s") => saysHow,
             _ => false,
         };
         if (!isKnown) return null;
@@ -46,7 +46,7 @@ internal sealed partial class MethodTranslator
         if (place is null) return false;
 
         // Here .NET writes the comparison out only when the text that is looked for is a constant.
-        if (callee.Name is "StartsWith" or "EndsWith") RequireInOrder(callee, given[0], text, types.Length, true, state, instruction);
+        if (callee.Name is "StartsWith" or "EndsWith" && kinds == "s") RequireInOrder(callee, given[0], text, types.Length, true, state, instruction);
         if (!Fails(_values.IsNull(text), "System.NullReferenceException", ref place)) return false;
         if (place is null) return true;
         if (kinds.StartsWith('s') && !Fails(_values.IsNull(given[0]), "System.ArgumentNullException", ref place)) return false;
@@ -77,10 +77,15 @@ internal sealed partial class MethodTranslator
             ModelValue wanted = kinds[0] == 'c' ? _values.Elements(ModelType.Bits16, [given[0]]) : _values.Units(given[0]);
             if (callee.Name is "StartsWith" or "EndsWith")
             {
-                Push(state, _values.FromBool(HasAtItsEdge(units, wanted, callee.Name == "EndsWith")));
+                Push(state, _values.FromBool(HasAtItsEdgeIgnoringCase(units, wanted, callee.Name == "EndsWith")));
                 return true;
             }
             PushPlace(PlaceIgnoringCase(callee, callee.Name == "LastIndexOf", units, wanted, instruction, ref place));
+            return true;
+        }
+        if (kinds == "c" && callee.Name is "StartsWith" or "EndsWith")
+        {
+            Push(state, _values.FromBool(HasAtItsEdge(units, given[0], callee.Name == "EndsWith")));
             return true;
         }
         string name = callee.Name == "Contains" ? "IndexOf" : callee.Name;
@@ -92,6 +97,13 @@ internal sealed partial class MethodTranslator
 
         void PushPlace(ModelValue found) => Push(state, callee.Name == "Contains" ? _values.FromBool(_values.Not(_values.Equal(found, none)))
             : start is null ? found : _values.Select(_values.Equal(found, none), none, _values.Binary(ModelOperation.Add, start, found)));
+    }
+
+    /// <summary>Whether an array of characters begins or ends with a character.</summary>
+    private ModelValue HasAtItsEdge(ModelValue units, ModelValue letter, bool atEnd)
+    {
+        ModelValue at = atEnd ? _values.Binary(ModelOperation.Subtract, _values.Length(units), _values.Literal(32, 1)) : _values.Literal(32, 0);
+        return _values.And(_values.InRange(at, units), _values.Equal(_values.Element(units, at), letter));
     }
 
     /// <summary><c>Replace(string, string, StringComparison)</c> does with <c>Ordinal</c> what the method without the third argument does.</summary>

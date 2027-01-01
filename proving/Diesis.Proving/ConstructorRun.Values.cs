@@ -271,6 +271,15 @@ internal sealed partial class ConstructorRun
         return _readEarly.TryGetValue(slot, out int read) && _lastChange > read ? throw Refuse(ReadEarly) : value;
     }
 
+    /// <summary>Whether the comparer that a static field of the type has when the constructor has ended is <c>StringComparer.OrdinalIgnoreCase</c> and not <c>StringComparer.Ordinal</c>. Null when it has neither.</summary>
+    /// <exception cref="NotModeledException">A method has read it before it had its value.</exception>
+    public bool? IgnoresCase(FieldDefinitionHandle field)
+    {
+        Slot slot = StaticOf(home, field, arguments);
+        if (slot.Value is not OfTexts comparer) return null;
+        return _readEarly.TryGetValue(slot, out int read) && _changed.GetValueOrDefault(slot) > read ? throw Refuse(ReadEarly) : comparer.IgnoresCase;
+    }
+
     /// <summary>Why a field has no value when a method finds something else in it while the static constructor runs.</summary>
     public const string ReadEarly = "a static field that a method reads before it has its value";
 

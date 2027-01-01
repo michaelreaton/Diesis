@@ -8,7 +8,8 @@ using System.Reflection.Metadata;
 namespace Diesis.Proving;
 
 /// <remarks>
-/// <c>StringComparison.OrdinalIgnoreCase</c>. .NET compares the upper case of the characters, which it has from a table of its own for ASCII, and for the others from the library of the computer: ICU, Windows, or with
+/// <c>StringComparison.OrdinalIgnoreCase</c>, which of two texts comes first with it and with <c>Ordinal</c>, and the comparers that say the same.
+/// Without regard to case .NET compares the upper case of the characters, which it has from a table of its own for ASCII, and for the others from the library of the computer: ICU, Windows, or with
 /// <c>InvariantGlobalization</c> a table of .NET again. So <c>Dotnet.Unicode.sameIgnoringCase</c> knows the upper case of ASCII, and has an unknown function for every other character.
 /// .NET has several ways to one answer, for short and long texts and with a constant. They all give what is equal for the whole part that is compared: a search is the first or last place where the part that begins there is equal.
 /// </remarks>
@@ -16,6 +17,7 @@ internal sealed partial class MethodTranslator
 {
     private const ulong OrdinalIgnoreCase = (ulong)StringComparison.OrdinalIgnoreCase;
     private const string OrdinalType = "System.Globalization.Ordinal";
+    private const string EqualityComparer = "System.Collections.Generic.IEqualityComparer`1";
 
     /// <summary>Whether a method that can go without regard to case does. That it goes by a language, or that only the caller says how, is refused.</summary>
     private bool IgnoresCase(CilMethod callee, ModelValue comparison, CilInstruction instruction)
@@ -23,12 +25,6 @@ internal sealed partial class MethodTranslator
         if (SaysIgnoreCase(comparison)) return true;
         if (!comparison.IsLiteral || comparison.Literal != Ordinal) throw Refuse($"the method {callee.Display} with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase", instruction);
         return false;
-    }
-
-    /// <summary>Which of two texts comes first is known without regard to case only.</summary>
-    private void RequireIgnoreCase(CilMethod callee, ModelValue comparison, CilInstruction instruction)
-    {
-        if (!SaysIgnoreCase(comparison)) throw Refuse($"the method {callee.Display} with another comparison than StringComparison.OrdinalIgnoreCase", instruction);
     }
 
     private static bool SaysIgnoreCase(ModelValue comparison) => comparison.IsLiteral && comparison.Literal == OrdinalIgnoreCase;
@@ -41,7 +37,7 @@ internal sealed partial class MethodTranslator
         => _values.Select(_values.IsNull(a), _values.IsNull(b), _values.And(_values.Not(_values.IsNull(b)), SameIgnoringCase(_values.Units(a), _values.Units(b))));
 
     /// <summary>Whether an array of characters begins or ends with another one. The part is cut out first: half of a character at its edge stands alone then.</summary>
-    private ModelValue HasAtItsEdge(ModelValue units, ModelValue part, bool atEnd)
+    private ModelValue HasAtItsEdgeIgnoringCase(ModelValue units, ModelValue part, bool atEnd)
     {
         ModelValue length = _values.Length(units), many = _values.Length(part);
         ModelValue start = atEnd ? _values.Binary(ModelOperation.Subtract, length, many) : _values.Literal(32, 0);
@@ -53,25 +49,34 @@ internal sealed partial class MethodTranslator
         => Search(FindSearchIgnoringCase(callee.Assembly, fromEnd) ?? throw Refuse($"the method {callee.Display}", instruction), [units, part], instruction, ref place);
 
     /// <summary>
-    /// What <c>string.Compare</c> gives for two texts, or null when it is another method. Of a number that is not 0 no more is known than its sign, and not always that: .NET promises no more, and
+    /// What <c>string.Compare</c> or <c>string.CompareOrdinal</c> gives for two texts, or null when it is another method. Of a number that is not 0 no more is known than its sign, and not always that: .NET promises no more, and
     /// gives other numbers on Windows than with ICU.
     /// </summary>
     private bool? CompareOfTexts(CilMethod callee, CilType[] types, CilInstruction instruction, CodeState state)
     {
-        if (callee is not { IsStatic: true, Name: "Compare" } || types is not [var one, var other, var how] || !IsString(one) || !IsString(other) || how.Text != "System.StringComparison") return null;
-        RequireIgnoreCase(callee, Pop(state, instruction), instruction);
+        bool saysHow = types is [_, _, var how] && how.Text == "System.StringComparison";
+        if (!callee.IsStatic || types.Length != (saysHow ? 3 : 2) || callee.Name != (saysHow ? "Compare" : "CompareOrdinal") || !IsString(types[0]) || !IsString(types[1])) return null;
+        bool ignoresCase = saysHow && IgnoresCase(callee, Pop(state, instruction), instruction);
         ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
-        Push(state, OrderIgnoringCase(a, b));
+        Push(state, OrderOfTexts(a, b, ignoresCase));
         return true;
     }
 
     /// <summary>Null comes before every text. Of the number for it no more is known than its sign either.</summary>
-    private ModelValue OrderIgnoringCase(ModelValue a, ModelValue b)
+    private ModelValue OrderOfTexts(ModelValue a, ModelValue b, bool ignoresCase)
     {
+        var order = ignoresCase ? RealFunction.OrderIgnoringCase : RealFunction.OrderByNumber;
         ModelValue first = _values.Units(a), second = _values.Units(b);
-        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), _values.Literal(32, 0), _values.Calculate(RealFunction.CompareNull, second)),
-            _values.Select(_values.IsNull(b), _values.Calculate(RealFunction.CompareWithNull, first), _values.Calculate(RealFunction.CompareIgnoringCase, first, second)));
+        return _values.Select(_values.IsNull(a), _values.Select(_values.IsNull(b), _values.Literal(32, 0), _values.Calculate(order.NullFirst, second)),
+            _values.Select(_values.IsNull(b), _values.Calculate(order.NullLast, first), _values.Calculate(order.Texts, first, second)));
     }
+
+    /// <summary>Whether a value is <c>StringComparer.Ordinal</c> or <c>StringComparer.OrdinalIgnoreCase</c>.</summary>
+    private bool IsComparer(ModelValue value) => value == _ordinal || value == _ignoringCase;
+
+    /// <summary>Whether a variable or field is for one that compares two texts.</summary>
+    private static bool IsForComparer(CilType type)
+        => type.Text == "System.StringComparer" || (type is { Kind: CilTypeKind.Generic, Element.Text: EqualityComparer or "System.Collections.Generic.IComparer`1" } && IsString(type.Arguments[0]));
 
     /// <summary>
     /// <c>StringComparer.Ordinal</c> and <c>StringComparer.OrdinalIgnoreCase</c>, and what they say of two texts. Each is one object of .NET, which nobody can change. Whoever hands it on to anything that is not read here is refused there.
@@ -86,12 +91,12 @@ internal sealed partial class MethodTranslator
         }
         if (callee.IsStatic || callee.Signature.ParameterTypes is not [var one, var other] || state.Stack.Count < 3) return null;
         ModelValue comparer = state.Stack[^3];
-        if (comparer != _ordinal && comparer != _ignoringCase) return null;
+        if (!IsComparer(comparer)) return null;
         // `Equals` and `Compare` for two objects ask what the objects are, and a hash code says nothing that is the same in two runs.
-        if (!IsString(one) || !IsString(other) || callee.Name is not ("Equals" or "Compare") || (callee.Name == "Compare" && comparer == _ordinal)) throw Refuse($"the method {callee.Display}", instruction);
+        if (!IsString(one) || !IsString(other) || callee.Name is not ("Equals" or "Compare")) throw Refuse($"the method {callee.Display}", instruction);
         ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
         Pop(state, instruction);
-        Push(state, callee.Name == "Compare" ? OrderIgnoringCase(a, b) : _values.FromBool(comparer == _ordinal ? _values.Equal(a, b) : SameTextIgnoringCase(a, b)));
+        Push(state, callee.Name == "Compare" ? OrderOfTexts(a, b, comparer == _ignoringCase) : _values.FromBool(comparer == _ordinal ? _values.Equal(a, b) : SameTextIgnoringCase(a, b)));
         return true;
     }
 
@@ -104,10 +109,7 @@ internal sealed partial class MethodTranslator
                 Push(state, _values.FromBool(SameIgnoringCase(first, second)));
                 break;
             case "StartsWith" or "EndsWith":
-                Push(state, _values.FromBool(HasAtItsEdge(first, second, callee.Name == "EndsWith")));
-                break;
-            case "CompareTo":
-                Push(state, _values.Calculate(RealFunction.CompareIgnoringCase, first, second));
+                Push(state, _values.FromBool(HasAtItsEdgeIgnoringCase(first, second, callee.Name == "EndsWith")));
                 break;
             default:
                 ModelValue found = PlaceIgnoringCase(callee, callee.Name == "LastIndexOf", first, second, instruction, ref place);

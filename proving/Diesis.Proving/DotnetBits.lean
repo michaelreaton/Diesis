@@ -1736,7 +1736,7 @@ macro "by_its_texts" : tactic => `(tactic|
     | ((try simp_all) <;> (repeat' split) <;> (try simp_all) <;> first | done | (simp only [eq_comm]; done) | by_its_bits)))
 
 /-- For claims about texts that are compared without regard to case: every question becomes one about single characters, each with a name. -/
-macro "by_its_characters" : tactic => `(tactic| (in_any_case; try sizes_in_bits; try characters; first | by_its_bits | by_its_texts))
+macro "by_its_characters" : tactic => `(tactic| (in_any_case; try sizes_in_bits; try characters; first | (equal_texts; by_its_bits) | by_its_bits | by_its_texts))
 
 
 theorem and_int {w : Nat} (x c : BitVec w) (small : 2 * c.toNat < 2 ^ w) : (x &&& c).toInt = (x &&& c).toNat := by

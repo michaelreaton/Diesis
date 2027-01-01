@@ -23,10 +23,14 @@ The newest come first. Lines about speed are explained in [performance](performa
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 - Texts that are compared [without regard to case](../proving/docs/compiled-code.md#texts-without-regard-to-case): `Equals`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf` and `LastIndexOf` with
-  `StringComparison.OrdinalIgnoreCase`, for a `string` and for a span, `string.Compare` of two whole texts, `CompareTo` of two spans, and `StringComparer.OrdinalIgnoreCase` and `Ordinal` where they are asked directly
+  `StringComparison.OrdinalIgnoreCase`, for a `string` and for a span, `string.Compare` of two whole texts, `CompareTo` of two spans, and `StringComparer.OrdinalIgnoreCase`
   ([264](https://github.com/michaelreaton/Diesis/issues/264)). For ASCII the model knows the answer, and `diesis --propose` proves that `"a.PDF"` is a PDF and what the last four characters of any PDF are. For other
   characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only, also for null. `Replace`, and
   dictionaries and sets with such a comparer, stay refused. Of the 161,766 methods of 85 public libraries, 40,813 have a model now, 59 more than without this.
+- [Which of two texts comes first](../proving/docs/compiled-code.md#which-text-comes-first) by the numbers of their characters: `string.CompareOrdinal`, `string.Compare` and `CompareTo` of two spans with `StringComparison.Ordinal`,
+  and `StringComparer.Ordinal`. The model knows the order, and of the number its sign. In .NET 11 also `StartsWith` and `EndsWith` of a character with a `StringComparison`. Both comparers can be kept in a variable or in a
+  `static readonly` field, and `new Dictionary<string, int>(StringComparer.Ordinal)` has the model of one without a comparer.
+  Fourteen more methods of the same libraries have a model with it.
 - `string.Concat` of spans, and with it `Path.Combine` and `Path.Join` of two or three parts, on Linux, macOS and Windows, each with its own rules ([265](https://github.com/michaelreaton/Diesis/issues/265)). `diesis --propose` finds that
   `Path.Combine("/srv/shop", name)` is not always below `/srv/shop`. Nine more methods of the same libraries have a model with it.
 

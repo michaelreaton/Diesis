@@ -65,8 +65,17 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     [InlineData(false)]
     public void Each_method_gives_what_dotnet_gives(bool optimized)
     {
+        (int methods, int failed) = CompareWithDotnet(Samples, optimized, output);
+        Assert.Equal(38, methods);
+        Assert.True(failed > 1000, $"{failed} runs with an exception");
+    }
+
+    /// <summary>Runs each method of a class that has a model, and its model, for many texts.</summary>
+    /// <returns>How many methods it has, and how many runs ended with an exception.</returns>
+    internal static (int Methods, int Failed) CompareWithDotnet(string type, bool optimized, Xunit.Abstractions.ITestOutputHelper output)
+    {
         string path = CompiledCodeSupport.Samples(optimized);
-        CodeModels models = CompiledCodeTests.ModelsOf(path, Samples);
+        CodeModels models = CompiledCodeTests.ModelsOf(path, type);
         var context = LoadedCopies.New("any case");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var runner = new ModelRunner(models);
@@ -77,7 +86,7 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
             Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
             object?[][] values = [.. types.Select(t => t == typeof(string) ? Texts : t == typeof(char) ? [.. Chars.Cast<object?>()] : t == typeof(int) ? [.. Numbers.Cast<object?>()]
-                : t == typeof(int[]) ? Counters : Lists(random))];
+                : t == typeof(bool) ? [true, false] : t == typeof(int[]) ? Counters : Lists(random))];
             methods++;
             long all = values.Aggregate(1L, static (product, v) => product * v.Length);
             for (long i = 0; i < Math.Min(all, RunsOfEach); i++)
@@ -91,8 +100,7 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
             }
         }
         output.WriteLine($"{methods} methods, {runs} runs, {failed} of them with an exception");
-        Assert.Equal(38, methods);
-        Assert.True(failed > 1000, $"{failed} runs with an exception");
+        return (methods, failed);
     }
 
     [Theory]
@@ -100,18 +108,16 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     [InlineData("ByNoLanguage", "the method System.String.StartsWith(string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
     [InlineData("AsToldThen", "the method System.String.EndsWith(string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
     [InlineData("SpansAsToldThen", "the method System.MemoryExtensions.Equals(System.ReadOnlySpan<char>, System.ReadOnlySpan<char>, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
-    [InlineData("OrderByLanguage", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
-    [InlineData("OrderByLanguageToo", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
-    [InlineData("OrderAsToldThen", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
-    [InlineData("SpansInOrderByNumber", "the method System.MemoryExtensions.CompareTo(System.ReadOnlySpan<char>, System.ReadOnlySpan<char>, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
-    [InlineData("SpansInOrderByLanguage", "the method System.MemoryExtensions.CompareTo(System.ReadOnlySpan<char>, System.ReadOnlySpan<char>, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
+    [InlineData("OrderByLanguage", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
+    [InlineData("OrderByLanguageToo", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
+    [InlineData("OrderAsToldThen", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
+    [InlineData("SpansInOrderByLanguage", "the method System.MemoryExtensions.CompareTo(System.ReadOnlySpan<char>, System.ReadOnlySpan<char>, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
     [InlineData("Replaces", "the method System.String.Replace(string, string, System.StringComparison) with another comparison than StringComparison.Ordinal")]
     [InlineData("HashOf", "a call that may be of another method")]
     [InlineData("HashOfText", "the method System.String.GetHashCode(System.StringComparison)")]
     [InlineData("ByOneOfTwo", "a choice between objects")]
     [InlineData("ByTheLanguageOfTheThread", "a reference that is not known")]
     [InlineData("OfObjects", "the method System.StringComparer.Equals(object, object)")]
-    [InlineData("OrderByNumber", "the method System.StringComparer.Compare(string, string)")]
     [InlineData("HandedOn", "a reference that is not known")]
     [InlineData("InADictionary", "the method System.Collections.Generic.Dictionary<string, int>.new(System.Collections.Generic.IEqualityComparer<string>)")]
     [InlineData("InAnArray", "a comparer that is not that of .NET")]
@@ -321,7 +327,7 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
         return a[at] >= '\ud800' && b[at] >= '\ud800' ? null : a[at] < b[at] ? -1 : 1;
     }
 
-    private static string Shown(object? value) => value switch
+    internal static string Shown(object? value) => value switch
     {
         null => "null",
         string text => $"\"{string.Concat(text.Select(static c => c is > ' ' and < '\x7f' ? c.ToString() : $"\\u{(int)c:x4}"))}\"",

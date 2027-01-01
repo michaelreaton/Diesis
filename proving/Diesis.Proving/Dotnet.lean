@@ -1585,4 +1585,42 @@ def compareNull (text : Array (BitVec 16)) : BitVec 32 := belowZero (orderNumber
 def compareWithNull (text : Array (BitVec 16)) : BitVec 32 := aboveZero (orderNumber (.of text) .null)
 end Unicode
 
+/-! ### Texts in the order of the numbers of their characters
+
+`StringComparison.Ordinal`, `StringComparer.Ordinal` and `string.CompareOrdinal`. Which text comes first is the same on every computer. The number that says so is not: two versions of .NET give different ones, and so do a `string`
+and a span with the same characters. Only its sign is promised.
+-/
+
+namespace Ordinal
+/-- Which of two texts comes first: the one with the smaller number where they differ first, and when one is the beginning of the other, the shorter one. -/
+def order : List (BitVec 16) → List (BitVec 16) → Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | x :: a, y :: b => if x = y then order a b else if x.ult y then .lt else .gt
+
+/-- The number that .NET gives for two texts that are not equal, and for two spans with such characters. -/
+opaque number (a b : Text) : BitVec 32
+opaque numberOfSpans (a b : Array (BitVec 16)) : BitVec 32
+
+/-- 0 for what is equal, and otherwise this number where its sign is right. -/
+def signed (order : Ordering) (number : BitVec 32) : BitVec 32 :=
+  match order with
+  | .eq => 0#32
+  | .lt => Unicode.belowZero number
+  | .gt => Unicode.aboveZero number
+
+/-- What `string.Compare` with `StringComparison.Ordinal`, `string.CompareOrdinal` and `StringComparer.Ordinal.Compare` give for two texts. -/
+def compare (a b : Array (BitVec 16)) : BitVec 32 := signed (order a.toList b.toList) (number (.of a) (.of b))
+
+/-- For null and a text. Null comes before every text. -/
+def compareNull (text : Array (BitVec 16)) : BitVec 32 := Unicode.belowZero (number .null (.of text))
+
+/-- For a text and null. -/
+def compareWithNull (text : Array (BitVec 16)) : BitVec 32 := Unicode.aboveZero (number (.of text) .null)
+
+/-- What `CompareTo` with `StringComparison.Ordinal` gives for two spans. -/
+def compareSpans (a b : Array (BitVec 16)) : BitVec 32 := signed (order a.toList b.toList) (numberOfSpans a b)
+end Ordinal
+
 end Dotnet

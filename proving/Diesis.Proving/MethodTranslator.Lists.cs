@@ -122,7 +122,15 @@ internal sealed partial class MethodTranslator
     {
         ModelType element = TypeOf(constructor.Parameters[0].Type, instruction).Element!;
         ModelValue content = _values.EmptyArray(element);
-        switch (constructor.Signature.ParameterTypes)
+        CilType[] types = [.. constructor.Signature.ParameterTypes];
+        // .NET compares texts by the numbers of their characters with `StringComparer.Ordinal`, as it does without a comparer. What tells the two dictionaries apart is the property `Comparer`, which has no model.
+        if (listed is null && types is [.., { Kind: CilTypeKind.Generic, Element.Text: EqualityComparer } last])
+        {
+            ModelValue comparer = Pop(state, instruction);
+            if (comparer != _null && !(comparer == _ordinal && IsString(last.Arguments[0]))) throw Refuse($"the method {constructor.Display}", instruction);
+            types = types[..^1];
+        }
+        switch (types)
         {
             case []:
                 break;
@@ -139,7 +147,7 @@ internal sealed partial class MethodTranslator
                 throw Refuse($"the method {constructor.Display}", instruction);
         }
         Make(content, constructor.Parameters[0].Type, instruction, state);
-        // One with a comparer of its own got no further than the choice above.
+        // One with another comparer got no further than the choices above.
         if (listed is null) _withUsualKeys.Add(PlaceMadeAt(instruction));
         return true;
     }

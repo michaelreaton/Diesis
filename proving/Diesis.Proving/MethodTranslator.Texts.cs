@@ -259,7 +259,7 @@ internal sealed partial class MethodTranslator
                 Push(state, _values.FromBool(ignoresCase ? SameTextIgnoringCase(a, b) : _values.Equal(a, b)));
                 return true;
             }
-            case "Compare" when CompareOfTexts(callee, types, instruction, state) is { } compared:
+            case "Compare" or "CompareOrdinal" when CompareOfTexts(callee, types, instruction, state) is { } compared:
                 return compared;
             case "ToString" when types.Length == 0:
             {
@@ -279,8 +279,7 @@ internal sealed partial class MethodTranslator
             {
                 ModelValue letter = _values.Resize(PopNumber(state, instruction), 16, signed: false);
                 if (UnitsOf(PopText(state, instruction), ref place) is not { } units) return false;
-                ModelValue at = callee.Name == "StartsWith" ? _values.Literal(32, 0) : _values.Binary(ModelOperation.Subtract, _values.Length(units), _values.Literal(32, 1));
-                Push(state, _values.FromBool(_values.And(_values.InRange(at, units), _values.Equal(_values.Element(units, at), letter))));
+                Push(state, _values.FromBool(HasAtItsEdge(units, letter, callee.Name == "EndsWith")));
                 return true;
             }
             case "Substring":

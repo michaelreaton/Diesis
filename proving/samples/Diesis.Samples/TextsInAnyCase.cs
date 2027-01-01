@@ -88,7 +88,6 @@ internal static class TextsInAnyCase
         public static bool AsToldThen(string a, string b, StringComparison how) => a.EndsWith(b, how);
         public static int OrderAsToldThen(string a, string b, StringComparison how) => string.Compare(a, b, how);
         public static bool SpansAsToldThen(string a, string b, StringComparison how) => a.AsSpan().Equals(b.AsSpan(), how);
-        public static int SpansInOrderByNumber(string a, string b) => a.AsSpan().CompareTo(b.AsSpan(), StringComparison.Ordinal);
         public static int SpansInOrderByLanguage(string a, string b) => a.AsSpan().CompareTo(b.AsSpan(), StringComparison.CurrentCultureIgnoreCase);
         public static string Replaces(string s, string a) => s.Replace(a, "", AnyCase);
         public static int HashOf(string s) => StringComparer.OrdinalIgnoreCase.GetHashCode(s);
@@ -96,7 +95,6 @@ internal static class TextsInAnyCase
         public static bool ByOneOfTwo(string a, string b, bool anyCase) => (anyCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Equals(a, b);
         public static bool ByTheLanguageOfTheThread(string a, string b) => StringComparer.CurrentCultureIgnoreCase.Equals(a, b);
         public static bool OfObjects(object a, object b) => StringComparer.OrdinalIgnoreCase.Equals(a, b);
-        public static int OrderByNumber(string a, string b) => StringComparer.Ordinal.Compare(a, b);
         public static bool HandedOn(string a, string b) => Asks(StringComparer.OrdinalIgnoreCase, a, b);
         public static int InADictionary() => new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["a"] = 1, ["A"] = 2 }.Count;
         public static bool InAnArray(string[] all, string a) => MemoryExtensions.Contains(all, a, StringComparer.OrdinalIgnoreCase);

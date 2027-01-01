@@ -283,7 +283,7 @@ status is 0 when each claim is proved and each assembly is the build that the te
 | `if (ReferenceEquals(this, other)) return true;` at the beginning of an `Equals` or `==` that you wrote | nothing: the model compares the fields. That is only done when the comparison also gives `true` for one object handed in twice, which is looked at each time. Every other question whether two references are to one object is refused |
 | a method that calls itself, with numbers, `bool`s and structs of them | `Dotnet.recursion` of a definition for one call, `NAME.itself`, which is given what to call. The call may not be in a loop, after one, or in a `try` |
 | a call of another method | its model. For a `virtual` one see [below](#an-object-of-a-derived-class). Methods of .NET itself are read in the same way, from their own IL, apart from [a few](#what-you-trust) |
-| `string` | `Dotnet.Text`: `.null`, or `.of` with the characters as .NET has them, 16 bits each. A text of the code stands beside its numbers in a comment. `==`, `!=`, `Equals` with a `string`, null tests, `string.IsNullOrEmpty`, `switch`, `Length`, `s[i]`, `foreach`, `+` of two or more texts, `string.Concat` of two to five spans, `Substring`, `s[1..3]`, `Remove`, `Insert`, `PadLeft`, `PadRight`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf` and `Replace` for a character, and with `StringComparison.Ordinal` for a text (`Contains(text)` and `Replace(text, text)` go by the numbers of the characters without it, and `LastIndexOf` with a start is refused), all of these but `Replace` also [without regard to case](#texts-without-regard-to-case) (.NET 11 has `StartsWith` and `EndsWith` of a character with a `StringComparison`, and these two are refused), `IndexOfAny` and `LastIndexOfAny`, `Trim`, `TrimStart` and `TrimEnd` without an argument, with one character and with several, `ToCharArray`, `AsSpan`, `AsMemory`, `CopyTo`, `TryCopyTo`, `new string(char, int)`, `new string(char[])`, `new string(ReadOnlySpan<char>)` and `string.IsNullOrWhiteSpace` have a model |
+| `string` | `Dotnet.Text`: `.null`, or `.of` with the characters as .NET has them, 16 bits each. A text of the code stands beside its numbers in a comment. `==`, `!=`, `Equals` with a `string`, null tests, `string.IsNullOrEmpty`, `switch`, `Length`, `s[i]`, `foreach`, `+` of two or more texts, `string.Concat` of two to five spans, `Substring`, `s[1..3]`, `Remove`, `Insert`, `PadLeft`, `PadRight`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf` and `Replace` for a character, and with `StringComparison.Ordinal` for a text (`Contains(text)` and `Replace(text, text)` go by the numbers of the characters without it, and `LastIndexOf` with a start is refused), all of these but `Replace` also [without regard to case](#texts-without-regard-to-case), [`string.Compare` and `string.CompareOrdinal`](#which-text-comes-first), `IndexOfAny` and `LastIndexOfAny`, `Trim`, `TrimStart` and `TrimEnd` without an argument, with one character and with several, `ToCharArray`, `AsSpan`, `AsMemory`, `CopyTo`, `TryCopyTo`, `new string(char, int)`, `new string(char[])`, `new string(ReadOnlySpan<char>)` and `string.IsNullOrWhiteSpace` have a model |
 | `char.IsLetter`, `IsDigit`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsNumber`, `IsPunctuation`, `IsSymbol`, `IsSeparator`, `IsControl`, `char.GetUnicodeCategory`, and the `char.IsAscii…` methods | what .NET does: it looks up the first 128 or 256 characters in a small table, which is in the model. For all others it asks a table that grows with Unicode. The model has `Dotnet.Unicode.category` for that one, and all that is known about it is that the same character has the same answer each time. So it is proved that no digit of ASCII is a letter, and no claim can say whether `ł` is one. `char.IsWhiteSpace` is known for every character: `Dotnet.Unicode.isWhiteSpace` names all 25 |
 | `System.Text.Ascii`: `IsValid`, `Equals`, `EqualsIgnoreCase`, `ToLower`, `ToUpper`, `ToLowerInPlace`, `ToUpperInPlace`, `FromUtf16`, `ToUtf16`, `Trim`, `TrimStart`, `TrimEnd` | what .NET does. The methods that write end at the first character or byte that is not ASCII, or where the destination is full, and say how many they have written. The rest of the destination stays as it was. The source, the destination and the variable for the count have to be [different places](#two-places-and-not-one): `ToLower` and `ToUpper` throw when the first two overlap, and `FromUtf16` and `ToUtf16` do not, and then give something else |
 | `ToLowerInvariant` and `ToUpperInvariant` of a `char`, a `string` or a span | a model where Diesis sees that all characters are ASCII: a constant text, or behind a question such as `Ascii.IsValid(s)`, `char.IsAsciiLetter(c)` or `c < 128`, also after `Trim`, or `Replace` with ASCII in place of what was there. For others it depends on the settings of the machine, and that is refused |
@@ -348,7 +348,7 @@ So is one that gives away an array or object that it goes on using. Copy it, or 
 Two objects out of lists, arrays or dictionaries can be one, and so can one of them and what was put in. So a method that hands both to another one, which needs them to be two, has no model. A copy of a list has the objects of the list, also when the copy stands in another list or in an object, and also when the objects are in the fields of a struct or tuple in the list. Only where all of them were made in the method itself, or by one that was given no array or object, are they known to be others than those of the caller. Refused too is `ref`, `in` or `out` to an array or an object that can change: a model has what is in the object, and not which
 one stands in the caller's variable.
 
-Of a text, everything is refused that depends on a language or on more than its characters: `Compare` without `StringComparison.OrdinalIgnoreCase`, or with two places at which it begins, `CompareOrdinal`, `CompareTo` of a `string`, `ToUpper`, `ToLower`, `StartsWith`, `EndsWith` and `IndexOf` with a text and without a `StringComparison`, `Equals` and every search with another `StringComparison` than `Ordinal` and `OrdinalIgnoreCase`, a text made from a number,
+Of a text, everything is refused that depends on a language or on more than its characters: `Compare` without `StringComparison.Ordinal` or `OrdinalIgnoreCase`, `Compare` and `CompareOrdinal` with two places at which they begin, `CompareTo` of a `string`, `ToUpper`, `ToLower`, `StartsWith`, `EndsWith` and `IndexOf` with a text and without a `StringComparison`, `Equals` and every search with another `StringComparison` than `Ordinal` and `OrdinalIgnoreCase`, a text made from a number,
 `GetHashCode`, which differs from run to run, and whether two texts are the same object: `(object)a == b`, `ReferenceEquals` and `string.Intern`. So are `Equals` of a record class with an `object`, and `char.ToUpper`, `char.ToLower` and their relatives, which change a character as a language wants it. Only of `ToUpperInvariant` and `ToLowerInvariant`, and only for what is ASCII, there is a model: see the table above.
 
 ### Texts without regard to case
@@ -363,7 +363,7 @@ halves is equal to itself alone. The tests compare each character of ASCII with 
 macOS.
 
 A model is there for `Equals`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf` and `LastIndexOf` of a `string` and of a span of characters, for `string.Compare` of two whole texts, for `CompareTo` of two spans, and for `Equals` and
-`Compare` of `StringComparer.OrdinalIgnoreCase`, called on it directly. A search gives the first or the last place where the part that begins there is equal. Of the number that `Compare` and `CompareTo` give, .NET promises the sign
+`Compare` of `StringComparer.OrdinalIgnoreCase`. A search gives the first or the last place where the part that begins there is equal. Of the number that `Compare` and `CompareTo` give, .NET promises the sign
 only, so the model says no more, also where one of two texts is null: 0 for equal texts and for no others, and below or above 0 for the first characters that differ. Not even that is known when both of these are `U+D800` or above, for
 characters with two halves stand before some others on one system and behind them on another.
 
@@ -376,9 +376,29 @@ characters with two halves stand before some others on one system and behind the
 | `compareIgnoringCase_eq_zero` | `Compare` gives 0 for equal texts only |
 | `compareNull_slt`, `compareWithNull_slt` | it gives a number below 0 for null and a text, and one above 0 for a text and null |
 
-The tactic `by_its_characters` uses these. Beside a text in the code it asks for each character whether it is the capital or the small letter, and `--propose` tries it. Refused are `Replace`, hash codes, a
-comparer that is handed on or given to a dictionary or a set, and a comparison that only the caller names. So is a comparer that is kept in a variable. Where it is used once, the compiler leaves the variable out of an optimized build,
-and then there is a model.
+The tactic `by_its_characters` uses these. Beside a text in the code it asks for each character whether it is the capital or the small letter, and `--propose` tries it. Refused are `Replace`, hash codes and a comparison that only the
+caller names.
+
+### Which text comes first
+
+`string.CompareOrdinal(a, b)`, `string.Compare` and `CompareTo` of two spans with `StringComparison.Ordinal`, and `StringComparer.Ordinal.Compare` go by the numbers of the characters. The first place at which two texts differ decides, and
+when one is the beginning of the other, the shorter one comes first. So it is on every computer, and `Dotnet.Ordinal.order` says it. The number that says it is not always the same: .NET 10 and 11 give different ones, and so do a `string` and a
+span with the same characters. .NET promises its sign only, and the model knows no more. Three ways to ask for two texts give one number, and have one name in the model. The number for two spans has another one.
+
+| Theorem, in `Dotnet.Ordinal` | It says |
+|---|---|
+| `compare_eq_zero`, `compareSpans_eq_zero` | the number is 0 for equal texts, and for no others |
+| `compare_slt`, `compare_sgt`, `compareSpans_slt`, `compareSpans_sgt` | it is below 0 or above 0 as `order` says |
+| `compareNull_slt`, `compareWithNull_slt` | it is below 0 for null and a text, and above 0 for a text and null |
+| `order_swap`, `order_trans` | the order is the other way round for two texts that change places, and it goes on: what comes before a second text comes before all that come behind that one |
+
+`by_its_characters` uses all but `order_trans`. For two texts of the code it calculates which comes first, also without regard to case: `"Zebra"` stands before `"apple"`, and for `OrdinalIgnoreCase` behind it.
+
+`StringComparer.Ordinal` and `StringComparer.OrdinalIgnoreCase` can be kept in a variable for a `StringComparer`, an `IEqualityComparer<string>` or an `IComparer<string>`, and in a `static readonly` field of a type whose static
+constructor is known to its end. Refused are a variable that can have one of two comparers, a comparer that is a parameter, that a property gives or that is handed on, and every other comparer.
+
+`new Dictionary<string, int>(StringComparer.Ordinal)` finds the same keys as a dictionary without a comparer, and has [the same model](#what-a-dictionary-has-for-a-key). Only its property `Comparer` gives another object, and that is refused. So is a dictionary with
+`StringComparer.OrdinalIgnoreCase`, and every `HashSet<T>`.
 
 ### Orders
 
@@ -501,7 +521,7 @@ theorem a_written_price_is_found (prices : Array (BitVec 32 × BitVec 32)) (arti
 
 Nothing can prove `UsualKeys`. It says of every dictionary in which the method, or one that it calls, looks for a key or writes one: **it was made without a comparer of its own, or with one that says the same, never fails and changes
 nothing.** A theorem says nothing about the others. `prices[article] = 5` alone has the condition too, because .NET asks the comparer to write a pair, and that can throw. There is no condition when the method made the dictionary itself and
-has it in a variable, or got a new one from a method that it calls. A dictionary that is made with a comparer has no model.
+has it in a variable, or got a new one from a method that it calls. A dictionary that is made with another comparer than null and `StringComparer.Ordinal` has no model.
 
 `d[key]` throws `KeyNotFoundException` for a key that is not there, and `Add` throws `ArgumentException` for one that is. Keys can be whole numbers from `sbyte` to `ulong`, `char`, `bool` and enums, and texts that are written in the code, as in `d["a"]`.
 Refused by name are texts that come from somewhere else, since one can be null; looking for a value that is, or has in it, an array or an object; everything but `d[key] = value` behind `IDictionary<K, V>`, where any class can stand; and

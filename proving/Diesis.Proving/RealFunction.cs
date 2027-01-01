@@ -61,6 +61,10 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         new("Dotnet.Unicode.compareIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
         new("Dotnet.Unicode.compareNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
         new("Dotnet.Unicode.compareWithNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Ordinal.compare", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Ordinal.compareNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Ordinal.compareWithNull", [ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
+        new("Dotnet.Ordinal.compareSpans", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -73,14 +77,20 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     /// <summary>Whether two arrays of characters are equal for <c>StringComparison.OrdinalIgnoreCase</c>.</summary>
     public static RealFunction SameIgnoringCase => ByName["Dotnet.Unicode.sameIgnoringCase"];
 
-    /// <summary>The number that <c>string.Compare</c> gives for them.</summary>
-    public static RealFunction CompareIgnoringCase => ByName["Dotnet.Unicode.compareIgnoringCase"];
+    /// <summary>The number that <c>string.Compare</c> gives for them, and the numbers for null and a text and for a text and null.</summary>
+    public static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderIgnoringCase => OrderIn("Unicode", "compareIgnoringCase");
 
-    /// <summary>The number that it gives for null and a text.</summary>
-    public static RealFunction CompareNull => ByName["Dotnet.Unicode.compareNull"];
+    /// <summary>The same with <c>StringComparison.Ordinal</c>.</summary>
+    public static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderByNumber => OrderIn("Ordinal", "compare");
 
-    /// <summary>The number that it gives for a text and null.</summary>
-    public static RealFunction CompareWithNull => ByName["Dotnet.Unicode.compareWithNull"];
+    /// <summary>For two spans with <c>StringComparison.Ordinal</c> .NET gives other numbers than for two texts, though with the same sign.</summary>
+    public static RealFunction OrderOfSpans => ByName["Dotnet.Ordinal.compareSpans"];
+
+    /// <summary>Whether the function compares two texts in one of these ways.</summary>
+    public bool ComparesTexts => Name.StartsWith("Dotnet.Ordinal.", StringComparison.Ordinal) || Name is "Dotnet.Unicode.sameIgnoringCase" or "Dotnet.Unicode.compareIgnoringCase" or "Dotnet.Unicode.compareNull" or "Dotnet.Unicode.compareWithNull";
+
+    private static (RealFunction Texts, RealFunction NullFirst, RealFunction NullLast) OrderIn(string space, string texts)
+        => (ByName[$"Dotnet.{space}.{texts}"], ByName[$"Dotnet.{space}.compareNull"], ByName[$"Dotnet.{space}.compareWithNull"]);
 
     /// <summary>Whether the processor has the instructions of <c>Bmi2.X64</c>.</summary>
     public static RealFunction HasBmi2X64 => All[^1];

@@ -1373,7 +1373,7 @@ internal sealed partial class MethodTranslator
         ModelValue InRound(ModelValue value, string? name, int number, ImmutableArray<int> path)
         {
             if (IsAnyText(value) || IsBoxedValue(value)) return _blocks.ChangesInLoop(block, number) ? _opaque : IsBoxedValue(value) ? BoxInRound(value, number) : value;
-            if ((value == _culture || value == _invariantCulture) && !_blocks.ChangesInLoop(block, number)) return value;
+            if ((value == _culture || value == _invariantCulture || IsComparer(value)) && !_blocks.ChangesInLoop(block, number)) return value;
             if (IsKnownType(value) || IsTypeHandle(value))
             {
                 loop.References.Add((number, path, value));
@@ -3146,6 +3146,7 @@ internal sealed partial class MethodTranslator
         if (value.Place is not null && CodeTypes.IsFixed(type)) value = Settle(state, value, instruction);
         if (NarrowText(value, type) is { } text) return text;
         if ((value == _culture || value == _invariantCulture) && type.Text is (Culture or FormatProvider)) return value;
+        if (IsComparer(value) && IsForComparer(type)) return value;
         if (_open is not null && (IsText(type) || value == _opaque)) return _opaque;
         if (IsText(type) && value.Type == ModelType.Opaque) return value;
         if (IsExceptionType(type) && (value.Type.Kind == ModelTypeKind.Exception || value == _null || value == _opaque)) return _opaque;

@@ -441,11 +441,15 @@ internal sealed partial class MethodTranslator
             && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf" or "CompareTo")
         {
             ModelValue comparison = Pop(state, instruction);
-            if (callee.Name == "CompareTo") RequireIgnoreCase(callee, comparison, instruction);
             bool ignoresCase = IgnoresCase(callee, comparison, instruction);
             ModelValue second = SpanOf(Pop(state, instruction), state, instruction);
             ModelValue first = SpanOf(Pop(state, instruction), state, instruction);
             if (place is null) return false;
+            if (callee.Name == "CompareTo")
+            {
+                Push(state, _values.Calculate(ignoresCase ? RealFunction.OrderIgnoringCase.Texts : RealFunction.OrderOfSpans, Read(state, first, instruction), Read(state, second, instruction)));
+                return true;
+            }
             if (ignoresCase)
             {
                 CompareSpansIgnoringCase(callee, Read(state, first, instruction), Read(state, second, instruction), instruction, state, ref place);
@@ -465,7 +469,7 @@ internal sealed partial class MethodTranslator
             return true;
         }
         if (callee.TypeArguments is [var elemArg] && types.Length >= 3
-            && types[^1] is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1" } cmpType
+            && types[^1] is { Kind: CilTypeKind.Generic, Element.Text: EqualityComparer } cmpType
             && cmpType.Arguments[0].SameAs(elemArg)
             && TrySearchElement(elemArg) is not null
             && FindSpanSearchWithoutComparer(callee) is { } noComparer)
