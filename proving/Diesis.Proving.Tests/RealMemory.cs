@@ -352,6 +352,14 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     /// <summary>What a type of .NET is called in a memory.</summary>
     private string NameOf(Type type) => type.IsPointer ? NameOf(type.GetElementType()!) + "*" : type.IsSZArray ? NameOf(type.GetElementType()!) + "[]" : library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
+    /// <summary>The types that C# has a word for.</summary>
+    private static Type? OfCSharp(string name) => name switch
+    {
+        "string" => typeof(string), "object" => typeof(object), "bool" => typeof(bool), "char" => typeof(char), "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
+        "void" => typeof(void), "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
+        _ => null,
+    };
+
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
     /// <param name="loaded">The assembly.</param>
     /// <param name="name">The name.</param>
@@ -359,6 +367,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     public static Type? TypeNamed(Assembly loaded, string name, Func<string, Type?>? known = null)
     {
         if (known?.Invoke(name) is { } there) return there;
+        // An assembly can have a type with the name `int`, and the word of C# is meant here.
+        if (OfCSharp(name) is { } word) return word;
         if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2], known)?.MakeArrayType();
         if (name.EndsWith(",]", StringComparison.Ordinal) && name.LastIndexOf('[') is var begin) return TypeNamed(loaded, name[..begin], known)?.MakeArrayType(name.Length - begin - 1);
         if (name.EndsWith('*')) return TypeNamed(loaded, name[..^1], known)?.MakePointerType();
@@ -383,12 +393,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             Dictionary<string, Type> named = s_named.GetValue(assembly, static a => TypesOf(a).DistinctBy(static t => t.FullName!.Replace('+', '.')).ToDictionary(static t => t.FullName!.Replace('+', '.')));
             if (named.TryGetValue(name, out Type? found)) return found;
         }
-        return name switch
-        {
-            "string" => typeof(string), "object" => typeof(object), "bool" => typeof(bool), "char" => typeof(char), "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
-            "void" => typeof(void), "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
-            _ => null,
-        };
+        return null;
 
         static IEnumerable<Type> TypesOf(Assembly assembly)
         {

@@ -63,7 +63,7 @@ internal sealed class KnownType : IEquatable<KnownType>
 
     public bool IsSealed => Element is not null || (Definition.Attributes & TypeAttributes.Sealed) != 0;
 
-    public bool IsByRefLike => Element is null && Assembly!.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
+    public bool IsByRefLike => Element is null && Assembly!.HasAttributeOfDotnet(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
 
     public bool IsNested => Element is null && !Definition.GetDeclaringType().IsNil;
 

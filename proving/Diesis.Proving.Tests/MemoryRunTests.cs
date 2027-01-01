@@ -8,7 +8,6 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata.Ecma335;
-using System.Runtime.Loader;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -373,6 +372,19 @@ public class MemoryRunTests
         return models.Write();
     }
 
+    /// <summary>A test can load an assembly with a type of its own that has the name <c>int</c>, and it stays there for the tests behind it. What a model calls so is the number.</summary>
+    [Fact]
+    public void A_word_of_CSharp_is_the_type_of_CSharp()
+        => TwinTypesTests.InAFolder(static folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", static module => module.DefineEnum("int", TypeAttributes.Public, typeof(byte)).CreateType());
+            TwinTypesTests.InDotnet(folder, "Written", static loaded =>
+            {
+                Assert.Same(typeof(int), RealMemory.TypeNamed(loaded, "int"));
+                Assert.Same(typeof(List<int[]>), RealMemory.TypeNamed(loaded, "System.Collections.Generic.List<int[]>"));
+            });
+        });
+
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
         => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)
             .SelectMany(m => m.IsOpen ? assembly.Uses.Generic[m.Handle] : [m])];
@@ -382,15 +394,7 @@ public class MemoryRunTests
 
     private static void WithLibrary(string path, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
-        var context = new AssemblyLoadContext(Path.GetFileNameWithoutExtension(path), isCollectible: true);
-        try
-        {
-            using CodeLibrary library = CodeLibrary.Beside(path);
-            run(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
-        }
-        finally
-        {
-            context.Unload();
-        }
+        using CodeLibrary library = CodeLibrary.Beside(path);
+        run(library, library.Open(path), CompiledCodeSupport.LoadCopy(LoadedCopies.New(Path.GetFileNameWithoutExtension(path)), path));
     }
 }

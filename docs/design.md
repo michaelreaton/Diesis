@@ -2258,7 +2258,8 @@ with the type former's index binder `a`.
 A check that runs to its end prints a last line `VERDICT accepted|rejected|declined`. A file the
 reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason. Either way it exits:
 
-- **0, accepted.** Every declaration was checked and accepted.
+- **0, accepted.** Every declaration was checked and accepted. A file without a declaration is accepted as well, as Lean
+  does it, and in place of "every declaration was checked" the report of each command says "the file has no declaration, so nothing was checked".
 - **1, rejected.** A declaration was found invalid while everything before it had been checked, or
   the file is not a well-formed export (malformed JSON, a record cut short). "Invalid" means the
   kernel answered with `TypeCheckException` or `InductiveException`, its two ways of saying a
@@ -2266,7 +2267,8 @@ reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason.
 - **2, declined.** No verdict. The [second kernel](second.md) contradicted the first one. Or a
   declaration raised `BudgetExceededException` (a limit the caller set, the stack, a numeral rule of Lean's, or a full term table, section 8), or it failed after
   an earlier declaration was left undecided, or the file has no header, a format version the
-  reader does not know, or more distinct terms than the term table holds.
+  reader does not know, or more distinct terms than the term table holds. Or it is from a version of Lean
+  that [may run compiled code](lean-versions.md#lean-4331-to-4350) for one of its declarations.
 
 With gate options (section 9) one more verdict exists: **3, refused**, for a file the kernel
 accepted and the gate's policy did not.
@@ -2635,7 +2637,7 @@ target policy, on a kernel failure, and on any stop before the gate.
 
 | Exit | Reason |
 |---|---|
-| 0 | `accepted` |
+| 0 | `accepted`, or `no-declarations` for an export that has none |
 | 1 | `malformed-export` for a reader rejection, `kernel-rejected` for an invalid declaration |
 | 2 | `declined` |
 | 3 | `manifest-refused` before checking, `policy-refused` after checking |
@@ -3901,7 +3903,7 @@ Lake's record beside each compiled module (`.trace`) has the hash of the source 
 ### 16.3 The reader of compiled modules
 
 A compiled module is an image of Lean's memory: objects that point to each other by address. `src/Diesis.Load/Compiled` reads
-the forms of Lean 4.35 to 4.38 and refuses any other by its number. It takes nothing in the file for granted:
+the forms of Lean 4.33.1 to 4.38 and refuses any other by its number. It takes nothing in the file for granted:
 
 - Every place, length and count is compared with the size of the file, or of the object it is in, before it is used.
 - An object must stand before the one that points to it, which is how Lean writes them. So no walk along pointers can go round, and none needs
@@ -3924,8 +3926,8 @@ in the place of the original, and nothing ill-typed. In a project and its packag
 Lean's rules for what an import means are followed where they matter. Modules are loaded in Lean's order, and of two proofs of one theorem the
 last one loaded counts. Two declarations of one name that are not the same theorem are never chosen between.
 
-`CompiledExportTests` compares the text with that of `leanexport` byte for byte, for a fixture compiled by each of the five
-Lean versions. Outside the suite the same was done for every declaration with a plain name in `Std` with the `Init` it imports: the same bytes in all five versions, between 100,372 and 105,122 declarations and up to 598 MB of text.
+`CompiledExportTests` compares the text with that of `leanexport` byte for byte, for a fixture compiled by each of the eight
+Lean versions. Outside the suite the same was done for every declaration with a plain name in `Std` with the `Init` it imports: the same bytes in the five versions from 4.35.0 on, between 100,372 and 105,122 declarations and up to 598 MB of text.
 
 ### 16.4 The answer
 
@@ -4015,7 +4017,9 @@ cannot make one. When nothing says a version, or one that has no kernel, the ker
 verdict.
 
 An export names its version itself. Whoever checks an export from somebody else may not want that the file chooses the rules. `--lean VERSION` sets the kernel,
-and an export of another version is then declined.
+and an export of another version is then declined. The kernel of 4.36.0 also reads files of earlier versions, and has a rule more for some of them. So the tool
+tells the kernel which version was asked for (`LeanProfile.AskedFor`), and the kernel takes no other. There are two exceptions. `--arena-export` is for the files of the
+Lean Kernel Arena, some of which name an old version, and `--lean` then says by which rules they are checked. `--show` only prints and gives no verdict, so it reads every version.
 
 Every kernel has assemblies of the same names, so each is loaded into an `AssemblyLoadContext` of its own, from its folder and from no
 other place. A missing file is an error and not a reason to look elsewhere. The kernel's digest, which manifests and reports carry, is that of the files in this folder.

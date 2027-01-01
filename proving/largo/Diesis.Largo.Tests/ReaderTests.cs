@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
+using System.Text;
 using Xunit;
 using Core = Diesis.Rules.Rules;
 
@@ -39,6 +41,48 @@ public sealed class ReaderTests
 
     [Fact]
     public void BothWaysGiveTheSameDeclarations() => Assert.Equal("", BothWays(s_sample));
+
+    /// <summary>The fast way reads at most nine digits. Whatever else there is, it leaves to the other one, and stays where it is.</summary>
+    [Theory]
+    [InlineData("0,", 0, ",")]
+    [InlineData("7", 7, "")]
+    [InlineData("1023:", 1023, ":")]
+    [InlineData("123456789}", 123456789, "}")]
+    [InlineData("999999999", 999999999, "")]
+    [InlineData("1234567890", null, "1234567890")]
+    [InlineData("4294967296", null, "4294967296")]
+    [InlineData("012", null, "012")]
+    [InlineData("00", null, "00")]
+    [InlineData("-1", null, "-1")]
+    [InlineData("", null, "")]
+    [InlineData("9/", 9, "/")]
+    [InlineData("9:", 9, ":")]
+    [InlineData("9\u00b0", 9, "\u00b0")]
+    [InlineData("/", null, "/")]
+    [InlineData(":", null, ":")]
+    [InlineData("\u0000", null, "\u0000")]
+    [InlineData("\u0080", null, "\u0080")]
+    [InlineData("\u00b0", null, "\u00b0")]
+    [InlineData("\u00b9", null, "\u00b9")]
+    [InlineData("\u00ff", null, "\u00ff")]
+    public void ANumberIsReadAsItStandsThere(string text, int? expected, string rest)
+    {
+        // One byte for each character.
+        var line = new LineReader(Encoding.Latin1.GetBytes(text));
+        Assert.Equal(expected, line.Number(out int number) ? number : null);
+        Assert.True(line.Is(Encoding.Latin1.GetBytes(rest)) && line.IsAtEnd);
+    }
+
+    /// <summary>The proof is about callers that hand in no larger ones, so the reader sees to it.</summary>
+    [Fact]
+    public void ANumberThatIsTooLargeForTheMachineIsDeclined()
+    {
+        var machine = new Core();
+        var trees = new Trees(machine);
+        BigInteger number = BigInteger.One << (Trees.MostBits - 1);
+        Assert.Equal(number, machine.GetNumber(trees.Number(number)));
+        Assert.Throws<DeclinedException>(() => trees.Number(number << 1));
+    }
 
     public static TheoryData<string, string> Lines => new()
     {

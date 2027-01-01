@@ -227,7 +227,7 @@ internal sealed partial class KnownDifferences(IEnumerable<string> lines, Sample
                 is { Checker.Verdict: Verdict.Accepts, Lean.Verdict: Verdict.Accepts }
             ? "Lean up to 4.37 does not find all equal levels equal" : null;
 
-    [GeneratedRegex(@"""version"":""4\.3[67]\.")]
+    [GeneratedRegex(@"""version"":""4\.3[3-7]\.")]
     private static partial Regex UpTo437();
 
     private static ExportFile? Read(TestFile file)

@@ -147,6 +147,7 @@ internal sealed partial class ConstructorRun
         {
             case "System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray" when given is [Items filled, EntityHandle { Kind: HandleKind.FieldDefinition } data] && _made.Contains(filled):
                 Fill(from, filled, (FieldDefinitionHandle)data);
+                NoteChange(filled);
                 return true;
             case "System.ArgumentNullException.ThrowIfNull" when given.Length == 2 && given[0] is not Place && IsTrue(given[0]):
                 return true;

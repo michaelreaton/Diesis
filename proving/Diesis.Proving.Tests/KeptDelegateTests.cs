@@ -9,7 +9,6 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -864,7 +863,7 @@ public class KeptDelegateTests
 
     private static bool Loads(string path)
     {
-        var context = new AssemblyLoadContext(null, isCollectible: true);
+        var context = LoadedCopies.New(null);
         try
         {
             using var file = new MemoryStream(File.ReadAllBytes(path));
@@ -874,10 +873,6 @@ public class KeptDelegateTests
         catch (Exception problem) when (problem is TypeLoadException or TargetInvocationException { InnerException: TypeLoadException or BadImageFormatException or TypeInitializationException { InnerException: TypeLoadException } })
         {
             return false;
-        }
-        finally
-        {
-            context.Unload();
         }
     }
 

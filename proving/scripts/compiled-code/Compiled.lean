@@ -559,3 +559,7 @@ def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory (m : Dotnet.Mem
 /-- `bool Diesis.Samples.OfAnyType.AreEqual(T a, T b)` in a memory, for any class `T` for calls in which no other thread writes to what the method reads, or reads what it writes, a thread that the method starts begins when the method has ended, and one that it waits for ends -/
 def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory.when (m : Dotnet.Memory) (T : String) (a b : BitVec 64) (_alone : Dotnet.OneThread) : Dotnet.Outcome (Dotnet.End (BitVec 8)) :=
   Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory m T a b
+
+/-- `int[] Diesis.Samples.QueriesInOrder.Smallest(int[] values)` -/
+def Compiled.Diesis.Samples.QueriesInOrder.Smallest (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value (Dotnet.sortBy BitVec.sle values values)

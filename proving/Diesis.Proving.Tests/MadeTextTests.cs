@@ -228,7 +228,7 @@ public sealed class MadeTextTests : IDisposable
         foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions.Skip(1))
         {
             Type type = typeof(object).Module.ResolveType(MetadataTokens.GetToken(handle));
-            CilType named = core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)(type.IsValueType ? SignatureTypeKind.ValueType : SignatureTypeKind.Class));
+            CilType named = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
             Same(type, named);
             if (!type.IsByRefLike && type != typeof(void)) Same(type.MakeArrayType(), core.Types.GetSZArrayType(named));
             // An argument can be one that the type does not take.

@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -83,6 +84,7 @@ internal sealed class LoadedTypes
     /// <param name="method">A method of the type.</param>
     public void RequireStart(CilMethod method)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         if (method.Context.OfType.Count > 0 && CilMethod.StaticConstructorOf(method.Assembly, method.DeclaringType) is { IsNil: false } constructor)
             Require(new CilMethod(method.Assembly, constructor, new CilContext(method.Context.OfType, [])));
     }
@@ -94,6 +96,7 @@ internal sealed class LoadedTypes
     /// <param name="locals">The types of its variables.</param>
     public void Require(CilMethod method, MethodBodyBlock body, IEnumerable<CilInstruction> code, IEnumerable<CilType> locals)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         // .NET asks for these when an exception comes by, also when an earlier one takes it.
         foreach (ExceptionRegion region in body.ExceptionRegions)
             if (region.Kind == ExceptionRegionKind.Catch) Require(CilMethod.TypeAt(method.Assembly, region.CatchType, method.Context));
@@ -242,7 +245,7 @@ internal sealed class LoadedTypes
     {
         if (known.TryGetValue(type, out int number)) return number;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw Refusal();
-        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
+        string own = DefinitionOf(type) is var (assembly, handle) ? $"{assembly.Name}:{assembly.ModuleId:N}:{MetadataTokens.GetRowNumber(handle)}" : $"{type.Kind}:{type.Text}";
         IEnumerable<CilType> parts = type.Kind == CilTypeKind.Generic || type.Element is null ? type.Arguments : [type.Element];
         string text = $"{own}({string.Join(',', parts.Select(p => NumberOf(p, known)))})";
         if (!_numbers.TryGetValue(text, out number)) _numbers.Add(text, number = _numbers.Count);
@@ -498,6 +501,60 @@ internal sealed class LoadedTypes
             .All(f => (f.Attributes & FieldAttributes.Static) != 0 || HoldsNoObject(f.DecodeSignature(assembly.Types, context)));
     }
 
+    /// <summary>
+    /// What the runtime goes by when it gives the fields of a struct their places: which numbers, objects and structs they are, in their order, and what the struct says about its layout. Two structs with the same text have their
+    /// objects at the same places, whatever these are. One of the core library stands there by its own name, since the runtime treats some of them in a way of their own. Null when anything is not known.
+    /// </summary>
+    /// <param name="content">The type of the field.</param>
+    public string? FormOf(CilType content)
+    {
+        var form = new StringBuilder();
+        return Add(content) ? form.ToString() : null;
+
+        bool Add(CilType type)
+        {
+            type = Unmarked(type);
+            // A struct in a damaged file can have itself in a field.
+            if (type.IsPlace || form.Length > MostLetters || !RuntimeHelpers.TryEnsureSufficientExecutionStack()) return false;
+            if (type.Kind == CilTypeKind.Primitive)
+            {
+                if (type.Primitive is PrimitiveTypeCode.Void or PrimitiveTypeCode.TypedReference) return false;
+                form.Append(type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Object ? "object" : type.Primitive.ToString()).Append(' ');
+                return true;
+            }
+            if (type.Kind == CilTypeKind.Other)
+            {
+                form.Append("pointer ");
+                return HoldsNoObject(type);
+            }
+            if (DefinitionOf(type) is not var (assembly, handle))
+            {
+                form.Append("object ");
+                return type.Kind == CilTypeKind.Array;
+            }
+            if (!IsValue(assembly, handle))
+            {
+                form.Append("object ");
+                return true;
+            }
+            if (assembly.Name == "System.Private.CoreLib")
+            {
+                form.Append(NumberOf(type, [])).Append(' ');
+                return true;
+            }
+            TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
+            TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
+            if (kind is not (TypeAttributes.AutoLayout or TypeAttributes.SequentialLayout) || CodeTypes.IsRefStruct(assembly, handle) || ElementsIn(assembly, definition) is not null) return false;
+            // The runtime takes an enum for its number, and gives a struct with one number a place behind the others.
+            form.Append(CodeTypes.IsStruct(assembly, handle) ? "struct " : "enum ").Append(kind).Append(' ').Append(definition.GetLayout().PackingSize).Append(' ').Append(definition.GetLayout().Size).Append(" (");
+            var context = new CilContext(type.Arguments, []);
+            foreach (FieldDefinition field in definition.GetFields().Select(assembly.Metadata.GetFieldDefinition))
+                if ((field.Attributes & FieldAttributes.Static) == 0 && !Add(field.DecodeSignature(assembly.Types, context))) return false;
+            form.Append(") ");
+            return true;
+        }
+    }
+
     /// <summary>As many bytes as a field of a type may need, or more.</summary>
     /// <param name="content">The type of the field. One without an object in it.</param>
     public long BytesIn(CilType content) => SizeOf(content, []).Bytes;
@@ -565,7 +622,7 @@ internal sealed class LoadedTypes
     {
         foreach (CustomAttributeHandle attribute in type.GetCustomAttributes())
         {
-            if (assembly.AttributeName(attribute) != "System.Runtime.CompilerServices.InlineArrayAttribute") continue;
+            if (!assembly.IsAttributeOfDotnet(attribute, "System.Runtime.CompilerServices.InlineArrayAttribute")) continue;
             BlobReader reader = assembly.Metadata.GetBlobReader(assembly.Metadata.GetCustomAttribute(attribute).Value);
             return reader.Length >= 6 && reader.ReadUInt16() == 1 ? reader.ReadInt32() : 0;
         }

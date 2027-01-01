@@ -254,12 +254,12 @@ internal sealed partial class MethodTranslator
     private static bool HasFormat(CilType type, string format)
     {
         // The code of a number's own method has the number behind a name, and not as the type that an instruction knows.
-        bool isNumber = IsNumber(type) || Numbers.Contains(type.Text);
+        bool isNumber = IsNumber(type) || (Numbers.Contains(type.Text) && IsCoreNamed(type));
         return HasFormat(isNumber, type.Text is not ("double" or "float" or "System.Double" or "System.Single" or "System.Decimal"), !CodeTypes.Underlying(type).SameAs(type), format);
     }
 
     /// <summary>Of an <c>int?</c> the <c>int</c>. Without a value its text is empty.</summary>
-    private static CilType SomeOf(CilType type) => type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var some] } ? some : type;
+    private static CilType SomeOf(CilType type) => type is { Kind: CilTypeKind.Generic, Element: { Text: "System.Nullable`1" } element, Arguments: [var some] } && IsCoreNamed(element) ? some : type;
 
     private static bool IsWrittenByDotnet(CilType type)
         => IsNumber(type) || type.Is(PrimitiveTypeCode.String) || type.Is(PrimitiveTypeCode.Boolean) || type.Is(PrimitiveTypeCode.Char) || !CodeTypes.Underlying(type).SameAs(type);

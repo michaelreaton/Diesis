@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Diesis.Rules;
@@ -16,44 +17,45 @@ namespace Diesis.Largo;
 /// </remarks>
 public sealed partial class Steps
 {
-    /// <summary>A declaration that needs more terms is for the interpreter alone. These take about 6 GB, so the interpreter has room beside them in 16 GB.</summary>
-    /// <remarks>The largest search that was measured has 62.7 million terms (<c>magma-list-pair-n21</c> of the Lean Kernel Arena).</remarks>
+    /// <summary>A declaration that needs more new terms is for the interpreter alone. These take about 6 GB, so the interpreter has room beside them in 16 GB.</summary>
+    /// <remarks>Every term counts that was made since the last <see cref="Keep"/>, also one that was there already. The largest search that was measured has 62.7 million terms (<c>magma-list-pair-n21</c> of the Lean Kernel Arena).</remarks>
     public const int MostTerms = 1 << 26;
 
     /// <summary>A declaration that needs more facts is for the interpreter alone, too: a search can go on without an end and make no new term.</summary>
     /// <remarks>The largest number that was measured is 47.7 million (<c>magma-list-deep-n36</c> of the Lean Kernel Arena).</remarks>
     public const int MostFacts = 1 << 26;
 
-    /// <summary>Marks a term that nobody finds again.</summary>
-    private const int Alone = -1;
-
     private readonly Rules.Rules _rules;
+    private readonly int _mostTerms;
 
-    // Finds terms again: the first term of each chain, and for each term the next one.
-    private int[] _heads = new int[1 << 17];
-    private int[] _next = new int[1 << 16];
+    // Finds terms again: those that stay, which are the ones below _kept, and those of this declaration. A large declaration would slow down the next ones if all stood in one table.
+    private readonly TermTable _old, _new;
+    private int _kept;
 
     // Numbers that do not fit into a term, in the order in which they came.
     private readonly List<BigInteger> _largeNumbers = [];
     private readonly Dictionary<BigInteger, int> _largeNumberTerms = [];
 
-    public Steps(Rules.Rules rules)
+    public Steps(Rules.Rules rules, int mostTerms = MostTerms)
     {
-        _rules = rules;
+        // The first three terms are no part of a declaration, and the search needs them whatever the limit is.
+        (_rules, _mostTerms) = (rules, int.MaxValue);
+        (_old, _new, LevelFacts) = (new TermTable(rules), new TermTable(rules), new LevelFacts(rules));
         Zero = Zeroth();
-        NoValues = Enter(Kinds.NoValues, 0, 0, 0, _rules.AddNoValues());
-        NoLevels = Enter(Kinds.NoLevels, 0, 0, 0, _rules.AddNoLevels());
+        NoValues = Must(_rules.AddNoValues());
+        NoLevels = Must(_rules.AddNoLevels());
+        _mostTerms = mostTerms;
     }
 
     public int Zero { get; }
     public int NoValues { get; }
     public int NoLevels { get; }
     public KnownConstants Constants { get; } = new();
+    internal LevelFacts LevelFacts { get; }
 
-    /// <summary>For how many terms there is room, and who wants to know when it grows.</summary>
-    public int Room { get; private set; } = 1 << 16;
-    public Action<int>? Grown { get; set; }
     public int TermCount => _rules.NodeCount;
+    /// <summary>How many terms there are that do not stay.</summary>
+    public int NewTermCount => _rules.NodeCount - _kept;
     public int LargeNumberCount => _largeNumbers.Count;
 
     // Names that the rules know. Zero is none.
@@ -91,162 +93,158 @@ public sealed partial class Steps
     public int After(int fact, int term) => fact == 0 ? term : _rules.Fact(fact).Right;
 
     /// <summary>The rules have taken a step.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Must(int step)
     {
-        if (step == 0) throw new NoAnswerException("a step is wrong");
-        if (_rules.FactCount >= MostFacts) throw new NoAnswerException("too many facts");
+        if (_rules.FactCount >= MostFacts) Refuse("too many facts");
+        return Taken(step);
+    }
+
+    /// <summary>The same for a term, or for a line of a substitution, which make no fact.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Taken(int step)
+    {
+        if (step == 0) Refuse("a step is wrong");
         return step;
     }
 
+    [DoesNotReturn]
+    private static void Refuse(string reason) => throw new NoAnswerException(reason);
+
     /// <summary>The rules keep all terms that there are now.</summary>
-    public void Keep() => _rules.Keep();
+    public void Keep()
+    {
+        _rules.Keep();
+        _new.MoveTo(_old);
+        _kept = _rules.NodeCount;
+    }
 
     // ---- terms
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint Hash(int kind, int first, int second, int third)
-    {
-        ulong hash = ((ulong)(uint)first * 0x9E3779B97F4A7C15UL) ^ ((ulong)(uint)second * 0xC2B2AE3D27D4EB4FUL) ^ (((ulong)(uint)third * 0x165667B19E3779F9UL) + ((ulong)kind * 0x27D4EB2F165667C5UL));
-        hash ^= hash >> 32;
-        hash *= 0xD6E8FEB86659FD93UL;
-        return (uint)(hash >> 32);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Chain(int kind, int first, int second, int third) => (int)(Hash(kind, first, second, third) & (uint)(_heads.Length - 1));
-
     /// <summary>The term with these parts, or zero.</summary>
+    /// <param name="newest">The largest number of a term in it. A term that stays has no other parts.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Find(int kind, int first, int second, int third)
+    private int Find(uint mark, int newest, int kind, int first, int second, int third = -1)
     {
-        for (int i = _heads[Chain(kind, first, second, third)]; i > 0; i = _next[i])
-        {
-            Node node = _rules.Term(i);
-            if (node.First == first && node.Second == second && node.Third == third && node.Kind == kind) return i;
-        }
-        return 0;
+        // The newest term is in no other one yet.
+        if (newest == _rules.NodeCount - 1) return 0;
+        int found = _new.Find(mark, kind, first, second, third);
+        return found != 0 || newest >= _kept ? found : _old.Find(mark, kind, first, second, third);
     }
 
-    /// <summary>The term is found from now on.</summary>
-    private int Enter(int kind, int first, int second, int third, int term)
+    /// <summary>The rules have made a term.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int Made(int term)
     {
-        Must(term);
-        MakeRoom(term);
-        int chain = Chain(kind, first, second, third);
-        _next[term] = _heads[chain];
-        _heads[chain] = term;
+        if (term - _kept >= _mostTerms) Refuse("too many terms");
+        return Taken(term);
+    }
+
+    /// <summary>The same, and the term is found from now on.</summary>
+    private int Enter(uint mark, int term)
+    {
+        _new.Add(mark, Made(term));
         return term;
     }
 
-    private void MakeRoom(int term)
-    {
-        if (term < Room) return;
-        if (Room >= MostTerms) throw new NoAnswerException("too many terms");
-        Room *= 2;
-        Array.Resize(ref _next, Room);
-        _heads = new int[Room * 2];
-        for (int i = 1; i < term; i++)
-        {
-            if (_next[i] == Alone) continue;
-            Node node = _rules.Term(i);
-            int chain = Chain(node.Kind, node.First, node.Second, node.Third);
-            _next[i] = _heads[chain];
-            _heads[chain] = i;
-        }
-        Grown?.Invoke(Room);
-    }
-
     /// <summary>Forgets what was made for one declaration. This has to come before the rules drop these terms.</summary>
-    public void Forget(int terms, int largeNumbers)
+    public void Forget(int largeNumbers)
     {
-        for (int i = Math.Min(TermCount, Room) - 1; i >= terms; i--)
-        {
-            if (_next[i] == Alone)
-            {
-                _next[i] = 0;
-                continue;
-            }
-            Node node = _rules.Term(i);
-            _heads[Chain(node.Kind, node.First, node.Second, node.Third)] = _next[i];
-        }
+        _new.Clear();
         while (_largeNumbers.Count > largeNumbers)
         {
             _largeNumberTerms.Remove(_largeNumbers[^1]);
             _largeNumbers.RemoveAt(_largeNumbers.Count - 1);
         }
-        ForgetSubstitutions();
+        _withLevels.Clear();
         ForgetLevels();
-        _shapes.Clear();
+        _shapes = Emptied(_shapes);
+    }
+
+    /// <summary>An empty dictionary. To clear one that was large once takes as long as if it were still full, so it is not used again.</summary>
+    private static Dictionary<TKey, int> Emptied<TKey>(Dictionary<TKey, int> dictionary) where TKey : notnull
+    {
+        if (dictionary.Count == 0) return dictionary;
+        if (dictionary.Capacity > 1000) return [];
+        dictionary.Clear();
+        return dictionary;
     }
 
     public int Bound(int index)
     {
-        int found = Find(Kinds.Bound, index, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Bound, index, 0, 0, _rules.AddBound(index));
+        uint mark = TermTable.Mark(Kinds.Bound, index, 0);
+        int found = Find(mark, 0, Kinds.Bound, index, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddBound(index));
     }
 
     public int Free(int index, int type)
     {
-        int found = Find(Kinds.Free, index, type, 0);
-        return found != 0 ? found : Enter(Kinds.Free, index, type, 0, _rules.AddFree(index, type));
+        uint mark = TermTable.Mark(Kinds.Free, index, type);
+        int found = Find(mark, type, Kinds.Free, index, type);
+        return found != 0 ? found : Enter(mark, _rules.AddFree(index, type));
     }
 
     public int Sort(int level)
     {
-        int found = Find(Kinds.Sort, level, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Sort, level, 0, 0, _rules.AddSort(level));
+        uint mark = TermTable.Mark(Kinds.Sort, level, 0);
+        int found = Find(mark, level, Kinds.Sort, level, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddSort(level));
     }
 
     public int Constant(int name, int levels)
     {
-        int found = Find(Kinds.Constant, name, levels, 0);
-        return found != 0 ? found : Enter(Kinds.Constant, name, levels, 0, _rules.AddConstant(name, levels));
+        uint mark = TermTable.Mark(Kinds.Constant, name, levels);
+        int found = Find(mark, levels, Kinds.Constant, name, levels);
+        return found != 0 ? found : Enter(mark, _rules.AddConstant(name, levels));
     }
 
     public int Apply(int function, int argument)
     {
-        int arguments = ArgumentCount(function) + 1;
-        int found = Find(Kinds.Apply, function, argument, arguments);
-        return found != 0 ? found : Enter(Kinds.Apply, function, argument, arguments, _rules.AddApply(function, argument));
+        uint mark = TermTable.Mark(Kinds.Apply, function, argument);
+        int found = Find(mark, Math.Max(function, argument), Kinds.Apply, function, argument);
+        return found != 0 ? found : Enter(mark, _rules.AddApply(function, argument));
     }
 
     /// <summary>A lambda or a "for all".</summary>
     public int Binder(int kind, int type, int body)
     {
-        int found = Find(kind, type, body, 0);
-        return found != 0 ? found : Enter(kind, type, body, 0, _rules.AddBinder(kind == Kinds.Lambda, type, body));
+        uint mark = TermTable.Mark(kind, type, body);
+        int found = Find(mark, Math.Max(type, body), kind, type, body);
+        return found != 0 ? found : Enter(mark, _rules.AddBinder(kind == Kinds.Lambda, type, body));
     }
 
     public int Let(int type, int value, int body)
     {
-        int found = Find(Kinds.Let, type, value, body);
-        return found != 0 ? found : Enter(Kinds.Let, type, value, body, _rules.AddLet(type, value, body));
+        uint mark = TermTable.Mark(Kinds.Let, type, value, body);
+        int found = Find(mark, Math.Max(type, Math.Max(value, body)), Kinds.Let, type, value, body);
+        return found != 0 ? found : Enter(mark, _rules.AddLet(type, value, body));
     }
 
     public int Projection(int family, int number, int of)
     {
-        int found = Find(Kinds.Projection, family, number, of);
-        return found != 0 ? found : Enter(Kinds.Projection, family, number, of, _rules.AddProjection(family, number, of));
+        uint mark = TermTable.Mark(Kinds.Projection, family, number, of);
+        int found = Find(mark, of, Kinds.Projection, family, number, of);
+        return found != 0 ? found : Enter(mark, _rules.AddProjection(family, number, of));
     }
 
     /// <summary>A text, by the number of a name that has nothing but this text in it.</summary>
     public int Text(int name)
     {
-        int found = Find(Kinds.Text, name, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Text, name, 0, 0, _rules.AddText(name));
+        uint mark = TermTable.Mark(Kinds.Text, name, 0);
+        int found = Find(mark, 0, Kinds.Text, name, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddText(name));
     }
 
     public int Number(BigInteger value)
     {
         if (value <= int.MaxValue)
         {
-            int found = Find(Kinds.Number, (int)value, 0, 0);
-            return found != 0 ? found : Enter(Kinds.Number, (int)value, 0, 0, _rules.AddNumber(value));
+            uint mark = TermTable.Mark(Kinds.Number, (int)value, 0);
+            int found = Find(mark, 0, Kinds.Number, (int)value, 0);
+            return found != 0 ? found : Enter(mark, _rules.AddNumber(value));
         }
         if (_largeNumberTerms.TryGetValue(value, out int term)) return term;
-        term = _rules.AddNumber(value);
-        Node node = _rules.Term(term);
-        Enter(Kinds.Number, node.First, node.Second, node.Third, term);
+        term = Made(_rules.AddNumber(value));
         AddLargeNumber(value, term);
         return term;
     }
@@ -260,9 +258,9 @@ public sealed partial class Steps
     /// <summary>One more value for a list of values.</summary>
     public int Values(int value, int rest)
     {
-        int count = _rules.Term(rest).Third + 1;
-        int found = Find(Kinds.Values, rest, value, count);
-        return found != 0 ? found : Enter(Kinds.Values, rest, value, count, _rules.AddValues(rest, value));
+        uint mark = TermTable.Mark(Kinds.Values, rest, value);
+        int found = Find(mark, Math.Max(rest, value), Kinds.Values, rest, value);
+        return found != 0 ? found : Enter(mark, _rules.AddValues(rest, value));
     }
 
     // ---- applications

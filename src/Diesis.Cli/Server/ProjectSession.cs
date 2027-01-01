@@ -195,7 +195,7 @@ internal sealed class ProjectSession(int jobs, double secondLimit)
             try
             {
                 // What earlier questions asked for can be in modules that this one does not import.
-                using var together = new CompiledLibrary(library.Folders);
+                using var together = new CompiledLibrary(library.Folders) { ProjectLean = library.ProjectLean };
                 _kept = Make(together, stop);
                 return;
             }
@@ -243,7 +243,7 @@ internal sealed class ProjectSession(int jobs, double secondLimit)
         int exit = CheckExport.RunFor(host, "the compiled modules", jobs, null);
         if (exit == CheckExport.ExitAccepted && host.WasAccepted && kept is not null)
         {
-            verdict = new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = "Every declaration was checked." };
+            verdict = new SessionAnswer { Verdict = QuestionVerdict.Accepted, Reason = CheckExport.WhatWasCheckedSentence(kept.Count) };
             return kept;
         }
         if (exit is not (CheckExport.ExitRejected or CheckExport.ExitDeclined)) throw new InvalidOperationException($"The check ended with status {exit}.");

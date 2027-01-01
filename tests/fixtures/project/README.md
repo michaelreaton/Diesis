@@ -17,3 +17,7 @@ To make one again: unpack a zip, delete `.lake`, run `lake build` with the Lean 
 `LEAN_PATH=.lake/build/lib/lean xargs -d '\n' leanexport Small -- < Small.names > Small.ndjson`. In
 the `.trace` files the folders of the machine were replaced by `/home/lean`. Of the build only
 the `.olean`, `.ir` and `.trace` files are kept.
+
+Lean 4.33.1, 4.34.0 and 4.34.1 have no `leanexport`. Their exports come from [lean4export](https://github.com/leanprover/lean4export), `v4.33.0` for the first
+and `v4.34.0` for the others, built with the version itself. Their zips have one module more, `Cases.Native`: a theorem that these versions accept because they run
+compiled code, and that Diesis has to decline.

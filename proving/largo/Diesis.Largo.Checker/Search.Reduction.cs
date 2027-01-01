@@ -11,22 +11,22 @@ namespace Diesis.Largo;
 public sealed partial class Search
 {
     /// <summary>The calculations that can give a number of any size.</summary>
-    private const int Power = 3, ShiftLeft = 12;
+    private const int Times = 2, Power = 3, ShiftLeft = 12;
 
     /// <summary>Everything but definitions and numbers.</summary>
     /// <param name="cheaply">Whether what a projection looks at is reduced without definitions, too.</param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private int Reduce(int term, bool cheaply)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         if (Kind(term) is not (Kinds.Apply or Kinds.Let or Kinds.Projection)) return 0;
-        int what = cheaply ? ReducedCheaply : Reduced, known = Known(what, term);
+        int what = cheaply ? TermFacts.ReducedCheaply : TermFacts.Reduced, known = _known.Get(what, term);
         if (known != 0) return known == None ? 0 : known;
-        if (cheaply && Known(Reduced, term) == None) return 0;
+        if (cheaply && _known.Get(TermFacts.Reduced, term) == None) return 0;
+        GoDeeper();
         int fact = 0;
         for (int now = term, next; (next = Step(fact, term, now, cheaply)) != 0; now = _steps.Right(fact)) fact = next;
-        Remember(what, term, fact == 0 ? None : fact);
-        return fact;
+        _known.Set(what, term, fact == 0 ? None : fact);
+        return GoBack(fact);
     }
 
     /// <summary>One more step, or zero if there is none.</summary>
@@ -41,7 +41,9 @@ public sealed partial class Search
                 return _steps.LetValue(before, term);
             case Kinds.Projection:
                 int of = _steps.Term(now).Third, reduces = cheaply ? Reduce(of, true) : ReduceFully(of);
-                return IsConstructor(_steps.After(reduces, of)) ? _steps.Project(before, term, reduces) : 0;
+                int inside = _steps.After(reduces, of);
+                if (IsConstructor(inside)) return _steps.Project(before, term, reduces);
+                return IsFieldOfText(inside) ? _steps.TextOpens(before, term, reduces) : 0;
             case Kinds.Apply:
                 break;
             default:
@@ -71,6 +73,13 @@ public sealed partial class Search
         if (head.Kind != Kinds.Constant) return false;
         KnownConstant? known = _steps.Constants[head.First];
         return known?.Kind == ConstantKind.Constructor && _steps.ArgumentCount(term) == known.LeadingParameters + known.Fields;
+    }
+
+    /// <summary>Whether this is a field of a text. The first one has its bytes, and no term with a type looks into the other one.</summary>
+    private bool IsFieldOfText(int term)
+    {
+        Node node = _steps.Term(term);
+        return node.Kind == Kinds.Projection && Kind(node.Third) == Kinds.Text;
     }
 
     /// <summary>A recursor with its arguments. The answer is zero if it is stuck.</summary>
@@ -108,8 +117,8 @@ public sealed partial class Search
             reduces = _steps.NumberOpens(reduces, major);
             return true;
         }
-        // The rules cannot open a text yet, so a recursor or a projection is stuck there.
         if (IsConstructor(now)) return true;
+        // A text is a value of a structure, too.
         int expanded = family.HasEta ? Expand(now, recursor, family) : 0;
         reduces = _steps.InTurn(reduces, expanded);
         return expanded != 0;
@@ -200,6 +209,9 @@ public sealed partial class Search
         // The rules do not calculate such a number, and to unfold the definition would never end.
         bool grows = operation switch { Power => one > 1, ShiftLeft => !one.IsZero, _ => false };
         if (grows && other > 1 << 24) throw new NoAnswerException("a power or a shift is too large");
+        // A product they make first, and then they look at its size. That can take minutes, and .NET has no number of more than 2,147,483,584 bits.
+        // It has as many bits as both factors together, or one less. So they are never asked for one that they refuse, and now and then not for one that would just fit.
+        if (operation == Times && one.GetBitLength() + other.GetBitLength() > Trees.MostBits) throw new NoAnswerException("a product is too large");
         return _steps.Calculate(before, term, leftReduces, rightReduces);
     }
 
@@ -207,10 +219,10 @@ public sealed partial class Search
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int ReduceFully(int term)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         if (Kind(term) is Kinds.Sort or Kinds.ForAll or Kinds.Lambda or Kinds.Number or Kinds.Text or Kinds.Free) return 0;
-        int known = Known(ReducedFully, term);
+        int known = _known.Get(TermFacts.ReducedFully, term);
         if (known != 0) return known == None ? 0 : known;
+        GoDeeper();
         int fact = 0;
         while (true)
         {
@@ -224,7 +236,7 @@ public sealed partial class Search
             if (Definition(now) is null) break;
             fact = _steps.Unfold(fact, term);
         }
-        Remember(ReducedFully, term, fact == 0 ? None : fact);
-        return fact;
+        _known.Set(TermFacts.ReducedFully, term, fact == 0 ? None : fact);
+        return GoBack(fact);
     }
 }

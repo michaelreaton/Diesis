@@ -486,7 +486,7 @@ internal sealed partial class WhoDecides
     {
         CodeAssembly core = _library.Load("System.Private.CoreLib");
         if (!core.TryFindType(name, out TypeDefinitionHandle type)) throw new NotModeledException($"the type {name}");
-        return CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, (byte)SignatureTypeKind.Class));
+        return CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, 0));
     }
 
     private static string TextOf(Instance @in, ModelValue name)

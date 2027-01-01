@@ -158,6 +158,11 @@ theorem the_fee_is_one (tariff : Tariff) (exact : ExactClass "Diesis.Samples.Tar
 theorem the_fee_at_night (tariff : NightTariff) (amount : BitVec 32) : (Overridden.OfSealed tariff amount).returns fun r => r = (tariff.Base + amount) * 2#32 + tariff.Hour + tariff.Extra := by
   simp [Overridden.OfSealed, NightTariff.Price, Tariff.Price]
 
+/-- What it means to sort: the same numbers, each as often as before, and none stands behind a larger one. -/
+theorem smallest_come_first (values : Array (BitVec 32)) : (QueriesInOrder.Smallest values).returns fun r =>
+    r.toList.Perm values.toList ∧ ∀ i j (h : j < r.size) (g : i ≤ j), (r[i]'(Nat.lt_of_le_of_lt g h)).toInt ≤ r[j].toInt :=
+  ⟨sortBy_perm .., fun i j h g => sortBy_sle_le values i j h g⟩
+
 /-- The table is a part of the code. -/
 theorem no_month_is_longer (month : BitVec 32) : (StaticFields.DaysIn month).returns fun r => r.toNat ≤ 31 := by
   have all : ∀ i : Fin 12, (StaticFields.Days.getD i.val 0#32).toNat ≤ 31 := by decide

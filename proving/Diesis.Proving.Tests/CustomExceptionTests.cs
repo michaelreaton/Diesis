@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -520,7 +519,7 @@ public class CustomExceptionTests
             }
         }, path =>
         {
-            var context = new AssemblyLoadContext("written", isCollectible: true);
+            var context = LoadedCopies.New("written");
             // From memory, since Windows does not delete the file of an assembly that is loaded.
             using var file = new MemoryStream(File.ReadAllBytes(path));
             Type user = context.LoadFromStream(file).GetType("Written.User")!;
@@ -541,7 +540,6 @@ public class CustomExceptionTests
                 modeled++;
                 Assert.Equal(thrown, Assert.IsType<ThrowStep>(model.Root.Step).Exception);
             }
-            context.Unload();
             Assert.True(modeled > 250 && another > 0, $"{modeled} of {all.Length} have a model, and {another} throw another exception");
         });
     }
@@ -589,7 +587,7 @@ public class CustomExceptionTests
             string path = CompiledCodeSupport.Samples(optimized);
             CodeModels models = CompiledCodeTests.ModelsOf(path, "Diesis.Samples.Refused.OwnException");
             var runner = new ModelRunner(models);
-            var context = new System.Runtime.Loader.AssemblyLoadContext("own-exception", isCollectible: true);
+            var context = LoadedCopies.New("own-exception");
             MethodModel model = models.Methods.Single(m => m.Model.Method.Name == "OwnException").Model;
             MethodBase compiled = CompiledCodeSupport.Loaded(context.LoadFromAssemblyPath(path), model.Method);
             foreach (int x in (int[])[-1, 0, 1])
@@ -598,7 +596,6 @@ public class CustomExceptionTests
                 Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"{optimized} {x}: model {ends}, dotnet {exception ?? "returns"}");
                 Assert.Equal(x < 0 ? "Diesis.Samples.StrangeException" : null, exception);
             }
-            context.Unload();
         }
     }
 

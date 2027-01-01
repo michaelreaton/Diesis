@@ -29,6 +29,7 @@ internal sealed class ChangedReport
     /// <summary>Whether the kernel checked the whole export, with or without a record.</summary>
     public bool CheckedAll { get; set; }
 
+    /// <summary>How many the export has. Known once it is compared with a record or accepted.</summary>
     public int Declarations { get; set; }
     public Group Changed { get; set; } = Group.None;
     public Group Affected { get; set; } = Group.None;
@@ -84,7 +85,7 @@ internal sealed class ChangedReport
         o.WriteLine($"Time       {Seconds(CompareSeconds + CheckSeconds + WriteSeconds)}: {Seconds(CompareSeconds)} to compare, "
             + $"{Seconds(CheckSeconds)} to check, {Seconds(WriteSeconds)} to write the record");
         o.WriteLine(!accepted ? "VERDICT   rejected: the kernel does not accept every declaration; its report is above"
-            : CheckedAll ? "VERDICT   accepted: every declaration was checked"
+            : CheckedAll || Declarations == 0 ? "VERDICT   accepted: " + CheckExport.WhatWasChecked(Declarations)
             : "VERDICT   accepted: every declaration was checked, now or in the run that the record is from");
     }
 

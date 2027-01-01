@@ -47,7 +47,7 @@ public class LoopNestsTests
     public void Where_ways_meet_the_model_gives_the_same(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(5);
         var wrong = new List<string>();
@@ -56,11 +56,12 @@ public class LoopNestsTests
         using (CodeLibrary library = CodeLibrary.Beside(path), asBefore = CodeLibrary.Beside(path))
         {
             library.RoundsMeet = true;
-            CodeAssembly samples = library.Open(path);
+            // Opened once each: the types of a file that is opened again are others.
+            CodeAssembly samples = library.Open(path), samplesBefore = asBefore.Open(path);
             foreach (string type in samples.Metadata.TypeDefinitions.Select(h => samples.NameOf(h)).Distinct())
             {
                 if (!type.StartsWith("Diesis.Samples.", StringComparison.Ordinal)) continue;
-                var plain = CodeModels.Find(asBefore.Open(path), type).ToDictionary(static m => m.Handle);
+                var plain = CodeModels.Find(samplesBefore, type).ToDictionary(static m => m.Handle);
                 foreach (CilMethod method in CodeModels.Find(samples, type))
                 {
                     var models = new CodeModels();
@@ -84,7 +85,6 @@ public class LoopNestsTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(8))}");
         Assert.True(compared > 15, $"only {compared} methods");
         CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>

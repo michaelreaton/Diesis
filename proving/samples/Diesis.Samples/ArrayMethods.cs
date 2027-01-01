@@ -55,6 +55,15 @@ internal static class SearchedArrays
     public static List<int> TurnsAList(List<int> values) { values.Reverse(); values.Add(values.Count); return values; }
     public static int[] Turned(int[] values) { var turned = new int[values.Length]; Array.Copy(values, turned, values.Length); Array.Reverse(turned); return turned; }
 
+    public static void Sorts(int[] values) => Array.Sort(values);
+    public static uint[] SortsWithoutASign(uint[] values) { Array.Sort(values); return values; }
+    public static List<short> SortsAList(List<short> values) { values.Sort(); values.Add(1); return values; }
+    public static int MiddleOf(int[] values) { if (values.Length == 0) return 0; var copy = new int[values.Length]; Array.Copy(values, copy, values.Length); Array.Sort(copy); return copy[copy.Length / 2]; }
+    public static void SortsLetters(char[] values) => values.AsSpan().Sort();
+    public static void SortsAnswers(bool[] values) => Array.Sort(values);
+    public static void SortsWide(Int128[] values) => Array.Sort(values);
+    public static void SortsWideWithoutASign(UInt128[] values) => values.AsSpan().Sort();
+
     public static void ClearsAPart(int[] values, int start, int count) => Array.Clear(values, start, count);
     public static void ClearsAll(long[] values) => Array.Clear(values, 0, values.Length);
     public static void ClearsTheEnd(byte[] values, int start) { if ((uint)start < (uint)values.Length) Array.Clear(values, start, values.Length - start); }
@@ -67,6 +76,8 @@ internal static class SortedNumbers
 {
     public static double Median(double[] values) { if (values.Length == 0) return double.NaN; var copy = new double[values.Length]; Array.Copy(values, copy, values.Length); Array.Sort(copy); return copy[copy.Length / 2]; }
     public static void InPlace(double[] values) => Array.Sort(values);
+    public static void InASpan(double[] values) => values.AsSpan().Sort();
+    public static float SmallestOfASpan(float[] values) { if (values.Length == 0) return 0; values.AsSpan().Sort(); return values[0]; }
     public static double SmallestOf(List<double> values, double other) { values.Add(other); values.Sort(); return values[0]; }
     public static double[] NoNumbers(int n) { var made = new double[n & 7]; Array.Fill(made, double.NaN); return made; }
     public static double Waves(double a, double b) => Math.Sin(a) + Math.Cos(b) * Math.Tan(a) - Math.Atan2(a, b);
@@ -81,7 +92,8 @@ internal static class RefusedArrayMethods
     public static void OfRows(int[][] rows, int[][] into) => Array.Copy(rows, into, rows.Length);
     public static void ByAName(string[] values) => Array.Sort(values);
     public static void WithLongNumbers(int[] values, long count) { var into = new int[5]; Array.Copy(values, into, count); }
-    public static void SortsIntegers(int[] values) => Array.Sort(values);
+    public static void SortsDecimals(decimal[] values) => Array.Sort(values);
+    public static void SortsDecimalsInASpan(decimal[] values) => values.AsSpan().Sort();
     public static void IntoTheCallers(int[] from, int[] into) => Array.Copy(from, into, from.Length);
     public static void AddsRows(List<int[]> rows, List<int[]> more) => rows.AddRange(more);
     public static void AddsSacks(List<Sack> sacks, List<Sack> more) => sacks.AddRange(more);

@@ -86,7 +86,7 @@ theorem learnProjections_joined (h : Joined E j) (name place : W) : (j.LearnProj
       · rename_i e; subst e; rfl
       · rfl
     have T : table { m with _constants := cs } = table m := rfl
-    refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ⟨small, fun x q => ?_, fun x q => ?_, fun x q => ?_, fun x q => ?_⟩, ?_⟩
+    refine ⟨g.some, g.room, g.size, g.first, g.nodes, g.numbers, g.roomNumbers, g.sizeNumbers, g.someFacts, g.roomFacts, g.sizeFacts, g.facts, g.firstFact, g.someRows, g.roomRows, g.sizeRows, g.firstRow, ?_, ⟨small, fun x q => ?_, fun x q => ?_, fun x q => ?_, fun x q => ?_⟩, ?_, LevelFactsOk.grow (T := table m) (m := m) (.refl _) rfl rfl (fun x q => ?_) g.kept⟩
     · cases g.rows with
       | none a b => exact .none a b
       | values a l s b c d e => exact .values a l s b c d e
@@ -100,6 +100,7 @@ theorem learnProjections_joined (h : Joined E j) (name place : W) : (j.LearnProj
     · obtain ⟨p, e⟩ := get x; rw [e] at q ⊢; rw [T]; exact g.constants.value x q
     · refine ⟨g.names.type, g.names.zero, g.names.successor, g.names.isTrue, g.names.isFalse, fun x q => ?_, g.names.text⟩
       obtain ⟨p, e⟩ := get x; rw [e] at q ⊢; exact g.names.operation x q
+    · obtain ⟨p, e⟩ := get x; rw [e]; exact q
   refine ⟨h.largo, h.environment, h.run, h.someNames, h.roomNames, h.sizeNames, h.named, h.roomPairs, h.sizePairs, h.keptPairs, h.keptNodes, h.keptNumbers, h.keptTerms, h.unread,
     fun nm a => good (h.good nm a) fun _ => rfl, fun nm a => good (m := released j) (h.goodReleased nm a) fun x => constant_same rfl x, h.pairs, fun nm a x q => ?_⟩
   simp only at q ⊢

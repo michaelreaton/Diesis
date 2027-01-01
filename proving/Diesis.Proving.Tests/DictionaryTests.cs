@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Diesis.Cli;
 using Xunit;
 
@@ -43,7 +42,7 @@ public class DictionaryTests
             string path = CompiledCodeSupport.Samples(optimized);
             CodeModels models = CompiledCodeTests.ModelsWithConditionsOf(path, Samples + method);
             (MethodModel model, string name) = models.Methods[^1];
-            var context = new AssemblyLoadContext("samples", isCollectible: true);
+            var context = LoadedCopies.New("samples");
             var compiled = (MethodInfo)CompiledCodeSupport.Loaded(context.LoadFromAssemblyPath(path), model.Method);
             var runner = new ModelRunner(models);
             CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
@@ -77,7 +76,6 @@ public class DictionaryTests
                     Assert.True(export.Checker.IsDefEq(terms.Of(got), terms.Of(wanted)), $"{call} is not {wanted.Write()}");
                 }
             });
-            context.Unload();
         }
     }
 
@@ -138,6 +136,8 @@ public class DictionaryTests
     [InlineData("Lookups.GivenBack", true)]
     [InlineData("Lookups.ByAProperty", true)]
     [InlineData("Lookups.OfAnException", true)]
+    [InlineData("Lookups.OrderedWhileItIsAsked", true)]
+    [InlineData("Lookups.AnyThatIsAsked", true)]
     [InlineData("Prices.Get", true)]
     [InlineData("Prices.IsKnown", true)]
     public void Only_a_dictionary_that_somebody_else_may_have_made_needs_a_word_about_its_comparer(string method, bool isNeeded)

@@ -25,6 +25,7 @@ BitVec.sdiv
 BitVec.sdivOverflow
 BitVec.setWidth
 BitVec.signExtend
+BitVec.sle
 BitVec.slt
 BitVec.smulOverflow
 BitVec.srem
@@ -32,6 +33,7 @@ BitVec.sshiftRight'
 BitVec.ssubOverflow
 BitVec.toNat
 BitVec.uaddOverflow
+BitVec.ule
 BitVec.ult
 BitVec.umulOverflow
 BitVec.usubOverflow
@@ -114,6 +116,7 @@ Dotnet.Decimal.ceiling
 Dotnet.Decimal.div
 Dotnet.Decimal.eq
 Dotnet.Decimal.floor
+Dotnet.Decimal.le
 Dotnet.Decimal.lt
 Dotnet.Decimal.mul
 Dotnet.Decimal.neg
@@ -168,6 +171,7 @@ Dotnet.Double.sin
 Dotnet.Double.sinh
 Dotnet.Double.sort
 Dotnet.Double.sort_perm
+Dotnet.Double.sortsBefore
 Dotnet.Double.sqrt
 Dotnet.Double.sub
 Dotnet.Double.tan
@@ -407,6 +411,7 @@ Dotnet.Single.sin
 Dotnet.Single.sinh
 Dotnet.Single.sort
 Dotnet.Single.sort_perm
+Dotnet.Single.sortsBefore
 Dotnet.Single.sqrt
 Dotnet.Single.sub
 Dotnet.Single.tan
@@ -467,6 +472,7 @@ Dotnet.aligned
 Dotnet.areTooMany
 Dotnet.areTooManyUnits
 Dotnet.binary
+Dotnet.boolLe
 Dotnet.bytesOf
 Dotnet.compareUnits
 Dotnet.copy
@@ -475,6 +481,7 @@ Dotnet.dateUnits
 Dotnet.decimal
 Dotnet.decoded
 Dotnet.decodedInto
+Dotnet.down
 Dotnet.emptyText
 Dotnet.encoded
 Dotnet.encodedInto
@@ -507,6 +514,8 @@ Dotnet.readWhole
 Dotnet.recursion
 Dotnet.sameLetters
 Dotnet.signed
+Dotnet.sortBy
+Dotnet.sortBy_perm
 Dotnet.spaces
 Dotnet.spanInFormat
 Dotnet.spanUnits

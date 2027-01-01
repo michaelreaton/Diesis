@@ -198,7 +198,7 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
             foreach (CodeAssembly one in WithReferences(assembly, core))
             {
                 if (!one.TryFindType(plain, out TypeDefinitionHandle handle)) continue;
-                CilType found = one.Types.GetTypeFromDefinition(one.Metadata, handle, (byte)(CodeTypes.IsStruct(one, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class));
+                CilType found = one.Types.GetTypeFromDefinition(one.Metadata, handle, 0);
                 // `System.Int32` is what a signature calls `int`.
                 return CodeTypes.AsInSignature(found);
             }

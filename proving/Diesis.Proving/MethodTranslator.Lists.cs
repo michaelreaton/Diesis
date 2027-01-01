@@ -215,6 +215,10 @@ internal sealed partial class MethodTranslator
                 Pop(state, instruction);
                 Write(state, list, _values.Calculate(RealFunction.Of(element, "sort"), content), instruction);
                 return true;
+            case "Sort" when count == 0 && OrderOf(listed) is { } order and not (KeyOrder.Double or KeyOrder.Single or KeyOrder.Decimal):
+                Pop(state, instruction);
+                Write(state, list, _values.Sort(order, false, content, content), instruction);
+                return true;
             case "Clear":
                 Pop(state, instruction);
                 Write(state, list, _values.EmptyArray(element), instruction);
@@ -367,9 +371,17 @@ internal sealed partial class MethodTranslator
                 Pop(state, instruction);
                 return CopyElements(first, _values.Literal(32, 0), into, at, _values.Length(Elements(first)), ref place);
             }
+            // .NET sorts the bytes of the array as numbers of the type in the call. The compiler takes the type of the elements.
+            case ("Sort", 1) when callee.TypeArguments is [var named] && Elements(first).Type.Element != TypeOf(named, instruction):
+                throw Refuse("a value of another type than its place", instruction);
             case ("Sort", 1) when callee.TypeArguments is [{ Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Double or PrimitiveTypeCode.Single } element]:
                 Pop(state, instruction);
                 Write(state, first, _values.Calculate(RealFunction.Of(CodeTypes.Of(element), "sort"), Elements(first)), instruction);
+                return true;
+            // Of whole numbers, those that are equal are the same, so it does not matter how .NET sorts them.
+            case ("Sort", 1) when callee.TypeArguments is [var sorted] && OrderOf(sorted) is { } order and not (KeyOrder.Double or KeyOrder.Single or KeyOrder.Decimal):
+                Pop(state, instruction);
+                Write(state, first, _values.Sort(order, false, Elements(first), Elements(first)), instruction);
                 return true;
             case ("Fill" or "Clear" or "Copy" or "CopyTo" or "Sort" or "IndexOf" or "LastIndexOf", _):
                 throw Refuse($"the method {callee.Display}", instruction);

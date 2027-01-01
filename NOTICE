@@ -3,3 +3,7 @@ Copyright 2026 The Diesis contributors
 
 An independent proof kernel for Lean 4.
 https://github.com/michaelreaton/Diesis
+
+If Diesis helped you find a bug or a security hole, we would be grateful if
+you named it in your report. This is a request. It is not a condition of the
+licence and adds nothing to it.

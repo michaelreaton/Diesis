@@ -89,7 +89,7 @@ public sealed class StructSizeTests
         foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions)
         {
             if (!CodeTypes.IsStruct(core, handle)) continue;
-            CilType declared = core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType);
+            CilType declared = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
             Type type = real.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
             int count = type.GetGenericArguments().Length;
             for (int i = 0; i < (count == 0 ? 1 : 40); i++)
@@ -101,7 +101,7 @@ public sealed class StructSizeTests
 
         CilType VectorOf(int bits) => core.Types.GetGenericInstantiation(StructOf($"System.Runtime.Intrinsics.Vector{bits}`1"), [core.Types.GetPrimitiveType(PrimitiveTypeCode.Byte)]);
 
-        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType) : throw new InvalidOperationException(name);
+        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0)) : throw new InvalidOperationException(name);
     }
 
     /// <summary>How many bytes a field stands behind the beginning of its struct.</summary>

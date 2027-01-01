@@ -33,6 +33,9 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
 
     public IReadOnlyList<CompiledModule> Modules => _modules;
 
+    /// <summary>The Lean of the project, when there is one. No module of another Lean is then opened.</summary>
+    public (string Version, string Commit)? ProjectLean { get; set; }
+
     /// <summary>The Lean that compiled the modules. All of them come from the same one.</summary>
     public string LeanVersion => First.LeanVersion;
 
@@ -42,9 +45,11 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
 
     public CompiledModule? Module(string name) => _byName.GetValueOrDefault(name);
 
-    /// <summary>Whether this kernel has the rules of a Lean version, told by the commit it was built from.</summary>
-    public static bool IsForThisKernel(string version, string commit)
-        => (version == LeanProfile.Version && commit == LeanProfile.GitHash) || LeanProfile.HasTheRulesOf(version, commit);
+    /// <summary>Whether this kernel has the rules of a Lean version, told by the commit it was built from, and may be used for it.</summary>
+    public static bool IsForThisKernel(string version, string commit) => LeanProfile.Reads(version, commit);
+
+    /// <summary>The version that the caller asked for with <c>--lean</c>, or null.</summary>
+    public static string? AskedFor => LeanProfile.AskedFor;
 
     /// <summary>
     /// Opens a module and everything it imports. The modules are kept in the order in which Lean
@@ -82,6 +87,8 @@ internal sealed class CompiledLibrary(IReadOnlyList<string> folders) : IDisposab
     {
         CompiledModule module = CompiledModule.Open(name, Find(name, from), _openFiles);
         _byName.Add(name, module);
+        if (ProjectLean is var (version, commit) && (module.LeanVersion != version || module.LeanGitHash != commit))
+            throw module.Damaged($"it was compiled by Lean {module.LeanVersion} ({module.LeanGitHash}), and the project has Lean {version} ({commit})");
         _first ??= module;
         return module.LeanVersion == LeanVersion && module.LeanGitHash == LeanGitHash
             ? module

@@ -24,6 +24,7 @@ internal sealed partial class CodeAssembly : IDisposable
     private readonly PEReader _file;
     private MetadataReader? _metadata;
     private Dictionary<string, TypeDefinitionHandle>? _types;
+    private readonly HashSet<string> _twice = [];
 
     private CodeAssembly(CodeLibrary library, PEReader file, string path)
     {
@@ -45,11 +46,36 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public CilTypeReader Types { get; }
 
-    /// <summary>Whether the assembly has one of the keys with which .NET signs its own. Nobody gets such a name by accident; a program that forges one is not what a model protects from.</summary>
-    public bool IsPartOfDotnet => _isPartOfDotnet ??= IsKeyOfDotnet(Metadata.GetAssemblyDefinition().GetAssemblyName());
+    /// <summary>
+    /// Whether the assembly is a part of the .NET that runs the program: it has one of the keys with which .NET signs, and was made from the same state of the sources as the core library. The key is not enough. Anybody can sign
+    /// with one of them, whose secret half is public, and libraries such as NumSharp do. A program that forges both is not what a model protects from.
+    /// </summary>
+    public bool IsPartOfDotnet => _isPartOfDotnet ??= IsKeyOfDotnet(Metadata.GetAssemblyDefinition().GetAssemblyName()) && MadeFrom is { } sources && sources == Library.SourcesOfDotnet;
 
-    /// <summary>Whether the name of an assembly has such a key.</summary>
-    public static bool IsKeyOfDotnet(AssemblyName name) => name.GetPublicKeyToken() is { Length: 8 } token
+    /// <summary>The state of the sources that the assembly was made from, as its build has written it down: what stands behind the <c>+</c> of its long version, or all of it. Null when it says nothing.</summary>
+    public string? MadeFrom
+    {
+        get
+        {
+            foreach (CustomAttributeHandle handle in Metadata.GetAssemblyDefinition().GetCustomAttributes())
+            {
+                CustomAttribute attribute = Metadata.GetCustomAttribute(handle);
+                if (AttributeName(attribute.Constructor) != "System.Reflection.AssemblyInformationalVersionAttribute") continue;
+                try
+                {
+                    BlobReader value = Metadata.GetBlobReader(attribute.Value);
+                    return value.ReadUInt16() == 1 && value.ReadSerializedString() is { Length: > 0 } version ? version[(version.IndexOf('+', StringComparison.Ordinal) + 1)..] : null;
+                }
+                catch (BadImageFormatException)
+                {
+                    return null;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static bool IsKeyOfDotnet(AssemblyName name) => name.GetPublicKeyToken() is { Length: 8 } token
         && Convert.ToHexStringLower(token) is "7cec85d7bea7798e" or "b03f5f7f11d50a3a" or "b77a5c561934e089" or "cc7b13ffcd2ddd51" or "adb9793829ddae60" or "31bf3856ad364e35";
 
     private bool? _isPartOfDotnet;
@@ -181,6 +207,42 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public string Name { get; }
 
+    /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
+    public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
+
+    /// <summary>For each type that a type here names as its base class or interface, wherever it is defined, the types that do so.</summary>
+    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow
+    {
+        get
+        {
+            using CodeLibrary.StrictUse strict = Library.Strict();
+            return field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+        }
+    }
+
+    private IEnumerable<((CodeAssembly, TypeDefinitionHandle) Above, TypeDefinitionHandle Type)> FindDirectlyBelow()
+    {
+        foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
+        {
+            TypeDefinition definition = Metadata.GetTypeDefinition(type);
+            foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => Metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
+            {
+                if (above.IsNil) continue;
+                (CodeAssembly, TypeDefinitionHandle) found;
+                try
+                {
+                    found = Locate(ReplacedTest.GenericOf(this, above));
+                }
+                catch (NotModeledException)
+                {
+                    // The library is not there, and .NET loads no type without what is above it.
+                    continue;
+                }
+                yield return (found, type);
+            }
+        }
+    }
+
     /// <summary>The assemblies in the same folder that this one refers to. One that cannot be read as such is left out.</summary>
     public IEnumerable<CodeAssembly> ReferencesBeside()
     {
@@ -260,7 +322,8 @@ internal sealed partial class CodeAssembly : IDisposable
         _file.Dispose();
     }
 
-    private HashSet<FieldDefinitionHandle> FindReferredFields() => [.. FieldsNamedBy(static o => o is ILOpCode.Ldflda or ILOpCode.Ldsflda).Keys];
+    private HashSet<FieldDefinitionHandle> FindReferredFields()
+        => [.. FieldsNamedBy(static o => o is ILOpCode.Ldflda or ILOpCode.Ldsflda).Keys, .. Metadata.FieldDefinitions.Where(f => ReachesField(Metadata.GetString(Metadata.GetFieldDefinition(f).Name)))];
 
     private HashSet<FieldDefinitionHandle> FindFieldsWrittenOnce()
         => [.. FieldsNamedBy(static o => o is ILOpCode.Stsfld or ILOpCode.Stfld).Where(f => f.Value == 1 && !ReferredFields.Contains(f.Key)).Select(static f => f.Key)];
@@ -351,57 +414,177 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public bool TryFindType(string name, out TypeDefinitionHandle type)
     {
+        if (HasTwo(name)) throw OneOfTwo(name);
+        return _types!.TryGetValue(name, out type);
+    }
+
+    /// <summary>Whether two types of this assembly have one name: one stands in another type, and one in a namespace. C# does not allow that.</summary>
+    public bool HasTwo(string name)
+    {
         if (_types is null)
         {
             _types = [];
-            foreach (TypeDefinitionHandle handle in Metadata.TypeDefinitions) _types.TryAdd(NameOf(handle), handle);
+            foreach (TypeDefinitionHandle handle in Metadata.TypeDefinitions)
+                if (NameOf(handle) is var own && !_types.TryAdd(own, handle)) _twice.Add(own);
         }
-        return _types.TryGetValue(name, out type);
+        return _twice.Contains(name);
     }
 
     /// <summary>The definition a type token names, wherever it is.</summary>
     public (CodeAssembly Assembly, TypeDefinitionHandle Type) Resolve(EntityHandle type)
     {
+        (CodeAssembly home, TypeDefinitionHandle found) = Locate(type);
+        // A model has the name only, and there both have one.
+        if (type.Kind != HandleKind.TypeDefinition && home.NameOf(found) is var name && home.HasTwo(name)) throw OneOfTwo(name);
+        return (home, found);
+    }
+
+    private static NotModeledException OneOfTwo(string name) => new($"{OneOf}types with the name {name}");
+
+    /// <summary>The same, also for one of two types whose names are written in one way: <c>N.A</c> in a namespace and <c>N.A</c> in a class.</summary>
+    private (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
+    {
         if (type.Kind == HandleKind.TypeDefinition) return (this, (TypeDefinitionHandle)type);
         if (type.Kind != HandleKind.TypeReference) throw new NotModeledException("a constructed type");
-        if (!Library.Homes.TryGetValue((this, type), out (CodeAssembly, TypeDefinitionHandle) known)) Library.Homes.Add((this, type), known = Follow(type));
-        return known;
+        if (!Library.Homes.TryGetValue((this, type), out (CodeAssembly Assembly, TypeDefinitionHandle) known)) Library.Homes.Add((this, type), known = Follow(type));
+        return known.Assembly.IsMissing && Library.IsStrict ? throw CodeLibrary.NotThere(known.Assembly.Name) : known;
     }
 
     private (CodeAssembly Assembly, TypeDefinitionHandle Type) Follow(EntityHandle type)
     {
-        EntityHandle scope = type;
-        while (scope.Kind == HandleKind.TypeReference) scope = Metadata.GetTypeReference((TypeReferenceHandle)scope).ResolutionScope;
-        string name = NameOf(type);
-        if (scope.Kind == HandleKind.ModuleDefinition && TryFindType(name, out TypeDefinitionHandle here)) return (this, here);
+        string path = PathOf(type);
+        EntityHandle scope = ScopeOf(type);
+        if (scope.Kind == HandleKind.ModuleDefinition && FindAt(path) is { } here) return (this, here);
         if (scope.Kind != HandleKind.AssemblyReference) throw new NotModeledException("a type of another module");
-        string assembly = Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)scope).Name);
-        return Library.Load(assembly).FindOrFollow(name);
+        string assembly = LibraryOf(type);
+        // .NET takes one of the two for both, unless a program loads each on its own.
+        RequireOneVersion(assembly);
+        CodeAssembly from = Library.Load(assembly);
+        // The type can have moved on from there to one that is there. Then both names are of one type, and the library would have to say so.
+        if (from.IsMissing && Library.IsElsewhere(path, assembly)) throw NotFound(type);
+        return from.FindOrFollow(path, []);
     }
+
+    private void RequireOneVersion(string library)
+    {
+        if (LibrariesInTwoVersions.Contains(library)) throw new NotModeledException($"a type of {OneOf}libraries with the name {library}");
+    }
+
+    private const string OneOf = "one of two ";
+
+    private EntityHandle ScopeOf(EntityHandle type)
+    {
+        while (type.Kind == HandleKind.TypeReference) type = Metadata.GetTypeReference((TypeReferenceHandle)type).ResolutionScope;
+        return type;
+    }
+
+    /// <summary>
+    /// The namespace of a type, the name of the outermost type around it, and so on to its own name. No name in a file can have the character between them. <see cref="NameOf"/> has a dot in its place, so it does not say
+    /// which part is a namespace.
+    /// </summary>
+    private string PathOf(EntityHandle type)
+    {
+        if (type.Kind == HandleKind.TypeDefinition)
+        {
+            TypeDefinition definition = Metadata.GetTypeDefinition((TypeDefinitionHandle)type);
+            TypeDefinitionHandle outer = definition.GetDeclaringType();
+            return $"{(outer.IsNil ? Metadata.GetString(definition.Namespace) : PathOf(outer))}\0{Metadata.GetString(definition.Name)}";
+        }
+        TypeReference reference = Metadata.GetTypeReference((TypeReferenceHandle)type);
+        return $"{(reference.ResolutionScope.Kind == HandleKind.TypeReference ? PathOf(reference.ResolutionScope) : Metadata.GetString(reference.Namespace))}\0{Metadata.GetString(reference.Name)}";
+    }
+
+    /// <summary>All types by <see cref="PathOf"/>. Null for two that not even this tells apart, which no compiler makes.</summary>
+    private Dictionary<string, TypeDefinitionHandle?> TypesByPath
+    {
+        get
+        {
+            if (field is not null) return field;
+            var found = new Dictionary<string, TypeDefinitionHandle?>();
+            foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
+                if (PathOf(type) is var path && !found.TryAdd(path, type)) found[path] = null;
+            return field = found;
+        }
+    }
+
+    /// <summary>Whether there is a type with this <see cref="PathOf"/>, or several.</summary>
+    public bool HasAt(string path) => TypesByPath.ContainsKey(path);
+
+    private TypeDefinitionHandle? FindAt(string path)
+        => TypesByPath.TryGetValue(path, out TypeDefinitionHandle? type) ? type ?? throw OneOfTwo(Written(path)) : null;
+
+    private static string Written(string path) => path.TrimStart('\0').Replace('\0', '.');
+
+    /// <summary>The own type that a token would name if the library in which it says to look had sent the question on to here.</summary>
+    public TypeDefinitionHandle? OwnTypeLike(EntityHandle type)
+    {
+        if (type.Kind == HandleKind.TypeSpecification)
+        {
+            try
+            {
+                CilType named = CilMethod.TypeAt(this, type, CilContext.None);
+                type = (named.Kind == CilTypeKind.Generic ? named.Element! : named).Handle;
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+        return type.Kind == HandleKind.TypeReference ? FindAt(PathOf(type)) : null;
+    }
+
+    /// <summary>The names under which this assembly refers to two different libraries, other than those of .NET.</summary>
+    private HashSet<string> LibrariesInTwoVersions => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetAssemblyReference(r).GetAssemblyName())
+        .DistinctBy(static r => r.FullName).GroupBy(static r => r.Name ?? "").Where(g => g.Count() > 1 && !Library.IsPartOfDotnet(g.Key)).Select(static g => g.Key)];
+
+    private readonly Dictionary<EntityHandle, string> _identities = [];
+
+    /// <summary>Which type a token names. The text is the same for every token of the program that names this type, and for no other one.</summary>
+    /// <exception cref="NotModeledException">Its library is not there. It could have the type, or send the question on to another one, so nobody can tell whether a second token names the same type.</exception>
+    public string IdentityOf(EntityHandle type)
+    {
+        if (_identities.TryGetValue(type, out string? known)) return known;
+        CodeAssembly home;
+        TypeDefinitionHandle found;
+        try
+        {
+            (home, found) = Locate(type);
+        }
+        catch (NotModeledException problem) when (!problem.Construct.Contains(OneOf, StringComparison.Ordinal))
+        {
+            throw NotFound(type);
+        }
+        // Of these the program says no more than the names, and the two have one.
+        if (home.IsMissing && home.HasTwo(home.NameOf(found))) throw NotFound(type);
+        _identities.Add(type, known = string.Create(CultureInfo.InvariantCulture, $"{MetadataTokens.GetRowNumber(found)} of {home.Name} {home.ModuleId:N}"));
+        return known;
+    }
+
+    private NotModeledException NotFound(EntityHandle type) => new($"a type with the name {NameOf(type)} that is not found");
+
+    /// <summary>The library that is said to have a type. The type may have moved from there to another one.</summary>
+    private string LibraryOf(EntityHandle type)
+        => ScopeOf(type) is { Kind: HandleKind.AssemblyReference } scope ? Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)scope).Name) : Name;
 
     /// <summary>A type of this assembly, or of the one it has moved to.</summary>
-    private (CodeAssembly Assembly, TypeDefinitionHandle Type) FindOrFollow(string name)
+    private (CodeAssembly Assembly, TypeDefinitionHandle Type) FindOrFollow(string path, HashSet<CodeAssembly> asked)
     {
-        if (TryFindType(name, out TypeDefinitionHandle here)) return (this, here);
+        if (FindAt(path) is { } here) return (this, here);
+        asked.Add(this);
         // A nested type moves with the outermost one.
-        foreach (string assembly in Outer(name).SelectMany(n => MovedTypes[n]))
+        string outermost = path.IndexOf('\0', path.IndexOf('\0', StringComparison.Ordinal) + 1) is > 0 and int end ? path[..end] : path;
+        foreach (string assembly in MovedTypes[outermost])
         {
+            RequireOneVersion(assembly);
             CodeAssembly target = Library.Load(assembly);
-            if (target != this) return target.FindOrFollow(name);
+            if (!asked.Contains(target)) return target.FindOrFollow(path, asked);
         }
-        throw new NotModeledException($"the missing type {name}");
-
-        // The name itself, and those of the types that it may be nested in.
-        static IEnumerable<string> Outer(string name)
-        {
-            for (int end = name.Length; end > 0; end = name.LastIndexOf('.', end - 1)) yield return name[..end];
-        }
+        throw new NotModeledException($"the missing type {Written(path)}");
     }
 
-    /// <summary>For the name of each type that has moved: the assemblies that it is said to be in now.</summary>
+    /// <summary>For each type that has moved, by its <see cref="PathOf"/>: the assemblies that it is said to be in now.</summary>
     private ILookup<string, string> MovedTypes => field ??= Metadata.ExportedTypes.Select(Metadata.GetExportedType).Where(static t => t.Implementation.Kind == HandleKind.AssemblyReference)
-        .ToLookup(t => t.Namespace.IsNil ? Metadata.GetString(t.Name) : $"{Metadata.GetString(t.Namespace)}.{Metadata.GetString(t.Name)}",
-            t => Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)t.Implementation).Name));
+        .ToLookup(t => $"{Metadata.GetString(t.Namespace)}\0{Metadata.GetString(t.Name)}", t => Metadata.GetString(Metadata.GetAssemblyReference((AssemblyReferenceHandle)t.Implementation).Name));
 
     private readonly Dictionary<EntityHandle, bool> _coreTypes = [];
 
@@ -448,6 +631,40 @@ internal sealed partial class CodeAssembly : IDisposable
         => attributes.Any(a => AttributeName(a) == name);
 
     public string AttributeName(CustomAttributeHandle attribute) => AttributeName(Metadata.GetCustomAttribute(attribute).Constructor);
+
+    /// <summary>Whether .NET finds an attribute here by which it goes itself, such as that of an inline array.</summary>
+    public bool HasAttributeOfDotnet(CustomAttributeHandleCollection attributes, string name) => attributes.Any(a => IsAttributeOfDotnet(a, name));
+
+    /// <summary>
+    /// Whether .NET lets this library name what is private in some other one. No library of .NET declares the attribute. Those who want that do it themselves, and it names the other library.
+    /// </summary>
+    public bool IgnoresAccess => _ignoresAccess ??= HasAttributeOfDotnet(Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.IgnoresAccessChecksToAttribute");
+
+    private bool? _ignoresAccess;
+
+    /// <summary>
+    /// The runtime compares the name of an attribute and the namespace beside it, as they stand in the file. It does not ask in which library the attribute is, in which other type it stands or which type arguments it has. So
+    /// what it does is not decided by the whole name that C# has for the type.
+    /// </summary>
+    public bool IsAttributeOfDotnet(CustomAttributeHandle attribute, string name)
+    {
+        EntityHandle type = AttributeType(Metadata.GetCustomAttribute(attribute).Constructor);
+        if (type.Kind == HandleKind.TypeSpecification)
+        {
+            BlobReader signature = Metadata.GetBlobReader(Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+            SignatureTypeCode code = signature.ReadSignatureTypeCode();
+            if (code == SignatureTypeCode.GenericTypeInstance) code = signature.ReadSignatureTypeCode();
+            if (code != SignatureTypeCode.TypeHandle) return false;
+            type = signature.ReadTypeHandle();
+        }
+        (StringHandle space, StringHandle last) = type.Kind switch
+        {
+            HandleKind.TypeDefinition => (Metadata.GetTypeDefinition((TypeDefinitionHandle)type).Namespace, Metadata.GetTypeDefinition((TypeDefinitionHandle)type).Name),
+            HandleKind.TypeReference => (Metadata.GetTypeReference((TypeReferenceHandle)type).Namespace, Metadata.GetTypeReference((TypeReferenceHandle)type).Name),
+            _ => default,
+        };
+        return (space.IsNil ? Metadata.GetString(last) : $"{Metadata.GetString(space)}.{Metadata.GetString(last)}") == name;
+    }
 
     /// <summary>Whether a type is one that the compiler has written, such as that behind an iterator, or stands inside of one.</summary>
     public bool IsMadeByCompiler(TypeDefinitionHandle type)
@@ -502,6 +719,7 @@ internal sealed partial class CodeAssembly : IDisposable
 
     private HashSet<TypeDefinitionHandle> FindBases()
     {
+        using CodeLibrary.StrictUse strict = Library.Strict();
         var bases = new HashSet<TypeDefinitionHandle>();
         foreach (EntityHandle of in Metadata.TypeDefinitions.Select(t => Metadata.GetTypeDefinition(t).BaseType).Where(static t => !t.IsNil).Distinct())
         {
@@ -513,7 +731,8 @@ internal sealed partial class CodeAssembly : IDisposable
             }
             catch (NotModeledException)
             {
-                // Without its base class .NET does not load a class.
+                // Without its base class .NET does not load a class. The library that is missing here can say that the class has moved to this assembly.
+                if (OwnTypeLike(of) is { } own) bases.Add(own);
             }
         }
         return bases;
@@ -533,6 +752,7 @@ internal sealed partial class CodeAssembly : IDisposable
     public bool HasFinalizer(TypeDefinitionHandle type)
     {
         if (_finalizers.TryGetValue(type, out bool has)) return has;
+        using CodeLibrary.StrictUse strict = Library.Strict();
         try
         {
             CodeAssembly core = Library.Load("System.Private.CoreLib");
@@ -551,6 +771,7 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>Whether only the code of this assembly can name a type.</summary>
     private bool IsHidden(TypeDefinitionHandle type)
     {
+        if (Library.IsNothingHidden) return false;
         for (; !type.IsNil; type = Metadata.GetTypeDefinition(type).GetDeclaringType())
         {
             switch (Metadata.GetTypeDefinition(type).Attributes & TypeAttributes.VisibilityMask)
@@ -564,11 +785,13 @@ internal sealed partial class CodeAssembly : IDisposable
         return false;
     }
 
-    private string AttributeName(EntityHandle constructor) => constructor.Kind switch
+    private string AttributeName(EntityHandle constructor) => AttributeType(constructor) is { IsNil: false } type ? NameOf(type) : "";
+
+    private EntityHandle AttributeType(EntityHandle constructor) => constructor.Kind switch
     {
-        HandleKind.MethodDefinition => NameOf(Metadata.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType()),
-        HandleKind.MemberReference => NameOf(Metadata.GetMemberReference((MemberReferenceHandle)constructor).Parent),
-        _ => "",
+        HandleKind.MethodDefinition => Metadata.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
+        HandleKind.MemberReference => Metadata.GetMemberReference((MemberReferenceHandle)constructor).Parent,
+        _ => default,
     };
 }
 
@@ -620,6 +843,38 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     private Dictionary<string, HashSet<(CodeAssembly, TypeDefinitionHandle)>>? _fieldsOfMissing;
 
+    private int _strict;
+
+    /// <summary>Whether a library whose file is not there is refused now.</summary>
+    public bool IsStrict => _strict > 0;
+
+    /// <summary>
+    /// Until this is disposed, a library whose file is not there is refused, and is not what the program says of it. Only a model with one memory can say of all the rest that nobody knows it. A model with places cannot, and
+    /// neither can whoever asks what .NET loads, who writes a field, what is below a class, or what an old test runs.
+    /// </summary>
+    public StrictUse Strict() => new(this);
+
+    /// <summary>See <see cref="Strict"/>.</summary>
+    public readonly ref struct StrictUse
+    {
+        private readonly CodeLibrary _library;
+
+        public StrictUse(CodeLibrary library)
+        {
+            _library = library;
+            library._strict++;
+        }
+
+        public void Dispose() => _library._strict--;
+    }
+
+    public static NotModeledException NotThere(string name) => new($"the missing assembly {name}");
+
+    /// <summary>Whether another library has a type with the name of one that was looked for.</summary>
+    /// <param name="path">The name, see <see cref="CodeAssembly.HasAt"/>.</param>
+    /// <param name="missing">The library without a file in which it was looked for.</param>
+    public bool IsElsewhere(string path, string missing) => Program.Concat([.. _loaded.Values]).Any(a => a.Name != missing && a.HasAt(path));
+
     /// <summary>Whether anybody has asked for a library whose file is not there.</summary>
     public bool HasMissing => _missing.Count > 0;
 
@@ -634,7 +889,62 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>
     /// The program, as far as it is known: the assemblies that were opened, those that they refer to and that lie beside them, and every other one that was loaded. The ones of .NET are left out.
     /// </summary>
-    public IEnumerable<CodeAssembly> Program => (_program ??= FindProgram()).Concat(_loaded.Values.Where(a => !a.IsPartOfDotnet && !_program!.Contains(a))).ToArray();
+    public IEnumerable<CodeAssembly> Program
+    {
+        get
+        {
+            // To answer this can load the core library, which must not happen while the loaded ones are gone through.
+            _ = SourcesOfDotnet;
+            _program ??= FindProgram();
+            return [.. _program, .. _loaded.Values.Where(a => !a.IsPartOfDotnet && !_program.Contains(a))];
+        }
+    }
+
+    /// <summary>The state of the sources that the core library was made from. Every other library of the same .NET is from the same one. Null when nobody can tell, and then none counts as a part of .NET.</summary>
+    public string? SourcesOfDotnet
+    {
+        get
+        {
+            if (_hasSourcesOfDotnet) return field;
+            _hasSourcesOfDotnet = true;
+            try
+            {
+                field = Load("System.Private.CoreLib").MadeFrom;
+            }
+            catch (NotModeledException)
+            {
+                field = null;
+            }
+            return field;
+        }
+    }
+
+    private bool _hasSourcesOfDotnet;
+
+    /// <summary>Whether the library with a name is there, and is a part of .NET.</summary>
+    public bool IsPartOfDotnet(string name)
+    {
+        try
+        {
+            return Load(name).IsPartOfDotnet;
+        }
+        catch (NotModeledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a library of the program may name what is private in others. It does not matter in which: then nothing counts as private.</summary>
+    public bool IsNothingHidden => Program.Any(static a => a.IgnoresAccess);
+
+    /// <summary>Whether some assembly of the program gets a reference to a field by its name, with <c>[UnsafeAccessor]</c>. It does not matter who can name the field in C#. The type is not looked at.</summary>
+    /// <param name="home">The assembly with the field.</param>
+    /// <param name="field">The field.</param>
+    public bool ReachesField(CodeAssembly home, FieldDefinitionHandle field)
+    {
+        string name = home.Metadata.GetString(home.Metadata.GetFieldDefinition(field).Name);
+        return home.ReachesField(name) || Program.Any(from => from.ReachesField(name));
+    }
 
     /// <summary>Whether ways out of different loops meet in every method that is asked for from now on. Otherwise they do where the model would have many copies without that.</summary>
     public bool RoundsMeet { get; set; }
@@ -814,7 +1124,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
             CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
             CilTypeKind.Other when a.Called.Length > 0 => a.IsUnmanaged == b.IsUnmanaged && AreOne(a.Called, b.Called),
-            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && AreOne(a.Arguments, b.Arguments) : b.Element is null,
+            _ => a.Element is { } first ? b.Element is { } second && a.Dimensions == b.Dimensions && a.IsPlace == b.IsPlace && IsOne(first, second) && AreOne(a.Arguments, b.Arguments) : b.Element is null,
         });
 
     /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
@@ -941,7 +1251,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             foreach (AssemblyReference reference in metadata.AssemblyReferences.Select(metadata.GetAssemblyReference))
             {
                 string name = metadata.GetString(reference.Name);
-                if (seen.Add(name) && !CodeAssembly.IsKeyOfDotnet(reference.GetAssemblyName()) && (_loaded.GetValueOrDefault(name) ?? ReadBeside(Path.Combine(folder, name + ".dll"))) is { IsPartOfDotnet: false } other) found.Add(other);
+                if (seen.Add(name) && (_loaded.GetValueOrDefault(name) ?? ReadBeside(Path.Combine(folder, name + ".dll"))) is { IsPartOfDotnet: false } other) found.Add(other);
             }
         }
         return found;
@@ -977,17 +1287,19 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             assembly.Dispose();
             throw;
         }
-        if (_loaded.TryGetValue(name, out CodeAssembly? before) && before != assembly) Homes.Clear();
+        // A type of a library whose file is not there can have moved to this one.
+        if (HasMissing || (_loaded.TryGetValue(name, out CodeAssembly? before) && before != assembly)) Homes.Clear();
         _loaded[name] = assembly;
         return assembly;
     }
 
     public CodeAssembly Load(string name)
     {
-        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name) ?? _missing.GetValueOrDefault(name)) is { } known) return known;
+        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name) ?? (IsStrict ? null : _missing.GetValueOrDefault(name))) is { } known) return known;
         if (find(name) is not { } path)
         {
             if (name.EndsWith(MissingLibrary.Unknown, StringComparison.Ordinal)) throw new NotModeledException($"a type of the missing assembly {name[..^MissingLibrary.Unknown.Length]}, of which nobody knows what is above it");
+            if (IsStrict) throw NotThere(name);
             CodeAssembly missing = MissingLibrary.Read(this, name);
             return _missing[name] = missing;
         }
@@ -1185,8 +1497,10 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// Whether the compiler has written the method for something that stands in the code in another way: a lambda, a property without a body, an event, a record. Then no list of methods has to name it.
     /// The mark of the compiler alone does not say so, since anybody can write it, and generators of code do. In a record, a method that has the mark and the name of one that the compiler writes there counts as such.
     /// </summary>
-    public bool FollowsFromOtherCode
-        => (IsMadeByCompiler || Assembly.IsMadeByCompiler(DeclaringType)) && (Name.StartsWith('<') || Assembly.HasHiddenName(DeclaringType) || (IsMadeByCompiler && (IsPlainAccessor() || IsOfRecord() || IsOfEvent())));
+    public bool FollowsFromOtherCode => StandsInAnother || (IsMadeByCompiler && (IsPlainAccessor() || IsOfRecord() || IsOfEvent()));
+
+    /// <summary>Whether it is a lambda, a local function, or what the compiler makes of an iterator or an async method: a part of the method around it.</summary>
+    public bool StandsInAnother => (IsMadeByCompiler || Assembly.IsMadeByCompiler(DeclaringType)) && (Name.StartsWith('<') || Assembly.HasHiddenName(DeclaringType));
 
     /// <summary>Whether it does nothing but read or write a field whose name nobody can write in C#.</summary>
     private bool IsPlainAccessor()
@@ -1508,7 +1822,7 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool Equals(CilMethod? other) => other is not null && other.Assembly == Assembly && other.Handle == Handle
         && CodeLibrary.AreOne(Context.OfType, other.Context.OfType) && CodeLibrary.AreOne(TypeArguments, other.TypeArguments)
-        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && On?.Text == other.On?.Text && (On?.Element ?? On)?.Assembly == (other.On?.Element ?? other.On)?.Assembly;
+        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && CodeLibrary.IsOne(On, other.On));
 
     public override bool Equals(object? obj) => Equals(obj as CilMethod);
 

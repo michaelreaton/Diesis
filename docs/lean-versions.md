@@ -43,26 +43,57 @@ independently when using the gate.
 
 The [Arena at 83450d67](https://github.com/leanprover/lean-kernel-arena/blob/83450d67a0c9dfe19ee0a91dd9913bded3784af1/tests/lean-toolchain)
 pins 4.36.0 for generated tests. Of its 278 exports, 251 report that version.
-The default build also recognizes the historical header combinations in
+With `--arena-export` the default build also recognizes the historical header combinations in
 [ExportReader](../src/Diesis.Load/ExportReader.cs) for 4.29.1 (16), 4.34.0-rc2
 (1), 4.34.1 (5) and 4.35.0 (5), including handcrafted inputs. These run with
-4.36 rules. This exception does not certify earlier Lean releases, except 4.35.0
-(see below). Older workflows
+4.36 rules. This exception does not certify earlier Lean releases, and up to 2.2.0 it held for the
+other commands as well. For 4.33.1 to 4.35.0 see below. Older workflows
 using other metadata must regenerate with a pinned toolchain or retain their
 previous checker. Editing an input header cannot establish compatibility.
 
-## Lean 4.35.0
+## Lean 4.33.1 to 4.35.0
 
-The default build also checks exports of
-[Lean 4.35.0](https://github.com/leanprover/lean4/tree/eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
-Its kernel has the rules of 4.36.0: from one release to the other the files of
+The default build also checks the exports and projects of four earlier releases: Lean
+[4.33.1](https://github.com/leanprover/lean4/tree/819816b2e0a3bf405af45ae5c7af2491d8f5bee6),
+[4.34.0](https://github.com/leanprover/lean4/tree/293d5d0c0c3f3dded4688b3ccd6a33939ac5102b),
+[4.34.1](https://github.com/leanprover/lean4/tree/5045d0056413266e57c625dcd7c365b10e377c52) and
+[4.35.0](https://github.com/leanprover/lean4/tree/eb6cafb7290e8bd5f2937522d8d804f58f02bafc), each with this commit
+and no other.
+
+**4.35.0.** Its kernel has the rules of 4.36.0: from one release to the other the files of
 `src/kernel` that decide anything only [lost functions](https://github.com/leanprover/lean4/compare/v4.35.0...v4.36.0)
 that nothing called. All of `Init` (57,311 declarations) and `Std` (95,887) are accepted,
 as by Lean 4.35.0 itself, and both Lean kernels gave the same answers on more than 70 cases
 made for this comparison. The report names both versions, `lean 4.35.0, kernel 4.36.0`.
 
-Earlier releases have other rules. In 4.33.1 to 4.34.1 the kernel can also run compiled
-code (`Lean.reduceBool` and `Lean.reduceNat`), which Diesis does not. Up to
+**4.33.1, 4.34.0 and 4.34.1** have the same `src/kernel`, byte for byte, and one rule more than 4.35.0. If `c` is a
+constant, the kernel takes `Lean.reduceBool c` and `Lean.reduceNat c` for what the compiled code of `c` returns. Diesis never
+runs such code. So it **declines** an export of these versions in which a declaration uses one of the two names, or one of the axioms
+`Lean.ofReduceBool` and `Lean.ofReduceNat`, and says which declaration that is. Both kernels do so by themselves, and so does every
+command, the check of a project and the library. No other answer would be right. While it compiles a file, Lean 4.33.1 accepts
+`theorem t : Lean.reduceBool isSo = true := rfl`, because it runs `isSo`. The rules without that would reject it. And the
+`leanchecker` of the same release refuses it, because it has no code to run.
+
+Lean's own library declares the four names, so they are in every export of `Init`. They are let through as they stand
+there: the two functions as opaque constants, and the two axioms word for word. In the axioms the functions stand before a
+variable. Nothing else in the file may name one of the four, so no constant ever takes the place of that variable. The types of the two functions are
+checked as those of any other constant, and not compared with Lean's.
+
+Nothing else that decides changed up to 4.35.0. The only other difference in `src/kernel` is the result type of a function for diagnostics. Of Lean's
+runtime the kernel uses arithmetic, hashes and the limits on depth. One of these functions changed: `lean_nat_pow` no longer stops at 0 and 1 with
+a huge exponent, and the kernel never calls it with one.
+
+| Declarations accepted | 4.33.1 | 4.34.0 | 4.34.1 |
+|---|---|---|---|
+| `Init` | 57,362 | 57,520 | 57,555 |
+| `Std` | 96,386 | 97,003 | 97,042 |
+
+Both kernels of Diesis accept all of these, and so does Lean's own, asked with `leanchecker --fresh`. These versions of Lean do not
+bring an exporter along. Build [lean4export](https://github.com/leanprover/lean4export) with the Lean version of the project: tag `v4.33.0`
+for 4.33.1, and `v4.34.0` for 4.34.0 and 4.34.1. In a project the command `diesis` needs none, because it reads the compiled files itself.
+The [GitHub Action](github-action.md) needs the exporter of the toolchain, so it begins at 4.35.0.
+
+**Earlier releases have other rules.** Up to
 4.33.0 the checks on inductive types and large numerals differ, and 4.32.0 refuses a
 type that the present rules accept. Diesis has no build for these.
 

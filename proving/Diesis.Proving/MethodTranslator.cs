@@ -1850,8 +1850,8 @@ internal sealed partial class MethodTranslator
         }
         else if (result == _null && !IsString(type))
         {
-            // What an old test keeps and what a static field has are never asked whether they are null.
-            if (_open is not null || _method.Initializer is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
+            // What an old test keeps and what a static field has are never asked whether they are null. A span or a Memory is a struct, and only a damaged method gives null for one.
+            if (_open is not null || _method.Initializer is not null || CodeTypes.ElementShown(type) is not null || TypeOf(type, instruction) is not { CanBeNull: true } given) throw Refuse("a result that is null", instruction);
             _givesNull = true;
             result = _values.None(ModelType.OptionalOf(given));
         }
@@ -2579,7 +2579,11 @@ internal sealed partial class MethodTranslator
         {
             Variable(number, state.Locals);
             if (state.LocalHasEffect[number]) state.Effects++;
-            Push(state, Widen(state.Locals[number] ?? throw Refuse("a variable that is read before it is written", instruction), _localTypes[number], instruction));
+            ModelValue? there = state.Locals[number];
+            // .NET makes every variable empty before the method begins. For an array that is null, and a span or a Memory has no elements then. In C# nobody reads one before it is written, and
+            // for other languages there is no model.
+            if (there is null || (there == _null && CodeTypes.ElementShown(_localTypes[number]) is not null)) throw Refuse("a variable that is read before it is written", instruction);
+            Push(state, Widen(there, _localTypes[number], instruction));
             return true;
         }
 
@@ -2593,7 +2597,7 @@ internal sealed partial class MethodTranslator
             // What is put together for a text is nowhere read as a value.
             if (value == _opaque && _localTypes[number].Text == Interpolation) return true;
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
-            bool isQuery = value.Pipeline is not null && CodeTypes.ElementOfList(_localTypes[number]) is not null;
+            bool isQuery = value.Pipeline is not null && ElementOfQuery(_localTypes[number]) is not null;
             bool isException = (value.Type.Kind == ModelTypeKind.Exception && _localTypes[number].IsReference)
                 || (value == _null && IsExceptionType(_localTypes[number]));
             state.Locals[number] = isQuery || isException || IsNewOfAnotherClass(value, _localTypes[number], state) ? value : Narrow(state, value, _localTypes[number], instruction);

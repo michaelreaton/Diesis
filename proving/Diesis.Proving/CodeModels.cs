@@ -23,6 +23,7 @@ internal sealed class CodeModels
     private readonly Dictionary<ModelRecord, LeanStructure> _structures = [];
     private readonly HashSet<string> _structureNames = [];
     private readonly Dictionary<string, CilMethod> _names = [];
+    private readonly Dictionary<string, (CodeAssembly, TypeDefinitionHandle)> _exceptions = [];
     private readonly List<LeanDefinition> _definitions = [];
     private readonly List<(MethodModel Model, string Name)> _methods = [];
 
@@ -30,6 +31,14 @@ internal sealed class CodeModels
 
     /// <summary>The structures that the definitions need, each after those it needs.</summary>
     public IReadOnlyCollection<LeanStructure> Structures => _structures.Values;
+
+    /// <summary>What these structures were made of.</summary>
+    public IEnumerable<ModelRecord> Types => _structures.Keys;
+
+    /// <summary>The assembly with the code that a name of a model stands for, or null when there is none.</summary>
+    public CodeAssembly? SourceOf(string name)
+        => _names.TryGetValue(name, out CilMethod? method) ? method.Assembly
+            : _structures.Keys.FirstOrDefault(r => r.Name == name)?.Definition?.Assembly ?? _methods.FirstOrDefault(m => LeanNames.IsPartOf(name, m.Name)).Model?.Method.Assembly;
 
     /// <summary>The methods in the order of their definitions, each with the name of its model.</summary>
     public IReadOnlyList<(MethodModel Model, string Name)> Methods => _methods;
@@ -66,8 +75,27 @@ internal sealed class CodeModels
         string name = LeanNames.Of(method);
         MethodModel model = ModelOf(method);
         if (!_added.Add(method)) return name;
+        bool isWritten = false;
+        try
+        {
+            Write(method, name, model);
+            isWritten = true;
+        }
+        finally
+        {
+            // Whoever asks once more is refused once more.
+            if (!isWritten) _added.Remove(method);
+        }
+        return name;
+    }
+
+    private void Write(CilMethod method, string name, MethodModel model)
+    {
         if (Gives(model, ModelTypeKind.Opaque)) throw new NotModeledException("a text that is not known", method.Display);
         if (Gives(model, ModelTypeKind.Exception)) throw new NotModeledException("an exception that is given back", method.Display);
+        // A model has nothing but the name of an exception, and two libraries can each have a type with that name.
+        foreach ((string exception, (CodeAssembly, TypeDefinitionHandle) type) in model.ExceptionTypes ?? new Dictionary<string, (CodeAssembly, TypeDefinitionHandle)>())
+            if (!_exceptions.TryAdd(exception, type) && _exceptions[exception] != type) throw new NotModeledException("an exception with the name of another", method.Display);
         foreach (CilMethod callee in Callees(model.Root)) AddWithCallees(callee);
         if (!_names.TryAdd(name, method)) throw new NotModeledException("two methods with one name in Lean", method.Display);
         foreach (ModelValue parameter in model.Parameters) Add(parameter.Type);
@@ -77,7 +105,6 @@ internal sealed class CodeModels
         AddOwnRecords(model.Root, written);
         _definitions.AddRange(written);
         _methods.Add((model, name));
-        return name;
     }
 
     // ---- one memory -----------------------------------------------------------------------
@@ -411,6 +438,7 @@ internal sealed class CodeModels
         Dictionary<CilMethod, NotModeledException>? refusals = method.Assembly.Library.Refusals;
         if (refusals is not null && refusals.TryGetValue(method, out NotModeledException? refusal)) throw refusal;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException(TooDeep, method.Display);
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         models.Add(method, null);
         try
         {

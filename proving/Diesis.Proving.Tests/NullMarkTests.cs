@@ -31,7 +31,7 @@ public class NullMarkTests
     public void Each_way_to_allow_null_in_a_field_is_as_in_NET(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("marks", isCollectible: true);
+        var context = LoadedCopies.New("marks");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -72,7 +72,6 @@ public class NullMarkTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong)}");
         Assert.Equal(NeverNull.Order(StringComparer.Ordinal), never.Order(StringComparer.Ordinal));
         Assert.True(withNull >= 49, $"{withNull} have a model with null\nrefused: {string.Join("\n", refused)}");

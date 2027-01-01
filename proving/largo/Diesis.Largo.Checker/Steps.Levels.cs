@@ -1,6 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Diesis.Rules;
@@ -14,61 +15,64 @@ public sealed partial class Steps
     private readonly record struct AtMost(int Left, int Right, int Plus, int Assumptions);
 
     // The questions that were asked before, with the facts that answer them, or 0. Without them nested maxima take exponential time.
-    private readonly Dictionary<AtMost, int> _byCases = [], _direct = [];
+    private Dictionary<AtMost, int> _byCases = [], _direct = [];
 
     // What is asked about a maximum on the left, by the level and the assumptions. One level can stand in another in many places.
-    private readonly Dictionary<(int Level, int Assumptions), bool> _positive = [];
-    private readonly Dictionary<(int Level, int Assumptions), int> _undecided = [];
+    private Dictionary<(int Level, int Assumptions), int> _positive = [];
+    private Dictionary<(int Level, int Assumptions), int> _undecided = [];
 
     /// <summary>For two levels the facts that say that they are equal, or -1 if they are not.</summary>
-    private readonly Dictionary<long, (int AtMost, int AtLeast)> _sameLevels = [];
+    private readonly PairMemory _sameLevels = new();
 
     private void ForgetLevels()
     {
         _sameLevels.Clear();
-        _direct.Clear();
-        _byCases.Clear();
-        _positive.Clear();
-        _undecided.Clear();
+        (_direct, _byCases) = (Emptied(_direct), Emptied(_byCases));
+        (_positive, _undecided) = (Emptied(_positive), Emptied(_undecided));
     }
 
     private int Zeroth()
     {
-        int found = Find(Kinds.Zero, 0, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Zero, 0, 0, 0, _rules.AddZero());
+        uint mark = TermTable.Mark(Kinds.Zero, 0, 0);
+        int found = Find(mark, 0, Kinds.Zero, 0, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddZero());
     }
 
     public int Successor(int level)
     {
-        int found = Find(Kinds.Successor, level, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Successor, level, 0, 0, _rules.AddSuccessor(level));
+        uint mark = TermTable.Mark(Kinds.Successor, level, 0);
+        int found = Find(mark, level, Kinds.Successor, level, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddSuccessor(level));
     }
 
     public int Parameter(int name)
     {
-        int found = Find(Kinds.Parameter, name, 0, 0);
-        return found != 0 ? found : Enter(Kinds.Parameter, name, 0, 0, _rules.AddParameter(name));
+        uint mark = TermTable.Mark(Kinds.Parameter, name, 0);
+        int found = Find(mark, 0, Kinds.Parameter, name, 0);
+        return found != 0 ? found : Enter(mark, _rules.AddParameter(name));
     }
 
     /// <summary>A maximum of one of the two kinds.</summary>
     public int Maximum(int kind, int left, int right)
     {
-        int found = Find(kind, left, right, 0);
-        return found != 0 ? found : Enter(kind, left, right, 0, _rules.AddMaximum(kind == Kinds.ImpredicativeMaximum, left, right));
+        uint mark = TermTable.Mark(kind, left, right);
+        int found = Find(mark, Math.Max(left, right), kind, left, right);
+        return found != 0 ? found : Enter(mark, _rules.AddMaximum(kind == Kinds.ImpredicativeMaximum, left, right));
     }
 
     public int Levels(int first, int rest)
     {
-        int count = _rules.Term(rest).Third + 1;
-        int found = Find(Kinds.Levels, first, rest, count);
-        return found != 0 ? found : Enter(Kinds.Levels, first, rest, count, _rules.AddLevels(first, rest));
+        uint mark = TermTable.Mark(Kinds.Levels, first, rest);
+        int found = Find(mark, Math.Max(first, rest), Kinds.Levels, first, rest);
+        return found != 0 ? found : Enter(mark, _rules.AddLevels(first, rest));
     }
 
     private int Assume(bool isZero, int parameter, int others)
     {
         int kind = isZero ? Kinds.IsZero : Kinds.IsPositive;
-        int found = Find(kind, parameter, others, 0);
-        return found != 0 ? found : Enter(kind, parameter, others, 0, _rules.AddAssumption(isZero, parameter, others));
+        uint mark = TermTable.Mark(kind, parameter, others);
+        int found = Find(mark, Math.Max(parameter, others), kind, parameter, others);
+        return found != 0 ? found : Enter(mark, _rules.AddAssumption(isZero, parameter, others));
     }
 
     // ---- equal levels
@@ -76,12 +80,12 @@ public sealed partial class Steps
     private (int AtMost, int AtLeast) SameLevels(int left, int right)
     {
         if (left == right) return (0, 0);
-        long key = ((long)left << 32) | (uint)right;
-        if (_sameLevels.TryGetValue(key, out var known)) return known;
+        int known = _sameLevels.Find(left, right, out int other);
+        if (known != 0) return (known, other);
         int atMost = IsAtMost(left, right), atLeast = atMost == 0 ? 0 : IsAtMost(right, left);
         (int AtMost, int AtLeast) facts = atLeast == 0 ? (-1, -1) : (atMost, atLeast);
-        _sameLevels[key] = facts;
-        _sameLevels[((long)right << 32) | (uint)left] = (facts.AtLeast, facts.AtMost);
+        _sameLevels.Set(left, right, facts.AtMost, facts.AtLeast);
+        _sameLevels.Set(right, left, facts.AtLeast, facts.AtMost);
         return facts;
     }
 
@@ -187,9 +191,11 @@ public sealed partial class Steps
 
         bool Either()
         {
-            if (_positive.TryGetValue((level, assumptions), out bool known)) return known;
+            if (_positive.TryGetValue((level, assumptions), out int known)) return known != 0;
             RuntimeHelpers.EnsureSufficientExecutionStack();
-            return _positive[(level, assumptions)] = IsPositive(node.First, assumptions) || IsPositive(node.Second, assumptions);
+            bool positive = IsPositive(node.First, assumptions) || IsPositive(node.Second, assumptions);
+            _positive[(level, assumptions)] = positive ? 1 : 0;
+            return positive;
         }
     }
 

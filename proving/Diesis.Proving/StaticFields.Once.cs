@@ -31,6 +31,7 @@ internal sealed partial class StaticFields
 
     private OnceSet? FindOnce(CodeAssembly home, FieldDefinitionHandle field)
     {
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
         if ((definition.Attributes & (FieldAttributes.Static | FieldAttributes.InitOnly | FieldAttributes.HasFieldRVA)) != (FieldAttributes.Static | FieldAttributes.InitOnly)
             || home.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) return null;

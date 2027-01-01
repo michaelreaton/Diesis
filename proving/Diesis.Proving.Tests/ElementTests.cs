@@ -80,7 +80,7 @@ public class ElementTests
     private static (List<string> Wrong, int Modeled) Compare(bool optimized, string operations, string kinds, Action<string, Kind, string> refused)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("elements", isCollectible: true);
+        var context = LoadedCopies.New("elements");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -124,7 +124,6 @@ public class ElementTests
                         }
                     }
             }
-        context.Unload();
         return (wrong, modeled);
     }
 
@@ -134,7 +133,7 @@ public class ElementTests
     public void What_is_asked_of_a_record_is_as_in_NET_also_for_a_derived_one(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("records", isCollectible: true);
+        var context = LoadedCopies.New("records");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -173,7 +172,6 @@ public class ElementTests
                     if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception ?? "does not"}");
                 }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong.DistinctBy(static w => w[..w.IndexOf(" on (", StringComparison.Ordinal)]))}\nrefused: {string.Join("\n", refused)}");
         // An object of the derived record would run a method of its own. So the model says that there is none, or there is no model. The questions that no method answers have a model without a condition,
         // and so have all of the sealed record.

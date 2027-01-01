@@ -94,7 +94,8 @@ references no other project of this repository, and a test keeps it that way. **
 kernel into it, and do not look there for how to do something.** Two kernels with the same mistake are worth one.
 
 The version of Lean that wrote the file decides which rules apply, whatever build of Diesis runs. Files of older
-versions get the rules of 4.36.
+versions get the rules of 4.36. If their Lean may [run compiled code](lean-versions.md#lean-4331-to-4350) for one of the declarations, there is
+no answer. The second kernel finds that out by itself.
 
 It differs from Lean in these points:
 

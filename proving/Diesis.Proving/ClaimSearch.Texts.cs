@@ -13,6 +13,9 @@ internal sealed partial class ClaimSearch
     /// <summary>The texts that stand in the code.</summary>
     private readonly List<string> _texts = [];
 
+    /// <summary>The single characters that stand in the code.</summary>
+    private readonly List<char> _letters = [];
+
     /// <summary>Those that the inputs of this try have already.</summary>
     private readonly List<string> _made = [];
 
@@ -21,16 +24,38 @@ internal sealed partial class ClaimSearch
     {
         if (_random.Next(10) == 0) return ModelRunner.NoText;
         List<string> known = _made.Count > 0 && (_texts.Count == 0 || _random.Next(2) == 0) ? _made : _texts;
-        string text = _random.Next(8) switch
+        string text = _random.Next(10) switch
         {
             0 => "",
             <= 4 when known.Count > 0 => known[_random.Next(known.Count)],
             5 when known.Count > 0 => Neighbour(known[_random.Next(known.Count)]),
-            _ => string.Concat(Enumerable.Range(0, _random.Next(size + 1)).Select(_ => AnyLetter())),
+            <= 7 when known.Count > 0 => Joined(known),
+            _ => Letters(size),
         };
         _made.Add(text);
         return text;
     }
+
+    /// <summary>
+    /// Known texts in a row, with something between them, or before and behind them. A method that asks how a text begins or ends says yes to such a one, and
+    /// chance alone finds none.
+    /// </summary>
+    private string Joined(List<string> known)
+    {
+        string first = known[_random.Next(known.Count)], second = known[_random.Next(known.Count)];
+        return _random.Next(5) switch
+        {
+            0 => Filling() + first,
+            1 => first + Filling(),
+            2 => Filling() + first + Filling() + second + Filling(),
+            _ => first + Filling() + second,
+        };
+    }
+
+    /// <summary>Nothing, one character or some.</summary>
+    private string Filling() => _random.Next(4) switch { 0 => "", 1 => Letters(4), _ => AnyLetter().ToString() };
+
+    private string Letters(int most) => string.Concat(Enumerable.Range(0, _random.Next(most + 1)).Select(_ => AnyLetter()));
 
     /// <summary>A text that differs from this one in one character, or has one more or one less.</summary>
     private string Neighbour(string text)
@@ -40,7 +65,7 @@ internal sealed partial class ClaimSearch
         return _random.Next(4) switch
         {
             0 => text[..^1],
-            1 => text + AnyLetter(),
+            1 => text.Insert(_random.Next(text.Length + 1), AnyLetter().ToString()),
             // A small letter for a capital one and the other way round.
             2 when char.IsAsciiLetter(text[at]) => string.Concat(text.AsSpan(0, at), ((char)(text[at] ^ ' ')).ToString(), text.AsSpan(at + 1)),
             _ => string.Concat(text.AsSpan(0, at), AnyLetter().ToString(), text.AsSpan(at + 1)),
@@ -48,8 +73,9 @@ internal sealed partial class ClaimSearch
     }
 
     /// <summary>One character of 16 bits. Some of them are half of a letter, as in .NET.</summary>
-    private char AnyLetter() => _random.Next(8) switch
+    private char AnyLetter() => _random.Next(9) switch
     {
+        8 when _letters.Count > 0 => _letters[_random.Next(_letters.Count)],
         0 when _numbers.Count > 0 && _numbers[_random.Next(_numbers.Count)] is var number && number <= char.MaxValue => (char)((int)number + _random.Next(-1, 2)),
         1 => (char)_random.Next(char.MaxValue + 1),
         2 => (char)_random.Next('0', '9' + 1),

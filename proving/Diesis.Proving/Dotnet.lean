@@ -1458,6 +1458,62 @@ def isWhiteSpace (c : BitVec 16) : Bool :=
     c == 0x2028#16 || c == 0x2029#16 || c == 0x202f#16 || c == 0x205f#16 || c == 0x3000#16
 end Unicode
 
+/-! ### Sorting
+
+`OrderBy` and its relatives, and `Array.Sort` of whole numbers. The first leave elements with equal keys as they stand. `Array.Sort` does not, but whole numbers that are equal are the same. So there is one result only, whatever way
+.NET goes to it.
+-/
+
+/-- The other way round: the largest first. -/
+def down {κ : Type} (le : κ → κ → Bool) (a b : κ) : Bool := le b a
+
+/-- Puts an element with its key into a list that is in order. It goes before those with an equal key. -/
+def insertByKey {κ α : Type} (le : κ → κ → Bool) (x : κ × α) : List (κ × α) → List (κ × α)
+  | [] => [x]
+  | y :: rest => if le x.1 y.1 then x :: y :: rest else y :: insertByKey le x rest
+
+/-- The elements of an array in the order of their keys. Those with equal keys stay as they stand. A model always has one key for each element. -/
+def sortBy {κ α : Type} (le : κ → κ → Bool) (keys : Array κ) (a : Array α) : Array α :=
+  if keys.size = a.size then (((keys.toList.zip a.toList).foldr (insertByKey le) []).map Prod.snd).toArray else a
+
+theorem insertByKey_perm {κ α : Type} (le : κ → κ → Bool) (x : κ × α) (l : List (κ × α)) : (insertByKey le x l).Perm (x :: l) := by
+  induction l with
+  | nil => exact .refl _
+  | cons y rest ih =>
+    unfold insertByKey
+    split
+    · exact .refl _
+    · exact (ih.cons y).trans (.swap x y rest)
+
+theorem foldr_insertByKey_perm {κ α : Type} (le : κ → κ → Bool) (l : List (κ × α)) : (l.foldr (insertByKey le) []).Perm l := by
+  induction l with
+  | nil => exact .refl _
+  | cons x rest ih => exact (insertByKey_perm le x _).trans (ih.cons x)
+
+/-- All elements are still there. -/
+theorem sortBy_perm {κ α : Type} (le : κ → κ → Bool) (keys : Array κ) (a : Array α) : (sortBy le keys a).toList.Perm a.toList := by
+  unfold sortBy
+  split
+  · next h =>
+    have := (foldr_insertByKey_perm le (keys.toList.zip a.toList)).map Prod.snd
+    rw [List.map_snd_zip (by simp [h])] at this
+    simpa using this
+  · exact .refl _
+
+@[simp] theorem size_sortBy {κ α : Type} (le : κ → κ → Bool) (keys : Array κ) (a : Array α) : (sortBy le keys a).size = a.size := by
+  simpa using (sortBy_perm le keys a).length_eq
+
+@[simp] theorem mem_sortBy {κ α : Type} (le : κ → κ → Bool) (keys : Array κ) (a : Array α) (x : α) : x ∈ sortBy le keys a ↔ x ∈ a := by
+  simpa using (sortBy_perm le keys a).mem_iff (a := x)
+
+/-- `false` stands before `true`. -/
+def boolLe (a b : Bool) : Bool := !a || b
+
+/-- What is no number stands before all numbers, and `0.0` and `-0.0` are equal. -/
+def Double.sortsBefore (a b : Double) : Bool := unordered a a || !unordered a b && !lt b a
+def Single.sortsBefore (a b : Single) : Bool := unordered a a || !unordered a b && !lt b a
+def Decimal.le (a b : Decimal) : Bool := !lt b a
+
 /-! ### One memory
 
 A model of the second kind has a memory. An object is a number there, and null is 0. Two variables with one object have the same number, so what is written through one is read through the other, and nobody has to

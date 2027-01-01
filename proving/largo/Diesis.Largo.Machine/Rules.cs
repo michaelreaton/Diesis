@@ -3,6 +3,7 @@
 
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Rules;
 
@@ -21,6 +22,10 @@ public sealed partial class Rules
 
     private Fact[] _facts = new Fact[1 << 16];
     private int _factCount = 1;
+
+    // What the levels of a constant make of a term, for terms that stay. These facts stay, too, and have negative numbers.
+    private Fact[] _levelFacts = new Fact[1 << 10];
+    private int _levelFactCount;
 
     private BigInteger[] _numbers = new BigInteger[16];
     private int _numberCount;
@@ -43,15 +48,21 @@ public sealed partial class Rules
     public int FactCount => _factCount;
 
     /// <summary>The term with this number, or one of no kind.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Node Term(int term) => (uint)term < (uint)_nodeCount ? _nodes[term] : default;
 
     /// <summary>The fact with this number, or one that says nothing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fact Fact(int fact) => (uint)fact < (uint)_factCount ? _facts[fact] : default;
+
+    /// <summary>The fact with this negative number, or one that says nothing.</summary>
+    public Fact LevelFact(int fact) => (uint)~fact < (uint)_levelFactCount ? _levelFacts[~fact] : default;
 
     public Constant Constant(int name) => (uint)name < (uint)_constants.Length ? _constants[name] : default;
 
     // ---- terms
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Add(int kind, int loose, int parameters, int first, int second, int third, int fresh)
     {
         if (loose > MostLoose) return 0;
@@ -226,9 +237,11 @@ public sealed partial class Rules
         return declared.Kind != Declared.Nothing && Term(declared.Levels).Third == Term(constant.Second).Third;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Value(int index) => (uint)index < (uint)_valueCount ? _values[index] : 0;
 
     /// <summary>What a part becomes, by the line that says it, or 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Part(int term, int offset, int row)
     {
         Node node = Term(term);
@@ -255,6 +268,7 @@ public sealed partial class Rules
         return right ? AddRow(term, offset, result) : 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AddRow(int term, int offset, int result)
     {
         if (_rowCount == _rows.Length)
@@ -284,6 +298,7 @@ public sealed partial class Rules
         return 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int LevelPart(int term, int row)
     {
         Node node = Term(term);
@@ -320,6 +335,23 @@ public sealed partial class Rules
         return _session == 2 ? Say(Says.WithLevels, line.Term, line.Result, _subject) : 0;
     }
 
+    /// <summary>This fact about the levels of a constant stays from now on, if its terms do and the constant is declared.</summary>
+    /// <returns>Its number among those that stay, which is negative, or 0.</returns>
+    public int KeepLevelFact(int fact)
+    {
+        Fact with = Fact(fact);
+        if (with.Kind != Says.WithLevels || with.Left >= _nodesKept || with.Right >= _nodesKept || with.Subject >= _nodesKept) return 0;
+        if (Constant(Term(with.Subject).First).Kind == Declared.Nothing) return 0;
+        if (_levelFactCount == _levelFacts.Length)
+        {
+            var more = new Fact[_levelFacts.Length * 2];
+            Array.Copy(_levelFacts, more, _levelFactCount);
+            _levelFacts = more;
+        }
+        _levelFacts[_levelFactCount] = with;
+        return ~_levelFactCount++;
+    }
+
     /// <summary>The term with the last so many values of the subject, as this fact says it, or 0.</summary>
     private int WithValues(int fact, int term, int subject, int count)
     {
@@ -331,7 +363,7 @@ public sealed partial class Rules
     private int WithLevels(int fact, int term, int constant)
     {
         if (Term(term).Parameters == 0) return term;
-        Fact with = Fact(fact);
+        Fact with = fact < 0 ? LevelFact(fact) : Fact(fact);
         return with.Kind == Says.WithLevels && with.Left == term && with.Subject == constant ? with.Right : 0;
     }
 
@@ -492,6 +524,18 @@ public sealed partial class Rules
         return result.Kind == Kinds.Apply && IsConstant(result.First, _successorName) && less.Kind == Kinds.Number && ValueOf(less) + 1 == value ? Step(before, from, to) : 0;
     }
 
+    /// <summary>The first field of the first field of a text becomes the list of its bytes. The interpreter decides which list that is.</summary>
+    /// <param name="reduces">What the outer projection looks at reduces to the first field of the text.</param>
+    /// <param name="field">The pair of the projection out of that.</param>
+    /// <param name="list">The pair of the list.</param>
+    public int TextOpens(int before, int from, int reduces, int field, int list)
+    {
+        Pair opened = PairAt(field), bytes = PairAt(list);
+        Node node = Term(from), same = Term(opened.Term);
+        if (node.Kind != Kinds.Projection || same.Kind != Kinds.Projection || same.First != node.First || same.Second != node.Second || same.Third != Reduced(reduces, node.Third) || Term(bytes.Term).Kind != Kinds.Apply) return 0;
+        return _largo.Opens(opened.Value, bytes.Value) ? Step(before, from, bytes.Term) : 0;
+    }
+
     public int Successor(int before, int from, int reduces, int to)
     {
         Node node = Term(from), result = Term(to);
@@ -521,6 +565,7 @@ public sealed partial class Rules
     }
 
     /// <summary>A calculation with two numbers. The result becomes a new term, also if there is one with this number.</summary>
+    /// <remarks>It looks at the size of a product when it has it, and .NET throws where one needs more than 2,147,483,584 bits. So nobody should ask for a very large one.</remarks>
     public int Calculate(int before, int from, int left, int right)
     {
         Node node = Term(from);

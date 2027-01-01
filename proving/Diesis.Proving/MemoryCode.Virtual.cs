@@ -338,7 +338,7 @@ internal sealed partial class MemoryCode
     private static CilType NamedOfNet(CodeAssembly core, string name, params CilType[] arguments)
     {
         if (!core.TryFindType(name, out TypeDefinitionHandle handle)) throw new NotModeledException($"the type {name}");
-        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)(CodeTypes.IsStruct(core, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
+        CilType open = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
         return arguments.Length == 0 ? open : core.Types.GetGenericInstantiation(open, [.. arguments]);
     }
 

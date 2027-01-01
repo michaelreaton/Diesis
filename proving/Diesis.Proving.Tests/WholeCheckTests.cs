@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -87,37 +86,29 @@ public class WholeCheckTests
     public void The_model_of_a_whole_check_ends_as_the_kernel_does()
     {
         string path = typeof(TypeChecker).Assembly.Location;
-        var context = new AssemblyLoadContext("a kernel", isCollectible: true);
-        try
+        using CodeLibrary library = CodeLibrary.Beside(path);
+        var world = new World(library, library.Open(path), CompiledCodeSupport.LoadCopy(LoadedCopies.New("a kernel"), path));
+        object prop = world.Sort(world.Level(0)), n = world.Constant("N"), f = world.Constant("f"), a = world.Constant("a"), p = world.Constant("P");
+        var ends = new List<string>
         {
-            using CodeLibrary library = CodeLibrary.Beside(path);
-            var world = new World(library, library.Open(path), CompiledCodeSupport.LoadCopy(context, path));
-            object prop = world.Sort(world.Level(0)), n = world.Constant("N"), f = world.Constant("f"), a = world.Constant("a"), p = world.Constant("P");
-            var ends = new List<string>
-            {
-                world.Add("Axiom", "N", world.Sort(world.Level(1)), null),
-                world.Add("Axiom", "a", n, null),
-                world.Add("Axiom", "f", world.All(n, n), null),
-                world.Add("Axiom", "P", world.All(n, prop), null),
-                world.Add("Definition", "twice", world.All(n, n), world.Function(n, world.Of(f, world.Of(f, world.Variable(0))))),
-                // The kernel has to unfold a definition for this, and for the next one that a function is what it does.
-                world.Add("Theorem", "unfolds", world.All(world.Of(p, world.Of(world.Constant("twice"), a)), world.Of(p, world.Of(f, world.Of(f, a)))), world.Function(world.Of(p, world.Of(f, world.Of(f, a))), world.Variable(0))),
-                world.Add("Theorem", "extends", world.All(world.All(world.All(n, n), prop), world.All(world.Of(world.Variable(0), f), world.Of(world.Variable(1), world.Function(n, world.Of(f, world.Variable(0)))))), world.Function(world.All(world.All(n, n), prop), world.Function(world.Of(world.Variable(0), f), world.Variable(0)))),
-                world.Add("Definition", "same", world.All(world.Sort(world.Parameter("u")), world.All(world.Variable(0), world.Variable(1))), world.Function(world.Sort(world.Parameter("u")), world.Function(world.Variable(0), world.Variable(0))), "u"),
-                world.Add("Definition", "lets", n, world.Let(n, world.Of(world.Constant("same", world.Level(1)), n, a), world.Of(f, world.Variable(0)))),
-                // This proves something else, and this name is there already.
-                world.Add("Theorem", "wrong", world.All(world.Of(p, a), world.Of(p, world.Of(f, a))), world.Function(world.Of(p, a), world.Variable(0))),
-                world.Add("Definition", "twice", n, a),
-            };
-            Assert.Equal(
-                ["N: Same returns", "a: Same returns", "f: Same returns", "P: Same returns", "twice: Same returns", "unfolds: Same returns", "extends: Same returns", "same: Same returns", "lets: Same returns", "wrong: Same throws", "twice: Same throws"], ends);
-            // They go through a good part of the kernel.
-            Assert.InRange(world.Reached, 2000, int.MaxValue);
-            GC.KeepAlive(world.Checker);
-        }
-        finally
-        {
-            context.Unload();
-        }
+            world.Add("Axiom", "N", world.Sort(world.Level(1)), null),
+            world.Add("Axiom", "a", n, null),
+            world.Add("Axiom", "f", world.All(n, n), null),
+            world.Add("Axiom", "P", world.All(n, prop), null),
+            world.Add("Definition", "twice", world.All(n, n), world.Function(n, world.Of(f, world.Of(f, world.Variable(0))))),
+            // The kernel has to unfold a definition for this, and for the next one that a function is what it does.
+            world.Add("Theorem", "unfolds", world.All(world.Of(p, world.Of(world.Constant("twice"), a)), world.Of(p, world.Of(f, world.Of(f, a)))), world.Function(world.Of(p, world.Of(f, world.Of(f, a))), world.Variable(0))),
+            world.Add("Theorem", "extends", world.All(world.All(world.All(n, n), prop), world.All(world.Of(world.Variable(0), f), world.Of(world.Variable(1), world.Function(n, world.Of(f, world.Variable(0)))))), world.Function(world.All(world.All(n, n), prop), world.Function(world.Of(world.Variable(0), f), world.Variable(0)))),
+            world.Add("Definition", "same", world.All(world.Sort(world.Parameter("u")), world.All(world.Variable(0), world.Variable(1))), world.Function(world.Sort(world.Parameter("u")), world.Function(world.Variable(0), world.Variable(0))), "u"),
+            world.Add("Definition", "lets", n, world.Let(n, world.Of(world.Constant("same", world.Level(1)), n, a), world.Of(f, world.Variable(0)))),
+            // This proves something else, and this name is there already.
+            world.Add("Theorem", "wrong", world.All(world.Of(p, a), world.Of(p, world.Of(f, a))), world.Function(world.Of(p, a), world.Variable(0))),
+            world.Add("Definition", "twice", n, a),
+        };
+        Assert.Equal(
+            ["N: Same returns", "a: Same returns", "f: Same returns", "P: Same returns", "twice: Same returns", "unfolds: Same returns", "extends: Same returns", "same: Same returns", "lets: Same returns", "wrong: Same throws", "twice: Same throws"], ends);
+        // They go through a good part of the kernel.
+        Assert.InRange(world.Reached, 2000, int.MaxValue);
+        GC.KeepAlive(world.Checker);
     }
 }

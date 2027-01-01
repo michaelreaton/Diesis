@@ -43,6 +43,14 @@ public static class ProposedTexts
     public static bool ACommentHasTwoSlashes(string? line) => line is null || !line.StartsWith("//", StringComparison.Ordinal) || (line.Length >= 2 && line[0] == '/' && line[1] == '/');
     public static bool ASourceIsNotEmpty(string? file) => file is null || !file.EndsWith(".cs", StringComparison.Ordinal) || file.Length > 2;
     public static bool WhatContainsItBeginsWithItWrong(string? line) => line is null || !line.Contains("ab") || line.StartsWith("ab", StringComparison.Ordinal);
+
+    // An example against these needs a text that has a constant of the code, or two of them, and something more.
+    public static bool AnInvoiceHasNoSlashWrong(string? name) => name is null || !name.EndsWith(".invoice.pdf", StringComparison.Ordinal) || !name.Contains('/');
+    private static bool IsOrder(string code) => code.StartsWith("order-", StringComparison.Ordinal) && code.EndsWith("-eu", StringComparison.Ordinal);
+    public static bool AnOrderHasTenCharactersWrong(string? code) => code is null || !IsOrder(code) || code.Length > 9;
+    public static bool AnOrderHasNoSpaceWrong(string? code) => code is null || !IsOrder(code) || !code.Contains(' ');
+    public static bool AnOrderHasEightCharacters(string? code) => code is null || !IsOrder(code) || code.Length > 7;
+
     public static bool TrimmedIsAsLongWrong(string? line) => line is null || line.Trim().Length == line.Length;
 
     /// <summary>In capital letters, for ASCII alone.</summary>

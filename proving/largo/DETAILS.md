@@ -18,16 +18,16 @@ Largo has a machine for each of the two, and they work together:
 3. At the end the search hands over the declaration with its facts: the type has a type, that is a sort, the value has a type, and that is equal to the declared one. `Rules.Adopt` looks at these facts. It also goes through the type and the value once: no variable may be free, each level parameter must be declared, and each constant must be there.
 4. The numbers check what is left of the declaration, such as its name. Then it is in the environment.
 
-If the search finds no way, the numbers check the declaration alone. They also check each axiom and each inductive type. In Mathlib that is 7,725 of 820,355 declarations. The search never rejects anything.
+If the search finds no way, the numbers check the declaration alone. They also check each axiom and each inductive type. In Mathlib that is 7,570 of 820,355 declarations ([measured with commit 64fabe85](#what-it-accepts)). The search never rejects anything.
 
 ### The parts
 
 1. **The program.** [Translator.lean](Proofs/Translator.lean) turns the functions of con-leche's check into programs of a very small language about trees, and proves for each one: if the program gives anything, it gives what the function gives.
-   Five of them are asked from outside: the check of a declaration, the reading of some values that it compares with, whether a declaration is stored, what is left of a check when the questions about types are answered, and what is special about a name. The last three are ours ([CheckedFunctions.lean](Proofs/CheckedFunctions.lean)).
-2. **The numbers.** [Compiling.lean](Proofs/Compiling.lean) writes these programs as 160,067 numbers. They say what to do, where each function begins, how many values it takes, whether its answers are remembered, and which constants there are. They stand in [CheckedProgram.cs](Diesis.Largo.Machine/CheckedProgram.cs) and are compiled into the machine. Nothing is proved about this writing, and nothing needs it: see 6.
+   Six of them are asked from outside: the check of a declaration, the reading of some values that it compares with, whether a declaration is stored, what is left of a check when the questions about types are answered, what is special about a name, and whether a list is the one of the bytes of a text. The last four are ours ([CheckedFunctions.lean](Proofs/CheckedFunctions.lean)).
+2. **The numbers.** [Compiling.lean](Proofs/Compiling.lean) writes these programs as 160,367 numbers. They say what to do, where each function begins, how many values it takes, whether its answers are remembered, and which constants there are. They stand in [CheckedProgram.cs](Diesis.Largo.Machine/CheckedProgram.cs) and are compiled into the machine. Nothing is proved about this writing, and nothing needs it: see 6.
 3. **The loop.** One loop ([Runner.cs](Diesis.Largo.Machine/Runner.cs)) goes through the numbers. It knows a dozen instructions, such as "make a tree", "call a function" and "go on by the tag of this tree". Its calls stand on a stack of its own.
    Every tree is kept once ([TreeTable.cs](Diesis.Largo.Machine/TreeTable.cs)), so two trees are the same if their places are. What some functions have given is remembered ([AnswerTable.cs](Diesis.Largo.Machine/AnswerTable.cs)). Constants are found by an index ([ListIndex.cs](Diesis.Largo.Machine/ListIndex.cs)). Beside a term stands which variables it can have, and a walk through a term stops where there is nothing to do ([Cutoffs.lean](Proofs/Cutoffs.lean)).
-4. **The steps.** [Rules.cs](Diesis.Largo.Machine/Rules.cs), [Structures.cs](Diesis.Largo.Machine/Structures.cs) and [Shapes.cs](Diesis.Largo.Machine/Shapes.cs) have a table of terms, a table of facts, and about ninety methods that add to them. [Joined.cs](Diesis.Largo.Machine/Joined.cs) ties the terms to the trees: a term stands for a tree only if it was built beside it, part by part.
+4. **The steps.** [Rules.cs](Diesis.Largo.Machine/Rules.cs), [Structures.cs](Diesis.Largo.Machine/Structures.cs) and [Shapes.cs](Diesis.Largo.Machine/Shapes.cs) have a table of terms, a table of facts, and about ninety methods that add to them. The facts of a declaration go when it is done. Only what the levels of a constant make of a term that stays, such as the constant's type, can be kept in a table of its own, because most declarations ask for the same ones again. Whether a list is the one of the bytes of a text is the one step for which they ask the numbers. [Joined.cs](Diesis.Largo.Machine/Joined.cs) ties the terms to the trees: a term stands for a tree only if it was built beside it, part by part.
    `new Rules()` is the only way to such a machine, and `Machine.Checked()` to the one for the numbers. No other assembly is a friend of this one. After the check, `Acceptance.Of` asks for each declaration that the reader has handed over whether it is stored. There is no other way to an `Acceptance`, and the checker says `accepted` only with one.
 5. **The model.** `diesis --model` reads the compiled methods and tables of the machine and writes down in Lean what they do ([Compiled.lean](Proofs/Compiled.lean)). So what the proof is about is the compiled assembly, not the source.
 6. **The proof.** Four parts meet:
@@ -69,18 +69,22 @@ It speaks of the declarations that are handed over, not of the file they were re
 - **The models of .NET's own classes.** What `BigInteger`, `List<T>` and arrays do is written by hand in [Dotnet.lean](Proofs/Dotnet.lean). It is compared with .NET by tests only.
 - **One condition that the proof leaves out.** See [below](#one-condition-without-a-proof).
 - **The compiler and the runtime** of .NET, and the hardware.
-- **The caller.** The calls come one after the other, from one thread at a time. A step that is refused gives zero or false, and the machine can be used on. After a call has thrown, the machine checks nothing more and gives no `Acceptance`; the checker only asks it where it has stopped, to say why. Arrays that are handed in are not null, and nobody writes into them during the call. Nobody reaches private members by reflection. The tests do that to give a machine another program, and the theorem does not hold for those machines. A `BigInteger` that is handed in has at most 2,147,483,584 bits. That is all that a caller has to keep to: numbers of terms and facts may be any.
-- **The reader.** [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs) turns a file into trees. If it misreads a file, the machine checks something that is not in the file.
-- **A few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs).** They hand the list of the reader to `Acceptance.Of` as it is, say `accepted` if there is an `Acceptance` for as many declarations as were read, and print it.
+- **The caller.** The calls come one after the other, from one thread at a time. A step that is refused gives zero or false, and the machine can be used on. After a call has thrown, the machine checks nothing more and gives no `Acceptance`; the checker only asks it where it has stopped, to say why. Arrays that are handed in are not null, and nobody writes into them during the call. Nobody reaches private members by reflection. The tests do that to give a machine another program, and the theorem does not hold for those machines. A `BigInteger` that is handed in has at most 2,147,483,584 bits. The reader hands over none of more than 2^30 bits, because [Trees.cs](Diesis.Largo.Checker/Trees.cs) declines the file before that, and the search only those that it got from the machine and the ones next to them. That is all that a caller has to keep to: numbers of terms and facts may be any.
+- **The reader.** These files turn an export into trees. If one of them misreads it, the machine checks something that is not in the file.
+  - [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs) goes through the lines and knows what each one means.
+  - [LineReader.cs](Diesis.Largo.Checker/LineReader.cs) reads the numbers and texts of a line that is written just as lean4export writes it. Those are most lines. The others are read with .NET's own JSON classes, and tests compare both ways.
+  - [Trees.cs](Diesis.Largo.Checker/Trees.cs) asks the machine for each tree. All that the reader hands over comes from here.
+  - [TreeFile.cs](Diesis.Largo.Checker/TreeFile.cs) takes the place of the first two with `--trees`, for files that hold trees already. It reads `prelude.trees` as well, and for that it needs no trust: the theorem holds whatever is in it.
+- **A few lines of [Checker.cs](Diesis.Largo.Checker/Checker.cs) and [Program.cs](Diesis.Largo.Checker/Program.cs).** They hand the list of the reader to `Acceptance.Of` as it is, say `accepted` if there is an `Acceptance` for as many declarations as were read, and print it. In between, only [DeclarationOrder.cs](Diesis.Largo.Checker/DeclarationOrder.cs) gets this list, and it only reads it.
 
-The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,584 runs over 294 files, 234 of them wrong, it told 7,595 lies and offered 110 million facts for wrong declarations. No wrong declaration was accepted.
-The order of the declarations needs no trust. If it leaves out a declaration, or gives the machine one that says something else, there is no `Acceptance`. With another proof of the same statement there would be one: that statement has been proved all the same.
+The search needs no trust. We made one that lies: it hands over wrong terms and facts, takes refusals for facts, calls methods that nobody asked for, and offers for wrong declarations every fact that there is. In 1,626 runs over 301 files, 241 of them wrong, it told 22,025 lies and offered 143 million facts for wrong declarations. No wrong declaration was accepted. That was on 31 December 2026, with the checker of [commit d34bf5c3](#what-it-accepts) and this search in place of its own.
+The order of the declarations needs no trust. At the end the machine looks for every declaration of the file, and there is an `Acceptance` only if something with its name, its universe parameters and its type is stored, and for a definition with its value, too. For an inductive type that holds for each of its constants. So one that says the same as another one in the file could be left out, and a theorem could be stored with another proof: what it says has been proved all the same. The exception is an axiom with the name `sorryAx`. It is never stored, so the machine can't tell whether it was left out.
 
 ### One condition without a proof
 
-In .NET 10 and 11, a shift can make a `BigInteger` of more than 2,147,483,584 bits, and the model knows none that large. So `diesis --model` writes a second name that ends in `.when` for the methods that can come to a shift, and asks there for the condition `BigIntegersFit`: no shift makes such a number. Lean can't prove it. **Our proofs use the names without it**, so this reason is ours, from reading the code:
+A `BigInteger` has at most 2,147,483,584 bits, and .NET throws where another one would need more. But a shift in .NET 11, and in .NET 10 and 11 a long array of bytes, can make a larger one, and the model knows none that large. So `diesis --model` writes a second name that ends in `.when` for the methods that can come to a shift or to such bytes, and asks there for the condition `BigIntegersFit`: neither of them makes such a number. Lean can't prove it. **Our proofs use the names without it**, so this reason is ours, from reading the code:
 
-Two methods shift a `BigInteger`, and both look at its size first. `Calculate` in [Calculator.cs](Diesis.Largo.Machine/Calculator.cs) refuses numbers of more than 2^29 bits, and doesn't shift by more than 2^29. `Result` in [Rules.cs](Diesis.Largo.Machine/Rules.cs) shifts left only numbers of at most 2^30 bits, by at most 2^24. So a shifted number has at most 2^30 + 2^24 bits, and a right shift only makes a number smaller. What `Calculate` refuses throws an exception, and the checker then doesn't accept the file. What `Result` refuses is no step.
+The machine makes no number from bytes. Two methods shift a `BigInteger`, and both look at its size first. `Calculate` in [Calculator.cs](Diesis.Largo.Machine/Calculator.cs) refuses numbers of more than 2^29 bits, and doesn't shift by more than 2^29. `Result` in [Rules.cs](Diesis.Largo.Machine/Rules.cs) shifts left only numbers of at most 2^29 bits, by at most 2^24. So a shifted number has at most 2^30 bits, and a right shift only makes a number smaller. What `Calculate` refuses throws an exception, and the checker then doesn't accept the file. What `Result` refuses is no step.
 
 ### Wrong models that were found, and this machine
 
@@ -114,38 +118,52 @@ The checker says `accepted`, `rejected` or `declined`, like con-leche, and how m
   - the file has Lean's quotient types and also a declaration of its own with one of their names.
 - `declined` means that Largo can't tell. That is so for everything it doesn't support, and for a file that is too large for the machine.
 - What the header says is not used, not even the version of the format, and names of variables are not looked up. A line is judged by what it says.
-- A file with a header and no declarations is accepted, and the answer says that it has none.
-- A file of 0 bytes is declined, because it may have been cut off. con-leche accepts it.
+- A file with a header and no declarations is accepted, and the answer says that it has none. With `--trees`, the same goes for a file that has trees and no declaration.
+- A file of 0 bytes is declined, because it may have been cut off, with `--trees` as well. con-leche accepts an empty export.
+- With `--trees`, a line declines the file if it has anything but digits and blanks after its first letter, or if it names a line that doesn't come before it.
 - con-leche declines a file at the first declaration that says it is unsafe or partial. Largo reads on, and rejects the file if the rest is broken or if a safe declaration uses that one. Apart from the empty file and from the limits below, this is the only difference in the answers that we know of.
 - How many declarations a file has is known only if the whole file could be read. Otherwise the answer says 0.
 
-Nothing is decided by the clock. The machine forgets what its functions have given when it remembers more than eight million answers after a declaration; that changes the time and the memory, and no answer. The search gives up on a declaration with more than 67,108,864 terms or as many facts, or where it would go too deep for the stack, and leaves it to the numbers.
+Nothing is decided by the clock. The machine forgets what its functions have given when it remembers more than eight million answers after a declaration; that changes the time and the memory, and no answer. The search leaves a declaration to the numbers where it would go too deep for the stack, needs 67,108,863 facts, or makes more than 67,108,864 new terms at a stretch. Every term that the rules make counts, also if there is one like it. The count begins again whenever terms are kept for later: after each part of the constants that were declared before, after the type of the declaration, with the value if it is a definition, and then for the search itself. A part of a constant that doesn't fit isn't known to the search from then on.
 
 ## What it accepts
 
 It has the limits of con-leche's check with its own configuration. It has no projections of indexed types, and numbers of at most 134,217,728 bytes. A file with axioms, definitions, opaque constants or inductive types that say they are unsafe or partial is not accepted. The same mark on a constructor, a recursor or a whole block is read and has no effect, as in con-leche: what is checked is what they say, not the mark.
 The machine has smaller limits of its own. The numbers that it calculates with, not the results, have at most 536,870,912 bits, 67,108,864 bytes. A left shift goes by at most 536,870,912 places unless the number is zero. For a power of 2 or more, the exponent times the length of the base may be about 2^25 words of 32 bits. The trees have at most 2^30 cells of four bytes, the answers that are remembered at one time as many, and the stack 2^28. A file that needs more is declined.
 
-The rules calculate no further than Lean's own kernel: no exponent of more than 32 bits, even for a power of 1, and no number of more than 128 MiB. Beyond that the numbers decide, with con-leche's limits. That a result is right is proved. That the rules stop where Lean does is only tested.
+The rules calculate no further than Lean's own kernel: no exponent of more than 32 bits, even for a power of 1, and no number of more than 128 MiB. Beyond that the numbers decide, with con-leche's limits. A product that isn't zero has as many bits as its two factors together, or one less, and the rules look at its size only when they have it. So the search leaves a product to the numbers if both factors together have more than 1,073,741,824 bits, 128 MiB. With one bit more it might still have fitted, and then the numbers decline the declaration, because one of the two factors is too large for them. That a result is right is proved. That the rules stop where Lean does is only tested.
 
-Measured on 30 and 31 December 2026 with the tests of the [Lean Kernel Arena](https://arena.lean-lang.org): all 514 published ones, and 50 that were offered in open pull requests. They had the Arena's own limits of time and 16 GB of memory, and the checker ran with one thread. 551 answers are right, none is wrong, and 13 files are declined. None ran out of time.
+The answers, the times and the memory in the rest of this section were measured on 31 December 2026. The files are tests of the [Lean Kernel Arena](https://arena.lean-lang.org): the 514 that were published on 27 December, and 50 that were offered in open pull requests. The checker ran with one thread. **551 answers are right, none is wrong, and 13 files are declined.** None ran out of time or memory, but the limits were not the same for all:
+
+- **557 small tests**, three at a time. Each could take as many seconds of processor time as the Arena allows it, or 100 where it has no limit, and .NET could use 14.5 GiB for its objects. The largest process had 5.7 GiB in all. By the clock, six of them took longer than the Arena's limit while the computer was overloaded. We ran these six again, one at a time, and each stayed within it: the two longest took 68 of 110 s and 71 of 120 s.
+- **7 large files**, one at a time. Each process could use 16 GiB in all, 14.5 of them for the objects of .NET, and two hours by the clock. Afterwards we compared the times with the Arena's limits, and no file had reached its own, neither by the clock nor in processor time.
+
+They were not all measured with the same commit either:
+
+| commit | measured with it |
+|---|---|
+| cc086c30, the last one that changed the checker | the 557 small tests, and con-leche's own test files |
+| d34bf5c3 | the large files without Mathlib, and [the search that lies](#what-is-trusted) |
+| 64fabe85 | Mathlib |
+
+From 64fabe85 to d34bf5c3, the search learned to go on after a constant that it can't read, and no longer asked for products that are far too large. After that it became stricter about products and about its limit on terms, and the reader of `--trees` about damaged lines. We ran 100,000 declarations of Mathlib with each of the three. All three accept them, and the search finds the steps for the same number of them. d34bf5c3 took 0.04% more instructions than 64fabe85, and cc086c30 took 0.36% fewer than d34bf5c3. Of the three, only 64fabe85 was run over the whole of Mathlib.
 
 Libraries that it accepts:
 
-| library | declarations | time | limit | memory |
-|---|---|---|---|---|
-| init | 68,493 | 89 s | 370 s | 1.2 GB |
-| std | 120,898 | 152 s | 600 s | 1.7 GB |
-| con-leche | 46,386 | 309 s | 920 s | 7.1 GB |
-| cslib | 476,170 | 866 s | 1,600 s | 4.6 GB |
-| navier-stokes-euler | 126,468 | 1,250 s | 1,840 s | 4.9 GB |
-| mathlib | 820,355 | 2,580 s | 4,120 s | 11.9 GB |
+| library | declarations | time by the clock | processor time | limit | most memory | load |
+|---|---|---|---|---|---|---|
+| init | 68,493 | 83 s | 84 s | 370 s | 1.0 GiB | 202, 210 |
+| std | 120,898 | 122 s | 125 s | 600 s | 1.6 GiB | 210, 236 |
+| con-leche | 46,386 | 129 s | 132 s | 920 s | 1.8 GiB | 236, 238 |
+| cslib | 476,170 | 548 s | 548 s | 1,600 s | 6.1 GiB | 206, 195 |
+| navier-stokes-euler | 126,468 | 829 s | 827 s | 1,840 s | 4.4 GiB | 195, 166 |
+| mathlib | 820,355 | 1,923 s | 1,898 s | 4,120 s | 12.1 GiB | 385, 288 |
 
-These times were taken on a busy computer.
+Each row is one run, and no two of the six ran at the same time. The memory is the largest working set of the process. The time by the clock is the one that the checker prints. It begins before the checker reads `prelude.trees`, and ends with the answer. The processor time is that of the whole process, and it can be the longer one because .NET compiles methods on a thread of its own. The computer has two Intel Xeon Gold 6130 with 2.1 GHz, 64 hardware threads in all, and 372 GiB of memory. It ran Linux and .NET 11.0.1, and it was overloaded with other work: the last column is its load, the average of a minute, at the beginning and at the end of the run. We have no times from a quiet computer.
 
 The declined files are `cedar`, which con-leche declines as well, and 12 tests with a changed basic library, `bad-prelude`. For ten of those 12, Lean 4.38.0-rc1 accepts the file.
 
-con-leche's own 706 test files get the same answer as from con-leche, apart from the empty file.
+con-leche's own 706 test files get the same answer as from con-leche, apart from the empty file, which is declined here.
 
 ## Making it again
 

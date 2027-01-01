@@ -178,15 +178,33 @@ theorem Good.opens (g : Good nm D env m) {t s r : W} {n : Nat} {x : Expr} {vs : 
   · exact ⟨x, y, (instantiateList_eq_self ((g.ok y).loose 0 (by rw [z]; decide))).symm⟩
   · exact ⟨e', a, by rw [l.one b]; exact y.one c⟩
 
+/-- A fact that stays says as much. -/
+theorem Good.ofLevelFact (g : Good nm D env m) {f : W} (k : says (Allegro.levelFact m f) = 10#32) : ∃ x us, Is (table m) nm (Allegro.levelFact m f).Left x ∧ kind (node m (Allegro.levelFact m f).Subject) = 4#32 ∧
+      Lvs (table m) nm (node m (Allegro.levelFact m f).Subject).Second us ∧ us.length = (D.parameters (node m (Allegro.levelFact m f).Subject).First).length ∧
+      Is (table m) nm (Allegro.levelFact m f).Right (x.withLevels (D.parameters (node m (Allegro.levelFact m f).Subject).First) us) := by
+  unfold Allegro.levelFact at k ⊢
+  split at k
+  · rename_i l
+    rw [ite_eq_left l]
+    obtain ⟨_, c, _, x, us, p, q, r, s⟩ := g.kept.right (~~~f).toNat (by simpa [BitVec.ult] using l)
+    exact ⟨x, us, p, c, q, r, s⟩
+  · exact absurd k (by decide)
+
 theorem withLevels_is (g : Good nm D env m) (f t c : W) : (m.WithLevels f t c).ifReturns fun r =>
     r = 0#32 ∨ marked (node m t) = 0#32 ∧ r = t ∨ ∃ x us, Is (table m) nm t x ∧ kind (node m c) = 4#32 ∧ Lvs (table m) nm (node m c).Second us ∧ us.length = (D.parameters (node m c).First).length ∧
       Is (table m) nm r (x.withLevels (D.parameters (node m c).First) us) := by
   unfold Compiled.Diesis.Rules.Rules.WithLevels
+  simp only [g.levelFact]
   run g
   split
   · rename_i z; exact .inr (.inl ⟨z, rfl⟩)
-  try simp only [Outcome.value_ifReturns]
-  split
+  split <;> simp only [Outcome.value_ifReturns] <;> split
+  · rename_i h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨k, l, s'⟩ := h
+    obtain ⟨_, _, p⟩ := g.ofLevelFact k
+    subst l s'; exact .inr (.inr ⟨_, _, p⟩)
+  · exact .inl rfl
   · rename_i h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨k, l, s'⟩ := h

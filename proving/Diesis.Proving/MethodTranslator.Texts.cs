@@ -176,7 +176,7 @@ internal sealed partial class MethodTranslator
         {
             CilTypeKind.Primitive => type.Primitive is PrimitiveTypeCode.Double or PrimitiveTypeCode.Single,
             CilTypeKind.Generic => type.Element!.IsValueType && CodeTypes.ElementOfSpan(type) is null,
-            CilTypeKind.Named => type.IsValueType && type.Text != "System.RuntimeTypeHandle" && CodeTypes.Underlying(type).Kind != CilTypeKind.Primitive,
+            CilTypeKind.Named => type.IsValueType && (type.Text != "System.RuntimeTypeHandle" || !IsCoreNamed(type)) && CodeTypes.Underlying(type).Kind != CilTypeKind.Primitive,
             _ => type.Kind == CilTypeKind.Other,
         };
     }

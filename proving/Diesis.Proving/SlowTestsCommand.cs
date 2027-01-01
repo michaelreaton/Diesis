@@ -245,7 +245,7 @@ internal sealed class SlowTests(CodeAssembly tests, ProjectAssemblies project)
     {
         (TypeDefinitionHandle type, CilMethod[] methods) = Find(test);
         if (methods.Length == 0) return (SlowTestAnswer.NotFound, []);
-        CodeUse[] uses = [.. ReplacedTest.Read(tests, methods.Select(static m => m.Handle), [type], project.Contains, []).Where(static u => u.Structure is null)];
+        CodeUse[] uses = [.. ReplacedTest.Read(tests, methods.Select(static m => m.Handle), [type], project.Contains, []).Where(static u => u.Fields is null || u.HasNoStructure)];
         if (uses.Length == 0) return (SlowTestAnswer.NoMethod, []);
         string[] reasons = [.. uses.Select(ReasonFor).OfType<string>().Distinct()];
         if (reasons.Length > 0) return (SlowTestAnswer.NoModel, Shorten(reasons));
