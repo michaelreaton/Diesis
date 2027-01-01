@@ -195,18 +195,28 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         string[] known = [.. terms.Constants];
         IEnumerable<CilMethod> generic = MethodsOf(typeof(AnyClassSamples)).Select(m => AnyClass.Of(Declared(m), new CilType?[AnyClass.ParametersIn(Declared(m)).Count()]));
         const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
-        var written = new CodeModels();
-        // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
-        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m]))) written.AddInMemory(method);
-        Assert.True(written.Definitions.Count > 100, $"{written.Definitions.Count} definitions were written");
-        foreach (LeanDefinition definition in written.Definitions)
+        // What is opened in the library of the samples is a part of their program from then on, so these have one of their own.
+        string tests = typeof(OneMemorySamples).Assembly.Location;
+        using CodeLibrary library = CodeLibrary.Beside(tests, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CodeAssembly ofTests = library.Open(tests);
+        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(m => Declared(ofTests, m));
+        LeanDefinition[] written = [.. WrittenFor(generic), .. WrittenFor(others)];
+        Assert.True(written.Length > 100, $"{written.Length} definitions were written");
+        foreach (LeanDefinition definition in written)
         {
             terms.Of(definition.Type);
             terms.Of(definition.Value);
         }
         string[] missing = [.. terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal))];
         Assert.Empty(missing);
+    }
+
+    /// <summary>What is written for some methods, but for those that call .NET. To translate that as well would take a minute, as for <c>GoesAnywhere</c>, and would show no other words.</summary>
+    private static IReadOnlyList<LeanDefinition> WrittenFor(IEnumerable<CilMethod> methods)
+    {
+        var models = new CodeModels();
+        foreach (CilMethod method in methods.Where(static m => CallsOnlyItsAssembly(m, [m]))) models.AddInMemory(method);
+        return [.. models.Definitions];
     }
 
     private static bool CallsOnlyItsAssembly(CilMethod method, HashSet<CilMethod> seen)
@@ -403,8 +413,10 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         }
     }
 
-    private CilMethod Declared(MethodBase method)
-        => CilMethod.OfType(madeUp.Samples, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+    private CilMethod Declared(MethodBase method) => Declared(madeUp.Samples, method);
+
+    private static CilMethod Declared(CodeAssembly assembly, MethodBase method)
+        => CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private static MethodModel ModelOf(CilMethod method)
     {
