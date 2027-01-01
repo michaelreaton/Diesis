@@ -259,6 +259,7 @@ internal sealed partial class MemoryTranslator
     {
         _ends = ends;
         _stops = stops;
+        _isAskedAbout = [.. code.Ordered.Values.SelectMany(static c => c.Operands.Append(c.Statement).Append(c.Call))];
         _turns = turns;
         _begin = begin;
         _code = code;

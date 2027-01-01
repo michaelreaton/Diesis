@@ -37,11 +37,17 @@ internal sealed record OrderedCall(OrderKind Kind, CilMethod Called, int Call, i
 
     /// <summary>Whether an operand is made with a variable to which a reference leads.</summary>
     public required bool NamesReferred { get; init; }
+
+    /// <summary>How many variables there were before the first operand. Those behind them belong to methods that are written out in between, and nobody sees them later.</summary>
+    public required int Variables { get; init; }
 }
 
 internal sealed partial class MemoryCode
 {
     private readonly Dictionary<int, OrderedCall> _ordered = [];
+
+    /// <summary>How many variables there are, from which instruction on.</summary>
+    private readonly List<(int From, int Count)> _made = [];
 
     /// <summary>The calls of which .NET may run a part too early, by the first instruction that stands for each.</summary>
     public IReadOnlyDictionary<int, OrderedCall> Ordered => _ordered;
@@ -76,8 +82,10 @@ internal sealed partial class MemoryCode
         if (kind != OrderKind.Reals && statement == operands[0]) return;
         bool[] isReferred = ReferredIn(body);
         CilInstruction[][] parts = [.. operands.Select((o, i) => o < 0 ? [] : body.Code[o..(i + 1 < count ? operands[i + 1] : at)].Where(static i => i.Operation is not (ILOpCode.Nop or ILOpCode.Constrained or ILOpCode.Tail)).ToArray())];
-        _ordered.Add(_next, new OrderedCall(kind.Value, called, _next, WrittenAt(statement), [.. operands.Select(WrittenAt)])
+        int begins = WrittenAt(statement);
+        _ordered.Add(_next, new OrderedCall(kind.Value, called, _next, begins, [.. operands.Select(WrittenAt)])
         {
+            Variables = begins < 0 ? _variables.Count : _made.FindLast(m => m.From <= begins).Count,
             IsAsItIs = [.. parts.Select(p => p is [var only] && IsStill(only))],
             MayBeConstant = [.. parts.Select(static p => p is not [.., { Operation: ILOpCode.Ldfld or ILOpCode.Ldelem or ILOpCode.Ldelem_ref or ILOpCode.Ldind_ref or ILOpCode.Ldobj }])],
             NamesReferred = parts.Any(p => p.Length == 0 || p.Any(i => (i.Operation == ILOpCode.Dup && isReferred.Contains(true)) || (NumberOf(body, i) is { } variable && isReferred[variable]))),

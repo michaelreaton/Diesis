@@ -348,6 +348,7 @@ internal sealed partial class MemoryCode
             }
             if (isUnknown) continue;
             copy.At.Add(instruction.Offset, _next);
+            if (_made is not [.., var last] || last.Count != _variables.Count) _made.Add((_next, _variables.Count));
             if (CilStack.ArgumentOf(instruction) is { } argument) Write(instruction, Renamed(instruction.Operation), body.Arguments + argument);
             else if (CilStack.LocalOf(instruction) is { } local) Write(instruction, Renamed(instruction.Operation), body.Locals + local);
             else if (instruction.Operation == ILOpCode.Ret && end is not null)

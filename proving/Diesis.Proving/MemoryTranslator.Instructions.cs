@@ -25,7 +25,7 @@ internal sealed partial class MemoryTranslator
                 EndUnknown(instruction.Offset, why, 0, state, at!);
                 return;
             }
-            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }]);
+            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }], _isAskedAbout.Contains(instruction.Offset) ? [.. state.Variables] : null);
             if (_code.Ordered.TryGetValue(instruction.Offset, out OrderedCall? ordered)) AskOrder(ordered, state, at!);
             Begin(_code.OriginOf(instruction).Method);
             if (!TryStep(instruction.Offset, () => Step(instruction, state, ref at))) return;

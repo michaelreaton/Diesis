@@ -88,6 +88,10 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(RuntimeOrderSamples.EqualsOfNullAfterArray), Texts)]
     [InlineData(nameof(RuntimeOrderSamples.StaticEqualsAfterItIsSet), Texts)]
     [InlineData(nameof(RuntimeOrderSamples.StaticEqualsOfANameAfterADivision), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfALocalThatIsSet), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.EqualsOfAParameterThatIsSet), Texts)]
+    [InlineData(nameof(RuntimeOrderSamples.ZerosOfAnIntThatIsSet), "LeadingZeroCount beside a variable that another operand may change")]
+    [InlineData(nameof(RuntimeOrderSamples.ZerosBelowALocalThatIsSet), "TrailingZeroCount beside a variable that another operand may change")]
     [InlineData(nameof(RuntimeOrderSamples.MinMagnitudeAfterADivision), Larger)]
     [InlineData(nameof(RuntimeOrderSamples.MaxMagnitudeBeforeADivision), Larger)]
     [InlineData(nameof(RuntimeOrderSamples.MinOfFloatsAfterADivision), Larger)]
@@ -117,6 +121,65 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
     [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
     public void A_model_goes_on_where_nobody_can_see_the_order(string name) => Assert.Empty(RestsOf(name));
+
+    /// <summary>Where a model with one memory goes on, though the models with places refuse the method, because they do not know as much.</summary>
+    private static readonly Dictionary<string, string> s_goesOn = new()
+    {
+        [nameof(RuntimeOrderSamples.EqualsAfterConditionalArr)] = "the element was read in an earlier block",
+        [nameof(RuntimeOrderSamples.EqualsAfterWriteLocalInTry)] = "the method was called in an earlier statement",
+        [nameof(RuntimeOrderSamples.AfterEquals)] = AStaticField,
+        [nameof(RuntimeOrderSamples.AfterEqualsOfAnObject)] = AStaticField,
+        [nameof(RuntimeOrderSamples.AfterACaughtDivision)] = AStaticField,
+        [nameof(RuntimeOrderSamples.AfterZeros)] = AStaticField,
+        [nameof(RuntimeOrderSamples.MinConditionalArr)] = "the element was read in an earlier block",
+        [nameof(RuntimeOrderSamples.MinLocalArr)] = "the element was read in an earlier statement",
+        [nameof(RuntimeOrderSamples.MinWriteLocal)] = "the method was called in an earlier statement",
+        [nameof(RuntimeOrderSamples.MaxOfChoice)] = "the choice between the two numbers was made in earlier blocks",
+        [nameof(RuntimeOrderSamples.MaxWritesBesideEither)] = "the element is written in a statement of its own, and only a local variable is handed over",
+        [nameof(RuntimeOrderSamples.MaxOfPair)] = "NaN comes out of a struct, which .NET keeps in a variable",
+        [nameof(RuntimeOrderSamples.MaxInALambda)] = "the lambda has a model of its own, and that one ends",
+        [nameof(RuntimeOrderSamples.SingleNegated)] = InALocal,
+        [nameof(RuntimeOrderSamples.SingleOfADouble)] = InALocal,
+        [nameof(RuntimeOrderSamples.SingleAsADouble)] = InALocal,
+        [nameof(RuntimeOrderSamples.SingleOfInfinities)] = InALocal,
+        [nameof(RuntimeOrderSamples.MaxNegated)] = InALocal,
+        [nameof(RuntimeOrderSamples.MaxPlusOne)] = InALocal,
+        [nameof(RuntimeOrderSamples.MinOfInfinities)] = InALocal,
+        [nameof(RuntimeOrderSamples.MaxOfZeros)] = InALocal,
+        [nameof(RuntimeOrderSamples.MaxOfWholeZeros)] = InALocal,
+    };
+
+    private const string AStaticField = "the model reads the static field in the memory, and says nothing of the static constructor that wrote it";
+
+    private const string InALocal = "NaN comes from a local variable, and .NET does not know what is in it where it reads the call";
+
+    /// <summary>
+    /// Not every run of .NET shows the order: a method that runs for the first time is not optimized, and each version of .NET puts other methods into their callers. So this asks the older models as well, which were written for the same rule.
+    /// </summary>
+    [Fact]
+    public void A_model_ends_wherever_the_other_kind_of_model_is_refused_because_of_the_order()
+    {
+        var wrong = new List<string>();
+        int ends = 0;
+        foreach (MethodInfo method in typeof(RuntimeOrderSamples).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly).Where(static m => !m.IsGenericMethodDefinition))
+        {
+            CilMethod compiled = Compiled(method);
+            if (Record.Exception(() => new CodeModels().Add(compiled)) is not NotModeledException { Construct: var why } || !new[] { "after an operand that has an effect", "beside a variable that another operand may change", Larger }.Any(why.EndsWith)) continue;
+            bool goesOn;
+            try
+            {
+                goesOn = RestsOf(method.Name).Length == 0;
+            }
+            catch (NotModeledException)
+            {
+                goesOn = false;
+            }
+            if (!goesOn) ends++;
+            if (goesOn != s_goesOn.ContainsKey(method.Name)) wrong.Add($"{method.Name}: {(goesOn ? "goes on" : "ends")}, and the other kind says {why}");
+        }
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(ends, 40, int.MaxValue);
+    }
 
     /// <summary>.NET 10 and 11 do not always calculate it as its code says, and with a constant the whole method can be one that does not run.</summary>
     [Theory]
