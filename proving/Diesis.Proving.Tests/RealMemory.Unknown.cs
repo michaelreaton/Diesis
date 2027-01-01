@@ -33,10 +33,12 @@ internal sealed partial class RealMemory
         if (MayRun is null) throw new NotSupportedException($"Nobody knows what {name} does.");
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
-        MethodBase method = name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
+        // A method of a struct whose file is not there.
+        Type? on = name.StartsWith("virtual ", StringComparison.Ordinal) && types.Length == AnyClass.ParametersOf(call.Method).Count() + 1 ? Named(types[0]) : null;
+        MethodBase method = on is not null ? MethodOf(call.Method, types[1..]) : name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
         if (!MayRun(method)) throw new NotSupportedException($"{name} is not run");
         Ran.Add(name);
-        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal)), memory, given[types.Length..], written);
+        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal), on), memory, given[types.Length..], written);
     }
 
     /// <summary>What a type has for a static method of an interface.</summary>
@@ -144,7 +146,8 @@ internal sealed partial class RealMemory
     {
         string[] parameters = [.. AnyClass.ParametersOf(method).Select(static p => p.Text)];
         if (parameters.Length != types.Length) throw new InvalidOperationException($"{method.Display} has {parameters.Length} type parameters, and {types.Length} names are given.");
-        Assembly assembly = method.Assembly.ModuleId == loaded.ManifestModule.ModuleVersionId ? loaded : Assembly.Load(method.Assembly.Name);
+        if (method.Assembly.IsMissing) return parameters.Length > 0 ? throw new NotSupportedException($"{method.Display} for any class") : MethodIn(TypeFor(MemoryCode.TypeOf(method), [], []), method);
+        Assembly assembly = NearestTo(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == method.Assembly.ModuleId) ?? Assembly.Load(method.Assembly.Name);
         if (assembly.ManifestModule.ModuleVersionId != method.Assembly.ModuleId) throw new NotSupportedException($"another build of {method.Assembly.Name}");
         MethodBase found = assembly.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!;
         if (method.Context.OfType.Count > 0) found = MethodBase.GetMethodFromHandle(found.MethodHandle, TypeFor(MemoryCode.TypeOf(method), parameters, types).TypeHandle)!;
@@ -266,6 +269,11 @@ internal sealed partial class RealMemory
             if (cells[first] is not ulong number) HasGivenUnknown = true;
             else if (number != 0 && !_objects.ContainsKey(number)) throw new InvalidOperationException($"The object {number} is given away, and nobody has made it.");
             else if (number == 0 ? Unsafe.As<byte, object?>(ref place) is not null : !ReferenceEquals(Unsafe.As<byte, object?>(ref place), _objects[number])) Unsafe.As<byte, object?>(ref place) = number == 0 ? null : _objects[number];
+        }
+        else if (layout.IsUnknown)
+        {
+            if (cells[first] is byte[] number) StoreMissing(number, ref place, type);
+            else HasGivenUnknown = true;
         }
         else if (layout.IsBytes)
         {

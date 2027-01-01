@@ -420,7 +420,7 @@ internal static unsafe class OneMemorySamples
         return ((delegate*<int, int>)code.At)(value) + 1;
     }
 
-    /// <summary>A model cannot follow an address of code that is a value. The rest can be said.</summary>
+    /// <summary>Which number the address is, nobody knows. The rest can be said.</summary>
     public static nint AddressOfCode(int value)
     {
         if (value < 0) return -1;
@@ -602,6 +602,92 @@ internal static unsafe class OneMemorySamples
         catch (DivideByZeroException)
         {
             return false;
+        }
+    }
+
+    /// <summary>The same for the <c>finally</c> block of a method that is called.</summary>
+    public static bool SeesTheLevelInACall(int[] levels, int level, int value)
+    {
+        if (levels.Length == 0) return false;
+        levels[0] = level;
+        try
+        {
+            return DividesAndClears(levels, value);
+        }
+        catch (DivideByZeroException) when (levels[0] > 3)
+        {
+            return true;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool DividesAndClears(int[] levels, int value)
+    {
+        try
+        {
+            return 100 / value > 0;
+        }
+        finally
+        {
+            levels[0] = 0;
+        }
+    }
+
+    public static int WhatIsInWhatItThrows(string? message, int value)
+    {
+        try
+        {
+            if (value > 2) throw new InvalidOperationException(message, new FormatException(message));
+            return 100 / value > 9 ? 1 : 2;
+        }
+        catch (ArithmeticException it)
+        {
+            return it.InnerException is null ? 3 : 4;
+        }
+        catch (InvalidOperationException it)
+        {
+            return it.InnerException!.HResult + it.HResult;
+        }
+    }
+
+    public static int WhatIsInWhatACallThrows(int value)
+    {
+        try
+        {
+            return NotAbove(value, 3);
+        }
+        catch (ArgumentException it) when (it.InnerException is null)
+        {
+            return -1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int NotAbove(int value, int most) => value > most ? throw new ArgumentOutOfRangeException(nameof(value)) : value;
+
+    /// <summary>Which number .NET gives to an exception that it makes itself is not in the code of this method.</summary>
+    public static int NumberOfWhatACallThrows(int value)
+    {
+        try
+        {
+            return NotAbove(value, 3);
+        }
+        catch (ArgumentException it)
+        {
+            return it.HResult;
+        }
+    }
+
+    public static Exception? MarksWhatItCatches(int value, string text)
+    {
+        try
+        {
+            return 100 / value > 9 ? null : new FormatException(text);
+        }
+        catch (DivideByZeroException it)
+        {
+            it.HResult = 7;
+            return it.HResult == 7 ? it : null;
         }
     }
 

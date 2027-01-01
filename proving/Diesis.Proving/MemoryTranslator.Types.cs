@@ -72,7 +72,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         if (type.Is(PrimitiveTypeCode.Object)) return _values.True;
-        if (ExactOf(number, state) is { Kind: CilTypeKind.Named } exact && type.Kind == CilTypeKind.Named) return _values.Bool(IsBelow(exact, type));
+        if (ExactOf(number, state) is { Kind: CilTypeKind.Named } exact && type.Kind == CilTypeKind.Named && (IsBelow(exact, type) || !HasUnknownAbove(exact))) return _values.Bool(IsBelow(exact, type));
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);
@@ -87,7 +87,7 @@ internal sealed partial class MemoryTranslator
         {
             if (_method.Assembly.Library.NameOf(one) is not { } known || known == name.Name) continue;
             if (IsBelow(one, type)) yes.Add(known);
-            else if (isException) no.Add(known);
+            else if (isException && !HasUnknownAbove(one)) no.Add(known);
         }
         return Of("isKind", memory, number, name, _values.Names(yes), _values.Names(no));
     }
@@ -128,7 +128,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. Only when it cannot is it known that an object of the one is none of the other.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
         // What .NET says of an array is more than what the code has.
-        => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || (IsNamed(type, above) && ThatFit(type, above).Any());
+        => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
 
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>
     public static IEnumerable<CilType> ThatFit(CilType type, CilType above)
@@ -156,9 +156,17 @@ internal sealed partial class MemoryTranslator
         return AllAbove(type, wanted.Item1).Where(a => a.Home == wanted).Select(static a => (a.Type, a.Variance));
     }
 
+    /// <summary>Whether something that a type is derived from or has as an interface is in a library whose file is not there. Then nobody knows what else it is.</summary>
+    public static bool HasUnknownAbove(CilType type)
+    {
+        if ((type.Assembly ?? type.Element?.Assembly) is not { Library: { HasMissing: true } library } assembly) return false;
+        if (!library.WithUnknownAbove.TryGetValue(type, out bool has)) library.WithUnknownAbove.Add(type, has = AllAbove(type, assembly).Any(static a => a.Home.Assembly.IsMissing));
+        return has;
+    }
+
     private const int MostAbove = 5000;
 
-    /// <summary>A type and all that it is derived from or has as interfaces, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
+    /// <summary>A type and all that it is derived from or has as interfaces, as far as somebody knows that, see <see cref="HasUnknownAbove"/>, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
     /// <param name="type">The type.</param>
     /// <param name="assembly">Any assembly of the program.</param>
     public static IEnumerable<(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance)> AllAbove(CilType type, CodeAssembly assembly)
@@ -168,7 +176,7 @@ internal sealed partial class MemoryTranslator
         var seen = new HashSet<CilType>(CodeLibrary.ByHome);
         while (open.TryPop(out CilType? next))
         {
-            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive) || !seen.Add(next)) continue;
+            if (next.Kind is not (CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive) || MissingLibrary.IsNobody(next) || !seen.Add(next)) continue;
             // `interface I<T> : I<I<T>>` has no end, and .NET does not load it. Who stopped here without a word would say of a class that it is not below another one.
             if (seen.Count > MostAbove) throw new NotModeledException("a type that is derived from more than are followed", type.Text);
             (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? assembly);
@@ -198,7 +206,7 @@ internal sealed partial class MemoryTranslator
         if (layout.IsObject) return;
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a value with a question mark as an object", instruction);
         MemorySlot value = Pop(state, instruction);
-        ModelValue[] leaves = Written(Narrow(value, layout, instruction), instruction);
+        ModelValue[] leaves = Written(Narrow(value, layout, instruction), state, instruction);
         PassOn(value, layout);
         ModelValue made = New(state);
         IsOfClass(made, type, state);

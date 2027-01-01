@@ -136,12 +136,13 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>A pointer is a reference that the collector does not follow. So the object has to stay where it is: a variable of a method does, and what <c>fixed</c> holds.</summary>
-    private MemorySlot AsPointer(MemorySlot place, CilInstruction instruction, MemoryState state)
+    /// <returns>Null when the way ends here.</returns>
+    private MemorySlot? AsPointer(MemorySlot place, MemoryState state, ref StepPlace? at)
     {
         bool stays = place.IsPinned || place.Variable is not null || (place.Layout is { } layout && IsPointer(layout.Type)) || IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!) || IsNull(place)
             || state.Variables.Where((v, i) => v is { Kind: StackKind.Place or StackKind.Object, Variable: null } && IsHeld(i) && v.Leaves[0] == place.Leaves[0]).Any();
         if (stays) return place with { IsPinned = true };
-        if (place.Moved is not null) throw Refuse("the address of something that can move", instruction);
+        if (Sure(place, state, ref at) is null) return null;
         // It is the address of now. The collector may move the object at any time, so nobody knows where the pointer leads afterwards.
         ModelValue address = Plus(Of("addressOf", state.Memory, place.Leaves[0]!, place.Leaves[1]!), place.Leaves[2]!);
         state.Memory = Of("ask", state.Memory);

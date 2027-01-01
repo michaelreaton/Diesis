@@ -62,7 +62,13 @@ internal sealed partial class MemoryTranslator
             Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = source });
             return;
         }
-        if (!from.IsBytes || !to.IsBytes || from.Size != to.Size || from.Size > 16 || !from.Gaps.IsEmpty || leaves.Contains(null)) throw t.Refuse("the bytes of a value as one of another type", call.Instruction);
+        if (from.IsBytes && to.IsBytes && from.Size != to.Size)
+        {
+            t.Raise("System.NotSupportedException", state, at!);
+            at = null;
+            return;
+        }
+        if (!from.IsBytes || !to.IsBytes || from.Size > 16 || !from.Gaps.IsEmpty || leaves.Contains(null)) throw t.Refuse("the bytes of a value as one of another type", call.Instruction);
         // With one part, nothing has to be put together.
         int width = 8 * from.Size;
         ModelValue? all = null;

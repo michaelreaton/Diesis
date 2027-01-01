@@ -1,0 +1,108 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+
+namespace Diesis.Samples.Elsewhere;
+
+public enum Grade
+{
+    Low = -2,
+    None = 0,
+    Mid = 1,
+    High = 2,
+}
+
+public enum Tint : byte
+{
+    Red,
+    Green = 1,
+    Blue = 200,
+}
+
+public enum Slope : sbyte
+{
+    Down = -1,
+    Flat,
+    Up,
+}
+
+[Flags]
+public enum Marks : uint
+{
+    None,
+    First = 1,
+    Second = 2,
+    Last = 0x80000000,
+}
+
+public enum Far : long
+{
+    Here,
+    There = 1L << 40,
+    Behind = -1,
+}
+
+/// <summary>A number and an object, and methods that change them.</summary>
+public struct Pair(int number, object? other) : IEquatable<Pair>
+{
+    private int _number = number;
+
+    public object? Other = other;
+
+    public readonly int Number => _number;
+
+    public void Add(int more) => _number += more;
+
+    public readonly bool Equals(Pair other) => other._number == _number;
+
+    public override readonly bool Equals(object? obj) => obj is Pair other && Equals(other);
+
+    public override readonly int GetHashCode() => _number;
+
+    /// <summary>It changes the value.</summary>
+    public override string ToString() => (++_number).ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
+
+public interface ITake
+{
+    int Take(int given);
+
+    int TakeTwice(int given) => Take(Take(given));
+}
+
+public class Basket : ITake
+{
+    public int Count;
+
+    public static readonly int Most = 12;
+
+    public virtual int Take(int given)
+    {
+        Count += given;
+        return Count;
+    }
+
+    public int Empty()
+    {
+        int all = Count;
+        Count = 0;
+        return all;
+    }
+}
+
+public delegate int Turn(int given);
+
+public sealed class Holder<T>(T value)
+{
+    public T Value { get; set; } = value;
+}
+
+public class TroubleElsewhere(string text) : InvalidOperationException(text);
+
+public static class Tools
+{
+    public static int Twice(int given) => 2 * given;
+
+    public static int Use(Turn turn, int given) => turn(turn(given));
+}

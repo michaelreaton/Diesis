@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A library of which the tests take the file away: the code that uses it has to have models all the same. -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Samples.Elsewhere</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

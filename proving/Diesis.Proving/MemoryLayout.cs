@@ -9,6 +9,8 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -26,6 +28,11 @@ internal enum LeafKind
 
     /// <summary>One of the three numbers of a reference to a place. They stand one after the other.</summary>
     Place,
+
+    /// <summary>
+    /// All that is in a struct of a library whose file is not there, as one number: the same one for the same value, and 0 for <c>default</c>. Of an enum it is its number as it is on the stack, with 64 bits and the sign that it has there.
+    /// </summary>
+    Unknown,
 }
 
 /// <summary>A smallest part of a value.</summary>
@@ -120,6 +127,15 @@ internal sealed class MemoryLayout
 
     /// <summary>Whether a struct with references says itself where its fields stand.</summary>
     public bool HasOffsets { get; init; }
+
+    /// <summary>Whether it is a struct of a library whose file is not there, so that nobody knows its fields, or the object of a class that is one of such a library or is derived from one.</summary>
+    public bool IsUnknown { get; init; }
+
+    /// <summary>
+    /// The number of the first cell of an object. It is 0 for all classes of which the code knows the base classes. The fields of a class whose file is not there, and of those that are derived from it, have numbers that no other class has: nobody
+    /// knows what is above that class, and the same object can be taken for one of a class that the code does know.
+    /// </summary>
+    public ulong Begin { get; init; }
 
     /// <summary>How the code wants the fields of a struct to stand of which each one has cells of its own: in their order or not, how closely, and in how many bytes.</summary>
     public (TypeAttributes Kind, int Packing, int Size) Wanted { get; init; }
@@ -271,6 +287,8 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         string name = assembly.NameOf(handle);
         if (definition.GetGenericParameters().Count != type.Arguments.Length) throw new NotModeledException("a generic type without its type arguments");
+        // What is in it nobody knows. One number stands for all of that, and for the number that an enum is.
+        if (assembly.IsMissing) return new MemoryLayout { Type = type, Leaves = [new MemoryLeaf(LeafKind.Unknown, 64, 0, 0, null)], Cells = [8], IsStruct = true, IsApart = true, IsUnknown = true };
         bool isOfNet = assembly.Name == "System.Private.CoreLib";
         if (isOfNet && name == "System.Numerics.Vector`1") throw new NotModeledException("a vector that is as long as the processor has it");
         (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields = FieldsOf(assembly, definition, type.Arguments, isStatic: false);
@@ -417,7 +435,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
     /// field by field, and an object is not like a struct with one object in it.
     /// </summary>
     public static bool StandAlike(MemoryLayout a, MemoryLayout b)
-        => ReferenceEquals(a, b) || (a.IsStruct == b.IsStruct && a.Type.IsPlace == b.Type.IsPlace && !a.HasOffsets && !b.HasOffsets && a.Times == b.Times && a.Multiple == b.Multiple && a.InNet == b.InNet && a.IsApart == b.IsApart && a.Wanted == b.Wanted
+        => ReferenceEquals(a, b) || (a.IsStruct == b.IsStruct && a.Type.IsPlace == b.Type.IsPlace && !a.HasOffsets && !b.HasOffsets && a.Times == b.Times && !a.IsUnknown && !b.IsUnknown && a.Multiple == b.Multiple && a.InNet == b.InNet && a.IsApart == b.IsApart && a.Wanted == b.Wanted
             && a.Cells.AsSpan().SequenceEqual(b.Cells.AsSpan()) && (!a.IsApart || (a.Fields.Count == b.Fields.Count && InTheirOrder(a).Zip(InTheirOrder(b)).All(static p => StandAlike(p.First.Layout, p.Second.Layout)))));
 
     private static IEnumerable<MemoryField> InTheirOrder(MemoryLayout type) => type.Fields.Values.OrderBy(static f => f.Cell);
@@ -526,9 +544,13 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         if (!isStatic && assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) == "System.String") return _objects[key] = OfText(type, assembly, definition);
         var cells = new List<int>();
         var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
-        if (!isStatic && !definition.BaseType.IsNil && assembly.NameOf(handle) != "System.Object")
+        // Of a class whose file is not there, only the fields have cells that the program names. What is in the others no code of a model reads.
+        bool isUnknown = assembly.IsMissing;
+        ulong begin = isUnknown && !isStatic ? BeginOf(assembly, handle) : 0;
+        if (!isStatic && !isUnknown && !definition.BaseType.IsNil && assembly.NameOf(handle) != "System.Object")
         {
             MemoryLayout below = OfObject(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, definition.BaseType, new CilContext(type.Arguments, []))));
+            (isUnknown, begin) = (below.IsUnknown, below.Begin);
             cells.AddRange(below.Cells);
             foreach (((CodeAssembly, FieldDefinitionHandle) field, MemoryField at) in below.Fields) found.Add(field, at);
         }
@@ -540,9 +562,22 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             found.Add((assembly, at), new MemoryField(name, -1, cells.Count, 0, layout));
             cells.AddRange(layout.Cells);
         }
-        var made = new MemoryLayout { Type = type, Leaves = [], Cells = [.. cells], Fields = found };
+        var made = new MemoryLayout { Type = type, Leaves = [], Cells = [.. cells], Fields = found, IsUnknown = isUnknown, Begin = begin };
+        if (begin != 0 && cells.Count > FieldsOfMissing) throw new NotModeledException("a class with too many fields, derived from one whose file is not there");
         _objects.Add(key, made);
         return made;
+    }
+
+    /// <summary>How many cells there are from the first one of such a class to that of the next.</summary>
+    private const int FieldsOfMissing = 1 << 16;
+
+    private readonly Dictionary<ulong, (CodeAssembly, TypeDefinitionHandle)> _begins = [];
+
+    /// <summary>The first cell of a class whose file is not there. It depends on nothing but the name of the class.</summary>
+    private ulong BeginOf(CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        ulong begin = (BitConverter.ToUInt64(SHA256.HashData(Encoding.UTF8.GetBytes($"{assembly.Name} {assembly.NameOf(type)}"))) >> 20 << 16) + FieldsOfMissing;
+        return _begins.TryAdd(begin, (assembly, type)) || _begins[begin] == (assembly, type) ? begin : throw new NotModeledException("two classes whose files are not there, and that nobody can tell apart");
     }
 
     /// <summary>A text has all its characters in one cell, and its length is not in a field. So only its first character has a place of its own.</summary>

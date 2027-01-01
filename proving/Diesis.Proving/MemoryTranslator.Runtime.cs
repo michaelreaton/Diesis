@@ -25,9 +25,8 @@ internal sealed partial class MemoryTranslator
             return;
         }
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
-        // C# makes such ones of extension methods.
-        if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
-        if (!runs.IsStatic && CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) throw Refuse("a delegate of a method of a struct", call.Instruction);
+        // C# makes of an extension method a delegate that has the first argument. Which of the two it is, the numbers of their parameters say.
+        if (runs.IsStatic && !(target.Single.IsLiteral && target.Single.Literal == 0) && !HasFirstArgument(runs, call.Method)) throw Refuse("a delegate that has the first argument of its method", call.Instruction);
         if (!runs.IsStatic && !Fails(IsNull(target.Single), "System.ArgumentException", state, ref at)) return;
         Make(target, NameIn(runs, call.Instruction), runs);
 
@@ -39,6 +38,11 @@ internal sealed partial class MemoryTranslator
             Push(state, OnObject(type, made));
         }
     }
+
+    /// <summary>Whether a delegate has the first argument of a static method itself.</summary>
+    private static bool HasFirstArgument(CilMethod method, CilMethod constructor)
+        // When the type of the delegate is in a library whose file is not there, nobody here calls it, and C# gives no object that would be left over.
+        => MemoryCode.HasFirstArgument(method, MemoryCode.ParametersOfDelegate(constructor) ?? method.Signature.ParameterTypes.Length - 1);
 
     /// <summary>What <c>ldvirtftn</c> gives: the method that an object has for a virtual one.</summary>
     private sealed record VirtualCode(CilMethod Method, ModelValue Object);
@@ -114,6 +118,41 @@ internal sealed partial class MemoryTranslator
         if (!t.Fails(t.IsNull(on), "System.ArgumentNullException", state, ref at)) return;
         state.Memory = t.Of("enter", state.Memory, on);
         if (call.Given.Length == 2) t.Write(state, t.PlaceIn(call, 1), answer, [t._values.Literal(8, 1)], ValueSource.Own, call.Instruction, ref at);
+    }
+
+    /// <summary>The object whose lock .NET takes before the first instruction of the method. Null when it takes none.</summary>
+    private ModelValue? _lock;
+
+    /// <summary>What .NET does before the first instruction of a method with <c>[MethodImpl(MethodImplOptions.Synchronized)]</c>. It takes the lock of <c>this</c>, or that of the type.</summary>
+    /// <param name="self">The object that the method is given, or null for a static method.</param>
+    /// <param name="state">What there is.</param>
+    /// <param name="at">Where steps are written.</param>
+    private void TakeOwnLock(ModelValue? self, MemoryState state, ref StepPlace at)
+    {
+        if (!MemoryCode.TakesLock(_method)) return;
+        _conditions.Add(ConditionKind.OneThread);
+        _lock = self ?? ObjectOfType(MemoryCode.TypeOf(_method), _code.Instructions[0]);
+        if (self is not null) EndUnless(_values.Not(IsNull(self)), "System.ArgumentNullException", state, ref at);
+        state.Memory = Of("enter", state.Memory, _lock);
+    }
+
+    /// <summary>Leaves this lock at the end. When somebody has left it already, .NET throws an exception instead of the result, or of the exception that ends the method.</summary>
+    private void LeaveOwnLock(MemoryState state, ref StepPlace at)
+    {
+        if (_lock is null) return;
+        EndUnless(Of("isEntered", state.Memory, _lock), "System.Threading.SynchronizationLockException", state, ref at);
+        state.Memory = Of("exit", state.Memory, _lock);
+    }
+
+    /// <summary>Goes on where a condition holds, and ends the method with an exception where it does not. No <c>catch</c> of the method is around what runs outside of its code.</summary>
+    private void EndUnless(ModelValue condition, string exception, MemoryState state, ref StepPlace at)
+    {
+        condition = Known(condition, at);
+        if (condition == _values.True) return;
+        StepPlace holds = at.Below(), fails = at.Below();
+        at.Step = new ChoiceStep(condition, holds, fails);
+        fails.Step = new ReturnStep(_values.EndThrows(_result, Of("next", state.Memory), WithoutFrame(Of("addThrown", state.Memory, NameIn(CoreType(exception), _code.Instructions[0])), state)));
+        at = holds;
     }
 
     /// <summary>Goes on only where this thread has the lock.</summary>

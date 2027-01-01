@@ -2177,4 +2177,24 @@ def Memory.askUnless (m : Memory) (isKnown : Bool) : Memory := if isKnown then m
 /-- The number of the oldest generation of the collector. It is the same as long as the program runs. -/
 opaque oldestGeneration : BitVec 32
 
+/-- .NET leaves out no operand of `Math.Max` and `Math.Min`. When it finds that one of the two is no number while it compiles such a call, it leaves out the other one with all that this does: https://github.com/dotnet/runtime/issues/133718.
+A model has this in its name `.when` where an operand does something and the code does not show that .NET cannot know the other one. Nothing can prove it. -/
+opaque OperandsKept : Prop
+
+/-- `new` for a class that is derived from one whose file is not there, before its constructor runs. Nobody knows what the fields of that one are. The own ones have the cells from `first` on. -/
+def Memory.addObjectFrom (m : Memory) (type : String) (first : BitVec 64) (cells : List Cell) : Memory :=
+  m.add type 0#32 fun c => if first ≤ c then cells.getD (c - first).toNat .nothing else .nothing
+
+/-- The memory when a field of an exception is used that .NET has made. When nobody knew what is in the field, it has this object in it from now on. Otherwise all stays as it is. -/
+def Memory.learnObject (m : Memory) (object cell value : BitVec 64) : Memory :=
+  match m.cellAt object cell with
+  | .nothing => m.set object cell (.object value)
+  | _ => m
+
+/-- The same for a field with so many bytes. -/
+def Memory.learnNumber (m : Memory) (object cell size value : BitVec 64) : Memory :=
+  match m.cellAt object cell with
+  | .nothing => m.set object cell (.bytes size.toNat value.toNat)
+  | _ => m
+
 end Dotnet

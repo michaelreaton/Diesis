@@ -14,14 +14,17 @@ namespace Diesis.Proving;
 /// </remarks>
 internal sealed partial class MemoryCode
 {
-    /// <summary>These calls, and for each whether it is the object that decides which method runs, and the type parameter that decides it for a static method.</summary>
+    /// <summary>These calls, and for each whether it is the object that decides which method runs, and the type that decides it: a type parameter for a static method, or a type of a library whose file is not there.</summary>
     private readonly Dictionary<int, (bool IsOfAnyClass, CilType? On)> _unknown = [];
 
     /// <summary>What a call is named of which nobody knows what it does. Null for any other.</summary>
     public string? NameOfUnknown(CilInstruction call)
         => _unknown.TryGetValue(call.Offset, out (bool IsOfAnyClass, CilType? On) of) ? ProgramBorder.NameOf(_methodsAt[call.Offset], call.Operation == ILOpCode.Newobj, of.IsOfAnyClass) : null;
 
-    /// <summary>The type parameter that decides which static method such a call runs.</summary>
+    /// <summary>The same for a method that no instruction names.</summary>
+    public string? NameOfUnknown(CilMethod called) => IsUnknown(called) ? ProgramBorder.NameOf(called, isNew: false, isOfAnyClass: false) : null;
+
+    /// <summary>The type that decides which method such a call runs.</summary>
     public CilType? DecidesUnknown(CilInstruction call) => _unknown[call.Offset].On;
 
     /// <summary>Whether nobody knows what a call of exactly this method does. How much of .NET is known, only a method of the program asks, at its border.</summary>
@@ -55,8 +58,7 @@ internal sealed partial class MemoryCode
         Write(origin, ILOpCode.Box, 0);
         for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
         (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
-        // An interface can have the code itself, and which one counts is not asked here.
-        CilMethod? runs = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? null : VirtualMethods.On(assembly, handle, type.Arguments, called);
+        CilMethod? runs = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.OfInterfaceFor(called, type) : VirtualMethods.On(assembly, handle, type.Arguments, called);
         if (runs is null) WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
         else if (IsUnknown(runs)) WriteUnknown(runs, ILOpCode.Call, isOfAnyClass: false, origin);
         else

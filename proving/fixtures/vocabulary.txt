@@ -201,6 +201,7 @@ Dotnet.Memory.addCopy
 Dotnet.Memory.addDelegate
 Dotnet.Memory.addNumbers
 Dotnet.Memory.addObject
+Dotnet.Memory.addObjectFrom
 Dotnet.Memory.addThrown
 Dotnet.Memory.addressOf
 Dotnet.Memory.answer64
@@ -239,6 +240,8 @@ Dotnet.Memory.isSameType
 Dotnet.Memory.keep
 Dotnet.Memory.keepAll
 Dotnet.Memory.keepCells
+Dotnet.Memory.learnNumber
+Dotnet.Memory.learnObject
 Dotnet.Memory.length
 Dotnet.Memory.newHandle
 Dotnet.Memory.next
@@ -283,6 +286,7 @@ Dotnet.Memory.writeObject
 Dotnet.Memory.writePlace
 Dotnet.Memory.writeSingle
 Dotnet.OneThread
+Dotnet.OperandsKept
 Dotnet.Outcome
 Dotnet.Outcome.andThen
 Dotnet.Outcome.bind

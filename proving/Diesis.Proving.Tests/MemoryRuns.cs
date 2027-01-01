@@ -47,12 +47,13 @@ internal sealed class RealCall
     /// <param name="method">The method.</param>
     /// <param name="isNew">Whether it is a constructor that makes its object itself.</param>
     /// <param name="isOfAnyClass">Whether the class of the object decides which method runs.</param>
-    public RealCall(MethodBase method, bool isNew = false, bool isOfAnyClass = false)
+    /// <param name="on">The struct whose method runs, when the method is one of an interface or of <c>object</c>.</param>
+    public RealCall(MethodBase method, bool isNew = false, bool isOfAnyClass = false, Type? on = null)
     {
         if (method.ContainsGenericParameters || method.DeclaringType!.ContainsGenericParameters) throw new NotSupportedException("a type parameter stands for no type");
         Returns = isNew ? method.DeclaringType! : method is MethodInfo { ReturnType: var returns } ? returns : typeof(void);
         Type[] parameters = [.. method.GetParameters().Select(static p => p.ParameterType)];
-        Given = method.IsStatic || isNew ? parameters : [method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
+        Given = method.IsStatic || isNew ? parameters : [on is not null ? on.MakeByRefType() : method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType, .. parameters];
         if (Given.Append(Returns).FirstOrDefault(static t => t.IsFunctionPointer || (t.HasElementType && t.GetElementType() is { } of && (of.IsByRefLike || of.IsPointer)) || (t.IsByRefLike && !IsSpan(t))) is { } without) throw new NotSupportedException($"a value of the type {without}");
         var made = new DynamicMethod("call", typeof(object), [typeof(object?[]), typeof(object)], typeof(RealCall).Module, skipVisibility: true);
         ILGenerator code = made.GetILGenerator();
@@ -69,6 +70,11 @@ internal sealed class RealCall
         }
         // A place is measured at once, since the objects may move.
         if (method is ConstructorInfo constructor) code.Emit(isNew ? OpCodes.Newobj : OpCodes.Call, constructor);
+        else if (on is not null)
+        {
+            code.Emit(OpCodes.Constrained, on);
+            code.Emit(OpCodes.Callvirt, (MethodInfo)method);
+        }
         else code.Emit(isOfAnyClass ? OpCodes.Callvirt : OpCodes.Call, (MethodInfo)method);
         if (Returns == typeof(void)) code.Emit(OpCodes.Ldnull);
         else if (Returns.IsByRef || IsSpan(Returns))
@@ -187,30 +193,36 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     public MemoryCheck Check(CilMethod method, int inputs, RealInputs make)
     {
         MethodBase compiled = CompiledOf(method);
+        RealCall call = CallOf(compiled);
         MethodModel model = CodeModels.InMemoryOf(method);
-        var call = new RealCall(compiled);
-        bool isNew = compiled is ConstructorInfo && !compiled.IsStatic && !compiled.DeclaringType!.IsValueType;
-        if (isNew && compiled.DeclaringType!.IsAbstract) throw new NotSupportedException("an abstract class");
+        return Check(inputs, _ =>
+        {
+            object?[]? given = GivenBy(make, compiled, call);
+            if (given is not null) Tells?.Invoke($"input: {string.Join(", ", given)}");
+            return given is null ? null : Compare(model, call, given);
+        });
+    }
+
+    /// <summary>The same for a method with calls of which nobody knows what they do. .NET runs these, and so each run has its own objects.</summary>
+    /// <param name="method">The method. It has a model, and so has all that it calls.</param>
+    /// <param name="inputs">How many.</param>
+    /// <param name="make">Makes an input out of its number, and each time the same.</param>
+    /// <exception cref="NotSupportedException">There is no input for the method, or no way to call it.</exception>
+    public MemoryCheck CheckInPieces(CilMethod method, int inputs, Func<int, RealInputs> make)
+    {
+        MethodBase compiled = CompiledOf(method);
+        RealCall call = CallOf(compiled);
+        MethodModel model = CodeModels.InMemoryOf(method);
+        return Check(inputs, i => GivenBy(make(i), compiled, call) is null ? null : CompareInPieces(model, call, () => GivenBy(make(i), compiled, call)!));
+    }
+
+    private static MemoryCheck Check(int inputs, Func<int, (MemoryRunOutcome, string)?> run)
+    {
         int same = 0, throws = 0, lost = 0, notRun = 0;
         string? why = null;
         for (int i = 0; i < inputs; i++)
         {
-            make.Forget();
-            object?[] given = new object?[call.Given.Length];
-            for (int p = 0; p < given.Length; p++)
-            {
-                given[p] = make.For(call.Given[p]);
-                if (p == 0 && !compiled.IsStatic && !isNew) for (int t = 0; given[0] is null && t < 20; t++) given[0] = make.For(call.Given[0]);
-            }
-            if (isNew) given[0] = RealInputs.Unfinished(compiled.DeclaringType!);
-            if (!compiled.IsStatic && given[0] is null)
-            {
-                notRun++;
-                why = "no object";
-                continue;
-            }
-            Tells?.Invoke($"input {i}: {string.Join(", ", given)}");
-            (MemoryRunOutcome outcome, string about) = Compare(model, call, given);
+            (MemoryRunOutcome outcome, string about) = run(i) ?? (MemoryRunOutcome.NotRun, "no object");
             switch (outcome)
             {
                 case MemoryRunOutcome.Same:
@@ -229,6 +241,25 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             }
         }
         return new MemoryCheck(same, throws, lost, notRun, null, why);
+    }
+
+    private static RealCall CallOf(MethodBase compiled) => IsNew(compiled) && compiled.DeclaringType!.IsAbstract ? throw new NotSupportedException("an abstract class") : new RealCall(compiled);
+
+    private static bool IsNew(MethodBase compiled) => compiled is ConstructorInfo && !compiled.IsStatic && !compiled.DeclaringType!.IsValueType;
+
+    /// <summary>What a method is given, or null when there is no object for it.</summary>
+    private static object?[]? GivenBy(RealInputs make, MethodBase compiled, RealCall call)
+    {
+        make.Forget();
+        bool isNew = IsNew(compiled);
+        object?[] given = new object?[call.Given.Length];
+        for (int p = 0; p < given.Length; p++)
+        {
+            given[p] = make.For(call.Given[p]);
+            if (p == 0 && !compiled.IsStatic && !isNew) for (int t = 0; given[0] is null && t < 20; t++) given[0] = make.For(call.Given[0]);
+        }
+        if (isNew) given[0] = RealInputs.Unfinished(compiled.DeclaringType!);
+        return compiled.IsStatic || given[0] is not null ? given : null;
     }
 
     /// <summary>The method that .NET has loaded, with the type arguments of the one in the file.</summary>

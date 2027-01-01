@@ -91,6 +91,8 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("addressOf", number, number, number);
         yield return Make("forget", memory, number, number, number, number);
         yield return Make("forgetCells", memory, number, number, number);
+        yield return Make("learnObject", memory, number, number, number);
+        yield return Make("learnNumber", memory, number, number, number, number);
         yield return Make("overlaid", memory, number, number, number, number, number, number, number);
         yield return Make("copy", memory, number, number, number, number, number, number, number);
         yield return Make("clear", memory, number, number, number, number);
@@ -111,6 +113,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("givenText", number);
         yield return Make("giveText", memory);
         yield return Make("addObject", memory, name, ModelType.Cells);
+        yield return Make("addObjectFrom", memory, name, number, ModelType.Cells);
         yield return Make("addNumbers", memory, name, number, ModelType.Bits32);
         yield return Make("addArray", memory, name, ModelType.Cells, ModelType.Bits32);
         yield return Make("addThrown", memory, name);

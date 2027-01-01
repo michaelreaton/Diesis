@@ -215,49 +215,61 @@ public sealed class RealCalculationTests : IDisposable
         Assert.Equal(isOpen, text.Contains(".says ", StringComparison.Ordinal) || text.Contains(".answer64 ", StringComparison.Ordinal));
     }
 
-    /// <summary>.NET may leave out an operand with all that it does, when the other one is no number: https://github.com/dotnet/runtime/issues/133718.</summary>
+    /// <summary>
+    /// .NET may leave out an operand with all that it does, when the other one is a constant that is no number: https://github.com/dotnet/runtime/issues/133718. Where the method has such a constant itself, the model ends there.
+    /// Where a caller could give it one, the model has the condition that no operand is left out.
+    /// </summary>
     [Theory]
-    [InlineData(nameof(LargerOfTwoSamples.LargestOf), true)]
-    [InlineData(nameof(LargerOfTwoSamples.LargestSize), true)]
-    [InlineData(nameof(LargerOfTwoSamples.WiderOf), true)]
-    [InlineData(nameof(LargerOfTwoSamples.HigherOf), true)]
-    [InlineData(nameof(LargerOfTwoSamples.AtLeastZero), true)]
-    [InlineData(nameof(LargerOfTwoSamples.AtLeastOne), true)]
-    [InlineData(nameof(LargerOfTwoSamples.AtMostTen), true)]
-    [InlineData(nameof(LargerOfTwoSamples.AtLeastEither), true)]
-    [InlineData(nameof(LargerOfTwoSamples.AtLeast), false)]
-    [InlineData(nameof(LargerOfTwoSamples.AtLeastNoNumber), false)]
-    [InlineData(nameof(LargerOfTwoSamples.OfAProperty), false)]
-    [InlineData(nameof(LargerOfTwoSamples.OfACall), false)]
-    public void A_model_says_what_an_operand_does_only_when_dotnet_cannot_leave_it_out(string name, bool isSaid)
+    [InlineData(nameof(LargerOfTwoSamples.LargestOf), false)]
+    [InlineData(nameof(LargerOfTwoSamples.LargestSize), false)]
+    [InlineData(nameof(LargerOfTwoSamples.WiderOf), false)]
+    [InlineData(nameof(LargerOfTwoSamples.HigherOf), false)]
+    [InlineData(nameof(LargerOfTwoSamples.AtLeastZero), false)]
+    [InlineData(nameof(LargerOfTwoSamples.AtLeastOne), false)]
+    [InlineData(nameof(LargerOfTwoSamples.AtMostTen), false)]
+    [InlineData(nameof(LargerOfTwoSamples.AtLeastEither), false)]
+    [InlineData(nameof(LargerOfTwoSamples.AtLeast), true)]
+    [InlineData(nameof(LargerOfTwoSamples.OfAProperty), true)]
+    [InlineData(nameof(LargerOfTwoSamples.OfACall), true)]
+    public void A_model_asks_that_an_operand_is_kept_when_dotnet_can_leave_it_out(string name, bool isAsked)
     {
         MethodInfo method = typeof(LargerOfTwoSamples).GetMethod(name)!;
         MethodModel model = ModelOf(method);
-        MemoryCallStep[] unknown = UnknownIn(model);
-        if (!isSaid)
-        {
-            // Nothing is said before that: no exception of an operand, and no call.
-            MemoryCallStep rest = Assert.IsType<MemoryCallStep>(model.Root.Step);
-            Assert.True(rest.IsRest);
-            Assert.Contains("Math.Min or Math.Max with NaN", rest.Unknown!, StringComparison.Ordinal);
-            return;
-        }
-        Assert.Empty(unknown);
-        var runs = new MemoryRuns(_library, _loaded);
+        Assert.DoesNotContain(UnknownIn(model), static u => u.IsRest);
+        Assert.Equal(isAsked, model.KeepsOperands);
+        Assert.Equal(isAsked, TextOf(method).Contains("(_kept : Dotnet.OperandsKept)", StringComparison.Ordinal));
+        var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true };
         var call = new RealCall(method);
         foreach (object?[] given in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
         {
-            (MemoryRunOutcome outcome, string about) = runs.Compare(model, call, given);
+            (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(model, call, () => given);
             Assert.True(outcome == MemoryRunOutcome.Same, $"{name}({string.Join(", ", given)}): {outcome} {about}");
         }
     }
 
+    [Fact]
+    public void A_model_ends_where_dotnet_leaves_an_operand_out()
+    {
+        // Nothing is said before that: no exception of an operand, and no call.
+        MemoryCallStep rest = Assert.IsType<MemoryCallStep>(ModelOf(typeof(LargerOfTwoSamples).GetMethod(nameof(LargerOfTwoSamples.AtLeastNoNumber))!).Root.Step);
+        Assert.True(rest.IsRest);
+        Assert.Contains("Math.Min or Math.Max with NaN", rest.Unknown!, StringComparison.Ordinal);
+    }
+
+    private string TextOf(MethodInfo method)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(method));
+        return models.Write();
+    }
+
     private static MemoryCallStep[] UnknownIn(MethodModel model) => [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.Unknown is not null).Distinct()];
+
+    private CilMethod CompiledOf(MethodInfo method) => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private MethodModel ModelOf(MethodInfo method)
     {
-        CodeAssembly assembly = _library.Open(_loaded.Location);
-        CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        CilMethod compiled = CompiledOf(method);
         CodeModels.InMemoryWithCallees(compiled);
         return CodeModels.InMemoryOf(compiled);
     }
@@ -282,6 +294,7 @@ public sealed class RealCalculationTests : IDisposable
         if (type == typeof(bool)) return [false, true];
         if (type == typeof(ulong)) return [0UL, 1UL, 3UL, 1UL << 63, ulong.MaxValue, 0x123456789ABCDEFUL];
         if (type == typeof(long)) return [0L, 1L, -1L, long.MinValue, long.MaxValue, 0x123456789ABCDEFL];
+        if (type == typeof(Func<double>)) return [null, () => 2.5, () => double.NaN];
         if (type == typeof(double[])) return [null, Array.Empty<double>(), new[] { 1.0, -7, double.NaN, 3 }, new[] { -1.0, -0.0, 0.0, -3 }];
         if (type == typeof(LargerOfTwoSamples.Box)) return [null, new LargerOfTwoSamples.Box(), new LargerOfTwoSamples.Box { Width = -3, Height = 12 }, new LargerOfTwoSamples.Box { Width = double.NaN, Height = double.NaN }];
         throw new NotSupportedException($"no inputs for {type}");

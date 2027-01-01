@@ -1,0 +1,284 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Diesis.Samples.Elsewhere;
+
+namespace Diesis.Samples.Borrowed;
+
+/// <summary>Code that uses enums of a library whose file the tests take away. What an enum is, the instructions say: a number, and how long it is where something is calculated with it.</summary>
+public static class EnumsFromElsewhere
+{
+    public static bool IsHigh(Grade grade) => grade == Grade.High;
+
+    public static bool IsLow(Grade grade) => grade == Grade.Low;
+
+    public static bool IsBelow(Grade one, Grade other) => one < other;
+
+    public static bool IsAbove(Marks one, Marks other) => one > other;
+
+    public static bool IsAtLeast(Far one, Far other) => one >= other;
+
+    public static bool IsNone(Grade grade) => grade == 0;
+
+    public static int NumberOf(Grade grade) => (int)grade;
+
+    public static int NextAfter(Grade grade) => (int)grade + 1;
+
+    public static long LongOf(Grade grade) => (long)grade;
+
+    public static long LongOfSlope(Slope slope) => (long)slope * 3;
+
+    public static byte ByteOf(Tint tint) => (byte)tint;
+
+    public static short ShortOf(Grade grade) => (short)grade;
+
+    public static double RealOf(Grade grade) => (double)grade;
+
+    public static long LongOfFar(Far far) => (long)far + 1;
+
+    public static int CheckedByte(Grade grade) => checked((byte)grade);
+
+    public static Grade FromNumber(int number) => (Grade)number;
+
+    public static Tint TintFrom(int number) => (Tint)number;
+
+    public static Slope SlopeFrom(int number) => (Slope)number;
+
+    public static Marks MarksFrom(uint number) => (Marks)number;
+
+    public static Far FarFrom(long number) => (Far)number;
+
+    public static Grade Next(Grade grade) => grade + 1;
+
+    public static Marks Both(Marks one, Marks other) => one | other;
+
+    public static Marks Without(Marks one, Marks other) => one & ~other;
+
+    public static bool HasLast(Marks marks) => (marks & Marks.Last) != 0;
+
+    public static bool HasSecond(Marks marks) => (marks & Marks.Second) == Marks.Second;
+
+    public static string NameOf(Grade grade) => grade switch
+    {
+        Grade.None => "none",
+        Grade.Mid => "mid",
+        Grade.High => "high",
+        _ => "other",
+    };
+
+    public static int WeightOf(Tint tint)
+    {
+        switch (tint)
+        {
+            case Tint.Red: return 3;
+            case Tint.Green: return 5;
+            case Tint.Blue: return 8;
+            default: return 0;
+        }
+    }
+
+    public static int CountOf(Grade[] grades, Grade wanted)
+    {
+        int count = 0;
+        foreach (Grade one in grades)
+            if (one == wanted) count++;
+        return count;
+    }
+
+    public static void Put(Grade[] grades, int at, Grade grade) => grades[at] = grade;
+
+    public static void PutTint(Tint[] tints, int at) => tints[at] = Tint.Blue;
+
+    public static Slope Steepest(Slope[] slopes) => slopes.Length == 0 ? Slope.Down : slopes[^1];
+
+    public static void Raise(ref Grade grade) => grade++;
+
+    public static void Mark(ref Marks marks, bool isLast) => marks |= isLast ? Marks.Last : Marks.First;
+
+    public static int SumOfPlaces(Grade grade)
+    {
+        Raise(ref grade);
+        return (int)grade;
+    }
+
+    public static Grade OrMid(Grade? grade) => grade ?? Grade.Mid;
+
+    public static bool IsGrade(object given) => given is Grade;
+
+    public static Grade Unpack(object given) => (Grade)given;
+
+    public static object Pack(Grade grade) => grade;
+
+    public static Grade Default() => default;
+
+    public static Grade[] Made(int count, Grade grade)
+    {
+        var made = new Grade[count];
+        for (int i = 0; i < made.Length; i += 2) made[i] = grade;
+        return made;
+    }
+
+    public static string Written(Grade grade) => grade.ToString();
+
+    public static bool AreEqual(Grade one, Grade other) => EqualityComparer<Grade>.Default.Equals(one, other);
+
+    public static int Found(Dictionary<Grade, int> numbers, Grade grade) => numbers.TryGetValue(grade, out int number) ? number : -1;
+}
+
+/// <summary>A class with such fields.</summary>
+public sealed class Lesson
+{
+    private Grade _grade;
+    private Tint _tint;
+    private Marks _marks;
+    private int _count;
+
+    public Grade Grade => _grade;
+
+    public void Set(Grade grade, Tint tint)
+    {
+        _grade = grade;
+        _tint = tint;
+        _count++;
+    }
+
+    public bool IsMarked(Marks marks) => (_marks & marks) != 0 || (_tint == Tint.Green && _count > 1);
+
+    public void Add(Marks marks) => _marks ^= marks;
+}
+
+/// <summary>A class that has its interface from there.</summary>
+public sealed class Taker : ITake
+{
+    public int Taken;
+
+    public int Take(int given) => Taken += given;
+}
+
+/// <summary>A class that is derived from one of there.</summary>
+public class LargeBasket : Basket
+{
+    public int Extra;
+
+    public override int Take(int given) => base.Take(given) + Extra;
+
+    public int Peek() => Extra;
+
+    /// <summary>The method of the base class, and not that of this one.</summary>
+    public int TakeBelow(int given) => base.Take(given);
+
+    /// <summary>One of each.</summary>
+    public bool TakesTheSame(int given) => base.Take(given) == Take(given);
+}
+
+public sealed class TroubleHere() : TroubleElsewhere("here");
+
+/// <summary>Code that uses classes, structs and delegates of such a library.</summary>
+public static class FromElsewhere
+{
+    public static int TakeOne(ITake from) => from.Take(1);
+
+    public static int TakeOfOwn(Taker from) => from.Take(2) + from.Taken;
+
+    public static int TakeTwice(Taker from) => ((ITake)from).TakeTwice(3);
+
+    public static int TakeAsInterface(int given)
+    {
+        ITake taker = new Taker();
+        return taker.Take(given) + taker.Take(given);
+    }
+
+    public static int CountOf(Basket basket) => basket.Count;
+
+    public static int Fill(LargeBasket basket)
+    {
+        basket.Extra = 5;
+        basket.Count = 7;
+        return basket.Extra + basket.Count;
+    }
+
+    public static int TakeLarge(LargeBasket basket) => basket.Take(4);
+
+    public static bool IsBasket(object given) => given is Basket;
+
+    public static bool IsTaker(LargeBasket basket) => (object)basket is ITake;
+
+    public static bool IsTakerAfterAll(object given) => given is ITake;
+
+    public static int Most() => Basket.Most;
+
+    public static int TwiceOf(int given) => Tools.Twice(given) + 1;
+
+    public static int Turned(int given, int more)
+    {
+        Turn turn = x => x + more;
+        return turn(given);
+    }
+
+    public static int TurnedElsewhere(int given, int more) => Tools.Use(x => x + more, given);
+
+    public static int OfPair(int number)
+    {
+        var pair = new Pair(number, null);
+        pair.Add(2);
+        return pair.Number;
+    }
+
+    /// <summary>The method changes the value, and not a copy of it.</summary>
+    public static int WrittenPair(int number)
+    {
+        var pair = new Pair(number, null);
+        string text = pair.ToString();
+        return pair.Number + text.Length;
+    }
+
+    public static object? OtherOf(Pair pair) => pair.Other;
+
+    public static Pair Same(Pair pair) => pair;
+
+    public static bool AreEqual(Pair one, Pair other) => one.Equals(other);
+
+    public static int Kept(int number) => new Holder<int>(number).Value;
+
+    public static int CatchesAbove(bool isHere)
+    {
+        try
+        {
+            throw isHere ? new TroubleHere() : new InvalidCastException();
+        }
+        catch (InvalidOperationException)
+        {
+            return 1;
+        }
+        catch (InvalidCastException)
+        {
+            return 2;
+        }
+    }
+
+    public static int CatchesElsewhere(bool isHere)
+    {
+        try
+        {
+            if (isHere) throw new TroubleHere();
+            return int.Parse("x", CultureInfo.InvariantCulture);
+        }
+        catch (TroubleElsewhere trouble)
+        {
+            return trouble.Message.Length;
+        }
+        catch (FormatException)
+        {
+            return -1;
+        }
+    }
+
+    public static Type TypeOf() => typeof(Pair);
+
+    public static bool IsEnum() => typeof(Grade).IsEnum;
+
+    public static bool IsStruct() => typeof(Pair).IsValueType;
+}

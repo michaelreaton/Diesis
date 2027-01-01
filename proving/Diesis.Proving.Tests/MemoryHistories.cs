@@ -80,10 +80,11 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(30))
+        switch (random.Next(31))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
+            case 2 when random.Next(4) == 0: Do("addObjectFrom", "X.Node", (ulong)random.Next(3) << 16, new Cells(Pick(s_layouts))); break;
             case 2: Do("addObject", "X.Node", new Cells(Pick(s_layouts))); break;
             case 3: Do("addArray", "X.Pair[]", new Cells(Pick(s_layouts)), (uint)random.Next(4)); break;
             case 4: Do("addThrown", "System.Exception"); break;
@@ -154,6 +155,16 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 for (int i = random.Next(3); i >= 0; i--) Do("setDimension", number, (ulong)i, (uint)random.Next(5));
                 break;
             }
+            // An exception that .NET has made has cells of which nobody knows anything. Another object keeps what it has.
+            case 29 when _made.Count > 0:
+            {
+                (ulong on, string type) = Pick(Of("System.Exception") is [_, ..] thrown && random.Next(4) > 0 ? [.. thrown.Select(static t => (t, "System.Exception"))] : _made);
+                if (CellsOf(on).Select(static c => c.Cell).Take(type == "System.Exception" ? 3 : int.MaxValue).ToArray() is not { Length: > 0 } cells) break;
+                ulong cell = Pick(cells);
+                if (random.Next(2) == 0) Do("learnObject", on, cell, Object());
+                else Do("learnNumber", on, cell, Pick([1UL, 2UL, 4UL, 8UL]), (ulong)random.Next(200));
+                break;
+            }
             default:
             {
                 int size = 1 << random.Next(5);
@@ -179,10 +190,10 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             Tell("isEntered", number);
             Tell("isCode", number, "X.A.F");
             Tell("holdsCells", number, type, (ulong)random.Next(4), (ulong)random.Next(2), (ulong)random.Next(6), (ulong)random.Next(4));
-            object?[] cells = _memory.Find(number)!.Cells;
+            RunObject found = _memory.Find(number)!;
             for (int i = 0; i < 2; i++)
             {
-                ulong cell = (ulong)random.Next(cells.Length + 2), offset = (ulong)random.Next(5);
+                ulong cell = (random.Next(5) == 0 ? 0 : found.Begin) + (ulong)random.Next(found.Cells.Length + 2), offset = (ulong)random.Next(5);
                 Tell("holds", number, cell, random.Next(9) == 0 ? ulong.MaxValue : offset, random.Next(9) == 0 ? ulong.MaxValue : (ulong)random.Next(9));
                 Tell("holdsObject", number, cell, offset / 4);
                 Tell("holdsPlace", number, cell, offset / 4);
@@ -220,16 +231,19 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     /// <summary>The number of an object, of none, or null.</summary>
     private ulong Object() => _made.Count == 0 || random.Next(5) == 0 ? (ulong)random.Next(3) : Pick(_made).Number;
 
+    /// <summary>What is in an object, with the number of each cell.</summary>
+    private IEnumerable<(object? Content, ulong Cell)> CellsOf(ulong number) => _memory.Find(number) is { } one ? one.Cells.Select((c, i) => (c, one.Begin + (ulong)i)) : [];
+
     private (ulong Object, ulong Cell)? Cell<T>()
     {
-        (ulong, ulong)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c, m.Number, (ulong)i))).Where(static c => c.c is T).Select(static c => (c.Number, c.Item3))];
+        (ulong, ulong)[] all = [.. _made.SelectMany(m => CellsOf(m.Number).Select(c => (c.Content, m.Number, c.Cell))).Where(static c => c.Content is T).Select(static c => (c.Number, c.Cell))];
         return all.Length == 0 ? null : Pick(all);
     }
 
     /// <summary>A place with at least so many bytes, and how many there are from there on.</summary>
     private (ulong Object, ulong Cell, ulong Offset, ulong Count)? Bytes(int least)
     {
-        (ulong Number, ulong Cell, int Length)[] all = [.. _made.SelectMany(m => _memory.Find(m.Number)!.Cells.Select((c, i) => (c as byte[], m.Number, (ulong)i))).Where(c => c.Item1?.Length >= least).Select(static c => (c.Number, c.Item3, c.Item1!.Length))];
+        (ulong Number, ulong Cell, int Length)[] all = [.. _made.SelectMany(m => CellsOf(m.Number).Select(c => (Bytes: c.Content as byte[], m.Number, c.Cell))).Where(c => c.Bytes?.Length >= least).Select(static c => (c.Number, c.Cell, c.Bytes!.Length))];
         if (all.Length == 0) return null;
         (ulong number, ulong cell, int length) = Pick(all);
         int offset = random.Next(length - least + 1);

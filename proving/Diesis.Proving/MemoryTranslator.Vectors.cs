@@ -347,8 +347,8 @@ internal sealed partial class MemoryTranslator
     {
         MemoryLayout layout = t.LayoutOf(call.Method.Signature.ParameterTypes[0], call.Instruction);
         ModelValue?[] own = t.Read(state, t.PlaceIn(call, 0), layout, ref at), with = t.Narrow(call.Given[1], layout, call.Instruction);
-        if (own.Contains(null) || with.Contains(null)) throw t.Refuse("a variable that is read before it is written", call.Instruction);
-        if (at is not null) t.PushBool(state, Enumerable.Range(0, with.Length).Select(i => t._values.Equal(own[i]!, with[i]!)).Aggregate(t._values.And));
+        ModelValue[] first = t.Written(own, state, call.Instruction), second = t.Written(with, state, call.Instruction);
+        if (at is not null) t.PushBool(state, first.Zip(second, t._values.Equal).Aggregate(t._values.And));
     }
 
     private ModelValue AreSame(MemoryCall call)

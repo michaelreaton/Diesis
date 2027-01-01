@@ -49,7 +49,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
         [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
-        [nameof(OneMemorySamples.AddressOfCode)] = "the address of a method as a number",
         [nameof(OneMemorySamples.CopiesIntoAny)] = "a copy into an array of a type that the code does not say",
         [nameof(OneMemorySamples.CopiesAsLong)] = "a copy that makes long numbers of short ones",
         [nameof(OneMemorySamples.ClearsAny)] = "an array of a type that the code does not say",
@@ -57,7 +56,7 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
         [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
         [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
-        [nameof(OneMemorySamples.WritesInACondition)] = "a condition that writes what a finally reads",
+        [nameof(OneMemorySamples.AsksTheException)] = "the name of a class",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
@@ -68,7 +67,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
-        [nameof(OneMemorySamples.CatchesWithALoop)] = "a condition of a catch with a loop, which .NET asks before the finally",
     };
 
     /// <summary>The same for what the model knows with a version of .NET before 11.</summary>
@@ -132,8 +130,6 @@ public sealed class OneMemoryTests : IDisposable
     }
 
     [Theory]
-    [InlineData(nameof(OneMemorySamples.AddressOfCode), "because of arithmetic with something that is no number")]
-    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), "because of a catch with a condition")]
     [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
     [InlineData(nameof(OneMemorySamples.GoesAnywhere), "because of a jump into the middle of a loop")]
     [InlineData(nameof(OneMemorySamples.AddsLongVectors), "because of a vector that is as long as the processor has it")]
@@ -239,7 +235,6 @@ public sealed class OneMemoryTests : IDisposable
     [InlineData(nameof(OneMemorySamples.Joins), nameof(OneMemorySamples.JoinsTheOtherWay), false)]
     [InlineData(nameof(OneMemorySamples.IsYes), nameof(OneMemorySamples.IsNot), false)]
     [InlineData(nameof(OneMemorySamples.SmallOf), nameof(OneMemorySamples.SmallOfHalf), false)]
-    [InlineData(nameof(OneMemorySamples.AddressOfOne), nameof(OneMemorySamples.AddressOfAnother), false)]
     [InlineData(nameof(OneMemorySamples.NameOfClass), nameof(OneMemorySamples.LongNameOfClass), false)]
     [InlineData(nameof(OneMemorySamples.ReadsValue), nameof(OneMemorySamples.ReadsSmall), false)]
     public void Two_unknown_answers_are_one_only_when_the_same_was_asked(string first, string second, bool isOne)
@@ -269,33 +264,60 @@ public sealed class OneMemoryTests : IDisposable
         }
     }
 
-    /// <summary>.NET asks the condition before the <c>finally</c> block has run, and what it saw then is not in the memory any more.</summary>
-    [Theory]
-    [InlineData(nameof(OneMemorySamples.SeesTheLevel), ".tellNumber (level.setWidth 64)", "whether the condition of a catch holds", true)]
-    [InlineData(nameof(OneMemorySamples.CatchesWithALoop), ".tellNumber (value.setWidth 64)", "because of a catch with a condition", false)]
-    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning(string name, string parameter, string question, bool isAskedAfterTheFinally)
+    /// <summary>Which number an address of code is, nobody knows. The name of the method stands in the question.</summary>
+    [Fact]
+    public void Two_methods_have_two_addresses_to_ask_for()
+        => Assert.All([(nameof(OneMemorySamples.AddressOfOne), "FloatOf(ulong)"), (nameof(OneMemorySamples.AddressOfAnother), "FloatOfShort(uint)")], asked =>
+        {
+            var models = new CodeModels();
+            models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == asked.Item1)));
+            Assert.Contains($"m.answer64 \"the address of the code of Diesis.Proving.Tests.OneMemorySamples.{asked.Item2}\"", models.Write(), StringComparison.Ordinal);
+        });
+
+    /// <summary>.NET asks the condition before the <c>finally</c> block of the call has run, and what it saw then is not in the memory any more.</summary>
+    [Fact]
+    public void The_answer_of_a_condition_depends_on_what_was_there_at_the_beginning()
     {
+        const string parameter = ".tellNumber (level.setWidth 64)", question = "whether the condition of a catch holds";
         var models = new CodeModels();
-        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        models.AddInMemory(CompiledOf(Methods().Single(static m => m.Name == nameof(OneMemorySamples.SeesTheLevelInACall))));
         string text = models.Write();
+        text = text[text.IndexOf(nameof(OneMemorySamples.SeesTheLevelInACall), StringComparison.Ordinal)..];
         int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), first = text.IndexOf(".write32", StringComparison.Ordinal);
         Assert.InRange(told, 0, first);
         Assert.Contains(parameter, text[told..first], StringComparison.Ordinal);
-        // Where the model ends at the exception, nothing was written yet.
-        Assert.Contains(question, isAskedAfterTheFinally ? text[first..] : text[told..first], StringComparison.Ordinal);
+        Assert.Contains(question, text[first..], StringComparison.Ordinal);
     }
 
-    /// <summary>A condition that changes nothing is a question, and the method goes on with each of the two answers.</summary>
+    /// <summary>A condition is asked at the time at which .NET asks it, before a <c>finally</c> of the method runs.</summary>
     [Theory]
     [InlineData(nameof(OneMemorySamples.AsksTheException))]
     [InlineData(nameof(OneMemorySamples.AsksATask))]
-    public void A_model_goes_on_behind_a_condition_that_only_reads(string name)
+    [InlineData(nameof(OneMemorySamples.SeesTheLevel))]
+    [InlineData(nameof(OneMemorySamples.CatchesWithALoop))]
+    [InlineData(nameof(OneMemorySamples.WritesInACondition))]
+    public void The_condition_of_a_catch_is_followed(string name)
     {
         var models = new CodeModels();
         models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
         string text = models.Write();
-        Assert.Contains("whether the condition of a catch holds", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("whether the condition of a catch holds", text, StringComparison.Ordinal);
         Assert.DoesNotContain("because of", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>What the constructor of an exception keeps can be read where the exception is caught, and the runtime gives one that it makes itself a text that nobody knows.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AsksTheException))]
+    [InlineData(nameof(OneMemorySamples.WhatIsInWhatItThrows))]
+    [InlineData(nameof(OneMemorySamples.WhatIsInWhatACallThrows))]
+    [InlineData(nameof(OneMemorySamples.NumberOfWhatACallThrows))]
+    [InlineData(nameof(OneMemorySamples.MarksWhatItCatches))]
+    public void A_field_of_an_exception_is_never_lost(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        // What a call that is lost leads to stands in brackets, and for each call it is the same.
+        Assert.DoesNotContain(".lost", models.Write().Replace("(.value .lost)", "", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     private MethodModel ModelOf(MethodInfo method)

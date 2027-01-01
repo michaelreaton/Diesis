@@ -108,7 +108,7 @@ internal sealed partial class MemoryTranslator
             if (parameters[i] is { IsStruct: true, HasPlaces: true } of)
                 for (int leaf = 0; leaf + 2 < parts.Length; leaf++)
                     if (of.Cells[of.Leaves[leaf].Cell] == MemoryLayout.PlaceCell && of.Leaves[leaf].Offset == 0 && parts[leaf] is { } on && parts[leaf + 1] is { } cell) AskForRow(on, cell, state);
-            arguments.AddRange(Written(parts, instruction));
+            arguments.AddRange(Written(parts, state, instruction));
         }
         return arguments;
     }
@@ -134,8 +134,8 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli };
-        Throw(exception, after, state, failed);
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite };
+        Throw(exception, after, state, failed, isOfCall: true);
         state.Memory = memory;
         at = next;
         // A struct without a field is a value as well.
@@ -157,11 +157,19 @@ internal sealed partial class MemoryTranslator
         }
         if (IsExceptionOfNet(type))
         {
-            // Its text is for a reader, and .NET may take it from its resources. Some do more: that of AggregateException throws when there is no list.
-            if (OnlyKeeps(call.Method, 0)) Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
-            else if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
-            else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
-            return;
+            // Some do more: that of AggregateException throws when there is no list.
+            if (!OnlyKeeps(call.Method, 0))
+            {
+                if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
+                else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
+                return;
+            }
+            // Of one that leaves the method at once, its class is enough. Its text is for a reader, and .NET may take it from its resources.
+            if (IsThrownOut(call))
+            {
+                Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+                return;
+            }
         }
         // The runtime makes these itself, with a size that is not in the type.
         if (assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) is "System.String" or "System.Array" or "System.Object[]") throw Refuse($"new {type.Text}", call.Instruction);
@@ -169,12 +177,54 @@ internal sealed partial class MemoryTranslator
         if (assembly.HasFinalizer(handle)) _conditions.Add(ConditionKind.OneThread);
         ModelValue made = New(state);
         IsOfClass(made, type, state);
-        state.Memory = Of("addObject", state.Memory, NameIn(type, call.Instruction), _values.Cells(MemoryLayout.TextOf(ObjectLayout(type, call.Instruction).Cells)));
+        MemoryLayout layout = ObjectLayout(type, call.Instruction);
+        ModelValue name = NameIn(type, call.Instruction), cells = _values.Cells(MemoryLayout.TextOf(layout.Cells));
+        state.Memory = layout.Begin == 0 ? Of("addObject", state.Memory, name, cells) : Of("addObjectFrom", state.Memory, name, Number(layout.Begin), cells);
         MemorySlot number = OnObject(type, made);
         // The constructor of `object` does nothing.
         if (!(call.Method.Assembly.Name == "System.Private.CoreLib" && call.Method.TypeName == "System.Object")) CallMethod(call.Method, [number, .. call.Given], call.Instruction, state, ref at);
         if (at is not null) Push(state, number);
     }
+
+    /// <summary>Whether an exception is thrown where it was made, and no block of the method is there to look at it. What it is given has to be texts and numbers, as <see cref="KnowField"/> takes it for granted.</summary>
+    private bool IsThrownOut(MemoryCall call)
+        => call.Given.Zip(call.Method.Signature.ParameterTypes).All(static g => IsNumber(g.Second) || g.Second.Is(PrimitiveTypeCode.String) || IsNoObject(g.First))
+            && _code.Instructions.Exists(i => i.Offset == call.Instruction.Next && i.Operation == ILOpCode.Throw) && !_code.HandlersAt(call.Instruction.Next, isOfCall: false).Any();
+
+    private static bool IsNoObject(MemorySlot given) => given is { Kind: StackKind.Object, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 0;
+
+    /// <summary>
+    /// Before a field of an exception of .NET is used: when nobody knows what is in it, it has something from now on. An exception that another method has thrown, or the runtime, is known by its class only. Its texts and numbers are answers that
+    /// nobody knows. No other exception is in it, since one with such a thing has a constructor that is followed.
+    /// </summary>
+    /// <returns>Whether there is something in the field now.</returns>
+    private bool KnowField(ModelValue exception, MemorySlot place, MemoryField field, CilInstruction instruction, MemoryState state)
+    {
+        MemoryLayout layout = field.Layout;
+        bool isText = layout.IsObject && layout.Type.Is(PrimitiveTypeCode.String), isEmpty = layout.IsObject && field.Name is "_innerException" or "_data", isNumber = layout is { IsBytes: true, IsStruct: false, Leaves: [{ Kind: LeafKind.Number, Width: <= 64 }] };
+        if (!isText && !isEmpty && !isNumber) return false;
+        // In its own constructor, all fields are there.
+        if (_method is { IsConstructor: true, IsStatic: false } && exception == _this) return true;
+        if (Inside(state.Memory, place, layout) == _values.True) return true;
+        ModelValue cell = place.Leaves[1]!, content = Number(0);
+        if (!isEmpty && instruction.Operation != ILOpCode.Stfld) Tell(exception, state);
+        if (isNumber)
+        {
+            if (instruction.Operation != ILOpCode.Stfld) content = Answer($"the number in the field {field.Name} of an exception", state);
+            state.Memory = Of("learnNumber", state.Memory, exception, cell, Number((ulong)layout.Size), LowBits(content, layout.Size));
+            return true;
+        }
+        if (isText && instruction.Operation != ILOpCode.Stfld)
+        {
+            ModelValue isNull = Says($"whether the field {field.Name} of an exception is null", state);
+            content = _values.Select(isNull, Number(0), Of("givenText", state.Memory));
+            state.Memory = Of("giveText", state.Memory);
+        }
+        state.Memory = Of("learnObject", state.Memory, exception, cell, content);
+        return true;
+    }
+
+    private ModelValue LowBits(ModelValue number, int bytes) => bytes == 8 ? number : _values.Resize(_values.Resize(number, 8 * bytes, signed: false), 64, signed: false);
 
     private MemorySlot OnObject(CilType type, ModelValue number) => new(StackKind.Object, [number]) { Layout = _layouts.Of(type) };
 
@@ -470,8 +520,26 @@ internal sealed partial class MemoryTranslator
         if (!from.CanBeTakenAs(to)) throw t.Refuse(OrderOfNet, call.Instruction);
         // The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
         string[] has = [.. from.ObjectTypes], wanted = [.. to.ObjectTypes];
-        if (has.Length > 0 && !has.AsSpan().StartsWith(wanted)) throw t.Refuse("a reference to an object as one to an object of another class", call.Instruction);
+        if (has.Length > 0 && !has.AsSpan().StartsWith(wanted))
+        {
+            // Where the value is read at once, it is asked for its objects, and the reference is gone.
+            if (!from.BeginsWith(to, 0) || t._blocks.Following(call.Instruction.Offset) is not { BeginsBlock: false, Instruction: var next } || !(next.Operation == ILOpCode.Ldobj ? t.LayoutOf(t.TypeAt(next), next) == to : next.Operation == ILOpCode.Ldind_ref && to.IsObject))
+                throw t.Refuse("a reference to an object as one to an object of another class", call.Instruction);
+            t._readAsAnother = (next.Offset, from, to);
+        }
         SamePlace(t, call, state, ref at);
+    }
+
+    /// <summary>The instruction that reads a value as one of another type, with what the value is and what it is taken for. It stands right behind the call of <c>Unsafe.As</c>.</summary>
+    private (int Offset, MemoryLayout From, MemoryLayout To)? _readAsAnother;
+
+    /// <summary>Reads such a value. .NET does not look whether the objects in it are what they are taken for.</summary>
+    private void LoadAsAnother(MemorySlot place, MemoryLayout from, MemoryLayout to, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue?[] leaves = Read(state, place, from, ref at);
+        if (at is null) return;
+        leaves = leaves[..to.Leaves.Length];
+        if (AskForTypes(leaves, to, instruction, state, ref at)) Push(state, OnStack(to, leaves, instruction));
     }
 
     private const string OrderOfNet = "the place of a struct with references as one of another type, since .NET orders its fields itself";
@@ -499,10 +567,10 @@ internal sealed partial class MemoryTranslator
                     Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
                 };
             case "AsPointer":
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
                     t.AskForKnownBegin(c.TypeArgument, c.Instruction);
-                    Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
+                    if (t.AsPointer(t.PlaceIn(c, 0), s, ref at) is { } pointer) Push(s, pointer with { Layout = null });
                 };
             case "As" when called.TypeArguments.Count == 2:
                 return AsOfAnotherType;

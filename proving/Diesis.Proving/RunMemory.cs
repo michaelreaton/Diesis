@@ -22,6 +22,12 @@ internal sealed class RunObject(string type, uint length, object?[] cells)
 
     public object?[] Cells { get; } = cells;
 
+    /// <summary>The number of its first cell. It is another one than 0 for the object of a class that is derived from one whose file is not there.</summary>
+    public ulong Begin { get; init; }
+
+    /// <summary>Where a cell stands in <see cref="Cells"/>. Behind the last one for a cell that it does not have.</summary>
+    public int Place(ulong cell) => cell >= Begin && cell - Begin < (ulong)Cells.Length ? (int)(cell - Begin) : Cells.Length;
+
     /// <summary>For an array with several dimensions, how many elements each of them has, and its first index.</summary>
     public (uint Count, uint First)[] Dimensions { get; init; } = [];
 }
@@ -160,7 +166,8 @@ internal sealed class RunMemory
     {
         public override Change Do(Store store)
         {
-            Span<byte> at = ((byte[])store.Objects[Number]!.Cells[Cell]!).AsSpan(Offset, Bytes.Length);
+            RunObject one = store.Objects[Number]!;
+            Span<byte> at = ((byte[])one.Cells[one.Place(Cell)]!).AsSpan(Offset, Bytes.Length);
             byte[] before = at.ToArray();
             Bytes.CopyTo(at);
             return new NewBytes(Number, Cell, Offset, before);
@@ -171,7 +178,8 @@ internal sealed class RunMemory
     {
         public override Change Do(Store store)
         {
-            Span<object?> at = store.Objects[Number]!.Cells.AsSpan((int)First, Cells.Length);
+            RunObject one = store.Objects[Number]!;
+            Span<object?> at = one.Cells.AsSpan(one.Place(First), Cells.Length);
             object?[] before = at.ToArray();
             Cells.CopyTo(at);
             return new NewCells(Number, First, before);
@@ -255,7 +263,7 @@ internal sealed class RunMemory
     {
         if (before.Find(number) is not { } was) return true;
         (string type, uint length, object?[] cells) = (was.Type, was.Length, [.. was.Cells.Select(Own)]);
-        if (Find(number) is not { } now || now.Type != type || now.Length != length) return false;
+        if (Find(number) is not { } now || now.Type != type || now.Length != length || now.Begin != was.Begin) return false;
         for (int i = first; i < (count is { } some ? first + some : Math.Min(cells.Length, now.Cells.Length)); i++)
             if (cells[i] is not null && !(cells[i] is byte[] bytes ? now.Cells[i] is byte[] others && bytes.AsSpan().SequenceEqual(others) : cells[i]!.Equals(now.Cells[i]))) return false;
         return true;
@@ -276,7 +284,7 @@ internal sealed class RunMemory
         return _store.Find(number);
     }
 
-    private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && cell < (ulong)found.Cells.Length ? found.Cells[cell] : null;
+    private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && found.Place(cell) is var at && at < found.Cells.Length ? found.Cells[at] : null;
 
     private Span<byte> BytesAt(ulong number, ulong cell, ulong offset, ulong size)
         => CellAt(number, cell) is byte[] all && offset <= (ulong)all.Length && size <= (ulong)all.Length - offset ? all.AsSpan((int)offset, (int)size)
@@ -354,7 +362,7 @@ internal sealed class RunMemory
                 return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
             case "forgetKept":
                 // An object that nobody knows has a number that no object has. What asks for it finds nothing.
-                return With(new NewCells(U(0), 0, [.. Find(U(0))!.Cells.Select((c, i) => c switch
+                return With(new NewCells(U(0), Find(U(0))!.Begin, [.. Find(U(0))!.Cells.Select((c, i) => c switch
                 {
                     ulong => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject,
                     byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
@@ -365,7 +373,19 @@ internal sealed class RunMemory
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
             case "addressOf": return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
-            case "forgetCells": return With(new NewCells(U(0), U(1), new object?[Math.Min(U(2), (ulong)Find(U(0))!.Cells.Length - U(1))]));
+            case "forgetCells":
+            {
+                // Of cells that the object does not have, or that nobody knows, there is nothing to forget.
+                RunObject forgotten = Find(U(0))!;
+                ulong from = Math.Max(U(1), forgotten.Begin), end = Math.Min(U(1) + U(2), forgotten.Begin + (ulong)forgotten.Cells.Length);
+                return from >= end ? this : With(new NewCells(U(0), from, new object?[end - from]));
+            }
+            case "learnObject" or "learnNumber":
+            {
+                if (CellAt(U(0), U(1)) is not null) return this;
+                if (Find(U(0)) is not { } learned || learned.Place(U(1)) == learned.Cells.Length) throw new NotSupportedException("a field of a class whose file is not there");
+                return With(new NewCells(U(0), U(1), [function == "learnObject" ? U(2) : BitConverter.GetBytes(U(3))[..(int)U(2)]]));
+            }
             case "copy" when U(6) == 0: return this;
             case "clear" when U(3) == 0: return this;
             case "sameBytes" when U(6) == 0: return true;
@@ -421,6 +441,7 @@ internal sealed class RunMemory
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
             case "addArray": return Add(ArrayOf());
             case "pushArray": return With(new NewObject(Top, ArrayOf()), top: Top - 1);
+            case "addObjectFrom": return Add(new RunObject((string)a[0], 0, Cells((string)a[2])) { Begin = U(1) });
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
             case "push": return With(new NewObject(Top, new RunObject("variables", 0, Cells((string)a[0]))), top: Top - 1);
             case "pushBytes": return With(new NewObject(Top, new RunObject("variables", 0, [new byte[Bounded(U(0))]])), top: Top - 1);
@@ -431,14 +452,14 @@ internal sealed class RunMemory
                 return With(new Several([.. _store.Objects.Where(o => o.Value is not null && o.Key > Top && o.Key <= last).Select(static o => new NewObject(o.Key, null))]));
             }
             case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("a table in a file", 0, Cells((string)a[1]))));
-            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions }) : throw Outside("a copy");
+            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions, Begin = copied.Begin }) : throw Outside("a copy");
             case "setDimension":
             {
                 RunObject grown = Find(U(0)) ?? throw Outside("an array");
                 (uint, uint)[] dimensions = [.. grown.Dimensions];
                 Array.Resize(ref dimensions, Math.Max(dimensions.Length, (int)U(1) + 1));
                 dimensions[(int)U(1)] = ((uint)U(2), 0);
-                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
+                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions, Begin = grown.Begin }));
             }
             // The run of the model and that of the method are on one thread.
             case "threadNumber": return (UInt128)(uint)Environment.CurrentManagedThreadId;
@@ -506,7 +527,7 @@ internal sealed class RunMemory
     private static string TypeOf(RunObject one) => one.Type == UnknownText ? "string" : one.Type;
 
     private Span<object?> CellsAt(ulong number, ulong first, ulong count)
-        => Find(number) is { } found && (UInt128)first + count <= (UInt128)found.Cells.Length ? found.Cells.AsSpan((int)first, (int)count) : throw new InvalidOperationException($"The model reads or writes {count} cells at {number}:{first}, where they are not, and has not asked.");
+        => Find(number) is { Begin: 0 } found && (UInt128)first + count <= (UInt128)found.Cells.Length ? found.Cells.AsSpan((int)first, (int)count) : throw new InvalidOperationException($"The model reads or writes {count} cells at {number}:{first}, where they are not, and has not asked.");
 
     /// <summary>What a cell has as a value of a model.</summary>
     public static object[] Parts(RunPlace place) => [(UInt128)place.Object, (UInt128)place.Cell, (UInt128)place.Offset];

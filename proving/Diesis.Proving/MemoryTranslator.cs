@@ -367,7 +367,7 @@ internal sealed partial class MemoryTranslator
             }
         }
 
-        int[] Handlers(int offset) => [.. code.HandlersAt(offset).Select(static h => h.Start)];
+        int[] Handlers(int offset) => [.. code.StartsAt(offset)];
 
         CodeBlocks Read() => new(code.Instructions, 0, code.Variables.Count, 0, method.Display, code.HasHandlers ? Handlers : null);
     }
@@ -386,6 +386,7 @@ internal sealed partial class MemoryTranslator
             given[i] = InVariable(layout, leaves) with { Source = new ValueSource(null, layout), Slot = ReferredBy(_code.Variables[i].Type), IsSlotGiven = true };
             // What a pointer leads to stays where it is, as long as the method runs.
             if (IsPointer(layout.Type)) _fixed.Add(leaves[0]);
+            if (i == 0 && !_method.IsStatic && layout.IsObject) _this = leaves[0];
         }
         if (_begin.HasFlag(Beginning.IsTold))
         {
@@ -423,8 +424,10 @@ internal sealed partial class MemoryTranslator
             else if (!_code.Variables[i].IsZero) Forget(state, i);
         }
 
-        _root.Step = new MemoryJump(0, state);
-        _open.Add(0, [_root]);
+        StepPlace first = _root;
+        TakeOwnLock(_method.IsStatic ? null : given[0].Leaves[0], state, ref first);
+        first.Step = new MemoryJump(0, state);
+        _open.Add(0, [first]);
         while (_open.Count > 0)
         {
             (int target, List<StepPlace> places) = _open.First();
@@ -446,7 +449,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), StartedTypes = _started };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), StartedTypes = _started };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
@@ -521,6 +524,8 @@ internal sealed partial class MemoryTranslator
         if (value.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         // A variable that .NET does not clear stays without a value until somebody writes it.
         if (into == value.Kind && value.Leaves.Contains(null) && into != StackKind.Struct) return value.Leaves;
+        if (layout is { IsStruct: true, IsUnknown: true } && value.Kind is StackKind.Int32 or StackKind.Int64) return [_values.Resize(value.Single, 64, signed: true)];
+        if (IsOfMissing(value) && into is StackKind.Int32 or StackKind.Int64 && value.Leaves[0] is { } number) value = new MemorySlot(into, [_values.Resize(number, into == StackKind.Int32 ? 32 : 64, signed: false)]);
         // `(void*)0`
         if (into == StackKind.Place && value.Kind == StackKind.Native && IsNumber(value.Single) && value.Single.Literal == 0) return NullPlace().Leaves;
         // A native number and an int are one another's: .NET makes the longer one of the shorter.
@@ -532,6 +537,18 @@ internal sealed partial class MemoryTranslator
         if (into == StackKind.Real && value.Single.Type != layout.Leaves[0].Type) throw Refuse("a calculation with a float and a double", instruction);
         return into == StackKind.Int32 ? [_values.Resize(value.Single, layout.Leaves[0].Width, signed: false)] : value.Leaves;
     }
+
+    /// <summary>Whether it is a value of a struct of a library whose file is not there. Where the code calculates with it, it is an enum.</summary>
+    private static bool IsOfMissing(MemorySlot value) => value is { Kind: StackKind.Struct, Layout: { IsUnknown: true, IsStruct: true } };
+
+    /// <summary>Such an enum as the number that an instruction takes. How long it is, only the other number says.</summary>
+    private MemorySlot NumberOfEnum(MemorySlot value, StackKind like, MemoryState state, CilInstruction instruction)
+        => !IsOfMissing(value) ? value : Written(value.Leaves, state, instruction)[0] is var number && like == StackKind.Int32 ? new MemorySlot(StackKind.Int32, [_values.Resize(number, 32, signed: false)]) : new MemorySlot(StackKind.Int64, [number]);
+
+    /// <summary>The struct of a library whose file is not there to which a reference leads. For an enum, the instruction says only how long its number is.</summary>
+    private MemoryLayout? MissingAt(MemorySlot place)
+        => place.Variable is { Layout: { IsUnknown: true, IsStruct: true } own } ? own : place.Safe is { IsUnknown: true, IsStruct: true } safe ? safe
+            : place.Layout?.Type is { Element: { } to } from && (from.IsPlace || IsPointer(from)) && ReferredBy(from) is { IsUnknown: true, IsStruct: true } said ? said : null;
 
     private static string KnownText(MemorySlot value) => value.Known switch
     {
@@ -616,7 +633,8 @@ internal sealed partial class MemoryTranslator
             // A variable can have what a model has no word for, or a reference to another variable.
             if (there.Kind == StackKind.Known) throw new NotModeledException(KnownText(there), _method.Display);
             if (there.Variable is { } other) throw new NeedsPlace(other.Variable);
-            return there.Leaves[variable.First..(variable.First + layout.Leaves.Length)];
+            ModelValue?[] own = there.Leaves[variable.First..(variable.First + layout.Leaves.Length)];
+            return own.Contains(null) && KindOf(layout) != StackKind.Struct ? throw new NeedsPlace(variable.Variable) : own;
         }
         if (!Ask(state, place, layout, ref at)) return Zeros(layout);
         return ReadAt(state.Memory, place, layout);
@@ -864,7 +882,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The memory before anything was written to its objects. No write changes the type or the length of one.</summary>
     private static ModelValue WithoutWrites(ModelValue memory)
     {
-        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (IsQuestion(name) || name is "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" || name.StartsWith("Dotnet.Memory.write", StringComparison.Ordinal))) memory = memory.Arguments[0];
+        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (IsQuestion(name) || name is "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.learnObject" or "Dotnet.Memory.learnNumber" || name.StartsWith("Dotnet.Memory.write", StringComparison.Ordinal))) memory = memory.Arguments[0];
         return memory;
     }
 
@@ -983,25 +1001,15 @@ internal sealed partial class MemoryTranslator
     /// <param name="state">What the variables have.</param>
     /// <param name="at">Where steps are written.</param>
     /// <param name="type">Its class, when that is known.</param>
-    private void Throw(ModelValue exception, ModelValue memory, MemoryState state, StepPlace at, CilType? type = null)
+    /// <param name="isOfCall">Whether it comes out of a method that is called here.</param>
+    private void Throw(ModelValue exception, ModelValue memory, MemoryState state, StepPlace at, CilType? type = null, bool isOfCall = false)
     {
-        (CilType? Type, int Start, NotModeledException? Refusal)[] handlers = [.. _code.HandlersAt(_now.Offset)];
-        for (int i = 0; i < handlers.Length; i++)
+        foreach ((CilType? caught, int start) in _code.HandlersAt(_now.Offset, isOfCall))
         {
-            (CilType? caught, int start, _) = handlers[i];
             var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)])
             {
                 Rows = state.Rows, Pins = state.Pins, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
             };
-            // A condition that nobody can follow is asked before a `finally` runs that stands in between.
-            if (caught is null && handlers[i..].TakeWhile(h => h.Type is null || type is null || !IsBelow(type, h.Type)).FirstOrDefault(static h => h.Refusal is not null).Refusal is { } why)
-            {
-                if (_ends is null) throw why;
-                // The exception can come out of a call in which a `finally` has run.
-                if (!_begin.HasFlag(Beginning.IsTold)) throw new NeedsBegin(Beginning.IsTold);
-                EndUnknown(_now.Offset, why, 0, there, at);
-                return;
-            }
             ModelValue takes = caught is null ? _values.True : type is not null && (IsBelow(type, caught) || !MayBeBelow(type, caught)) ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(there, exception, caught, _now), at);
             if (takes == _values.False) continue;
             if (takes == _values.True)
@@ -1014,8 +1022,19 @@ internal sealed partial class MemoryTranslator
             Jump(first, _blocks.BlockAt(start), there);
             at = second;
         }
+        if (_lock is not null)
+        {
+            // The other way goes on with the same state.
+            state = state.Copy();
+            state.Memory = memory;
+            LeaveOwnLock(state, ref at);
+            memory = state.Memory;
+        }
         at.Step = new ReturnStep(_values.EndThrows(_result, exception, WithoutFrame(memory, state)));
     }
+
+    /// <summary>The object whose method it is. Null for a static method, and for that of a struct.</summary>
+    private ModelValue? _this;
 
     /// <summary>The instruction that is followed now.</summary>
     private CilInstruction _now;
@@ -1468,7 +1487,7 @@ internal sealed partial class MemoryTranslator
             {
                 foreach (MemorySlot? slot in state.Variables.Concat(state.Stack))
                     if (slot?.Variable is { } variable) throw new NeedsPlace(variable.Variable);
-                throw new NotModeledException("a variable that is read before it is written", _method.Display);
+                throw WithoutValue(state) is { } unwritten ? new NeedsPlace(unwritten) : new NotModeledException("a variable that is read before it is written", _method.Display);
             }
             if (value.Type != loop.State[i].Variable.Type) throw new NotModeledException("a loop that gives a variable a value of another type", _method.Display);
             given.Add(value);
