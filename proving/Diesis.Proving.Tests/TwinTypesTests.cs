@@ -1208,7 +1208,7 @@ public sealed class TwinTypesTests
     private static IEnumerable<EntityHandle> Named(CodeAssembly assembly, string name) => assembly.Metadata.TypeReferences.Select(static t => (EntityHandle)t).Where(t => assembly.NameOf(t) == name);
 
     /// <summary>A library that says of a type that it stands in another one now.</summary>
-    private static void SaveMoving(string folder, string name, string to, string type, int versions = 1)
+    internal static void SaveMoving(string folder, string name, string to, string type, int versions = 1)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString(name + ".dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);

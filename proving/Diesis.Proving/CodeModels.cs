@@ -436,6 +436,7 @@ internal sealed class CodeModels
         Dictionary<CilMethod, NotModeledException>? refusals = method.Assembly.Library.Refusals;
         if (refusals is not null && refusals.TryGetValue(method, out NotModeledException? refusal)) throw refusal;
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new NotModeledException(TooDeep, method.Display);
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         models.Add(method, null);
         try
         {

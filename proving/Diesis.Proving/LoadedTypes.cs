@@ -84,6 +84,7 @@ internal sealed class LoadedTypes
     /// <param name="method">A method of the type.</param>
     public void RequireStart(CilMethod method)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         if (method.Context.OfType.Count > 0 && CilMethod.StaticConstructorOf(method.Assembly, method.DeclaringType) is { IsNil: false } constructor)
             Require(new CilMethod(method.Assembly, constructor, new CilContext(method.Context.OfType, [])));
     }
@@ -95,6 +96,7 @@ internal sealed class LoadedTypes
     /// <param name="locals">The types of its variables.</param>
     public void Require(CilMethod method, MethodBodyBlock body, IEnumerable<CilInstruction> code, IEnumerable<CilType> locals)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         // .NET asks for these when an exception comes by, also when an earlier one takes it.
         foreach (ExceptionRegion region in body.ExceptionRegions)
             if (region.Kind == ExceptionRegionKind.Catch) Require(CilMethod.TypeAt(method.Assembly, region.CatchType, method.Context));

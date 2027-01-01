@@ -211,7 +211,14 @@ internal sealed partial class CodeAssembly : IDisposable
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
     /// <summary>For each type that a type here names as its base class or interface, wherever it is defined, the types that do so.</summary>
-    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow => field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow
+    {
+        get
+        {
+            using CodeLibrary.StrictUse strict = Library.Strict();
+            return field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+        }
+    }
 
     private IEnumerable<((CodeAssembly, TypeDefinitionHandle) Above, TypeDefinitionHandle Type)> FindDirectlyBelow()
     {
@@ -439,8 +446,8 @@ internal sealed partial class CodeAssembly : IDisposable
     {
         if (type.Kind == HandleKind.TypeDefinition) return (this, (TypeDefinitionHandle)type);
         if (type.Kind != HandleKind.TypeReference) throw new NotModeledException("a constructed type");
-        if (!Library.Homes.TryGetValue((this, type), out (CodeAssembly, TypeDefinitionHandle) known)) Library.Homes.Add((this, type), known = Follow(type));
-        return known;
+        if (!Library.Homes.TryGetValue((this, type), out (CodeAssembly Assembly, TypeDefinitionHandle) known)) Library.Homes.Add((this, type), known = Follow(type));
+        return known.Assembly.IsMissing && Library.IsStrict ? throw CodeLibrary.NotThere(known.Assembly.Name) : known;
     }
 
     private (CodeAssembly Assembly, TypeDefinitionHandle Type) Follow(EntityHandle type)
@@ -452,7 +459,10 @@ internal sealed partial class CodeAssembly : IDisposable
         string assembly = LibraryOf(type);
         // .NET takes one of the two for both, unless a program loads each on its own.
         RequireOneVersion(assembly);
-        return Library.Load(assembly).FindOrFollow(path, []);
+        CodeAssembly from = Library.Load(assembly);
+        // The type can have moved on from there to one that is there. Then both names are of one type, and the library would have to say so.
+        if (from.IsMissing && Library.IsElsewhere(path, assembly)) throw NotFound(type);
+        return from.FindOrFollow(path, []);
     }
 
     private void RequireOneVersion(string library)
@@ -497,6 +507,9 @@ internal sealed partial class CodeAssembly : IDisposable
         }
     }
 
+    /// <summary>Whether there is a type with this <see cref="PathOf"/>, or several.</summary>
+    public bool HasAt(string path) => TypesByPath.ContainsKey(path);
+
     private TypeDefinitionHandle? FindAt(string path)
         => TypesByPath.TryGetValue(path, out TypeDefinitionHandle? type) ? type ?? throw OneOfTwo(Written(path)) : null;
 
@@ -539,11 +552,15 @@ internal sealed partial class CodeAssembly : IDisposable
         }
         catch (NotModeledException problem) when (!problem.Construct.Contains(OneOf, StringComparison.Ordinal))
         {
-            throw new NotModeledException($"a type with the name {NameOf(type)} that is not found");
+            throw NotFound(type);
         }
+        // Of these the program says no more than the names, and the two have one.
+        if (home.IsMissing && home.HasTwo(home.NameOf(found))) throw NotFound(type);
         _identities.Add(type, known = string.Create(CultureInfo.InvariantCulture, $"{MetadataTokens.GetRowNumber(found)} of {home.Name} {home.ModuleId:N}"));
         return known;
     }
+
+    private NotModeledException NotFound(EntityHandle type) => new($"a type with the name {NameOf(type)} that is not found");
 
     /// <summary>The library that is said to have a type. The type may have moved from there to another one.</summary>
     private string LibraryOf(EntityHandle type)
@@ -702,6 +719,7 @@ internal sealed partial class CodeAssembly : IDisposable
 
     private HashSet<TypeDefinitionHandle> FindBases()
     {
+        using CodeLibrary.StrictUse strict = Library.Strict();
         var bases = new HashSet<TypeDefinitionHandle>();
         foreach (EntityHandle of in Metadata.TypeDefinitions.Select(t => Metadata.GetTypeDefinition(t).BaseType).Where(static t => !t.IsNil).Distinct())
         {
@@ -734,6 +752,7 @@ internal sealed partial class CodeAssembly : IDisposable
     public bool HasFinalizer(TypeDefinitionHandle type)
     {
         if (_finalizers.TryGetValue(type, out bool has)) return has;
+        using CodeLibrary.StrictUse strict = Library.Strict();
         try
         {
             CodeAssembly core = Library.Load("System.Private.CoreLib");
@@ -823,6 +842,38 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     }
 
     private Dictionary<string, HashSet<(CodeAssembly, TypeDefinitionHandle)>>? _fieldsOfMissing;
+
+    private int _strict;
+
+    /// <summary>Whether a library whose file is not there is refused now.</summary>
+    public bool IsStrict => _strict > 0;
+
+    /// <summary>
+    /// Until this is disposed, a library whose file is not there is refused, and is not what the program says of it. Only a model with one memory can say of all the rest that nobody knows it. A model with places cannot, and
+    /// neither can whoever asks what .NET loads, who writes a field, what is below a class, or what an old test runs.
+    /// </summary>
+    public StrictUse Strict() => new(this);
+
+    /// <summary>See <see cref="Strict"/>.</summary>
+    public readonly ref struct StrictUse
+    {
+        private readonly CodeLibrary _library;
+
+        public StrictUse(CodeLibrary library)
+        {
+            _library = library;
+            library._strict++;
+        }
+
+        public void Dispose() => _library._strict--;
+    }
+
+    public static NotModeledException NotThere(string name) => new($"the missing assembly {name}");
+
+    /// <summary>Whether another library has a type with the name of one that was looked for.</summary>
+    /// <param name="path">The name, see <see cref="CodeAssembly.HasAt"/>.</param>
+    /// <param name="missing">The library without a file in which it was looked for.</param>
+    public bool IsElsewhere(string path, string missing) => Program.Concat([.. _loaded.Values]).Any(a => a.Name != missing && a.HasAt(path));
 
     /// <summary>Whether anybody has asked for a library whose file is not there.</summary>
     public bool HasMissing => _missing.Count > 0;
@@ -1239,17 +1290,19 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             assembly.Dispose();
             throw;
         }
-        if (_loaded.TryGetValue(name, out CodeAssembly? before) && before != assembly) Homes.Clear();
+        // A type of a library whose file is not there can have moved to this one.
+        if (HasMissing || (_loaded.TryGetValue(name, out CodeAssembly? before) && before != assembly)) Homes.Clear();
         _loaded[name] = assembly;
         return assembly;
     }
 
     public CodeAssembly Load(string name)
     {
-        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name) ?? _missing.GetValueOrDefault(name)) is { } known) return known;
+        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name) ?? (IsStrict ? null : _missing.GetValueOrDefault(name))) is { } known) return known;
         if (find(name) is not { } path)
         {
             if (name.EndsWith(MissingLibrary.Unknown, StringComparison.Ordinal)) throw new NotModeledException($"a type of the missing assembly {name[..^MissingLibrary.Unknown.Length]}, of which nobody knows what is above it");
+            if (IsStrict) throw NotThere(name);
             CodeAssembly missing = MissingLibrary.Read(this, name);
             return _missing[name] = missing;
         }

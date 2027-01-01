@@ -233,6 +233,7 @@ internal static partial class CodeTypes
     /// <param name="arguments">What stands for its type parameters.</param>
     public static ModelRecord RecordOf(CodeAssembly assembly, TypeDefinitionHandle handle, IReadOnlyList<CilType> arguments)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         (TypeDefinitionHandle, string) key = (handle, CilContext.KeyOf(arguments));
         if (assembly.Records.TryGetValue(key, out ModelRecord? known)) return known;
         MetadataReader metadata = assembly.Metadata;
@@ -428,6 +429,7 @@ internal static partial class CodeTypes
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (FieldDefinitionHandle)token;
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         CilType owner = OwnerOfField(assembly, token);
         CodeAssembly home;
         TypeDefinitionHandle type;

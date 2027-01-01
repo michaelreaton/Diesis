@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
 using System.Runtime.Loader;
 using Xunit;
 
@@ -92,6 +94,102 @@ public class MissingLibraryTests
         WithSamples(optimized: true, isThere: true, static (_, assembly, _) => Assert.Equal(["Diesis.Samples.Borrowed.Coat"], ClassesBelow.AllBehind(ClassOf(assembly, "Coat"))!.Select(static c => c.Text)));
         WithSamples(optimized: true, isThere: false, static (_, assembly, _) => Assert.Null(ClassesBelow.AllBehind(ClassOf(assembly, "Coat"))));
     }
+
+    /// <summary>A model with places has no word for what nobody knows. What it says without the library is what it says with it, or it says nothing: <c>typeof(Grade).IsEnum</c> would be false, and two values of a struct would be one.</summary>
+    [Fact]
+    public void A_model_with_places_says_nothing_else_without_the_library()
+    {
+        Dictionary<string, string> there = [], without = [];
+        WithSamples(optimized: true, isThere: true, (_, assembly, _) => there = PlacesOf(assembly));
+        WithSamples(optimized: true, isThere: false, (_, assembly, _) =>
+        {
+            // Whoever has asked for the other kind before changes nothing.
+            foreach (string name in s_ofEnums) TextOf(assembly, "EnumsFromElsewhere." + name);
+            without = PlacesOf(assembly);
+        });
+        Assert.NotEmpty(without);
+        Assert.Contains("Diesis.Samples.Borrowed.FromElsewhere.IsEnum()", there.Keys);
+        Assert.DoesNotContain("Diesis.Samples.Borrowed.FromElsewhere.IsEnum()", without.Keys);
+        // The structure of a class from here leaves out what stands in the library, and says so.
+        (string Method, string Silent)[] shorter =
+        [
+            ("Diesis.Samples.Borrowed.LargeBasket.Peek()", $"Nothing is said here about: what it has from {Missing}.Basket -/"),
+            ("Diesis.Samples.Borrowed.Lesson.new()", $"Nothing is said here about: _grade (the missing assembly {Missing}), _tint (the missing assembly {Missing}), _marks (the missing assembly {Missing}) -/"),
+        ];
+        Assert.Equal(shorter.Select(static s => s.Method), without.Where(one => there.GetValueOrDefault(one.Key) != one.Value).Select(static one => one.Key).Order(StringComparer.Ordinal));
+        Assert.All(shorter, one => Assert.Contains(one.Silent, without[one.Method], StringComparison.Ordinal));
+
+        static Dictionary<string, string> PlacesOf(CodeAssembly assembly)
+        {
+            var found = new Dictionary<string, string>();
+            foreach (CilMethod method in s_types.SelectMany(t => MethodsOf(assembly, t)))
+            {
+                try
+                {
+                    var models = new CodeModels();
+                    models.AddWithCondition(method);
+                    found.Add(method.Display, models.Write());
+                }
+                catch (NotModeledException)
+                {
+                    // It has no such model.
+                }
+            }
+            return found;
+        }
+    }
+
+    /// <summary>
+    /// A class has moved here from a library, and this assembly still asks for it there, which sends .NET back to here. Without the file of the library nobody can say that the two names are not of one class. Of a class that
+    /// nobody here has, the name is enough.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_type_that_may_have_moved_here_is_not_taken_for_another_one(bool isThere)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            Type[] asked = [];
+            TwinTypesTests.Save(folder, "Library", module => asked = [module.DefineType("Bag", TypeAttributes.Public).CreateType(), module.DefineType("Other", TypeAttributes.Public).CreateType()]);
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder bag = module.DefineType("Bag", TypeAttributes.Public);
+                ConstructorBuilder made = bag.DefineDefaultConstructor(MethodAttributes.Public);
+                bag.CreateType();
+                TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+                foreach (Type type in asked)
+                {
+                    ILGenerator code = user.DefineMethod("Is" + type.Name, MethodAttributes.Public | MethodAttributes.Static, typeof(bool), []).GetILGenerator();
+                    code.Emit(OpCodes.Newobj, made);
+                    code.Emit(OpCodes.Isinst, type);
+                    code.Emit(OpCodes.Ldnull);
+                    code.Emit(OpCodes.Cgt_Un);
+                    code.Emit(OpCodes.Ret);
+                }
+                user.CreateType();
+            });
+            if (isThere) TwinTypesTests.SaveMoving(folder, "Library", "Written", "Bag");
+            else File.Delete(Path.Combine(folder, "Library.dll"));
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            EntityHandle bag = Token("Bag"), other = Token("Other");
+            if (isThere)
+            {
+                Assert.Equal("Written", read.Resolve(bag).Assembly.Name);
+                return;
+            }
+            Assert.Equal("a type with the name Bag that is not found", Assert.Throws<NotModeledException>(() => read.Resolve(bag)).Construct);
+            Assert.True(read.Resolve(other).Assembly.IsMissing);
+            // For whoever needs to know a library itself neither is there.
+            using (library.Strict())
+            {
+                Assert.Throws<NotModeledException>(() => read.Resolve(other));
+                Assert.Throws<NotModeledException>(() => library.Load("Library"));
+            }
+            Assert.True(read.Resolve(other).Assembly.IsMissing);
+
+            EntityHandle Token(string name) => read.Metadata.TypeReferences.Select(static t => (EntityHandle)t).Single(t => read.NameOf(t) == name);
+        });
 
     private static CilType ClassOf(CodeAssembly assembly, string name)
         => MemoryCode.TypeOf(CilMethod.OfType(assembly, assembly.Metadata.TypeDefinitions.Single(t => assembly.NameOf(t) == Here + "." + name)).First());

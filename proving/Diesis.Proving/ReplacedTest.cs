@@ -118,6 +118,7 @@ internal sealed partial class ReplacedTest
     /// <param name="claimed">The methods a claim is about. Those that stand beside the test are used by it and not part of it.</param>
     public static IReadOnlyCollection<CodeUse> Read(CodeAssembly own, IEnumerable<MethodDefinitionHandle> tests, IEnumerable<TypeDefinitionHandle> objects, Func<string, bool> isProject, IEnumerable<CilMethod> claimed)
     {
+        using CodeLibrary.StrictUse strict = own.Library.Strict();
         var read = new ReplacedTest(own, isProject, claimed);
         foreach (MethodDefinitionHandle test in tests) read.ReachFromOutside(test);
         foreach (TypeDefinitionHandle type in objects) read.Make(type);
@@ -452,6 +453,7 @@ internal sealed partial class ReplacedTest
     public static CodeUse? UseOfFields(CilMethod method)
     {
         if (method.Address == 0) return null;
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         var fields = new List<FieldDefinitionHandle>();
         var through = new List<int>();
         foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
@@ -490,6 +492,7 @@ internal sealed partial class ReplacedTest
 
     public static CodeUse UseOf(CilMethod method)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         string? model = null;
         try
         {

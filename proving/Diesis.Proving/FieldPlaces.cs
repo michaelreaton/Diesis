@@ -24,6 +24,7 @@ internal static class FieldPlaces
     /// <summary>Whether each field of a type with offsets has a place for itself. A field of which the size is not known here makes the answer no.</summary>
     public static bool AreApart(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         return MayHaveOffsets(assembly, definition) && Explicit(assembly, definition, mayRefer: true, Deep) is not null;
     }
@@ -38,6 +39,7 @@ internal static class FieldPlaces
     /// </summary>
     public static bool AreLoaded(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if (!MayHaveOffsets(assembly, definition)) return false;
         var places = new List<(int Start, int End, bool IsObject)>();
