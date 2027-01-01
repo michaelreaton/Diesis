@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using Xunit;
+using Xunit.Runner.Common;
 using Xunit.Sdk;
 
 namespace Diesis.Proving.Tests;
@@ -80,6 +81,8 @@ public class AroundATestTests
     [InlineData("Shop.Prices", "Microsoft.VisualStudio.TestTools.UnitTesting.Ignore", null)]
     [InlineData("Shop.Prices.Old", "Microsoft.VisualStudio.TestTools.UnitTesting.OSCondition", null)]
     [InlineData("Shop.Prices.Old", "Microsoft.VisualStudio.TestTools.UnitTesting.DeploymentItem", "[DeploymentItemAttribute]")]
+    [InlineData("Shop.Prices.Old", "TUnit.Core.Arguments", null)]
+    [InlineData("Shop.Prices.Old", "TUnit.Core.Explicit", null)]
     [InlineData("Shop.Prices.Old", "Somebody.Ignore", "[IgnoreAttribute]")]
     [InlineData("Shop.Prices.Begin", "NUnit.Framework.SetUp", "Prices.Begin")]
     [InlineData("Other.Begin", "NUnit.Framework.SetUp", null)]
@@ -122,6 +125,27 @@ public class AroundATestTests
                 if (at == $"{name}.{method}") written.SetCustomAttribute(Mark(mark));
             }
             return made.CreateType();
+        }
+    }
+
+    /// <summary>The build of xUnit v3 writes such marks into each test project, for the ways to report that belong to it. Nobody knows what another one does.</summary>
+    [Theory]
+    [InlineData(typeof(RegisterRunnerReporterAttribute))]
+    [InlineData(typeof(RegisterResultWriterAttribute))]
+    [InlineData(typeof(RegisterConsoleResultWriterAttribute))]
+    public void A_way_to_report_is_known_when_it_belongs_to_the_framework(Type mark)
+    {
+        Report(mark);
+        Assert.Contains($"does not run [{mark.Name}].", Assert.Throws<CodeNotReadException>(() => Report(typeof(AroundATest))).Message, StringComparison.Ordinal);
+
+        void Report(Type way)
+        {
+            AssemblyBuilder project = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Project"), AssemblyBuilderAccess.RunAndCollect);
+            project.SetCustomAttribute(new CustomAttributeBuilder(mark.GetConstructors()[0], [way]));
+            TypeBuilder tests = project.DefineDynamicModule("Project").DefineType("Tests", TypeAttributes.Public);
+            tests.DefineMethod("Old", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(string)]).GetILGenerator().Emit(OpCodes.Ret);
+            using var code = new LoadedCode();
+            new AroundATest(tests.CreateType().GetMethod("Old")!.CreateDelegate<Action<string>>(), static _ => true, code).RequireNothing();
         }
     }
 

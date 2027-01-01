@@ -132,6 +132,9 @@ internal sealed class LoadedCode : IDisposable
         return type.IsGenericType ? assembly.Types.GetGenericInstantiation(named, [.. TypesOf(type.GetGenericArguments())]) : named;
     }
 
+    /// <summary>Of methods and classes of tests: whether a framework calls something of them for all tests, see <see cref="AroundATest"/>.</summary>
+    public Dictionary<MemberInfo, bool> CalledForAll { get; } = [];
+
     /// <summary>What an old test uses of the project it belongs to.</summary>
     /// <param name="test">The test, or what calls it.</param>
     /// <param name="project">Which assemblies belong to the project.</param>
