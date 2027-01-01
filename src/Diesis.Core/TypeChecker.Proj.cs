@@ -76,6 +76,7 @@ public sealed partial class TypeChecker
     {
         if (_openAdmissions != 0)
             throw new InvalidOperationException("A quotient constant is not admitted while an admission is open.");
+        _a.RequireTerm(type);
         if (_runIdle) EndRun();
         ResetFuel();
 

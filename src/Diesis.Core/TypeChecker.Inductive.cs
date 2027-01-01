@@ -1056,11 +1056,15 @@ public sealed partial class TypeChecker
         // away. Loose indices are invalid on both lines (explicit in Lean since 4.37).
         foreach (InductiveDecl member in members)
         {
+            _a.RequireTerm(member.Type);
             if (_a.LooseBVars(member.Type) != 0)
                 throw new TypeCheckException("Loose bound variable in an inductive type.");
             foreach (ConstructorDecl ctor in member.Ctors)
+            {
+                _a.RequireTerm(ctor.Type);
                 if (_a.LooseBVars(ctor.Type) != 0)
                     throw new TypeCheckException("Loose bound variable in a constructor type.");
+            }
         }
 
         // All or nothing: a declaration that fails any check leaves no constant behind.

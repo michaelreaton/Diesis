@@ -1331,6 +1331,8 @@ public sealed partial class TypeChecker
         if (!arena.IsFork || !_a.IsFrozen || !_env.IsFrozen)
             throw new InvalidOperationException(
                 "A checker is forked onto a fork of its arena, with the arena and the environment frozen.");
+        if (!arena.IsForkOf(_a))
+            throw new ArgumentException("The terms of this arena are not those of the checker.", nameof(arena));
         if (_resourceBudget is not null)
             throw new InvalidOperationException(
                 "A checker with a resource budget cannot be forked: the budget is not shared between threads.");

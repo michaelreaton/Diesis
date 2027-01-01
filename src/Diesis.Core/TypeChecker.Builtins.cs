@@ -80,6 +80,25 @@ public sealed partial class TypeChecker
         if (_runIdle) EndRun();
         if (_builtinNames is not null)
             throw new InvalidOperationException("The built-ins have been reserved already.");
+        try
+        {
+            ReserveAll(names);
+        }
+        catch
+        {
+            // All or none: a name that stayed behind could be joined by a second one for the same built-in, and the
+            // check of one would count for both.
+            _reservedNames.Clear();
+            _reservedMaxRaw = -1;
+            throw;
+        }
+
+        _builtinNames = names;
+        RefreshTrustedBuiltins();
+    }
+
+    private void ReserveAll(BuiltinNames names)
+    {
         Reserve(names.Nat, Builtin.Nat);
         Reserve(names.NatZero, Builtin.Nat);
         Reserve(names.NatSucc, Builtin.Nat);
@@ -112,24 +131,17 @@ public sealed partial class TypeChecker
         // A reserved name admitted before this was never checked to be the built-in.
         foreach (int reserved in _reservedNames.Keys)
             if (_env.Contains(new NameId(reserved)))
-            {
-                _reservedNames.Clear();
-                _reservedMaxRaw = -1;
                 throw new InvalidOperationException(
                     $"Name #{reserved} is a built-in's and was declared before the built-ins were reserved, so it was never checked.");
-            }
-
-        _builtinNames = names;
-        RefreshTrustedBuiltins();
     }
 
     private void Reserve(NameId name, Builtin builtin)
     {
         if (name.IsAnonymous) return;
+        ArgumentOutOfRangeException.ThrowIfNegative(name.Value, nameof(name));
         if (!_reservedNames.TryAdd(name.Value, builtin))
             throw new ArgumentException($"Name #{name.Value} is given to two built-ins.", nameof(name));
-        if (name.Value < 0) _reservedMaxRaw = int.MaxValue;
-        else if (name.Value > _reservedMaxRaw) _reservedMaxRaw = name.Value;
+        if (name.Value > _reservedMaxRaw) _reservedMaxRaw = name.Value;
     }
 
     /// <summary>Whether <paramref name="name"/> is reserved for a built-in.</summary>

@@ -96,7 +96,7 @@ public sealed partial class TypeChecker
         _branchOf = below;
         _env = below._env.Branch();
         _a = below._a.Branch(below._lv.Fork());
-        _env.NoteChecker();
+        _env.NoteChecker(_a);
         _lv = _a.Levels;
         Subst.ResourceBudget = null;
         _levelStep = BurnLevel;

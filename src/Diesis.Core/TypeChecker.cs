@@ -402,7 +402,7 @@ public sealed partial class TypeChecker
         _structures = new();
         _env = env ?? throw new ArgumentNullException(nameof(env));
         _a = arena ?? throw new ArgumentNullException(nameof(arena));
-        env.NoteChecker();
+        env.NoteChecker(arena);
         _lv = arena.Levels;
         _resourceBudget = resourceBudget;
         Subst.ResourceBudget = resourceBudget;
@@ -1802,7 +1802,7 @@ public sealed partial class TypeChecker
         }
     }
 
-    /// <summary>The types of literals, anonymous until they have been admitted as the built-ins.</summary>
+    /// <summary>The types of literals, <see cref="NameId.None"/> until they have been admitted as the built-ins.</summary>
     private NameId NatName { get; set; } = NameId.None;
     private NameId StringName { get; set; } = NameId.None;
 
@@ -3295,8 +3295,11 @@ public sealed partial class TypeChecker
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
     {
         for (int i = 0; i < levelParams.Length; i++)
+        {
+            if (levelParams[i].IsNone) throw new TypeCheckException("A universe parameter without a name.");
             for (int j = i + 1; j < levelParams.Length; j++)
                 if (levelParams[i] == levelParams[j])
                     throw new TypeCheckException("Duplicate universe parameter.");
+        }
     }
 }

@@ -505,6 +505,9 @@ public sealed class ExprArena
     /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
     public bool IsFrozen => _frozen;
 
+    /// <summary>Whether this arena was made by <see cref="Fork"/> of these terms.</summary>
+    internal bool IsForkOf(ExprArena terms) => ReferenceEquals(_forkOf, terms);
+
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
     public bool IsFork => _forkBase >= 0;
 
@@ -3354,8 +3357,11 @@ public sealed class ExprArena
     private void AppendLevelList(ReadOnlySpan<LevelId> levels)
     {
         int start = _levelPoolUsed;
+    // A list that is found was asked when it was written, so this is the one place that asks.
         int end = start + levels.Length;
         if (end > _levelPool.Length) Array.Resize(ref _levelPool, Grown(_levelPool.Length, end));
+        foreach (LevelId level in levels)
+            if ((uint)level.Value >= (uint)_levels.Count) throw new ArgumentOutOfRangeException(nameof(levels), level.Value, "This is no level of the arena.");
         if (_levelListsUsed == _levelLists.Length)
             Array.Resize(ref _levelLists, Grown(_levelLists.Length, _levelListsUsed + 1));
         levels.CopyWords(_levelPool.AsSpan(start));

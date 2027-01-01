@@ -14,7 +14,7 @@ namespace Diesis;
 /// <remarks>
 /// Every accelerated operation stands in for a definition the kernel would otherwise unfold, so
 /// each one is trusted code and must agree with the unary interpretation exactly. An operation
-/// whose declaration has not passed its check is anonymous here, and is never matched.
+/// whose declaration has not passed its check is <see cref="NameId.None"/> here, and is never matched.
 /// </remarks>
 internal sealed class NatOps
 {

@@ -185,6 +185,8 @@ public sealed class Env
     private bool _addsWithCare;
     private volatile bool _looksIntoProofs;
     private int _checkers, _openAdmissions;
+    // Where the terms of the constants are: in the arena of the first checker.
+    private ExprArena? _terms;
 
     public Env()
     {
@@ -223,19 +225,26 @@ public sealed class Env
     /// Notes a checker made for this environment. The forks of a checker do not count: they
     /// read an environment that is frozen, and give up what they know when it was thawed.
     /// </summary>
-    /// <exception cref="InvalidOperationException">Another checker has an admission open.</exception>
+    /// <exception cref="InvalidOperationException">Another checker has an admission open, or the terms of the constants are in another arena.</exception>
     /// <remarks>
+    /// A constant holds the numbers of its type and value, and in another arena the same numbers are other
+    /// terms. So all checkers of an environment share the arena of the first.
+    /// <para>
     /// What a checker keeps rests on the environment only growing, and one that withdraws a
     /// constant empties its own tables and not those of another checker, which may also have
     /// admitted a theorem that names the constant. So an environment with several checkers
     /// does nothing but grow: no admission is open when the second one comes, and none is
     /// opened after that.
+    /// </para>
     /// </remarks>
-    internal void NoteChecker()
+    internal void NoteChecker(ExprArena terms)
     {
         if (_openAdmissions != 0)
             throw new InvalidOperationException(
                 "Another checker has an admission open on this environment, and could withdraw what this one uses.");
+        if (_terms is not null && !ReferenceEquals(_terms, terms))
+            throw new InvalidOperationException("The constants of this environment are made of the terms of another arena.");
+        _terms = terms;
         _checkers++;
     }
 
@@ -370,8 +379,7 @@ public sealed class Env
     }
 
     /// <summary>
-    /// Admits a constant. The type checker calls this only after checking; nothing else
-    /// should call it at all.
+    /// Admits a constant. The type checker calls this only after checking, and nothing else calls it.
     /// </summary>
     public void Add(ConstantInfo info)
     {
@@ -400,42 +408,38 @@ public sealed class Env
             throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
         if (info.Order >= 0)
             throw new InvalidOperationException($"Constant #{info.Name.Value} was already admitted to an environment.");
+        // A negative number is no name. It stands for a built-in that is not there, and a constant with
+        // it would be computed with as if it were one.
+        ArgumentOutOfRangeException.ThrowIfNegative(info.Name.Value, nameof(info));
         info.Order = _nextOrder++;
         int raw = info.Name.Value;
-        if (raw >= 0)
+        if (_below is not null)
         {
-            if (_below is not null)
+            (_sparse ??= []).Add(raw, info);
+        }
+        else if (raw < _dense.Length)
+        {
+            _dense[raw] = info;
+        }
+        else if (raw < (1 << 29) && raw < Math.Max(_dense.Length * 4, 65536))
+        {
+            int newLen = _dense.Length;
+            while (newLen <= raw) newLen <<= 1;
+            Array.Resize(ref _dense, newLen);
+            _dense[raw] = info;
+            if (_sparse is not null && _sparse.Count > 0)
             {
-                (_sparse ??= []).Add(raw, info);
-            }
-            else if (raw < _dense.Length)
-            {
-                _dense[raw] = info;
-            }
-            else if (raw < (1 << 29) && raw < Math.Max(_dense.Length * 4, 65536))
-            {
-                int newLen = _dense.Length;
-                while (newLen <= raw) newLen <<= 1;
-                Array.Resize(ref _dense, newLen);
-                _dense[raw] = info;
-                if (_sparse is not null && _sparse.Count > 0)
+                List<int>? promoted = null;
+                foreach (var kv in _sparse)
                 {
-                    List<int>? promoted = null;
-                    foreach (var kv in _sparse)
+                    if ((uint)kv.Key < (uint)newLen)
                     {
-                        if ((uint)kv.Key < (uint)newLen)
-                        {
-                            _dense[kv.Key] = kv.Value;
-                            (promoted ??= []).Add(kv.Key);
-                        }
+                        _dense[kv.Key] = kv.Value;
+                        (promoted ??= []).Add(kv.Key);
                     }
-                    if (promoted is not null)
-                        foreach (int k in promoted) _sparse.Remove(k);
                 }
-            }
-            else
-            {
-                (_sparse ??= []).Add(raw, info);
+                if (promoted is not null)
+                    foreach (int k in promoted) _sparse.Remove(k);
             }
         }
         else
