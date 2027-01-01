@@ -1335,14 +1335,14 @@ internal sealed partial class MethodTranslator
             if (!isForRounds && type.IsOptional && ways.Select((w, i) => Known(_values.IsNone(w), places[i])).All(answer => answer == _values.False)) return _values.Some(MeetIn([.. ways.Select(_values.Content)], name));
             RequireNullsWithFields(ways);
             if (type.HasParts) return OneOf(type, [.. type.Parts.Select((p, i) => MeetIn([.. ways.Select(w => _values.Part(w, i))], p.Name))], ways);
-            // On the stack a bool is a number. As a parameter it is a bool again.
+            // On the stack a bool is a number, and a variable or field of 8 or 16 bits can be made of one. As a parameter it is a bool again.
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = type != ModelType.Bool && !bools.Contains(null);
             ModelValue parameter = VariableFor(isBool ? ModelType.Bool : type, name, ways);
             join.Parameters.Add(parameter);
             _standsFor.Add(parameter, [.. ways]);
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
-            return isBool ? _values.FromBool(parameter) : parameter;
+            return isBool ? _values.Resize(_values.FromBool(parameter), type.Width, signed: false) : parameter;
         }
     }
 

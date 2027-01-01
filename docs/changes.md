@@ -16,6 +16,8 @@ The newest come first. Lines about speed are explained in [performance](performa
   one only when they were of one type, when both had nothing but numbers, or when one type was inside the other. The same went for a number in a struct with a text that the method cannot name: a private field
   of another struct, the mark of a `Nullable<T>` that says whether it has a value, or a field that the model leaves out. Now two such places can be one unless one of them has nothing but objects in it and the
   other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
+- **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
+  calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8 or 16 bits, `char` and small enums. These methods have a model now.
 
 **Methods that have a model now:**
 
