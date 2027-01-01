@@ -54,28 +54,35 @@ What the compiler writes by itself, for a property without a body, an event or a
 or about an object of another type. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which
 one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the base class goes into `ApartTypes`.
 
-**The class of an object counts only where the code shows it.** A call by way of an interface or of a class above runs the method of the object. `IItem item = new Gift(); item.Cost()` runs `Gift.Cost`, and nothing else is asked for. `Check` follows the object from `new` through variables, also
-into a lambda or an iterator that uses the variable, through the arguments and the result of a helper, and through a field that is private or `readonly`. What goes into a list, or reaches a lambda as its argument, is lost on the way. Of such an object, and of every other one, `Check` knows only the
-type that the code names.
+**The class of an object counts only where the code of one method shows it.** A call by way of an interface or of a class above runs the method of the object. `IItem item = new Gift(); item.Cost()` runs `Gift.Cost`, and nothing else is asked for. `Check` follows the object from `new` through the
+local variables of that method. Everywhere else an object counts by its type: in a field, in a list, in a variable that a lambda uses, as an argument, and as the result of a method. After `static IItem Make() => new Gift();`, `Make().Cost()` can be the `Cost` of any item.
 
-A field has what the code puts there, in whatever test that is. Where a method writes its argument into the field, as the setter of a property does, or a constructor, or `With(item)` of a builder, nobody asks who calls it, and the object is unknown. It is unknown, too, when
-something else could write to the field: an attribute on it or on its class could tell a library about it, or the code has the name of the field as a text, or some code of the test or of the project sets fields through reflection. The fields of a `struct`, and of a class with
-`[StructLayout]`, are unknown, because .NET can fill them from native memory. When the test project or the project allows `unsafe` code, or uses `Unsafe` or `MemoryMarshal.CreateSpan` with the type of an object, a field is unknown, too. There are two exceptions, as long as no
-field beside it is handed on with `ref` and no code asks for `Delegate.Target`: a `static` field, and one that the compiler makes for a variable of a lambda. The attributes of xUnit, NUnit and MSTest on a class with tests do no harm.
+**`Check` needs a reason for everything that it meets in the code of the test.** What has none is in the message with its name, and the test stays. It has a list of methods that run nothing of your project but what they are given: most of .NET for numbers, texts, times, collections, LINQ, tasks and streams,
+and what xUnit, NUnit, MSTest, FluentAssertions and TUnit have to compare values. Each object and each delegate that goes into one of these counts as used there. So `Assert.Equal(price, other)` and `list.Contains(price)` ask for your `Equals`, `list.Sort()` for your `CompareTo`, and `$"{price}"` for your `ToString`,
+when your class has one of its own.
 
 | The test has | and a theorem is asked for about |
 |---|---|
 | `Shop.Newest().Cost()`, and `Newest` gives back an interface | the method of the interface. No model can have one, so the test stays |
 | `((Price)Shop.Newest()).Cost()` | `Price.Cost`, and each method of the project that overrides it |
-| `value.ToString()`, and `value` has the type `object` | each `ToString` of the project. When there are more than 12, the message has one line with their number, and the test stays |
-| `rule(3)`, and the delegate `rule` is not made in the test | the delegate. Nobody can read off what it runs, so the test stays |
-| `method.Invoke(price, null)`, `Activator.CreateInstance(type)` or a call with `dynamic` | the method of .NET that can run any other, so the test stays |
+| an object of your class that goes to .NET or to a test framework | each method that .NET knows in it, such as `Equals`, `CompareTo` or `Dispose`. When there are more than 30, the message has one line with their number, and the test stays |
+| `rule(3)`, and the delegate `rule` comes from your project, from a field, or is used in another lambda | the delegate. Nobody can read off what it runs, so the test stays |
+| an `object`, or an `IEnumerable<string>`, that comes from your project or from a field | the object. Your project can have a class of its own for it, so the test stays |
+| `method.Invoke(price, null)`, `Activator.CreateInstance(type)`, a call with `dynamic`, a serializer, a mock, or another package | the method that can run any other, so the test stays |
+| `[SetUp]`, `Dispose`, a fixture or a mark that Diesis does not know | what the framework runs there, as in the table about `CheckByRunning` below |
 
-`CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over. It does not ask for a delegate, or for a call through reflection, because it has seen what ran there. Afterwards, for `Check`, the type of the delegate or of the method goes into
-`ApartTypes`: `typeof(Func<int, int>)` or `typeof(MethodBase)`. Both ask for `field.GetValue(shop)`, because no method of the project runs there, and the run does not show which field it was.
+A test whose own code puts an object into a place for another type stays, too, as with `Unsafe.As` or `[StructLayout(LayoutKind.Explicit)]`. Four things `Check` takes for granted:
 
-**What .NET or a package calls by itself is not named**: the `CompareTo` of your class while a list is sorted, its `Equals` in `list.Contains(price)` or in `Assert.Equal(price, other)`, its `ToString` in `$"{price}"`, its finalizer, and the properties that a serializer reads. `CheckByRunning` names these, too. Only when the method of .NET has the same name as
-yours, as in `Convert.ToString(price)`, `Check` notices it. When nobody knows the class of what .NET gets there, each `ToString` of the project counts. It does not see either that a package writes to your private fields, when nothing in your code says so.
+- Nobody writes through reflection to the hidden field in which the compiler keeps a lambda.
+- The code of your project and of the packages puts no object into a place for another type either.
+- The test runs alone. What another test has left behind, such as a handler for an event of .NET or a culture of its own, is not seen.
+- The test program has the `Main` of its framework. One that you have written yourself is not read.
+
+What a method of your project calls by itself is not in the list, since that is a matter of the theorem about this method. That goes for the methods of the objects, too, that the test hands to it.
+
+**`CheckByRunning` can decide what `Check` cannot.** It runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over. It does not ask for a delegate, or for a call through reflection, because it has seen what ran there. The message
+of `Check` says when something in it is of this kind. Afterwards, for `Check`, the type of the delegate, of the object or of the method goes into `ApartTypes`: `typeof(Func<int, int>)`, `typeof(IEnumerable<string>)` or `typeof(MethodBase)`. Both ask for `field.GetValue(shop)`, because no method of the project runs there, and the run does
+not show which field it was.
 For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
 
 **`CheckByRunning` gives the old test a process of its own.** It starts the same .NET with the same assemblies, and nothing but this test runs there. .NET compiles each method when it is first called, and says so, for the methods
