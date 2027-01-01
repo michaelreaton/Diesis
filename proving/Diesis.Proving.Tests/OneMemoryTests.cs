@@ -159,6 +159,18 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Equal(isLost, models.Write().Contains(".lost", StringComparison.Ordinal));
     }
 
+    /// <summary>A pointer that was made from a number is this number, and nobody has to know where it leads.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.IsOneAddress))]
+    [InlineData(nameof(OneMemorySamples.IsAddressBelow))]
+    [InlineData(nameof(OneMemorySamples.BetweenAddresses))]
+    public void A_model_compares_pointers_made_from_numbers_as_these_numbers(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(typeof(OneMemorySamples).GetMethod(name)!));
+        Assert.DoesNotContain("addressOf", models.Write(), StringComparison.Ordinal);
+    }
+
     /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
     [Fact]
     public void Structs_over_each_other_whose_fields_stand_in_another_order_have_no_model()

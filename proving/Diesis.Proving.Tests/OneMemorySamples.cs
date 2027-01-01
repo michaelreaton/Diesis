@@ -292,24 +292,30 @@ internal static unsafe class OneMemorySamples
         return one.First + one.Last + one.Bytes[at & 1023] + one.Bytes[(at + 1) & 1023];
     }
 
-    private static int FillsALargeOne(Large* one, int value, int at)
+    public struct Huge
+    {
+        public int First;
+        public fixed byte Bytes[5000];
+    }
+
+    private static int FillsAHugeOne(Huge* one, int value, int at)
     {
         one->First = value;
-        one->Bytes[at & 1023] = (byte)(value + 1);
-        return one->First + one->Bytes[at & 1023];
+        one->Bytes[at & 4095] = (byte)(value + 1);
+        return one->First + one->Bytes[at & 4095];
     }
 
     /// <summary>It is as short as what stands in the place of its call, but has a variable that no model has on its stack.</summary>
-    public static int HasALargeOne(int value, int at)
+    public static int HasAHugeOne(int value, int at)
     {
-        Large one;
-        return FillsALargeOne(&one, value, at);
+        Huge one;
+        return FillsAHugeOne(&one, value, at);
     }
 
-    public static int UsesALargeOneThere(int value, int at)
+    public static int UsesAHugeOneThere(int value, int at)
     {
         int sum = 0;
-        for (int i = 0; i < 3; i++) sum += HasALargeOne(value + i, at);
+        for (int i = 0; i < 3; i++) sum += HasAHugeOne(value + i, at);
         return sum;
     }
 
@@ -795,6 +801,14 @@ internal static unsafe class OneMemorySamples
 
     public static long BetweenAddresses(nint one, nint other) => (byte*)one - (byte*)other;
 
+    private static bool AreOne(byte* one, byte* other) => one == other;
+
+    private static bool IsBelow(byte* one, byte* other) => one + 1 < other;
+
+    public static bool IsOneAddress(nint one, nint other) => AreOne((byte*)one, (byte*)other);
+
+    public static bool IsAddressBelow(nint one, nint other) => IsBelow((byte*)one, (byte*)other);
+
     public static int ThroughTwoPointers(int value)
     {
         int here = value;
@@ -912,6 +926,15 @@ internal static unsafe class OneMemorySamples
         Nothing first = Given(log), second = Given(log);
         return first.After(second.After(log[0]));
     }
+
+    /// <summary>With a loop it is a call in the model, and does not stand in the place of its call.</summary>
+    private static Nothing GivenAtTheEnd(int[] log)
+    {
+        foreach (int one in log) log[0] += one;
+        return default;
+    }
+
+    public static int CallsOnNothingAtTheEnd(int[] log) => GivenAtTheEnd(log).After(log[0]);
 
     /// <summary>What .NET gives here has no field, and nobody knows what the call does.</summary>
     public static int AsksForNothing(int value)

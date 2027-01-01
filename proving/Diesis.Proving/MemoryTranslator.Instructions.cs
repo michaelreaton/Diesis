@@ -220,6 +220,9 @@ internal sealed partial class MemoryTranslator
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? Compare(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at, CilType? of = null)
     {
+        // Two pointers that were made from numbers are as these numbers are. Where they lead is no matter.
+        if (question is ILOpCode.Ceq or ILOpCode.Clt_un or ILOpCode.Cgt_un && IsPointer(a) && IsPointer(b) && NumberOf(a) is { } one && NumberOf(b) is { } other)
+            return question == ILOpCode.Ceq ? _values.Equal(one, other) : question == ILOpCode.Clt_un ? UnsignedLess(one, other) : UnsignedLess(other, one);
         if (Sure(a, state, ref at) is not { } sureA || Sure(b, state, ref at) is not { } sureB) return null;
         (a, b) = (sureA, sureB);
         if (a.Kind == StackKind.Known || b.Kind == StackKind.Known)
