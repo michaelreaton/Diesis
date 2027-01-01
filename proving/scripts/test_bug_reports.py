@@ -36,6 +36,13 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(judge(new, pull(9)), (None, []))
         self.assertEqual(judge(new, pull(9), pull(10))[1], [f"{OWN}pull/10 proposes one more repair"])
 
+    def test_a_proposal_that_was_closed_is_taken_back(self):
+        state = f"confirmed. A [repair]({OWN}pull/9) is proposed"
+        self.assertEqual(judge(state, pull(9, "closed")), ("confirmed", []))
+        self.assertEqual(judge(state, pull(10), pull(9, "closed")), (f"confirmed. A [repair]({OWN}pull/10) is proposed", []))
+        self.assertEqual(judge("confirmed", pull(9, "closed")), (None, [f"{OWN}pull/9 was closed without being taken"]))
+        self.assertEqual(judge(state.replace("A [repair]", "Two: a [repair]"), pull(9, "closed"))[0], None)
+
     def test_which_repair_closed_a_report_has_to_be_clear(self):
         merged = pull(9, "closed", "2026-12-29T08:00:00Z")
         for events in ((merged, {"event": "reopened", "created_at": "2026-12-29T09:00:00Z"}), (merged, pull(10, "closed", "2026-12-29T07:00:00Z")), (pull(9, "closed", "2026-12-20T08:00:00Z"),)):
@@ -64,7 +71,7 @@ class JudgeTests(unittest.TestCase):
             new, needs = judge("open", *events, closed=closed)
             self.assertIsNone(new)
             self.assertEqual(len(needs), 1, (events, closed, needs))
-        self.assertEqual(len(judge(f"open. A [repair]({OWN}pull/9) is proposed", pull(9, "closed"))[1]), 1)
+        self.assertEqual(len(judge(f"open. A [repair]({OWN}pull/9) is proposed", pull(9, "closed", "2026-12-29T08:00:00Z"))[1]), 1)
         self.assertEqual(len(judge(f"[released]({OWN}) in 2.0")[1]), 1)
 
     def test_others_cannot_change_the_page_or_put_words_into_it(self):

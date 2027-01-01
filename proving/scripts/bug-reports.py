@@ -112,16 +112,18 @@ def judge(state, repository, number, issue, events, since):
             if sure:
                 return f"[repaired]({merged[0][1]}) on {day(merged[0][0])}", said
             return None, ["it is closed, and it is not clear by which repair", *said]
-        new = None
-        for url, (when, now, closes, named) in repairs.items():
+        text = state
+        for url, (when, now, closes, named) in sorted(repairs.items(), key=lambda repair: repair[0] not in state):
             if url in state:
-                if now == "closed":
+                if now == "closed" and not when and text.endswith(f". A [repair]({url}) is proposed"):
+                    text = text.removesuffix(f". A [repair]({url}) is proposed")
+                elif now == "closed":
                     needs.append(f"the repair {url} is {'in the source, and the report is still open' if when else 'closed without being taken'}")
-            elif now == "open" and closes and "proposed" not in state and new is None:
-                new = f"{state}. A [repair]({url}) is proposed"
+            elif now == "open" and closes and "proposed" not in text:
+                text += f". A [repair]({url}) is proposed"
             elif named >= since:
-                needs.append(f"{url} {'proposes one more repair' if now == 'open' and closes else 'speaks about it'}")
-        return new, [*needs, *said]
+                needs.append(f"{url} {'proposes one more repair' if now == 'open' and closes else 'was closed without being taken' if now == 'closed' and not when else 'speaks about it'}")
+        return text if text != state else None, [*needs, *said]
     if word in ("repaired", "released") and issue["state"] == "open":
         needs.append(f"we say {word}, and it is open")
     elif word == "declined" and any(when >= since for when, _ in merged):
