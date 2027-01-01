@@ -34,7 +34,7 @@ internal sealed partial class RealMemory
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
         // A method of a struct whose file is not there.
-        Type? on = name.StartsWith("virtual ", StringComparison.Ordinal) && types.Length == AnyClass.ParametersOf(call.Method).Count() + 1 ? Named(types[0]) : null;
+        Type? on = name.StartsWith("virtual ", StringComparison.Ordinal) && types.Length == AnyClass.ParametersOf(call.Method).Count + 1 ? Named(types[0]) : null;
         MethodBase method = on is not null ? MethodOf(call.Method, types[1..]) : name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
         if (!MayRun(method)) throw new NotSupportedException($"{name} is not run");
         Ran.Add(name);
