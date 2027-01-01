@@ -338,6 +338,18 @@ public class MemoryRunTests
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
 
+    /// <summary>Two methods can have different conditions with the same things in their hands, and then the answers can be different. So the answer depends on the method and on all that it was given.</summary>
+    [Fact]
+    public void The_answer_of_a_condition_that_changes_something_depends_on_the_method()
+        => WithSamples("Diesis.Samples.Memory", true, static (_, assembly, _) =>
+        {
+            string text = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Conditions.OfALateChange")));
+            text = text[text.IndexOf("def Compiled.Diesis.Samples.Memory.Conditions.OfALateChange.inMemory", StringComparison.Ordinal)..];
+            int told = text.IndexOf(".tellMemory m", StringComparison.Ordinal), name = text.IndexOf("\"Diesis.Samples.Memory.Conditions.OfALateChange(int[], int)\"", StringComparison.Ordinal), asked = text.IndexOf("\"the condition of a catch\"", StringComparison.Ordinal);
+            Assert.InRange(told, 0, asked);
+            Assert.InRange(name, told, asked);
+        });
+
     /// <summary>A library can have a hidden class with the name of one of .NET, and then both can be in one file of Lean. Whoever asks for the method itself still finds it by its model.</summary>
     [Fact]
     public void A_hidden_class_with_a_name_of_dotnet_has_its_library_in_the_name_of_the_model()
