@@ -208,8 +208,29 @@ internal static class Births
         public virtual int Count() => 0;
     }
 
+    /// <summary>The compiler writes <c>==</c> for two signs. It asks the first one, by a method that the compiler writes for each class below, and that asks the one which stands here.</summary>
+    public abstract record Sign;
+
+    public sealed record Plus(int Size) : Sign
+    {
+        public bool Equals(Plus? other) => Note(Size == other?.Size, "Plus.Equals(Diesis.Samples.Births.Sign)");
+
+        public override int GetHashCode() => Size;
+    }
+
+    public sealed record Minus(int Size) : Sign
+    {
+        public bool Equals(Minus? other) => Note(Size == other?.Size, "Minus.Equals(Diesis.Samples.Births.Sign)");
+
+        public override int GetHashCode() => -Size;
+    }
+
+    public static T Same<T>(T one) => one;
+
     /// <summary>It gives something to run. Nobody can read off its type what that does.</summary>
     public static Func<int> Rule() => Special;
+
+    public static Func<int> RuleOf(IItem item) => item.Cost;
 
     /// <summary>.NET calls the method here from another one with the same name and fewer parameters.</summary>
     public sealed class Words : TypeConverter

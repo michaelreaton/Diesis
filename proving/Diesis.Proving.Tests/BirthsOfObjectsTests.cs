@@ -50,6 +50,7 @@ public class BirthsOfObjectsTests
     [InlineData("OfATypeParameter", "Price.ToString()", NewPrice)]
     // A method of .NET asks what it is given with its own name, or the object that has it.
     [InlineData("OfWhatAPairAsks", "Amount.CompareTo(Diesis.Samples.Births.Amount)", "Amount.Equals(Diesis.Samples.Births.Amount)", "Amount.Equals(object)", "Amount.new(int)")]
+    [InlineData("OfWhatARecordAsks", "Plus.Equals(Diesis.Samples.Births.Sign)", "Plus.new(int)", "Sign.op_Equality(Diesis.Samples.Births.Sign, Diesis.Samples.Births.Sign)")]
     [InlineData("OfWhatASequenceAsks", "Amount.Equals(Diesis.Samples.Births.Amount)", "Amount.Equals(object)", "Amount.new(int)")]
     [InlineData("OfAMethodWithMoreParameters", "Reader()", "Words.ConvertFrom(System.ComponentModel.ITypeDescriptorContext, System.Globalization.CultureInfo, object)")]
     // The code of an iterator stands for the method with `yield`.
@@ -67,6 +68,7 @@ public class BirthsOfObjectsTests
     // It shows the class, but the object goes through a field to which a method writes what it is given.
     [InlineData("OfABuilder", Cost, OfAGift, NewGift)]
     [InlineData("OfACapturedParameter", Cost, OfAGift, NewGift, OfAPrice, NewPrice)]
+    [InlineData("OfTwoThatCallEachOther", Cost, OfAGift, NewGift, OfASale, NewSale)]
     // After a thousand ways nobody asks any more which objects these are.
     [InlineData("OfVeryManyWays", Cost, OfAGift, NewGift, OfAPrice, NewPrice, OfASale, NewSale)]
     // LINQ and an iterator hand an object on. They do not say so.
@@ -75,7 +77,10 @@ public class BirthsOfObjectsTests
     // A delegate runs what it was made of, wherever that was.
     [InlineData("OfAKeptDelegate", OfAGift, NewGift, OfAPrice, NewPrice)]
     [InlineData("OfADelegateOfAnUnknownObject", OfAGift, NewGift, "a delegate that the test does not make, of the type System.Func<int>")]
+    [InlineData("OfADelegateMadeElsewhere", OfAGift, NewGift, "a delegate that the test does not make, of the type System.Func<int>")]
     [InlineData("OfADelegateOfTheProject", "Rule()", "Special()")]
+    [InlineData("OfADelegateOfTheProjectForAnObject", "RuleOf(Diesis.Samples.Births.IItem)", NewGift, "a delegate that the test does not make, of the type System.Func<int>")]
+    [InlineData("OfADelegateThroughTheProject", "Same<System.Func<int>>(System.Func<int>)", OfAGift, NewGift)]
     [InlineData("OfAMethodAsADelegate", "Best()", OfASale)]
     [InlineData("OfAnExpression", OfAPrice, OfASale, NewSale, "typeof(Diesis.Samples.Births.Price)", "a delegate that the test does not make, of the type System.Func<Diesis.Samples.Births.Price, int>")]
     // No instruction names the method itself.
@@ -122,6 +127,7 @@ public class BirthsOfObjectsTests
     [InlineData("OfRowsWithoutAnEnd", "Row<int>.Count()", "Row<int>.Rows()", "Row<int>.new()", Row2 + ".Count()", Row2 + ".Rows()", Row3 + ".Count()", Row3 + ".Rows()", Row4 + ".Count()", Row4 + ".Rows()", "Row`1.Count()", "Row`1.Rows()")]
     // The framework makes the object of such a class, too, and nobody sees with what.
     [InlineData("AsksOne.AskTwice", Cost)]
+    [InlineData("OfNoObject", Cost)]
     // LINQ finds the amounts through another class of .NET, and that is not seen.
     [InlineData("OfWhatAListAsks", "Amount.new(int)")]
     public void A_list_has_what_the_code_of_an_old_test_says(string name, params string[] used)
@@ -157,6 +163,8 @@ public class BirthsOfObjectsTests
     [InlineData("Suite.Test", "OfPrices OfSpecials", OfAGift, NewGift, OfAPrice, NewPrice, "Special()")]
     // The framework makes the fixture as well, and hands it over.
     [InlineData("WithAFixture.Cost", "WithAFixture", "Best()", OfASale)]
+    // It hands over something that nobody sees, and the constructor says what it has to be.
+    [InlineData("AsksAPrice.Length", "AsksAPrice", "Price.ToString()")]
     public void The_object_of_a_test_is_of_the_class_that_the_framework_names(string name, string classes, params string[] used)
     {
         foreach (bool optimized in new[] { true, false })
@@ -205,14 +213,20 @@ public class BirthsOfObjectsTests
     [InlineData("a library that finds fields", true)]
     [InlineData("another text", true)]
     [InlineData("the size of a struct with an object", true)]
-    // No false name leads to a static field.
+    // No false name leads to a static field. But from a reference to one, code can go on to the next.
     [InlineData("code with pointers, and the field is static", true)]
     [InlineData("an object under a false name, and the field is static", true)]
     [InlineData("a library with pointers, and the field is static", true)]
+    [InlineData("a library with pointers and a reference to another field, and the field is static", false)]
+    [InlineData("a reference to another field", true)]
     // Whoever gets an object can write to its public fields.
     [InlineData("public", false)]
     [InlineData("a library that can name what is private", false)]
     [InlineData("a library with an accessor", false)]
+    [InlineData("readonly, and a library that can name what is private", false)]
+    [InlineData("readonly, and a library with an accessor", false)]
+    [InlineData("a reference to it in the method that writes to it", false)]
+    [InlineData("a second method that writes to it, and nobody can follow that", false)]
     [InlineData("an attribute", false)]
     [InlineData("an attribute on the class", false)]
     [InlineData("a class for a serializer", false)]
@@ -228,6 +242,7 @@ public class BirthsOfObjectsTests
     [InlineData("code with pointers", false)]
     [InlineData("an object under a false name", false)]
     [InlineData("a struct under a false name", false)]
+    [InlineData("a span that goes beyond a field", false)]
     [InlineData("the name of its own assembly", false)]
     [InlineData("a library with pointers", false)]
     [InlineData("a library that takes any object for one of its own", false)]
@@ -236,8 +251,9 @@ public class BirthsOfObjectsTests
         {
             (Type item, Type gift, Type price) = SaveProject(folder);
             ConstructorInfo mark = SaveMark(folder, who.Contains("test framework", StringComparison.Ordinal) ? "Xunit.CollectionAttribute" : "RowsAttribute");
-            bool isStatic = who.EndsWith("static", StringComparison.Ordinal);
+            bool isStatic = who.EndsWith("static", StringComparison.Ordinal), isReadOnly = who.StartsWith("readonly", StringComparison.Ordinal);
             if (isStatic) who = who[..who.IndexOf(',', StringComparison.Ordinal)];
+            if (who.StartsWith("readonly, and ", StringComparison.Ordinal)) who = who["readonly, and ".Length..];
             FieldInfo? twin = null;
             if (who == "the name of its own assembly") TwinTypesTests.InAFolder(other => SaveProgram(other, "Written", module =>
             {
@@ -248,13 +264,19 @@ public class BirthsOfObjectsTests
             SaveProgram(folder, "Written", module =>
             {
                 TypeBuilder type = module.DefineType("Tests", TypeAttributes.Public | TypeAttributes.Sealed | (who == "a class for a serializer" ? (TypeAttributes)0x2000 : 0));
-                FieldBuilder kept = type.DefineField("_item", item, (who is "public" or "readonly" ? FieldAttributes.Public : FieldAttributes.Private) | (isStatic ? FieldAttributes.Static : 0) | (who == "readonly" ? FieldAttributes.InitOnly : 0));
+                FieldBuilder kept = type.DefineField("_item", item, (who == "public" || isReadOnly ? FieldAttributes.Public : FieldAttributes.Private) | (isStatic ? FieldAttributes.Static : 0) | (isReadOnly ? FieldAttributes.InitOnly : 0));
                 ILGenerator begin = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator();
                 begin.Emit(OpCodes.Ldarg_0);
                 begin.Emit(OpCodes.Call, typeof(object).GetConstructor([])!);
                 if (!isStatic) begin.Emit(OpCodes.Ldarg_0);
                 begin.Emit(OpCodes.Newobj, gift.GetConstructor([])!);
                 begin.Emit(isStatic ? OpCodes.Stsfld : OpCodes.Stfld, kept);
+                if (who == "a reference to it in the method that writes to it")
+                {
+                    begin.Emit(OpCodes.Ldarg_0);
+                    begin.Emit(OpCodes.Ldflda, kept);
+                    begin.Emit(OpCodes.Pop);
+                }
                 begin.Emit(OpCodes.Ret);
                 (OpCode, MemberInfo?)[] read = isStatic ? [(OpCodes.Ldsfld, kept)] : [(OpCodes.Ldarg_0, null), (OpCodes.Ldfld, kept)];
                 Method(type, "Use", MethodAttributes.Public, typeof(int), [], [.. read, (OpCodes.Callvirt, item.GetMethod("Cost"))]);
@@ -268,14 +290,18 @@ public class BirthsOfObjectsTests
                     name.Emit(OpCodes.Ret);
                 }
                 MethodInfo cast = typeof(Unsafe).GetMethods().Single(static m => m.Name == "As" && m.GetGenericArguments().Length == 1), ofPlaces = typeof(Unsafe).GetMethods().Single(static m => m.Name == "As" && m.GetGenericArguments().Length == 2);
+                FieldBuilder next = type.DefineField("_next", item, FieldAttributes.Private | FieldAttributes.Static);
                 (OpCode, MemberInfo?)[] other = who switch
                 {
+                    "a reference to another field" or "a library with pointers and a reference to another field" => [(OpCodes.Ldsflda, next), (OpCodes.Pop, null)],
+                    "a second method that writes to it, and nobody can follow that" => [(OpCodes.Ldnull, null), (OpCodes.Newobj, price.GetConstructor([])), (OpCodes.Stfld, kept), (OpCodes.Arglist, null), (OpCodes.Pop, null)],
                     "an expression tree" => [(OpCodes.Ldtoken, kept), (OpCodes.Pop, null)],
                     "code that sets what it finds" => [(OpCodes.Ldftn, typeof(FieldInfo).GetMethod("SetValue", [typeof(object), typeof(object)])), (OpCodes.Pop, null)],
                     "a name that is put together in an expression" => [(OpCodes.Ldftn, typeof(Expression).GetMethod("Field", [typeof(Expression), typeof(string)])), (OpCodes.Pop, null)],
                     "an object under a false name" => [(OpCodes.Ldnull, null), (OpCodes.Call, cast.MakeGenericMethod(price)), (OpCodes.Pop, null)],
                     "the size of a struct with an object" => [(OpCodes.Call, typeof(Unsafe).GetMethod("SizeOf")!.MakeGenericMethod(typeof(KeyValuePair<int, object>))), (OpCodes.Pop, null)],
                     "a struct under a false name" => [(OpCodes.Ldftn, ofPlaces.MakeGenericMethod(typeof(KeyValuePair<int, object>), typeof(KeyValuePair<int, string>))), (OpCodes.Pop, null)],
+                    "a span that goes beyond a field" => [(OpCodes.Ldftn, typeof(System.Runtime.InteropServices.MemoryMarshal).GetMethod("CreateSpan")!.MakeGenericMethod(item)), (OpCodes.Pop, null)],
                     "the name of its own assembly" => [(OpCodes.Ldnull, null), (OpCodes.Newobj, price.GetConstructor([])), (OpCodes.Stfld, twin)],
                     _ => [],
                 };
@@ -285,7 +311,7 @@ public class BirthsOfObjectsTests
             if (who.StartsWith("a library", StringComparison.Ordinal)) SaveBeside(folder, "Beside", who switch
             {
                 "a library that sets what it finds" => typeof(FieldInfo).GetMethod("SetValueDirect"),
-                "a library that can name what is private" or "a library with an accessor" or "a library with pointers" => null,
+                "a library that can name what is private" or "a library with an accessor" or "a library with pointers" or "a library with pointers and a reference to another field" => null,
                 "a library that takes any object for one of its own" => typeof(Unsafe).GetMethods().Single(static m => m.Name == "As" && m.GetGenericArguments().Length == 1).MakeGenericMethod(typeof(Version)),
                 _ => typeof(Type).GetMethod("GetFields", []),
             }, who);
@@ -297,7 +323,7 @@ public class BirthsOfObjectsTests
     private static void SaveBeside(string folder, string name, MemberInfo? names, string who) => SaveProgram(folder, name, module =>
     {
         if (who == "a library that can name what is private") ((AssemblyBuilder)module.Assembly).SetCustomAttribute(SaveMark(folder, "System.Runtime.CompilerServices.IgnoresAccessChecksToAttribute"), [1, 0, 0, 0]);
-        if (who == "a library with pointers") module.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Security.UnverifiableCodeAttribute).GetConstructor([])!, []));
+        if (who.StartsWith("a library with pointers", StringComparison.Ordinal)) module.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Security.UnverifiableCodeAttribute).GetConstructor([])!, []));
         TypeBuilder type = module.DefineType(name + "s", OnlyShared);
         if (names is not null) Method(type, "Look", Shared, typeof(void), [], (OpCodes.Ldftn, names), (OpCodes.Pop, null));
         if (who == "a library with an accessor")
@@ -309,6 +335,28 @@ public class BirthsOfObjectsTests
         type.CreateType();
     });
 
+    /// <summary>The fields of two assemblies have the same numbers. An object from a field of the test is not taken for one from that field of the project, which has another class.</summary>
+    [Fact]
+    public void The_project_does_not_know_what_is_in_a_field_of_the_test()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, Type gift, Type price) = SaveProject(folder);
+            MethodInfo same = null!;
+            SaveProgram(folder, "Beside", module => same = WithAField(module, gift, kept => (item, [(OpCodes.Ldarg_0, null)])));
+            SaveProgram(folder, "Written", module => WithAField(module, price, kept => (typeof(int), [(OpCodes.Ldsfld, kept), (OpCodes.Call, same), (OpCodes.Callvirt, item.GetMethod("Cost"))])));
+            Assert.Contains("IItem.Cost()", UsesOf(folder, "Tests.Use", "Project", "Beside"));
+
+            MethodInfo WithAField(ModuleBuilder module, Type made, Func<FieldInfo, (Type Gives, (OpCode, MemberInfo?)[] Code)> write)
+            {
+                TypeBuilder type = module.DefineType(module.Assembly.GetName().Name == "Written" ? "Tests" : "Shelf", OnlyShared);
+                FieldBuilder kept = type.DefineField("s_kept", item, FieldAttributes.Private | FieldAttributes.Static);
+                Method(type, "Fill", Shared, typeof(void), [], (OpCodes.Newobj, made.GetConstructor([])), (OpCodes.Stsfld, kept));
+                (Type gives, (OpCode, MemberInfo?)[] code) = write(kept);
+                Method(type, "Use", Shared, gives, gives == item ? [item] : [], code);
+                return type.CreateType().GetMethod("Use")!;
+            }
+        });
+
     /// <summary>The compiler puts the variables of a lambda into an object of a class with a name that nobody can write. Code without checks in the project gets to that one only from a delegate or an expression tree, and an iterator is handed out.</summary>
     [Theory]
     [InlineData("a library with pointers", false, true)]
@@ -317,6 +365,8 @@ public class BirthsOfObjectsTests
     [InlineData("a library with pointers", true, false)]
     [InlineData("a library that asks for targets", true, true)]
     [InlineData("a library with pointers, and an expression tree with another variable", false, false)]
+    [InlineData("a library with pointers, and a reference to another variable", false, false)]
+    [InlineData("code with pointers", false, true)]
     public void A_variable_of_a_lambda_is_out_of_reach_as_long_as_nobody_asks_for_its_object(string who, bool isIterator, bool isKnown)
         => TwinTypesTests.InAFolder(folder =>
         {
@@ -331,10 +381,12 @@ public class BirthsOfObjectsTests
                 MethodBuilder fill = Method(type, "Fill", Hidden, typeof(void), [around], (OpCodes.Ldarg_0, null), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Stfld, kept));
                 Method(type, "Use", Shared, typeof(int), [around], (OpCodes.Ldarg_0, null), (OpCodes.Call, fill), (OpCodes.Ldarg_0, null), (OpCodes.Ldfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")));
                 if (who.Contains("expression", StringComparison.Ordinal)) Method(type, "Others", Shared, typeof(void), [], (OpCodes.Ldtoken, other), (OpCodes.Pop, null));
+                if (who.Contains("reference", StringComparison.Ordinal)) Method(type, "Others", Shared, typeof(void), [around], (OpCodes.Ldarg_0, null), (OpCodes.Ldflda, other), (OpCodes.Pop, null));
+                if (who == "code with pointers") module.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Security.UnverifiableCodeAttribute).GetConstructor([])!, []));
                 type.CreateType();
                 around.CreateType();
             });
-            SaveBeside(folder, "Beside", who.EndsWith("targets", StringComparison.Ordinal) ? typeof(Delegate).GetProperty("Target")!.GetMethod : null, who.StartsWith("a library with pointers", StringComparison.Ordinal) ? "a library with pointers" : who);
+            SaveBeside(folder, "Beside", who.EndsWith("targets", StringComparison.Ordinal) ? typeof(Delegate).GetProperty("Target")!.GetMethod : null, who);
             Assert.Equal(isKnown ? OnlyAGift : AnyItem, UsesOf(folder, "Tests.Use", "Project", "Beside"));
         });
 

@@ -111,7 +111,9 @@ internal sealed partial class CodeAssembly
             && CilCode.Read(BodyAt(m.RelativeVirtualAddress).GetILReader(), "").Exists(i => i.Operation is ILOpCode.Call or ILOpCode.Ldftn && casts.Contains(CilStack.TokenOf(i))));
     }
 
-    /// <summary>Whether a call says of an object that it is of a class, and nobody checks that. The same for structs with objects in them.</summary>
+    /// <summary>
+    /// Whether a call says of an object that it is of a class, and nobody checks that. The same for structs with objects in them, and for one that makes a span of a variable and can say that there are more behind it.
+    /// </summary>
     /// <param name="call">The name of the method, with its type arguments.</param>
     /// <param name="context">What the type parameters stand for.</param>
     public bool IsUncheckedCast(MethodSpecificationHandle call, CilContext context)
@@ -119,9 +121,15 @@ internal sealed partial class CodeAssembly
         MethodSpecification generic = Metadata.GetMethodSpecification(call);
         if (generic.Method.Kind != HandleKind.MemberReference) return false;
         MemberReference method = Metadata.GetMemberReference((MemberReferenceHandle)generic.Method);
-        // These two do nothing to an object.
-        return method.Parent.Kind == HandleKind.TypeReference && NameOf(method.Parent) == "System.Runtime.CompilerServices.Unsafe" && Metadata.GetString(method.Name) is not ("SizeOf" or "SkipInit")
-            && generic.DecodeSignature(Types, context).Any(t => !Library.LoadedTypes.HoldsNoObject(t));
+        string name = Metadata.GetString(method.Name);
+        bool isUnchecked = method.Parent.Kind == HandleKind.TypeReference && NameOf(method.Parent) switch
+        {
+            // These two do nothing to an object.
+            "System.Runtime.CompilerServices.Unsafe" => name is not ("SizeOf" or "SkipInit"),
+            "System.Runtime.InteropServices.MemoryMarshal" => name is "CreateSpan" or "CreateReadOnlySpan",
+            _ => false,
+        };
+        return isUnchecked && generic.DecodeSignature(Types, context).Any(t => !Library.LoadedTypes.HoldsNoObject(t));
     }
 
     /// <summary>Whether the compiler has written a class for the arrays in structs. It knows what it does there.</summary>

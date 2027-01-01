@@ -138,6 +138,16 @@ public static class BirthsOfObjects
 
     public static bool OfWhatAPairAsks() => (new Births.Amount(1), 2).Equals((new Births.Amount(1), 2)) && (new Births.Amount(1), 2).CompareTo((new Births.Amount(3), 2)) < 0;
 
+    private static class Signs
+    {
+        private static readonly Births.Sign s_plus = new Births.Plus(1);
+
+        public static bool IsOne() => s_plus == new Births.Plus(1);
+    }
+
+    /// <summary>The project asks the object from a field of the test.</summary>
+    public static bool OfWhatARecordAsks() => Signs.IsOne();
+
     public static bool OfWhatAListAsks() => new List<Births.Amount> { new(1), new(2) }.Contains(new Births.Amount(2));
 
     public static bool OfWhatASequenceAsks() => new List<Births.Amount> { new(1) }.SequenceEqual([new Births.Amount(1)]);
@@ -236,6 +246,20 @@ public static class BirthsOfObjects
     /// <summary>The builder writes to its field what it is given. Nobody looks who calls it, and with what.</summary>
     public static int OfABuilder() => new Builder().With(new Births.Gift()).Build().Cost();
 
+    private static Births.IItem Even(int times) => times == 0 ? new Births.Gift() : Odd(times - 1);
+
+    private static Births.IItem Odd(int times) => times == 0 ? new Births.Sale() : Even(times - 1);
+
+    /// <summary>To say what the one gives, one has to know what the other gives.</summary>
+    public static int OfTwoThatCallEachOther() => Even(2).Cost();
+
+    /// <summary>No method runs of no object. But nothing at all is also what is known where the code was not understood.</summary>
+    public static int OfNoObject()
+    {
+        Births.IItem? none = null;
+        return none!.Cost();
+    }
+
     public static int OfAnArrayOfItsOwn()
     {
         Births.IItem[] items = [new Births.Gift(), new Births.Sale()];
@@ -319,7 +343,31 @@ public static class BirthsOfObjects
         return cost;
     }
 
+    private static class OfTheLast
+    {
+        private static Func<int> s_cost = Gift;
+
+        public static Func<int> Cost => s_cost;
+
+        public static void Take() => s_cost = Births.Last!.Cost;
+    }
+
+    public static void BeforeOfADelegateMadeElsewhere()
+    {
+        Births.Last = new Births.Price();
+        OfTheLast.Take();
+    }
+
+    /// <summary>Another test makes the delegate, of an object that nobody knows.</summary>
+    public static int OfADelegateMadeElsewhere() => OfTheLast.Cost();
+
     public static int OfADelegateOfTheProject() => Births.Rule()();
+
+    /// <summary>The project makes the delegate, and its code does not say of which object.</summary>
+    public static int OfADelegateOfTheProjectForAnObject() => Births.RuleOf(new List<Births.IItem> { new Births.Gift() }[0])();
+
+    /// <summary>The project gives back the delegate that it gets, and its code says so.</summary>
+    public static int OfADelegateThroughTheProject() => Births.Same<Func<int>>(Gift)();
 
     public static int OfAMethodAsADelegate()
     {
@@ -366,6 +414,13 @@ public static class BirthsOfObjects
     internal sealed class AsksOne(Births.IItem item) : Asks(item)
     {
         public int AskTwice() => Item.Cost() + Item.Cost();
+    }
+
+    internal sealed class AsksAPrice(Births.Price price)
+    {
+        private readonly string _text = price.ToString();
+
+        public int Length() => _text.Length;
     }
 
     public static int AsksAGift() => new AsksOne(new Births.Gift()).AskTwice();

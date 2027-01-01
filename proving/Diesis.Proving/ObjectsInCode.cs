@@ -355,7 +355,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         Births result = there.WithoutFields(there.In(called, [.. given.Select(static g => g.Any(static o => !IsTheSameThere(o)) ? g.Select(static o => IsTheSameThere(o) ? o : Birth.Elsewhere(o.Type)).ToImmutableHashSet() : g)]).Result);
         return result.Any(IsDelegateOfOthers) ? [.. result.Select(static o => IsDelegateOfOthers(o) ? Birth.Elsewhere(o.Type) : o)] : result;
 
-        static bool IsTheSameThere(Birth one) => one.Kind != BirthKind.Kept && one.Method is null;
+        static bool IsTheSameThere(Birth one) => one.Kind != BirthKind.Kept;
         static bool IsDelegateOfOthers(Birth one) => one is { Kind: BirthKind.Made, Method: null } && IsDelegate(one.Type!);
     }
 
