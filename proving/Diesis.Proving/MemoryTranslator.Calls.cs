@@ -241,26 +241,54 @@ internal sealed partial class MemoryTranslator
     /// The class of the exception when a method of .NET does nothing but to throw one, as in <c>ThrowHelper</c>. What such a method does before that is to make the text of the message.
     /// </summary>
     /// <remarks>A method that the runtime replaces has such code, too, and does something else.</remarks>
-    private static CilType? ThrownBy(CilMethod method) => method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) && !MemoryCode.IsReplaced(method) ? ExceptionOf(method, ILOpCode.Throw, 0) : null;
+    private static CilType? ThrownBy(CilMethod method) => method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) && !MemoryCode.IsReplaced(method) ? ExceptionOf(method, ILOpCode.Throw, 0, null) : null;
 
-    private static CilType? ExceptionOf(CilMethod method, ILOpCode end, int depth)
+    /// <param name="method">The method that throws the exception or makes it.</param>
+    /// <param name="end">How its code ends.</param>
+    /// <param name="depth">How many methods this one was called by.</param>
+    /// <param name="given">For each parameter, whether it is a number or a text. Anything else says itself how it is written into a message, and that can be a method of the program, which can throw another exception. Null for what the types say.</param>
+    private static CilType? ExceptionOf(CilMethod method, ILOpCode end, int depth, bool[]? given)
     {
         // What the runtime replaces does something else than its code: that often only throws.
         if (!method.Assembly.IsPartOfDotnet || !method.IsStatic || method.Address == 0 || method.IsOpen || method.IsIntrinsic || depth > 4) return null;
         MethodBodyBlock body = method.Assembly.BodyAt(method.Address);
         if (body.ExceptionRegions.Length > 0) return null;
         CilInstruction[] code = [.. CilCode.Read(body.GetILReader(), method.Display).Where(static i => i.Operation != ILOpCode.Nop)];
-        if (code.Length < 2 || code[^1].Operation != end) return null;
-        for (int i = 0; i < code.Length - 2; i++)
+        if (code.Length < 2 || code[^1].Operation != end || code[^2].Operation is not (ILOpCode.Newobj or ILOpCode.Call)) return null;
+        given ??= [.. method.Signature.ParameterTypes.Select(static p => p.Is(PrimitiveTypeCode.String) || IsNumber(p))];
+        var stack = new List<bool>();
+        foreach (CilInstruction one in code.AsSpan(..^2))
         {
-            bool isHarmless = code[i].Operation is (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3) or ILOpCode.Ldarg_s or ILOpCode.Ldnull or ILOpCode.Ldstr or ILOpCode.Box or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8);
-            if (!isHarmless && !(code[i].Operation == ILOpCode.Call && CilMethod.Resolve(method.Assembly, CilStack.TokenOf(code[i]), method.Context) is { Assembly: var home, TypeName: "System.SR" or "System.ThrowHelper", ReturnsText: true } && home == method.Assembly)) return null;
+            switch (one.Operation)
+            {
+                case (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3) or ILOpCode.Ldarg_s:
+                    stack.Add(given[CilStack.ArgumentOf(one)!.Value]);
+                    break;
+                case ILOpCode.Ldnull or ILOpCode.Ldstr or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8):
+                    stack.Add(true);
+                    break;
+                case ILOpCode.Box:
+                    break;
+                case ILOpCode.Call when CilMethod.Resolve(method.Assembly, CilStack.TokenOf(one), method.Context) is { Assembly: var home, TypeName: "System.SR" or "System.ThrowHelper", ReturnsText: true } text && home == method.Assembly:
+                    if (!Take(text).TrueForAll(static isWritten => isWritten)) return null;
+                    stack.Add(true);
+                    break;
+                default:
+                    return null;
+            }
         }
-        if (code[^2].Operation is not (ILOpCode.Newobj or ILOpCode.Call)) return null;
         CilMethod last = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(code[^2]), method.Context);
-        if (code[^2].Operation == ILOpCode.Call) return ExceptionOf(last, ILOpCode.Ret, depth + 1);
+        if (code[^2].Operation == ILOpCode.Call) return ExceptionOf(last, ILOpCode.Ret, depth + 1, [.. Take(last)]);
         CilType type = MemoryCode.TypeOf(last);
         return IsExceptionOfNet(type) && OnlyKeeps(last, 0) ? type : null;
+
+        List<bool> Take(CilMethod called)
+        {
+            int count = called.Signature.ParameterTypes.Length;
+            List<bool> taken = stack[^count..];
+            stack.RemoveRange(stack.Count - count, count);
+            return taken;
+        }
     }
 
     // ---- what is known here ---------------------------------------------------------------
@@ -684,7 +712,8 @@ internal sealed partial class MemoryTranslator
         foreach (MemorySlot part in call.Given)
         {
             if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && (known.Type.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(known.Type))))))) continue;
-            t.CallAsItIs(call, state, ref at);
+            // Another object says itself how it is written, and that can be a method of the program.
+            t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
             return;
         }
         t.PushText(state);

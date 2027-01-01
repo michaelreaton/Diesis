@@ -1113,6 +1113,29 @@ internal static unsafe class OneMemorySamples
 
     public static ref long PlaceOfNumberInElement(ObjectLast[] all, int i) => ref all[i].Number;
 
+    // ---- what stands in the message of an exception -------------------------------------------
+
+    /// <summary>A key with a text of its own, which not every key has.</summary>
+    public readonly struct Key(int number) : IEquatable<Key>
+    {
+        public bool Equals(Key other) => number == other.Number;
+
+        public override bool Equals(object? obj) => obj is Key other && Equals(other);
+
+        public override int GetHashCode() => number;
+
+        public override string ToString() => number > 0 ? "a key" : throw new NotSupportedException();
+
+        private int Number => number;
+    }
+
+    /// <summary>.NET writes the key that is not there into the message, and so the method of the key runs.</summary>
+    public static int MissesAKey(int number) => new Dictionary<Key, int>()[new Key(number)];
+
+    public static int MissesANumber(int number) => new Dictionary<int, int> { [3] = 4 }[number];
+
+    public static int MissesAColor(int number) => new Dictionary<Color, int> { [Color.Blue] = 4 }[(Color)number];
+
     // ---- delegates as objects ---------------------------------------------------------------
 
     private sealed class Adder(int by)
