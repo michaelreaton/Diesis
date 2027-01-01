@@ -985,12 +985,13 @@ internal static class LeanNames
     /// <remarks>
     /// Such a model comes to the inside of .NET, where several assemblies have a type of their own with one name, as <c>System.Number</c>. So the assembly is a part of the name for all but the largest of them.
     /// Another library can have a hidden type with the name of one of .NET, too, since it also runs where .NET does not have that one yet: its own <c>System.Diagnostics.UnreachableException</c>. And what the compiler
-    /// writes for itself, as <c>&lt;PrivateImplementationDetails&gt;</c>, each library has. There the library is a part behind the name.
+    /// writes for itself, as <c>&lt;PrivateImplementationDetails&gt;</c>, each library has. There the library is a part behind the name, and also where a library that this one refers to has a type with the same name.
     /// </remarks>
     public static string OfInMemory(CilMethod method)
     {
         CodeAssembly home = method.Assembly;
         string name = Of(method);
+        if (!home.IsPartOfDotnet && home.SharesName(method.DeclaringType)) return $"{name}{OfHome}{PlainText(home.Name)}»{InMemory}";
         if (home.Name == "System.Private.CoreLib" || IsPublic(home, method.DeclaringType)) return name + InMemory;
         if (!home.IsPartOfDotnet) return name + (IsOfEachLibrary(home, method.DeclaringType) ? $"{OfHome}{PlainText(home.Name)}»" : "") + InMemory;
         string inside = "_in_" + PlainText(home.Name);

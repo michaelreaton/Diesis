@@ -116,6 +116,8 @@ public static class Tools
         IReadOnlyList<int> both = [given, given + 1];
         return both[1];
     }
+
+    public static int SpareAfter(int given) => Borrowed.Spare.After(given);
 }
 
 public interface IHost

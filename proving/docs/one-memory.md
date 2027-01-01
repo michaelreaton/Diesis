@@ -165,7 +165,7 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 - The order in which the collector moves objects. Which of two references into different objects is the lower one, and how far apart they are, is an answer that nobody knows. Whether they are the same is known where both lead to a value.
 - How long anything takes, and what other programs see.
 - How .NET searches for the text of one of its own messages, and what it notes meanwhile in the static fields of `System.SR`.
-- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it. In Lean, a hidden type of a library with a name that .NET or another library can have as well, as `System.Collections.HashHelpers` or what the compiler writes for itself, always has its library in the name of the model: `Compiled.System.Collections.HashHelpers.GetPrime.«in Shop».inMemory`.
+- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it. In Lean, a hidden type of a library with a name that .NET or another library can have as well, as `System.Collections.HashHelpers` or what the compiler writes for itself, always has its library in the name of the model: `Compiled.System.Collections.HashHelpers.GetPrime.«in Shop».inMemory`. So has a type with the name of one in a library that its own one refers to.
 
 ## How it is tested
 

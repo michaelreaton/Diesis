@@ -18,7 +18,7 @@ public class MissingLibraryTests
 {
     private const string Missing = "Diesis.Samples.Elsewhere", Here = "Diesis.Samples.Borrowed";
 
-    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere", "Guests"];
+    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere", "Guests", "Spare"];
 
     public static TheoryData<bool, bool, string> Types()
     {
@@ -62,6 +62,19 @@ public class MissingLibraryTests
             Assert.Contains("\"int Diesis.Samples.Elsewhere.Basket.Take(int)\"", both, StringComparison.Ordinal);
             Assert.Contains("\"virtual int Diesis.Samples.Elsewhere.Basket.Take(int)\"", both, StringComparison.Ordinal);
             Assert.DoesNotContain("\"virtual int Diesis.Samples.Elsewhere.Basket.Take(int)\"", TextOf(assembly, "LargeBasket.TakeBelow"), StringComparison.Ordinal);
+        });
+
+    /// <summary>Two libraries of one maker can each have a hidden class with one name, and then both can be in one file of Lean. The one that refers to the other says its library behind the name.</summary>
+    [Fact]
+    public void A_hidden_class_with_the_name_of_one_in_such_a_library_has_its_own_library_in_the_name_of_the_model()
+        => WithSamples(optimized: true, isThere: true, static (_, assembly, _) =>
+        {
+            const string Name = "Compiled.Diesis.Samples.Borrowed.Spare.After", Own = Name + ".«in Diesis_Samples_Borrowed»";
+            string[] models = [.. TextOf(assembly, "Spare.OfBoth").Split('\n').Where(static l => l.StartsWith("def " + Name, StringComparison.Ordinal)).Select(static l => l[4..(l.IndexOf(LeanNames.InMemory, StringComparison.Ordinal) + LeanNames.InMemory.Length)]).Distinct()];
+            Assert.Equal([Name + LeanNames.InMemory, Own + LeanNames.InMemory], models.Order(StringComparer.Ordinal));
+            CilMethod own = Assert.Single(CodeModels.Find(assembly, Here + ".Spare.After"));
+            Assert.Equal(Own + LeanNames.InMemory, LeanNames.OfInMemory(own));
+            Assert.Equal(LeanNames.Of(own), LeanNames.WithoutMemory(LeanNames.OfInMemory(own)));
         });
 
     /// <summary>The library calls a method of a class that has an interface of it. Whether its file is there or not, the code of the program does not show all that this method is given.</summary>

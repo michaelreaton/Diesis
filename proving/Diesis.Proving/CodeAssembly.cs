@@ -418,6 +418,17 @@ internal sealed partial class CodeAssembly : IDisposable
         return _types!.TryGetValue(name, out type);
     }
 
+    private readonly Dictionary<TypeDefinitionHandle, bool> _sharedNames = [];
+
+    /// <summary>Whether a library that this one refers to, itself or by another one, has a type with the name of a type here. Two libraries of one maker can each have a copy of a hidden class.</summary>
+    public bool SharesName(TypeDefinitionHandle type)
+    {
+        while (Metadata.GetTypeDefinition(type).GetDeclaringType() is { IsNil: false } around) type = around;
+        if (_sharedNames.TryGetValue(type, out bool known)) return known;
+        string name = NameOf(type);
+        return _sharedNames[type] = !IsMissing && Path.Length > 0 && Library.ReferredBy(this).Exists(a => a.HasTwo(name) || a._types!.ContainsKey(name));
+    }
+
     /// <summary>Whether two types of this assembly have one name: one stands in another type, and one in a namespace. C# does not allow that.</summary>
     public bool HasTwo(string name)
     {
@@ -1239,6 +1250,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         _opened.RemoveAll(a => a.Path == assembly.Path);
         _opened.Add(assembly);
         _program = null;
+        _referred.Clear();
         return assembly;
     }
 
@@ -1252,9 +1264,16 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         return assembly;
     }
 
-    private List<CodeAssembly> FindProgram()
+    private List<CodeAssembly> FindProgram() => WithReferred([.. _opened.Where(static a => !a.IsPartOfDotnet)]);
+
+    private readonly Dictionary<CodeAssembly, List<CodeAssembly>> _referred = [];
+
+    /// <summary>The libraries that one refers to, itself or by another one. .NET does not count, nor does one whose file is not there.</summary>
+    public List<CodeAssembly> ReferredBy(CodeAssembly library) => _referred.TryGetValue(library, out List<CodeAssembly>? known) ? known : _referred[library] = WithReferred([library])[1..];
+
+    /// <summary>Some libraries, and behind them all that they refer to.</summary>
+    private List<CodeAssembly> WithReferred(List<CodeAssembly> found)
     {
-        List<CodeAssembly> found = [.. _opened.Where(static a => !a.IsPartOfDotnet)];
         var seen = new HashSet<string>(found.Select(static a => a.Name), StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < found.Count; i++)
         {
@@ -1296,6 +1315,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         catch
         {
             _program = null;
+            _referred.Clear();
             assembly.Dispose();
             throw;
         }
