@@ -58,7 +58,8 @@ static int Sum(Func<int, int> f)
 
 Here the model has `(m.unknown ...).keeping fun m1 => m1.keep m all`: behind the call, `all` is as it was before it. An object counts as given away from the moment when its number goes into a field, an element, a static field, another object, a delegate, an
 exception, a struct that is handed on, or to a call that may keep it. A method of the program that only reads or writes it gives it back. The array of a pool that was given back counts as given away. A `ref` to a variable is in the hands of a call only
-while it runs, unless the call gives back a reference itself or gets a place where it can put one. In doubt, the object counts as given away.
+while it runs, unless the call gives back a reference itself or gets a place where it can put one. An object with a
+variable that goes to code at an address (`delegate*`) counts as given away. In doubt, the object counts as given away.
 
 **A calculation changes nothing.** Some methods of .NET only make numbers of numbers, such as the sum of two `Half`, and have no model yet. Nobody knows the number or whether there is an exception, but the memory behind the call is the one
 before it: `m1.keepAll m`. The list of these types is short and written out in the code. A method that gets or gives an object, a reference or a text is never one of them, since it could keep it, change it, or ask for the culture of the thread.
@@ -67,6 +68,7 @@ before it: `m1.keepAll m`. The list of these types is short and written out in t
 
 - **One thread.** Unknown code can start a thread that goes on when the call has ended. The model has the condition `Dotnet.OneThread` when the call gets anything with which it could do so and be seen.
 - **Nobody writes to a text without a reference for it.** `unsafe` code can write to any text of which it knows the address. A model does not allow for that, and neither does .NET.
+- **Nobody writes to a `readonly` static field after its static constructor**, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write in the code that it reads, and does not rely on the field if there is one.
 - **Memory is safe on the other side.** Unknown code can end the program or write anywhere, when it uses pointers wrongly. A theorem speaks of calls in which it does not.
 
 ## What can be proved
