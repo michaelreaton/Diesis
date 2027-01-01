@@ -941,7 +941,7 @@ internal sealed partial class WhoDecides
             found.Add(Outside(actual));
             return;
         }
-        string name = $"{field.Assembly.NameOf(field.Assembly.Metadata.GetFieldDefinition(field.Field).GetDeclaringType())}.{field.Assembly.Metadata.GetString(field.Assembly.Metadata.GetFieldDefinition(field.Field).Name)}";
+        string name = NameOf(field.Assembly, field.Field);
         ClassesGiven.Answer answer = StandsIn(field, holder, on, terms);
         // Whoever has made the object could put in it what they like. That some code there makes one with an object of its own does not take the choice from them.
         if (answer.IsChoice && holder == Holder.Outside)
@@ -992,6 +992,12 @@ internal sealed partial class WhoDecides
     /// <summary>The type of what stands in the elements of an array, or at a place. Null when nobody knows.</summary>
     private static CilType? ElementOf(Thing? of) => (of?.Behind ?? (of?.Classes is [var (only, _)] ? only : null)) is { } type && (type.Kind == CilTypeKind.Array || type.IsPlace) ? type.Element : null;
 
+    private static string NameOf(CodeAssembly assembly, FieldDefinitionHandle field)
+    {
+        FieldDefinition its = assembly.Metadata.GetFieldDefinition(field);
+        return $"{assembly.NameOf(its.GetDeclaringType())}.{assembly.Metadata.GetString(its.Name)}";
+    }
+
     /// <summary>What others have put into the elements of an array.</summary>
     private IEnumerable<Thing> ElementsOf(Thing? array)
     {
@@ -1005,6 +1011,7 @@ internal sealed partial class WhoDecides
             if (answer is { IsChoice: true } && field is { Holder: Holder.Outside }) return [Outside(element)];
             if (answer is { Lost: null } && (!answer.IsOutside || field is null || field.Makers.Length > 0 || IsFromTheirs(field.Holder, field.IsByNet, field.Assembly)))
                 return [.. answer.Classes.SelectMany(c => (answer.Codes.Length == 0 || !CodeTypes.IsDelegate(c) ? [null] : answer.Codes.Select(static m => (CilMethod?)m)).Select(m => Elsewhere(c, m, isByNet: answer.IsByNet, isByType: answer.IsByType))), .. answer.IsOutside ? [Outside(element)] : Array.Empty<Thing>()];
+            if (field is not null) return [Lost($"the elements of {NameOf(field.Assembly, field.Field)}{(answer?.Lost is { } lost ? $", from {lost}" : " of an object that other code has made")}")];
         }
         return [Lost($"what stands in an object{(array is { Classes: [(var type, _)] } ? $" of {type.Text}" : "")} that other code has made")];
     }
