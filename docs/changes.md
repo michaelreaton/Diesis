@@ -20,6 +20,11 @@ The newest come first. Lines about speed are explained in [performance](performa
   other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+- Texts that are compared [without regard to case](../proving/docs/compiled-code.md#texts-without-regard-to-case): `Equals`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf` and `LastIndexOf` with
+  `StringComparison.OrdinalIgnoreCase`, for a `string` and for a span, `string.Compare`, and `StringComparer.OrdinalIgnoreCase` and `Ordinal` where they are asked directly
+  ([264](https://github.com/michaelreaton/Diesis/issues/264)). For ASCII the model knows the answer, and `diesis --propose` proves that `"a.PDF"` is a PDF and what the last four characters of any PDF are. For other
+  characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only. `Replace`, and
+  dictionaries and sets with such a comparer, stay refused. Of the 161,766 methods of 85 public libraries, 40,813 have a model now, 59 more than without this.
 
 ## Changes in 2.3.0
 

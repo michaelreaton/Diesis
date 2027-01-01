@@ -10,7 +10,7 @@ namespace Diesis.Proving;
 
 /// <summary>
 /// A calculation with <c>double</c>, <c>float</c>, <c>decimal</c> or <c>BigInteger</c>, a count of bits, or a question about a character or the processor. Of those with <c>double</c> and <c>float</c>, and of <c>/</c> and <c>%</c> with <c>decimal</c>, the Lean library
-/// knows no more than that they are calculations, and of the processor and the kind of a character no more than that the answer is always the same. The others are written out there.
+/// knows no more than that they are calculations, and of the processor, the kind of a character and the upper case of one outside of ASCII no more than that the answer is always the same. The others are written out there.
 /// </summary>
 /// <param name="Name">Its name in Lean.</param>
 /// <param name="Arguments">The types of what it is given.</param>
@@ -57,6 +57,8 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. new[] { 32, 64 }.SelectMany(static w => new[] { "popCount", "leadingZeros", "trailingZeros" }.Select(n => new RealFunction($"Dotnet.BitOperations.{n}{w}", [ModelType.Bits(w)], ModelType.Bits32, false))),
         new("Dotnet.Unicode.category", [ModelType.Bits32], ModelType.Bits32, false),
         new("Dotnet.Unicode.isWhiteSpace", [ModelType.Bits16], ModelType.Bool, false),
+        new("Dotnet.Unicode.sameIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bool, false),
+        new("Dotnet.Unicode.compareIgnoringCase", [ModelType.ArrayOf(ModelType.Bits16), ModelType.ArrayOf(ModelType.Bits16)], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -65,6 +67,12 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
 
     /// <summary>Whether a character is white space.</summary>
     public static RealFunction IsWhiteSpace => ByName["Dotnet.Unicode.isWhiteSpace"];
+
+    /// <summary>Whether two arrays of characters are equal for <c>StringComparison.OrdinalIgnoreCase</c>.</summary>
+    public static RealFunction SameIgnoringCase => ByName["Dotnet.Unicode.sameIgnoringCase"];
+
+    /// <summary>The number that <c>string.Compare</c> gives for them.</summary>
+    public static RealFunction CompareIgnoringCase => ByName["Dotnet.Unicode.compareIgnoringCase"];
 
     /// <summary>Whether the processor has the instructions of <c>Bmi2.X64</c>.</summary>
     public static RealFunction HasBmi2X64 => All[^1];

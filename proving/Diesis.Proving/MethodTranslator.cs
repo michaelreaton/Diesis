@@ -238,6 +238,9 @@ internal sealed partial class MethodTranslator
     /// <summary>The comparer of .NET for the type that is compared.</summary>
     private readonly ModelValue _comparer;
 
+    /// <summary>What <c>StringComparer.Ordinal</c> and <c>StringComparer.OrdinalIgnoreCase</c> give.</summary>
+    private readonly ModelValue _ordinal, _ignoringCase;
+
     /// <summary>For an instruction that can make an array or an object, or put aside one: the number of the place for it, after those of the parameters.</summary>
     private readonly Dictionary<int, int> _madeAt = [];
     private readonly Dictionary<int, CilType> _madeTypes = [];
@@ -279,6 +282,8 @@ internal sealed partial class MethodTranslator
         _culture = values.Variable(ModelType.Opaque, null);
         _null = values.Variable(ModelType.Opaque, null);
         _comparer = values.Variable(ModelType.Opaque, null);
+        _ordinal = values.Variable(ModelType.Opaque, null);
+        _ignoringCase = values.Variable(ModelType.Opaque, null);
 
         if (method.Signature.ParameterTypes.Any(static p => p.IsPlace && CodeTypes.ElementOfSpan(p.Element!) is not null)) throw Refuse("a reference to a span");
         if (method.Signature.ParameterTypes.Any(static p => p.IsPlace && CodeTypes.ElementOfMemory(p.Element!) is not null)) throw Refuse("a reference to a Memory");
@@ -352,7 +357,7 @@ internal sealed partial class MethodTranslator
     /// <param name="roundsMeet">Whether ways out of different loops meet also where the model has few copies without that.</param>
     public static MethodModel Translate(CilMethod method, Func<CilMethod, MethodModel> models, bool roundsMeet = false)
     {
-        if ((SpanSearchModel(method) ?? ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
+        if ((SpanSearchModel(method) ?? SearchIgnoringCaseModel(method) ?? ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
         MethodTranslator translator;
         MethodModel? model = null;
         bool asksForNull = false;
@@ -2759,7 +2764,7 @@ internal sealed partial class MethodTranslator
         if (CallOfAsciiInvariant(callee, instruction, state, ref place) is { } asciiChar) return asciiChar;
         if (CallOfBinaryPrimitives(callee, instruction, state, ref place) is { } binary) return binary;
         RequireCountInOrder(callee, instruction, state);
-        if (CallOfText(callee, instruction, state, ref place) is { } read) return read;
+        if ((CallOfText(callee, instruction, state, ref place) ?? CallOfStringComparer(callee, instruction, state)) is { } read) return read;
         if (CallOfArray(callee, instruction, state, ref place) is { } copied) return copied;
         if (CallOfDelegate(callee, instruction, state, ref place) is { } called) return called;
         if (CallOfLinq(callee, instruction, state, ref place) is { } walked) return walked;

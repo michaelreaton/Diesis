@@ -137,7 +137,7 @@ public static class RefusedTexts
     public static string Interned(string a) => string.Intern(a);
     public static int Compared(string a, string b) => string.Compare(a, b);
     public static int ComparedToo(string a, string b) => a.CompareTo(b);
-    public static bool WithoutCase(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    public static bool WithoutCase(string a, string b) => string.Equals(a, b, StringComparison.InvariantCultureIgnoreCase);
     public static bool ByLanguage(string a, string b) => a.Equals(b, StringComparison.CurrentCulture);
     public static bool BySomeRule(string a, string b, StringComparison rule) => string.Equals(a, b, rule);
     public static bool Starts(string a) => a.StartsWith("xy");

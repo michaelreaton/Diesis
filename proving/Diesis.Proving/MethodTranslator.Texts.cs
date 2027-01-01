@@ -218,16 +218,18 @@ internal sealed partial class MethodTranslator
             }
             case "Equals" when types.Length == (callee.IsStatic ? 2 : 1) || (types.Length == (callee.IsStatic ? 3 : 2) && types[^1].Text == "System.StringComparison"):
             {
-                if (types[^1].Text == "System.StringComparison") RequireOrdinal(callee, Pop(state, instruction), instruction);
+                bool ignoresCase = types[^1].Text == "System.StringComparison" && IgnoresCase(callee, Pop(state, instruction), instruction);
                 ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
                 if (place is null) return false;
                 int above = types.Length - (callee.IsStatic ? 2 : 1);
                 RequireInOrder(callee, b, a, above + 1, !callee.IsStatic, state, instruction);
                 RequireInOrder(callee, a, b, above, false, state, instruction);
                 if (!callee.IsStatic && !Fails(_values.IsNull(a), "System.NullReferenceException", ref place)) return false;
-                Push(state, _values.FromBool(_values.Equal(a, b)));
+                Push(state, _values.FromBool(ignoresCase ? SameTextIgnoringCase(a, b) : _values.Equal(a, b)));
                 return true;
             }
+            case "Compare" when CompareOfTexts(callee, types, instruction, state) is { } compared:
+                return compared;
             case "ToString" when types.Length == 0:
             {
                 ModelValue text = PopText(state, instruction);

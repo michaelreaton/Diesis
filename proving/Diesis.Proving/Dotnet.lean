@@ -1514,4 +1514,63 @@ def Double.sortsBefore (a b : Double) : Bool := unordered a a || !unordered a b 
 def Single.sortsBefore (a b : Single) : Bool := unordered a a || !unordered a b && !lt b a
 def Decimal.le (a b : Decimal) : Bool := !lt b a
 
+/-! ### Texts without regard to case
+
+`StringComparison.OrdinalIgnoreCase` compares two texts by the upper case of their characters, one by one. For ASCII that is the same everywhere. For all others .NET asks the library of the computer on which it runs (ICU, or
+Windows), or a table of its own, and these grow with Unicode. So the upper case of such a character is an unknown function here: the same one always gives the same.
+
+Three things are the same on all of them, and the definitions have them: no character outside of ASCII has one of ASCII as its upper case (the long s and the i without a dot stay what they are), half of a character without its
+other half stays what it is and is the upper case of nothing else, and the upper case of a character with two halves has two halves.
+-/
+
+namespace Unicode
+/-- What the computer has as the upper case of a character of 16 bits that is not in ASCII. Only that it is always the same is known. -/
+opaque upperOfUnit (c : BitVec 16) : BitVec 16
+
+/-- The same for a character with two halves. -/
+opaque upperOfPair (high low : BitVec 16) : BitVec 16 × BitVec 16
+
+/-- The first half of a character. -/
+def isHigh (c : BitVec 16) : Bool := (0xd800#16).ule c && c.ult 0xdc00#16
+
+/-- The second half of a character. -/
+def isLow (c : BitVec 16) : Bool := (0xdc00#16).ule c && c.ult 0xe000#16
+
+/-- The upper case of one unit that stands alone. -/
+def upperUnit (c : BitVec 16) : BitVec 16 :=
+  if c.ult 0x80#16 then (if (0x61#16).ule c && c.ule 0x7a#16 then c - 0x20#16 else c)
+  else if isHigh c || isLow c || (upperOfUnit c).ult 0x80#16 || isHigh (upperOfUnit c) || isLow (upperOfUnit c) then c else upperOfUnit c
+
+/-- The upper case of a character with two halves. -/
+def upperPair (high low : BitVec 16) : BitVec 16 × BitVec 16 :=
+  if isHigh (upperOfPair high low).1 && isLow (upperOfPair high low).2 then upperOfPair high low else (high, low)
+
+/-- The upper case of a text, which is as long as the text. -/
+def upper : List (BitVec 16) → List (BitVec 16)
+  | [] => []
+  | [c] => [upperUnit c]
+  | c :: d :: rest => if isHigh c && isLow d then (upperPair c d).1 :: (upperPair c d).2 :: upper rest else upperUnit c :: upper (d :: rest)
+
+/-- Whether two texts are equal for `StringComparison.OrdinalIgnoreCase`. A search asks this of the part that it has cut out, where half of a character at the edge stands alone. -/
+def sameIgnoringCase (a b : Array (BitVec 16)) : Bool := upper a.toList == upper b.toList
+
+/-- Which of two texts comes first, by the first units that differ. Nothing where both of these are 0xd800 or more: there, a character with two halves comes last on one system and not on another. -/
+def order : List (BitVec 16) → List (BitVec 16) → Option Ordering
+  | [], [] => some .eq
+  | [], _ :: _ => some .lt
+  | _ :: _, [] => some .gt
+  | x :: a, y :: b => if x = y then order a b else if (0xd800#16).ule x && (0xd800#16).ule y then none else some (if x.ult y then .lt else .gt)
+
+/-- The number that `string.Compare` gives for two texts that are not equal. .NET promises only whether it is below zero or above. -/
+opaque orderNumber (a b : Array (BitVec 16)) : BitVec 32
+
+/-- What `string.Compare` gives with `StringComparison.OrdinalIgnoreCase`: 0 for equal texts only, and otherwise a number of which no more than the sign is known. -/
+def compareIgnoringCase (a b : Array (BitVec 16)) : BitVec 32 :=
+  match order (upper a.toList) (upper b.toList) with
+  | some .eq => 0#32
+  | some .lt => if (orderNumber a b).slt 0#32 then orderNumber a b else 0xffffffff#32
+  | some .gt => if (0#32).slt (orderNumber a b) then orderNumber a b else 1#32
+  | none => if orderNumber a b = 0#32 then 1#32 else orderNumber a b
+end Unicode
+
 end Dotnet

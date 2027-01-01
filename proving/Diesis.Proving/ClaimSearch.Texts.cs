@@ -13,6 +13,9 @@ internal sealed partial class ClaimSearch
     /// <summary>The texts that stand in the code.</summary>
     private readonly List<string> _texts = [];
 
+    /// <summary>Whether texts are compared without regard to case.</summary>
+    private readonly bool _ignoresCase;
+
     /// <summary>The single characters that stand in the code.</summary>
     private readonly List<char> _letters = [];
 
@@ -32,8 +35,19 @@ internal sealed partial class ClaimSearch
             <= 7 when known.Count > 0 => Joined(known),
             _ => Letters(size),
         };
+        if (_ignoresCase && _random.Next(3) == 0) text = InAnotherCase(text);
         _made.Add(text);
         return text;
+    }
+
+    /// <summary>
+    /// The same text with all letters of ASCII in capitals, all small, or one of them changed. A method that compares without regard to case takes it for equal, and two such texts are never found by chance. Other letters stay:
+    /// what their capitals are is not the same on every computer.
+    /// </summary>
+    private string InAnotherCase(string text)
+    {
+        int only = _random.Next(Math.Max(text.Length, 1)), how = _random.Next(3);
+        return string.Concat(text.Select((c, i) => !char.IsAsciiLetter(c) ? c : how == 0 ? (char)(c & ~' ') : how == 1 ? (char)(c | ' ') : i == only ? (char)(c ^ ' ') : c));
     }
 
     /// <summary>

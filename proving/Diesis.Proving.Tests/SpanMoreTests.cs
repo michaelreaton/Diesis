@@ -488,7 +488,7 @@ internal static class ProposedSpanMore
 
     public static int RefusedCustomStructIndexOf(CustomEquatable[] data, CustomEquatable wanted) => data.AsSpan().IndexOf(wanted);
 
-    public static bool RefusedOrdinalIgnoreCase(string a, string b) => a.AsSpan().StartsWith(b.AsSpan(), StringComparison.OrdinalIgnoreCase);
+    public static bool RefusedInvariantCultureIgnoreCase(string a, string b) => a.AsSpan().StartsWith(b.AsSpan(), StringComparison.InvariantCultureIgnoreCase);
 
     public static void RefusedPinMemory(byte[] data) { using var h = data.AsMemory().Pin(); }
 
@@ -776,7 +776,7 @@ public class SpanMoreTests
     [InlineData(nameof(ProposedSpanMore.RefusedDoubleIndexOf))]
     [InlineData(nameof(ProposedSpanMore.RefusedDoubleSequenceEqual))]
     [InlineData(nameof(ProposedSpanMore.RefusedCustomStructIndexOf))]
-    [InlineData(nameof(ProposedSpanMore.RefusedOrdinalIgnoreCase))]
+    [InlineData(nameof(ProposedSpanMore.RefusedInvariantCultureIgnoreCase))]
     [InlineData(nameof(ProposedSpanMore.RefusedPinMemory))]
     [InlineData(nameof(ProposedSpanMore.RefusedMemoryOfObjects))]
     [InlineData(nameof(ProposedSpanMore.RefusedRefMemory))]

@@ -438,12 +438,18 @@ internal sealed partial class MethodTranslator
         }
         if (callee.TypeArguments.Count == 0 && types.Length == 3
             && IsCharReadOnlySpan(types[0]) && IsCharReadOnlySpan(types[1]) && types[2].Text == "System.StringComparison"
-            && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf")
+            && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf" or "CompareTo")
         {
-            RequireOrdinal(callee, Pop(state, instruction), instruction);
+            if (callee.Name == "CompareTo") RequireIgnoreCase(callee, state.Stack[^1], instruction);
+            bool ignoresCase = IgnoresCase(callee, Pop(state, instruction), instruction);
             ModelValue second = SpanOf(Pop(state, instruction), state, instruction);
             ModelValue first = SpanOf(Pop(state, instruction), state, instruction);
             if (place is null) return false;
+            if (ignoresCase)
+            {
+                CompareSpansIgnoringCase(callee, Read(state, first, instruction), Read(state, second, instruction), instruction, state, ref place);
+                return true;
+            }
             string targetName = callee.Name switch
             {
                 "Equals" => "SequenceEqual",
@@ -464,7 +470,8 @@ internal sealed partial class MethodTranslator
             && FindSpanSearchWithoutComparer(callee) is { } noComparer)
         {
             ModelValue comparer = Pop(state, instruction);
-            if (comparer != _null && comparer != _comparer) throw Refuse("a comparer that is not that of .NET", instruction);
+            // For texts, the comparer of .NET compares as `StringComparer.Ordinal` does.
+            if (comparer != _null && comparer != _comparer && !(comparer == _ordinal && IsString(elemArg))) throw Refuse("a comparer that is not that of .NET", instruction);
             int argCount = types.Length - 1;
             var args = new ModelValue[argCount];
             for (int i = argCount - 1; i >= 0; i--)
