@@ -708,8 +708,12 @@ internal sealed partial class MemoryTranslator
         ModelValue inside = moved.Array is { } array
             ? Of("holdsCells", WithoutWrites(state.Memory), on, array.Name, moved.From, value.Leaves[2]!, Number((ulong)moved.Beyond), Number((ulong)array.Each))
             : Of("holds", WithoutNumbers(state.Memory), on, cell, moved.From, Number((ulong)moved.Beyond));
+        // With an empty array or span, `fixed` gives a null pointer. Nothing added to it is null again, and so the end of what is empty is its beginning.
+        if (moved is { Array: null, Beyond: 0 } && (!IsNumber(cell) || IsNullOnAWay(on))) inside = _values.Or(inside, IsNullPlace(value));
         return Require(inside, ref at, Lost, state) ? value with { Moved = null } : null;
     }
+
+    private static bool IsNullOnAWay(ModelValue on) => on.IsLiteral ? on.Literal == 0 : on.Operation == ModelOperation.Select && (IsNullOnAWay(on.Arguments[1]) || IsNullOnAWay(on.Arguments[2]));
 
     /// <summary>The same for all references that go on to a block where ways meet, or to the next round of a loop.</summary>
     /// <returns>False when the way ends here.</returns>
