@@ -44,6 +44,13 @@ known. We and our reviewers found the others beside them, and no user has report
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
 
+**`diesis --propose` finds more examples with texts** ([263](https://github.com/michaelreaton/Diesis/issues/263)). It puts characters in front of the texts that the code names, and joins two of them. So it finds
+`"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`. It also tries two records
+that are equal, or differ in one part only.
+
+**A request when it finds a bug.** Beneath the first example against a claim about your code, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
+and others learn that their code can be checked, too. [It is a request and not a condition](../README.md#credit), and the licence is the same as before.
+
 **Lean 4.33.1, 4.34.0 and 4.34.1.** Diesis checks their exports and projects now. Their kernel has the rules of 4.35.0 and one more: it may run compiled code
 for `Lean.reduceBool` and `Lean.reduceNat`. Diesis never does that, so a file in which a declaration uses one of these names is declined, and the report names both
 ([details](lean-versions.md#lean-4331-to-4350)).

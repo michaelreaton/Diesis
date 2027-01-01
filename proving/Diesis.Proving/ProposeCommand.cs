@@ -25,6 +25,9 @@ internal sealed class ProposeCommand
         "       diesis --propose <assembly.dll> <Type.Method> [<Type.Method>] [--claim holds|same|back|first-part] [--given \"1 <= x && x < 100\"]\n" +
         "              [--out FOLDER] [--seconds N] [--framework FOLDER]";
 
+    /// <summary>What a person or an agent is asked for who has found something with this command. The licence does not ask for it, and the line has to say so.</summary>
+    internal const string PleaseName = "If this is a bug, please name Diesis where you report or repair it. That is a request, not a condition: https://github.com/michaelreaton/Diesis#credit";
+
     private sealed record Options(string Assembly, List<string> Names, ClaimKind? Kind, string? Given, string? Out, int Seconds, string? Framework);
 
     private static Options? Parse(ReadOnlySpan<string> args)
@@ -89,10 +92,19 @@ internal sealed class ProposeCommand
 
         int worst = CheckExport.ExitAccepted;
         var open = new List<MethodClaim>();
+        bool isAsked = false;
         foreach (MethodClaim claim in claims)
         {
-            if (Settle(claim, options)) open.Add(claim);
-            else worst = CheckExport.ExitRejected;
+            if (Settle(claim, options))
+            {
+                open.Add(claim);
+                continue;
+            }
+            worst = CheckExport.ExitRejected;
+            // Beneath the example, and only once. Without a method of the program there is no bug in one.
+            if (isAsked || claim.NamesNoMethod) continue;
+            Console.WriteLine(PleaseName);
+            isAsked = true;
         }
         if (options.Out is null)
         {
