@@ -1005,7 +1005,7 @@ internal sealed partial class MemoryTranslator
             }
 
             case ILOpCode.Ldobj or ILOpCode.Ldind_ref when PopSeenAs(state) is { } seen:
-                if (operation == ILOpCode.Ldobj ? LayoutOf(TypeAt(instruction), instruction) != seen.To : !seen.To.IsObject) throw Refuse(AsAnotherClass, instruction);
+                if (operation == ILOpCode.Ldobj ? !IsOne(LayoutOf(TypeAt(instruction), instruction), seen.To) : !seen.To.IsObject) throw Refuse(AsAnotherClass, instruction);
                 LoadAsAnother(seen.Place, seen.From, seen.To, instruction, state, ref at);
                 return;
             case ILOpCode.Ldobj:

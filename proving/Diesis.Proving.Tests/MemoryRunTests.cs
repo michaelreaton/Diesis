@@ -117,7 +117,7 @@ public class MemoryRunTests
             WithLibrary(path, (library, assembly, loaded) =>
             {
                 CilMethod method = MethodsOf(assembly, "Steps").Single(m => m.Name == all.Name);
-                Assert.Equal(1_500, CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Count());
+                Assert.Equal(1_500, CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Count);
                 MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 5, new RealInputs(new Random(1), loaded));
                 Assert.Equal((5, null), (check.Same, check.Difference));
             });

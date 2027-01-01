@@ -10,6 +10,9 @@ internal enum Size : byte { Small, Large }
 
 internal enum Weight : byte { Light, Heavy }
 
+[Flags]
+internal enum Access { None, Reads = 1, Writes = 2, Makes = 4 }
+
 /// <summary>Values that come out of objects, and arrays that have a more exact type than their variable.</summary>
 internal static class CastsAndArrays
 {
@@ -31,6 +34,13 @@ internal static class CastsAndArrays
         object it = kind switch { 0 => n, 1 => (Size)n, 2 => (Weight)n, 3 => (sbyte)n, _ => n > 3 };
         return (Weight)it;
     }
+
+    // What `Enum` has itself is called on an object of the enum, also where the code only names a type parameter.
+    private static bool HasAll<T>(T all, T these) where T : struct, Enum => all.HasFlag(these);
+    private static int Order<T>(T a, T b) where T : struct, Enum => a.CompareTo(b);
+    public static bool HasAll(int all, int these) => HasAll((Access)all, (Access)these);
+    public static bool HasAllOfBytes(byte all, byte these) => HasAll((Size)all, (Size)these);
+    public static int Order(int a, int b) => Math.Sign(Order((Access)a, (Access)b));
 
     /// <summary>To ask whether an object is a number is another question: an enum is none.</summary>
     public static bool IsNumber(object it) => it is int || it is byte;

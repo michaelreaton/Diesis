@@ -696,7 +696,7 @@ internal sealed partial class MemoryTranslator
         },
         "KeygenAssist" => static (t, c, s) =>
         {
-            ModelValue key = t._values.Calculate(RealFunction.Named(ProcessorInstructions.Names + "aesKeygen"), t.Together(t.BlocksIn(c, 0)), t._values.Literal(8, (ulong)t.ConstantIn(c, 1)));
+            ModelValue key = t._values.Calculate(RealFunction.Named(ProcessorInstructions.Names + "aesKeygen"), t.Together(t.BlocksIn(c, 0)), t._values.Resize(c.Given[1].Single, 8, signed: false));
             t.PushVector(c, s, i => t.BlockOf(key, i));
         },
         _ => null,

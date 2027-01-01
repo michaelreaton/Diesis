@@ -311,6 +311,16 @@ internal static class AnyClassSamples
 
     public static int SizeOf<T>() => Unsafe.SizeOf<T>();
 
+    // Code for many types at once takes the result for what it is, after it has asked for the type.
+    public static T TextOr<T>(T other, string text) => typeof(T) == typeof(string) ? Unsafe.As<string, T>(ref text) : other;
+
+    public static bool PutText<T>(ref T place, string text)
+    {
+        if (typeof(T) != typeof(string)) return false;
+        Unsafe.As<T, string>(ref place) = text;
+        return true;
+    }
+
     public static bool IsOfExactly<T>(object one) => one.GetType() == typeof(T);
 
     // ---- objects as a type ----------------------------------------------------------------

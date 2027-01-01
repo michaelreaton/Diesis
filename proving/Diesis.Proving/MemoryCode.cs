@@ -619,7 +619,7 @@ internal sealed partial class MemoryCode
         if (constrained is not null)
         {
             // The method that a type has for a call of an interface or of a virtual method. For a class it is asked for at the call.
-            if (!called.IsStatic && CodeTypes.IsStruct(constrained) && (called.IsVirtual || called.TypeName == "System.Object") && MethodOf(called, constrained) is null)
+            if (!called.IsStatic && CodeTypes.IsStruct(constrained) && (called.IsVirtual || called.TypeName is "System.Object" or "System.ValueType" or "System.Enum") && MethodOf(called, constrained) is null)
             {
                 CallBoxed(called, constrained, origin);
                 return;

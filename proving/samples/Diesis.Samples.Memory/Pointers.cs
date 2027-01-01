@@ -66,6 +66,10 @@ internal static unsafe class Pointers
     /// <summary>An object is taken for a text. Where it is none, the model says nothing.</summary>
     public static int LengthOfAny(ref object? it) => Unsafe.As<object?, string?>(ref it)?.Length ?? -1;
 
+    private static T Taken<T>(object it) => Unsafe.As<object, T>(ref it);
+    public static int LengthOfTaken(int[] all, bool isOne) => isOne ? Taken<int[]>(all).Length : Taken<string>("one").Length;
+    public static object? PutThrough(ref object? it, string?[] with) { Unsafe.As<object?, string?[]>(ref it) = with; return it; }
+
     private static int Twice(int n) => 2 * n;
     public static int AddressesIn(int count) { var all = new delegate*<int, int>[count & 7]; for (int i = 1; i < all.Length; i++) all[i] = &Twice; return all.Length > 0 && all[0] == null ? all.Length : -1; }
     private static long Wide(int n) => n * 3L;

@@ -604,6 +604,9 @@ internal sealed partial class MemoryTranslator
     /// <param name="IsSure">Whether all that may stand there is what the code takes it for, so that reading needs no question.</param>
     private sealed record SeenAs(MemorySlot Place, MemoryLayout From, MemoryLayout To, bool IsSure);
 
+    /// <summary>Whether two layouts are of one type. Those of arrays and classes are made anew each time.</summary>
+    private static bool IsOne(MemoryLayout one, MemoryLayout other) => one == other || CodeLibrary.IsOne(one.Type, other.Type);
+
     /// <summary>Takes such a reference from the stack, when there is one.</summary>
     private static SeenAs? PopSeenAs(MemoryState state)
     {
@@ -622,10 +625,12 @@ internal sealed partial class MemoryTranslator
         if (AskForTypes(leaves, to, instruction, state, ref at)) Push(state, OnStack(to, leaves, instruction));
     }
 
-    /// <summary>Writes an object through such a reference. What the code takes the place for has to be something that may stand there.</summary>
+    /// <summary>Writes an object through such a reference.</summary>
     private void StoreAsAnother(SeenAs seen, MemoryLayout written, MemorySlot value, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        if (!seen.From.IsObject || !seen.To.IsObject || written != seen.To || !IsBelow(seen.To.Type, seen.From.Type)) throw Refuse(AsAnotherClass, instruction);
+        if (!seen.From.IsObject || !seen.To.IsObject || !IsOne(written, seen.To)) throw Refuse(AsAnotherClass, instruction);
+        // The code may have asked for the type before. Here it is asked of the object, since that has to be something that may stand there.
+        if (!IsBelow(seen.To.Type, seen.From.Type) && !Require(_values.Or(IsNull(value.Single), IsKind(state, value.Single, seen.From.Type, instruction)), ref at, Lost, state)) return;
         Store(seen.Place, seen.From, value, instruction, state, ref at);
     }
 

@@ -29,8 +29,8 @@ internal static class MemoryOrderSamples
     }
 
     // Both fail for the same text, and .NET writes the second one out for a constant.
-    public static int EndsWithBesideStartsWith(string? s) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (s.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
-    public static int EndsWithBesideStartsWithOfAnother(string? s, string? t) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (t!.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideStartsWith(string? s) => unchecked((s!.StartsWith("((", StringComparison.Ordinal) ? 1 : 0) + (s.EndsWith("))", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideStartsWithOfAnother(string? s, string? t) => unchecked((s!.StartsWith("((", StringComparison.Ordinal) ? 1 : 0) + (t!.EndsWith("))", StringComparison.Ordinal) ? 2 : 0));
     public static int EndsWithBesideAChange(string? s, int n) { int x = n; try { return Taken(Set(ref x), s!.Length > 3) + (s.EndsWith("ab", StringComparison.Ordinal) ? 1 : 0); } catch (NullReferenceException) { return x; } }
 
     public static int EqualsInTheMiddle(string? s, int[] a) => Taken(a[0], s!.Equals("ab")) + a[1];
@@ -39,6 +39,8 @@ internal static class MemoryOrderSamples
 
     // Nothing stands to the left of these when they run. .NET has finished with a choice before it goes on behind it.
     public static int EqualsAfterAChoiceThatFails(bool isFirst, string? s, int n) => Taken(isFirst ? 5 / n : 7 % n, s!.Equals("ab"));
+    public static int EqualsOfWhatAChoiceGives(string?[] a, int n) => Taken(7 / n, IsNamed(a[0]?.ToUpperInvariant(), "AB"));
+    public static int EqualsOfAChoiceThatFails(string? s, int n) => Taken(Set(ref n), IsNamed(n == 1 ? s!.ToUpperInvariant() : s, "ab"));
     public static int EqualsBehindAStatement(string? s, int[] a) { int first = a[0]; return Taken(first, s!.Equals("ab")); }
     public static int EqualsOfWhatTwoArraysHave(string?[] a, string?[] b, int n) => Taken(7 / n, string.Equals(a[0], b[0]));
 
@@ -51,6 +53,8 @@ internal static class MemoryOrderSamples
     }
 
     public static int ZerosOfWhatIsStoredAndThenSet(int n) { int x; return unchecked((x = n) + Set(ref x) + BitOperations.LeadingZeroCount((uint)x)); }
+
+    private static bool IsNamed(string? s, string name) => string.Equals(s, name, StringComparison.Ordinal);
 
     private static int Set(ref int x) => x = 1;
 
