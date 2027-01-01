@@ -382,6 +382,8 @@ internal sealed partial class MethodTranslator
                     return;
                 }
                 ModelValue narrowed = Narrow(state, boxed, cilType, instruction);
+                // When a cast takes the number out again right behind it, .NET leaves both out, and the number keeps the bits for which the type has no place.
+                if (!IsFitted(boxed, cilType)) throw Refuse("a number that may not fit its type", instruction);
                 ModelValue valueCarrier = _values.Variable(ModelType.Opaque, null);
                 _boxed.Add(valueCarrier, (narrowed, known));
                 Push(state, valueCarrier);

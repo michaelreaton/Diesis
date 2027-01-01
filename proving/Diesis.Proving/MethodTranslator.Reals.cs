@@ -71,7 +71,7 @@ internal sealed partial class MethodTranslator
         }
         ModelType to = isShort ? ModelType.Single : ModelType.Double;
         if (number.Type.IsFloating && !isUnsigned) return number.Type == to ? number : _values.Calculate(RealFunction.Of(to, isShort ? "ofDouble" : "ofSingle"), number);
-        if (!number.Type.IsBits) throw Refuse("arithmetic with objects", instruction);
+        if (!number.Type.IsBits || number.Type.Width > 64) throw Refuse("arithmetic with objects", instruction);
         return _values.Calculate(RealFunction.Of(to, isUnsigned ? "ofUInt64" : "ofInt64"), _values.Resize(number, 64, !isUnsigned));
     }
 
