@@ -46,6 +46,9 @@ internal static class ObjectsOfDotnet
         if (!called.Assembly.IsPartOfDotnet) return null;
         switch (called.Assembly.NameOf(called.DeclaringType))
         {
+            // C# writes it for `new T()`.
+            case "System.Activator" when called is { Name: "CreateInstance", TypeArguments.Count: 1 } && !gives.Text.Contains('!'):
+                return [Birth.Made(gives)];
             case "System.Array" when called.Name == "GetEnumerator":
                 return [Birth.OfDotnet];
             case "System.Linq.Enumerable" when OfSequences.Contains(called.Name):

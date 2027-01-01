@@ -487,6 +487,22 @@ internal static partial class CodeTypes
             || (assembly.Metadata.GetTypeDefinition(assembly.Metadata.GetFieldDefinition(field).GetDeclaringType()).Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPrivate;
     }
 
+    /// <summary>The same for a method, by its own access and that of the types around it.</summary>
+    public static bool IsHidden(CodeAssembly assembly, MethodDefinitionHandle method)
+    {
+        MethodDefinition declared = assembly.Metadata.GetMethodDefinition(method);
+        MethodAttributes access = declared.Attributes & MethodAttributes.MemberAccessMask;
+        if (access is MethodAttributes.Private or MethodAttributes.PrivateScope) return true;
+        bool isForFriends = access is MethodAttributes.Assembly or MethodAttributes.FamANDAssem;
+        for (TypeDefinitionHandle type = declared.GetDeclaringType(); !type.IsNil; type = assembly.Metadata.GetTypeDefinition(type).GetDeclaringType())
+        {
+            TypeAttributes visible = assembly.Metadata.GetTypeDefinition(type).Attributes & TypeAttributes.VisibilityMask;
+            if (visible == TypeAttributes.NestedPrivate) return true;
+            isForFriends |= visible is TypeAttributes.NotPublic or TypeAttributes.NestedAssembly or TypeAttributes.NestedFamANDAssem;
+        }
+        return isForFriends && !HasFriends(assembly);
+    }
+
     /// <summary>
     /// Whether what <c>ref</c>, <c>in</c> or <c>out</c> refers to can be one variable, field or element for both. It does not matter what stands there: a number, a text and an object that never changes are
     /// values in a model, but the place where they stand is given another one. That a place can also have null is a mark of C#, and no other place.

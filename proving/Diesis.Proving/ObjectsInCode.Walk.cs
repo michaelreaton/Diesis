@@ -139,12 +139,16 @@ internal sealed partial class ObjectsInCode
                     if (operation == ILOpCode.Stfld) GiveAway(state.Pop());
                     if (CodeTypes.OwnFieldOf(_assembly, CilStack.TokenOf(instruction)) is { } field) Change(_kept, field, value);
                     return;
-                case ILOpCode.Ldftn or ILOpCode.Ldtoken:
+                case ILOpCode.Ldtoken:
                     state.Stack.Add(Birth.Unknown);
                     return;
+                case ILOpCode.Ldftn:
+                    state.Stack.Add(AddressOf(instruction, null));
+                    return;
                 case ILOpCode.Ldvirtftn:
-                    Note(instruction, [GiveAway(state.Pop())]);
-                    state.Stack.Add(Birth.Unknown);
+                    Births asked = GiveAway(state.Pop());
+                    Note(instruction, [asked]);
+                    state.Stack.Add(AddressOf(instruction, asked));
                     return;
                 case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
                     Call(instruction, state);
@@ -237,7 +241,9 @@ internal sealed partial class ObjectsInCode
                 : OfMember((MemberReferenceHandle)token));
             if (IsObject(type) && around.CanOverlap(token)) throw new NotModeledException("an object in a type that says where its fields are", Method.Display, instruction.Offset);
             if (isPlace) return PlaceOf(type);
-            return IsTold(type) && CodeTypes.OwnFieldOf(_assembly, token) is { } field ? [Birth.Kept(field, type)] : [Birth.Elsewhere(type)];
+            if (!IsFollowed(type) || CodeTypes.OwnFieldOf(_assembly, token) is not { } field) return [Birth.Elsewhere(type)];
+            // The compiler looks there first, and makes the delegate right after when there is none. So what follows says all that it can be.
+            return _assembly.KeptDelegates.Contains(field) ? [] : [Birth.Kept(field, type)];
 
             CilType OfMember(MemberReferenceHandle handle)
             {
@@ -270,17 +276,39 @@ internal sealed partial class ObjectsInCode
             if (isNew)
             {
                 CilType type = owner ?? TypeOfThis(new CilMethod(_assembly, (MethodDefinitionHandle)token));
-                Births made = [IsValue(type) != false ? Birth.Elsewhere(type) : (type.Element ?? type) is { Handle: { Kind: HandleKind.TypeDefinition } named } && ObjectsOfDotnet.IsListInBrackets(_assembly, (TypeDefinitionHandle)named) ? Birth.OfDotnet : Birth.Made(type)];
+                bool isDelegate = given.Length == 3 && IsDelegate(type);
+                Births made = isDelegate ? [.. given[2].Select(f => Birth.Delegate(type, f.Method))] : [IsValue(type) != false ? Birth.Elsewhere(type) : (type.Element ?? type) is { Handle: { Kind: HandleKind.TypeDefinition } named } && ObjectsOfDotnet.IsListInBrackets(_assembly, (TypeDefinitionHandle)named) ? Birth.OfDotnet : Birth.Made(type)];
                 if (given.Length > 0) given[0] = made;
-                _made = _made.Union(made.Where(static o => o.Kind == BirthKind.Made));
+                if (!isDelegate) _made = _made.Union(made.Where(static o => o.Kind == BirthKind.Made));
                 Note(instruction, given);
                 state.Stack.Add(made);
                 return;
             }
             Note(instruction, given);
             if (called.ReturnType.Is(PrimitiveTypeCode.Void)) return;
-            (Births unknown, bool isTold) = around.OfType(gives);
-            state.Stack.Add(isTold ? around.GivenBy(instruction, Method, given, gives) : unknown);
+            (Births unknown, bool isFollowed) = around.OfType(gives);
+            state.Stack.Add(isFollowed ? around.GivenBy(instruction, Method, given, gives) : unknown);
+        }
+
+        /// <summary>The address of the method that a delegate is going to run. Of an object it is the one that the class of that has, where the class is known.</summary>
+        private Births AddressOf(CilInstruction instruction, Births? objects)
+        {
+            try
+            {
+                CilMethod named = around.Called(CilStack.TokenOf(instruction), Method.Context);
+                if (objects is null || !named.IsOverridable) return [Birth.AddressOf(named)];
+                Births all = [];
+                foreach (Birth one in objects)
+                {
+                    if (one.Kind != BirthKind.Made || MethodsOfObjects.Certain(one.Type!, named) is not { Count: > 0 } runs) return Birth.Unknown;
+                    all = all.Union(runs.Select(Birth.AddressOf));
+                }
+                return all.IsEmpty ? Birth.Unknown : all;
+            }
+            catch (NotModeledException)
+            {
+                return Birth.Unknown;
+            }
         }
 
         /// <summary>The signature of a method that an instruction names, with what stands for the type parameters. It gives the type with the method, where the token says it.</summary>

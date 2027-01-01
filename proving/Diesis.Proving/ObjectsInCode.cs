@@ -8,6 +8,9 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Births = System.Collections.Immutable.ImmutableHashSet<Diesis.Proving.Birth>;
 
 namespace Diesis.Proving;
@@ -32,17 +35,18 @@ internal readonly struct Birth : IEquatable<Birth>
 {
     private readonly string _key;
 
-    private Birth(BirthKind kind, CilType? type, FieldDefinitionHandle field, int? at)
+    private Birth(BirthKind kind, CilType? type, FieldDefinitionHandle field, int? at, CilMethod? method = null)
     {
-        (Kind, Type, Field, At) = (kind, type, field, at);
+        (Kind, Type, Field, At, Method) = (kind, type, field, at, method);
         try
         {
             _key = type?.Key ?? "";
+            if (method is not null) _key += $" runs {MetadataTokens.GetRowNumber(method.Handle)} of {method.Assembly.Name} for {CilContext.KeyOf(method.Context.OfType)} and {CilContext.KeyOf(method.TypeArguments)}";
         }
         catch (NotModeledException)
         {
             // Nobody can tell this type from another one, so nothing is known.
-            (Kind, Type, Field, At, _key) = (BirthKind.Elsewhere, null, default, null, "");
+            (Kind, Type, Field, At, Method, _key) = (BirthKind.Elsewhere, null, default, null, null, "");
         }
     }
 
@@ -56,6 +60,9 @@ internal readonly struct Birth : IEquatable<Birth>
     /// <summary>For an array that only the variables of one method have: the instruction that makes it.</summary>
     public int? At { get; }
 
+    /// <summary>For a delegate that the code makes: the method that it runs, where that is certain.</summary>
+    public CilMethod? Method { get; }
+
     /// <summary>An object of which nothing is known.</summary>
     public static readonly Births Unknown = [new Birth(BirthKind.Elsewhere, null, default, null)];
 
@@ -65,6 +72,11 @@ internal readonly struct Birth : IEquatable<Birth>
     public static Birth Elsewhere(CilType? type) => new(BirthKind.Elsewhere, type, default, null);
 
     public static Birth Made(CilType type, int? at = null) => new(BirthKind.Made, type, default, at);
+
+    /// <summary>The address of a method, of which a delegate can be made.</summary>
+    public static Birth AddressOf(CilMethod method) => new(BirthKind.Elsewhere, null, default, null, method);
+
+    public static Birth Delegate(CilType type, CilMethod? runs) => new(BirthKind.Made, type, default, null, runs);
 
     public static Birth Kept(FieldDefinitionHandle field, CilType type) => new(BirthKind.Kept, type, field, null);
 
@@ -113,12 +125,12 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
     private readonly Dictionary<EntityHandle, CilType> _types = [];
     private readonly Dictionary<EntityHandle, CilMethod> _called = [];
 
-    private readonly Dictionary<CilType, (Births Elsewhere, bool IsTold)> _births = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<CilType, (Births Elsewhere, bool IsFollowed)> _births = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>An object of a type that comes from elsewhere, and whether anybody asks for it. Both are asked for the same type many times.</summary>
-    private (Births Elsewhere, bool IsTold) OfType(CilType type)
+    private (Births Elsewhere, bool IsFollowed) OfType(CilType type)
     {
-        if (!_births.TryGetValue(type, out (Births, bool) known)) _births.Add(type, known = ([Birth.Elsewhere(type)], IsTold(type)));
+        if (!_births.TryGetValue(type, out (Births, bool) known)) _births.Add(type, known = ([Birth.Elsewhere(type)], IsFollowed(type)));
         return known;
     }
 
@@ -134,7 +146,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         {
             try
             {
-                known.Objects = new Walk(this, method, begins).Run();
+                known.Objects = Read(method, begins);
             }
             catch (NotModeledException problem)
             {
@@ -148,6 +160,10 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         }
         return known.Objects ?? throw new NotModeledException(known.Problem!.Construct, known.Problem.Method, known.Problem.Offset);
     }
+
+    /// <summary>Goes through a method, and for that through what it calls. Code can go through thousands of methods in this way. When the thread has no more room, another one goes on.</summary>
+    private MethodObjects Read(CilMethod method, Births[] begins) => RuntimeHelpers.TryEnsureSufficientExecutionStack() ? new Walk(this, method, begins).Run()
+        : Task.Factory.StartNew(() => new Walk(this, method, begins).Run(), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
 
     /// <summary>A text for a call of a method with some objects. What does not tell one call from another is not in it.</summary>
     public string KeyOf(CilMethod method, IReadOnlyList<Births>? given) => KeyOf(method, BeginOf(method, given));
@@ -175,7 +191,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         for (int i = 0; i < begins.Length; i++)
         {
             CilType type = i < ofObject ? TypeOfThis(method) : Plain(method.Signature.ParameterTypes[i - ofObject]);
-            begins[i] = given is null || !IsTold(type) ? [Birth.Elsewhere(type)] : As(given[i], type);
+            begins[i] = given is null || !IsFollowed(type) ? [Birth.Elsewhere(type)] : As(given[i], type);
         }
         return begins;
     }
@@ -225,6 +241,21 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         catch (NotModeledException)
         {
             return true;
+        }
+    }
+
+    /// <summary>Whether it makes a difference where an object of a type comes from: there are classes below the type, or it is a delegate and can run this method or that one.</summary>
+    private static bool IsFollowed(CilType type) => IsTold(type) || IsDelegate(type);
+
+    public static bool IsDelegate(CilType type)
+    {
+        try
+        {
+            return CodeTypes.IsDelegate(type);
+        }
+        catch (NotModeledException)
+        {
+            return false;
         }
     }
 
@@ -287,9 +318,12 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
                 continue;
             }
             // In the code of a generic type its type parameters stand for themselves.
-            foreach (Birth one in kept) open.Push(one.Kind == BirthKind.OfDotnet || one.Type?.Text.Contains('!') == false ? one : Birth.Elsewhere(next.Type));
+            foreach (Birth one in kept) open.Push(one.Kind == BirthKind.OfDotnet || IsToldHere(one) ? one : Birth.Elsewhere(next.Type));
         }
         return all.ToImmutable();
+
+        // Another test can have made the delegate. Without its method nobody knows what it runs.
+        static bool IsToldHere(Birth one) => one.Method is not null || (one.Type?.Text.Contains('!') == false && !(one.Kind == BirthKind.Made && IsDelegate(one.Type)));
     }
 
     /// <summary>What all code together puts into a field. Null when nobody can tell.</summary>
@@ -327,9 +361,9 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         {
             foreach ((MethodDefinitionHandle method, bool writes) in assembly.UsesOfOwnFields[field])
             {
-                if (!writes) continue;
-                // Another test can have called it with anything.
-                if (!In(new CilMethod(assembly, method), null).Kept.TryGetValue(field, out Births? kept)) return null;
+                if (!writes || Callers.IsNeverCalled(method)) continue;
+                // Another test can have called it. Where not all calls are seen, that can have been with anything.
+                if (!In(new CilMethod(assembly, method), GivenByAll(method)).Kept.TryGetValue(field, out Births? kept)) return null;
                 all = all.Union(kept);
             }
         }
@@ -355,7 +389,11 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         {
             CilMethod called = Called(CilStack.TokenOf(call), caller.Context);
             if (called.IsVirtual && called.IsStatic) return unknown;
-            if (call.Operation != ILOpCode.Callvirt || !called.IsOverridable) return GivenBy(called, caller, given) ?? ObjectsOfDotnet.GivenBy(called, given, gives) ?? unknown;
+            if (call.Operation != ILOpCode.Callvirt || !called.IsOverridable)
+            {
+                // Of a method that gives nothing but null the type is all that there is to say.
+                return (GivenBy(called, caller, given) ?? ObjectsOfDotnet.GivenBy(called, given, gives)) is { IsEmpty: false } known ? known : unknown;
+            }
             Births all = [];
             foreach (Birth one in given[0]) all = all.Union(GivenOn(one, called, caller, given) ?? unknown);
             return all.IsEmpty ? unknown : all;
@@ -383,7 +421,11 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         if (!program.IsBefore(called.Assembly, assembly)) return null;
         // What a field here has can be asked only when all code here is read. And what one there has is known only there.
         ObjectsInCode there = program.ObjectsIn(called.Assembly);
-        return there.WithoutFields(there.In(called, [.. given.Select(static g => g.Any(static o => o.Kind == BirthKind.Kept) ? g.Select(static o => o.Kind == BirthKind.Kept ? Birth.Elsewhere(o.Type) : o).ToImmutableHashSet() : g)]).Result);
+        Births result = there.WithoutFields(there.In(called, [.. given.Select(static g => g.Any(static o => !IsTheSameThere(o)) ? g.Select(static o => IsTheSameThere(o) ? o : Birth.Elsewhere(o.Type)).ToImmutableHashSet() : g)]).Result);
+        return result.Any(IsDelegateOfOthers) ? [.. result.Select(static o => IsDelegateOfOthers(o) ? Birth.Elsewhere(o.Type) : o)] : result;
+
+        static bool IsTheSameThere(Birth one) => one.Kind != BirthKind.Kept && one.Method is null;
+        static bool IsDelegateOfOthers(Birth one) => one is { Kind: BirthKind.Made, Method: null } && IsDelegate(one.Type!);
     }
 
     /// <summary>What a virtual method gives for one of the objects that there can be. Null when nobody can tell.</summary>

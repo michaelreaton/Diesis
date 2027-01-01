@@ -91,9 +91,11 @@ internal sealed class OwnFields(CodeAssembly assembly)
     /// <param name="assembly">The library with the field or the type.</param>
     /// <param name="attributes">What stands there.</param>
     /// <param name="harmless">More attributes that do not, by their names.</param>
-    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandleCollection attributes, HashSet<string>? harmless = null) => attributes.Any(a =>
-        assembly.AttributeName(a) is var name && !name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) && !name.StartsWith("System.Diagnostics.", StringComparison.Ordinal) && !ForTools.Contains(name)
-        && harmless?.Contains(name) != true);
+    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandleCollection attributes, HashSet<string>? harmless = null) => attributes.Any(a => TellsOthers(assembly, a, harmless));
+
+    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandle attribute, HashSet<string>? harmless = null)
+        => assembly.AttributeName(attribute) is var name && !name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) && !name.StartsWith("System.Diagnostics.", StringComparison.Ordinal) && !ForTools.Contains(name)
+            && harmless?.Contains(name) != true;
 
     /// <summary>What the compiler makes of <c>[Serializable]</c>. .NET has a name for it that is not to be used any more.</summary>
     public const TypeAttributes Serializable = (TypeAttributes)0x2000;

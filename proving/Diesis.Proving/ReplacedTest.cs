@@ -99,6 +99,7 @@ internal sealed partial class ReplacedTest
     private readonly HashSet<string> _methods = [];
 
     /// <summary>Those of them that are followed without a word about what they are called with. It is asked most of the time.</summary>
+    private readonly HashSet<MethodDefinitionHandle> _followed = [];
     private readonly HashSet<MethodDefinitionHandle> _reached = [];
     private readonly Stack<(CilMethod Method, IReadOnlyList<Births>? Given)> _open = new();
     private readonly HashSet<(TypeDefinitionHandle, string)> _ownTypes = [];
@@ -165,11 +166,16 @@ internal sealed partial class ReplacedTest
 
     private void Follow(CilMethod method, IReadOnlyList<Births>? given)
     {
+        _followed.Add(method.Handle);
         Mention(method.DeclaringType, method.Context.OfType, true);
         // Where there is an object, one of its constructors has run. That of a test class is called by the test framework.
         if (!method.IsStatic) ReachConstructors(method.DeclaringType, method.Context.OfType, given?[0]);
         Mention([method.Signature.ReturnType, .. method.Signature.ParameterTypes]);
-        if (method.Address == 0) return;
+        if (method.Address == 0)
+        {
+            if (_own.AccessorOf(method.Handle) is { } reached) CallBehind(method, reached.Kind, reached.Name);
+            return;
+        }
         MethodBodyBlock body = _own.BodyAt(method.Address);
         // The state of an async method is only a local variable.
         if (!body.LocalSignature.IsNil) Mention(Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(_own.Types, method.Context));
@@ -205,7 +211,12 @@ internal sealed partial class ReplacedTest
 
     private void ReachConstructors(TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, Births? objects)
     {
-        foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition(type).GetMethods().Where(m => Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(m).Name, ".ctor"))) ReachOn(objects, new CilMethod(_own, method, ContextOf(arguments)));
+        foreach (MethodDefinitionHandle method in Metadata.GetTypeDefinition(type).GetMethods().Where(m => Metadata.StringComparer.Equals(Metadata.GetMethodDefinition(m).Name, ".ctor")))
+        {
+            var constructor = new CilMethod(_own, method, ContextOf(arguments));
+            if (Runs.ObjectsIn(_own).GivenByAll(method) is { } given) Reach(constructor, [objects ?? given[0], .. given.Skip(1)]);
+            else ReachOn(objects, constructor);
+        }
     }
 
     /// <summary>Notes a method that is called with anything. Null when nobody knows the object.</summary>
@@ -371,6 +382,9 @@ internal sealed partial class ReplacedTest
         }
         if (objects is null || !called.IsOverridable) Run(named, given, _own);
         else CallOn(called, named, objects, given, _own);
+        if (called is { Name: "CreateInstance", TypeArguments: [{ } made] } && called.Assembly.IsPartOfDotnet) CallNew(made);
+        if (CanRunAnything(called)) Add(new CodeUse($"{called.Display}, which can run any method of the project", null, OwnerOf(called.Assembly, called.DeclaringType)));
+        CallDelegates(called, given);
         GiveToOthers(called, given);
     }
 
@@ -413,8 +427,11 @@ internal sealed partial class ReplacedTest
         {
             // Nobody can tell which one it is. So no theorem speaks about it.
         }
-        Add(UseOf($"the field {assembly.NameOf(owner)}.{Metadata.GetString(reference.Name)}", assembly, owner, arguments, [field]));
+        AddField(assembly, owner, Metadata.GetString(reference.Name), arguments, field);
     }
+
+    private void AddField(CodeAssembly assembly, TypeDefinitionHandle owner, string name, IReadOnlyList<CilType>? arguments, FieldDefinitionHandle field)
+        => Add(UseOf($"the field {assembly.NameOf(owner)}.{name}", assembly, owner, arguments, [field]));
 
     /// <summary>For fields of a type. Without fields it is the type itself.</summary>
     /// <param name="text">What it is called in a message.</param>

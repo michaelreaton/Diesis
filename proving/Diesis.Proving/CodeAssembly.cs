@@ -796,6 +796,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         return home.ReachesField(name) || Program.Any(from => from.ReachesField(name));
     }
 
+    /// <summary>The same for a method with some name, or for the constructor of some type.</summary>
+    public bool ReachesMethod(string name) => Program.Any(from => from.ReachesMethod(name));
+
     /// <summary>Whether ways out of different loops meet in every method that is asked for from now on. Otherwise they do where the model would have many copies without that.</summary>
     public bool RoundsMeet { get; set; }
 
