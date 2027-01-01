@@ -135,9 +135,10 @@ internal sealed partial class StaticFields
     /// <summary>Whether <c>this</c> stays what it was when the method began, and no other method gets it without a word: <c>jmp</c> hands on all arguments.</summary>
     private static bool HasOneThis(List<CilInstruction> code) => !code.Any(static i => i.Operation == ILOpCode.Jmp || (i.Operation is ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s && CilStack.ArgumentOf(i) == 0));
 
-    /// <summary>Whether a way leads to one of the instructions after the first one up to the last one without coming through the first one.</summary>
+    /// <summary>Whether a way leads to one of the instructions after the first one up to the last one without coming through the first one. So it is when the last one stands before the first one.</summary>
     private static bool IsEnteredWithin(List<CilInstruction> code, int first, int last)
     {
+        if (last < first) return true;
         (int from, int to) = (code[first].Offset, code[last].Offset);
         for (int i = 0; i < code.Count; i++)
             if ((i < first || i > last) && ((code[i].IsBranch && code[i].Operand > from && code[i].Operand <= to) || code[i].Targets.Any(t => t > from && t <= to))) return true;

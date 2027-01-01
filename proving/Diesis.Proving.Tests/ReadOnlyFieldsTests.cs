@@ -229,6 +229,10 @@ public class ReadOnlyFieldsTests
     [InlineData("after a loop", 5)]
     [InlineData("after an exception", 5)]
     [InlineData("after an exception that has the object", 5)]
+    [InlineData("for another object, with a jump back to the call", 99)]
+    [InlineData("once more behind a finally", 5)]
+    [InlineData("once more behind a filter", 5)]
+    [InlineData("or not at all", 5)]
     public void A_readonly_field_can_change_when_its_constructor_is_called_as_no_csharp_does(string way, int last)
         => TwinTypesTests.InAFolder(folder =>
         {
@@ -299,6 +303,51 @@ public class ReadOnlyFieldsTests
                     code.Emit(OpCodes.Stsfld, known);
                     code.EndExceptionBlock();
                 }
+                if (way == "for another object, with a jump back to the call")
+                {
+                    Label call = code.DefineLabel();
+                    code.Emit(OpCodes.Ldsfld, known);
+                    code.Emit(OpCodes.Brfalse, again);
+                    code.Emit(OpCodes.Ldsfld, known);
+                    code.Emit(OpCodes.Ldc_I4_S, (sbyte)99);
+                    code.MarkLabel(call);
+                    code.Emit(OpCodes.Call, constructor);
+                    code.Emit(OpCodes.Ret);
+                    code.MarkLabel(again);
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Br, call);
+                }
+                if (way.StartsWith("once more", StringComparison.Ordinal))
+                {
+                    code.BeginExceptionBlock();
+                    if (way == "once more behind a finally")
+                    {
+                        code.BeginFinallyBlock();
+                    }
+                    else
+                    {
+                        code.Emit(OpCodes.Ldnull);
+                        code.Emit(OpCodes.Throw);
+                        code.BeginExceptFilterBlock();
+                        code.Emit(OpCodes.Pop);
+                    }
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Call, constructor);
+                    if (way == "once more behind a filter")
+                    {
+                        code.Emit(OpCodes.Ldc_I4_1);
+                        code.BeginCatchBlock(null);
+                        code.Emit(OpCodes.Pop);
+                    }
+                    code.EndExceptionBlock();
+                }
+                if (way == "or not at all")
+                {
+                    code.Emit(OpCodes.Ldarg_1);
+                    code.Emit(OpCodes.Brfalse, done);
+                }
                 if (way is "one of two" or "once or twice")
                 {
                     code.Emit(OpCodes.Ldarg_1);
@@ -339,6 +388,7 @@ public class ReadOnlyFieldsTests
                     code.Emit(OpCodes.Ldarg_1);
                     code.Emit(OpCodes.Brfalse, start);
                 }
+                if (way == "or not at all") code.MarkLabel(done);
                 code.Emit(OpCodes.Ret);
                 below.CreateType();
                 if (way is "again" or "again, by an accessor") Again(module);
@@ -361,6 +411,11 @@ public class ReadOnlyFieldsTests
                 object it = Activator.CreateInstance(assembly.GetType("Below")!, 5)!;
                 Assembly caller = isOther ? AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyPath(Path.Combine(folder, "Other.dll")) : assembly;
                 caller.GetType("User")?.GetMethod("Again")!.Invoke(null, [it]);
+                if (way.StartsWith("for another object", StringComparison.Ordinal))
+                {
+                    assembly.GetType("Below")!.GetField("Known")!.SetValue(null, it);
+                    Activator.CreateInstance(assembly.GetType("Below")!, 5);
+                }
                 Assert.Equal(last, assembly.GetType("Kept")!.GetField("N")!.GetValue(it));
                 if (way.Contains("exception", StringComparison.Ordinal)) Assert.Same(it, assembly.GetType("Below")!.GetField("Known")!.GetValue(null));
             });

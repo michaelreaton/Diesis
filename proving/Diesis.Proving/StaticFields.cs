@@ -78,7 +78,7 @@ internal sealed partial class StaticFields
         TypeDefinitionHandle type = definition.GetDeclaringType();
         if (home.Metadata.GetTypeDefinition(type).GetGenericParameters().Count > 0) throw new NotModeledException("a static field of a generic type");
         // One of them begins with bytes of the file, and the other has a value of its own in every thread.
-        if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || home.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw new NotModeledException(Unknown);
+        if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || home.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw new NotModeledException(Unknown);
 
         // A part of the static constructor finds what the parts before it have written.
         bool isOwn = reader.Initializer is not null && reader.Assembly == home && reader.DeclaringType == type;
@@ -825,7 +825,7 @@ internal sealed partial class StaticFields
 
         /// <summary>
         /// Whether a constructor of a class calls others only as compilers do: one of them on each way, for its own object, before it has done anything with that but to write to its fields. Then nobody has the object yet when
-        /// the other constructor begins.
+        /// the other constructor begins. No compiler writes such a call between <c>try</c> and the end of what handles the exceptions of that. What runs behind a <c>finally</c> or a filter is not worked out here.
         /// </summary>
         /// <param name="code">The code of the constructor.</param>
         /// <param name="regions">Where it handles exceptions.</param>
@@ -833,8 +833,10 @@ internal sealed partial class StaticFields
         public bool BeginsItsObject(List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
         {
             // F# writes `callvirt`, which first asks whether the object is there.
-            if (!HasOneThis(code) || calls.Any(c => code[c].Operation is not (ILOpCode.Call or ILOpCode.Callvirt))) return false;
+            if (!HasOneThis(code) || calls.Any(c => code[c].Operation is not (ILOpCode.Call or ILOpCode.Callvirt) || regions.Any(r => IsIn(r, code[c].Offset)))) return false;
             if (ReachedUntil(code, regions, calls) is not { } before || ReachedAfter(code, regions, calls) is not { } after || calls.Any(after.Contains)) return false;
+            // A way without such a call gives back an object that is not finished.
+            if (before.Any(i => code[i].Operation == ILOpCode.Ret)) return false;
             var given = new HashSet<int>();
             for (int i = 0; i < code.Count; i++)
             {
@@ -848,6 +850,10 @@ internal sealed partial class StaticFields
                 if (takers.Count == 1 && takers.Keys.Single() is var call && calls.Contains(call) && !IsEnteredWithin(code, i, call)) given.Add(call);
             }
             return given.Count == calls.Length;
+
+            static bool IsIn(ExceptionRegion region, int offset)
+                => (offset >= region.TryOffset && offset < region.TryOffset + region.TryLength) || (offset >= region.HandlerOffset && offset < region.HandlerOffset + region.HandlerLength)
+                    || (region.Kind == ExceptionRegionKind.Filter && offset >= region.FilterOffset && offset < region.HandlerOffset);
         }
 
         /// <summary>What can run before one of some calls has ended, the handlers of an exception in between with it. Null for damaged code.</summary>
