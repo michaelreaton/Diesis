@@ -724,7 +724,7 @@ internal sealed partial class MethodTranslator
                 Element(type.Element!.Parts[1].Type, kept);
                 return;
             }
-            if (type.Element is { } element) Element(element, CodeTypes.ElementOfList(code) ?? CodeTypes.ElementOfSpan(code) ?? CodeTypes.ElementOfMemory(code) ?? code.Element!);
+            if (type.Element is { } element) Element(element, CodeTypes.ElementIn(code));
             for (int i = 0; i < type.Parts.Count; i++)
             {
                 ModelField field = type.Parts[i];
@@ -742,15 +742,25 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    /// <summary>Whether the types of two places let them be one, or one of them be in the other.</summary>
-    private static bool MayMeet(Reached a, Reached b)
+    /// <summary>
+    /// Whether two places can be one, or one of them be in the other. Behind <c>ref</c>, <c>in</c>, <c>out</c> and a span is something that is somewhere else, so two of these can be one unless there is a reason why not. An array or
+    /// an object is known by its type, and so is the array or the text behind a memory.
+    /// </summary>
+    private bool MayMeet(Reached a, Reached b)
     {
+        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
+        if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
         return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
 
-        // Behind ref, in and out is something that is somewhere else, and a span or memory is no array of its own either.
-        static bool MayLead(Reached from, Reached to)
-            => (from.IsWithin ? from.Type : CodeTypes.ElementShown(from.Code) is not null ? from.Type.Element : null) is { } shown
-                && (to.IsWithin ? CodeTypes.MayLeadTo(to.Type, shown) : CodeTypes.MayLeadInto(to.Type, shown));
+        static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
+
+        bool MayLead(Reached from, Reached to)
+        {
+            (ModelType Type, CilType Code) whole = (to.Type, to.Code);
+            bool isInArray = !from.IsWithin && CodeTypes.ElementOfMemory(from.Code) is not null;
+            return (from.IsWithin ? (from.Type, from.Code) : CodeTypes.ElementShown(from.Code) is { } element ? (from.Type.Element!, element) : ((ModelType, CilType)?)null) is { } shown
+                && (to.IsWithin ? CodeTypes.MayLeadTo(types, whole, shown, isInArray) : CodeTypes.MayLeadInto(types, whole, shown, isInArray));
+        }
     }
 
     /// <summary>
@@ -1121,7 +1131,7 @@ internal sealed partial class MethodTranslator
                 record = record.Element!;
                 continue;
             }
-            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementOfList(type) ?? CodeTypes.ElementOfSpan(type) ?? CodeTypes.ElementOfMemory(type) ?? type.Element!, record.Element!);
+            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementIn(type), record.Element!);
         }
         return type;
     }
@@ -1325,14 +1335,14 @@ internal sealed partial class MethodTranslator
             if (!isForRounds && type.IsOptional && ways.Select((w, i) => Known(_values.IsNone(w), places[i])).All(answer => answer == _values.False)) return _values.Some(MeetIn([.. ways.Select(_values.Content)], name));
             RequireNullsWithFields(ways);
             if (type.HasParts) return OneOf(type, [.. type.Parts.Select((p, i) => MeetIn([.. ways.Select(w => _values.Part(w, i))], p.Name))], ways);
-            // On the stack a bool is a number. As a parameter it is a bool again.
+            // On the stack a bool is a number, and a variable or field of 8 or 16 bits can be made of one. As a parameter it is a bool again.
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = type != ModelType.Bool && !bools.Contains(null);
             ModelValue parameter = VariableFor(isBool ? ModelType.Bool : type, name, ways);
             join.Parameters.Add(parameter);
             _standsFor.Add(parameter, [.. ways]);
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
-            return isBool ? _values.FromBool(parameter) : parameter;
+            return isBool ? _values.Resize(_values.FromBool(parameter), type.Width, signed: false) : parameter;
         }
     }
 
@@ -2539,13 +2549,14 @@ internal sealed partial class MethodTranslator
     private ModelValue? BitwiseOfBools(ILOpCode operation, ModelValue a, ModelValue b)
     {
         if (operation is ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul || (a.IsLiteral && b.IsLiteral)) return null;
-        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second) return null;
-        return _values.FromBool(operation switch
+        if (_values.AsBool(a) is not { } first || _values.AsBool(b) is not { } second || a.Type != b.Type) return null;
+        // A `long` can be 1 or 0 because of a condition, too, and it stays as wide as it is.
+        return _values.Resize(_values.FromBool(operation switch
         {
             ILOpCode.And => _values.And(first, second),
             ILOpCode.Or => _values.Or(first, second),
             _ => _values.Not(_values.Equal(first, second)),
-        });
+        }), a.Type.Width, signed: false);
     }
 
     // ---- arithmetic that can fail ---------------------------------------------------------
