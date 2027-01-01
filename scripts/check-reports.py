@@ -67,6 +67,8 @@ def check_bugs(bugs, readme):
         yield f"{BUGS}: the sentence with the numbers has another form"
     elif [number(w) for w in said.groups()] != [len(states), repaired, released, states.count("confirmed")]:
         yield f"{BUGS}: says '{said.group(0)}', and the tables have {len(states)}, {repaired}, {released} and {states.count('confirmed')}"
+    elif with_numbers(bugs, bugs) != bugs:
+        yield f"{BUGS}: the sentence about proposed repairs has other numbers than the tables"
     said = re.search(r"\[All (\w+) reports, and what became of them\]\(proving/docs/bugs-found\.md\).*?(\w+) (?:is|are)\s+repaired", readme, re.S)
     if said is None:
         yield f"{README}: the sentence about the reports has another form"
@@ -77,6 +79,9 @@ def check_bugs(bugs, readme):
 def check_progress(progress, readme, draw):
     whole, models, kernel, steps = draw["METHODS"], draw["MODELS"], draw["KERNEL"], draw["KERNEL_STEPS"]
     rows = {m.group(1): number(m.group(2)) for m in re.finditer(r"^\| (\d+\.\d+\.\d+) \| [^|]+ \| ([\d,]+) \|", progress, re.M)}
+    for version, count, share in re.findall(r"^\| (\d+\.\d+\.\d+) \| [^|]+ \| ([\d,]+) \| ([\d.]+) % \|", progress, re.M):
+        if share != f"{100 * number(count) / whole:.1f}":
+            yield f"{PROGRESS}: says {share} % for {version}, and {count} of {whole:,} are {100 * number(count) / whole:.1f} %"
     for version, _, count in models:
         if rows.get(version) != count:
             yield f"{PROGRESS}: has {rows.get(version)} for {version}, and the picture {count}"
@@ -87,9 +92,9 @@ def check_progress(progress, readme, draw):
         yield f"{PROGRESS}: the libraries add up to {sum(r[0] for r in table):,} methods and {sum(r[1] for r in table):,} models, and not to {whole:,} and {models[-1][2]:,}"
     for name, text in ((README, readme), (PROGRESS, progress)):
         for version, _, count in models:
-            if not re.search(rf"Version {re.escape(version)}[^:\"]*: {count:,}", text):
-                yield f"{name}: the words for the picture of all libraries lack {count:,} for version {version}"
-        if f"Of the {kernel:,} methods of Diesis's own kernel, " + f"{steps[0][2]:,} have a model in Lean" not in text or f" {steps[1][2]:,} have a proof" not in text:
+            if not re.search(rf"Version {re.escape(version)}[^:\"]*: {count:,}, {100 * count / whole:.0f} %\.", text):
+                yield f"{name}: the words for the picture of all libraries lack '{count:,}, {100 * count / whole:.0f} %' for version {version}"
+        if f"Of the {kernel:,} methods of Diesis's own kernel, " + f"{steps[0][2]:,} have a model in Lean, {100 * steps[0][2] / kernel:.0f} %" not in text or f" {steps[1][2]:,} have a proof" not in text:
             yield f"{name}: the words for the picture of our own kernel lack {kernel:,}, {steps[0][2]:,} or {steps[1][2]:,}"
 
 
@@ -115,11 +120,10 @@ def check_version(root, version):
 
 
 def check_pictures(root, draw):
-    for theme, colours in draw["THEMES"].items():
-        for name in ("progress", "kernel", "mathlib"):
-            path = root / f"docs/images/{name}-{theme}.svg"
-            if not path.exists() or path.read_text(encoding="utf-8") != draw[{"mathlib": "times"}.get(name, name)](colours):
-                yield f"docs/images/{path.name}: is not what draw.py makes. Run python3 {DRAW}"
+    for name, text in draw["pictures"]():
+        path = root / "docs/images" / name
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            yield f"docs/images/{name}: is not what draw.py makes. Run python3 {DRAW}"
 
 
 def check_release(version, progress, bugs, readme, draw):

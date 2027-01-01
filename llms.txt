@@ -20,6 +20,8 @@ The answer is NO with an input that breaks the claim, or PROVED, or that no proo
 
 checks the proof and prints a test to paste. `dotnet test` compares the proof with the loaded method from then on. Making a proof needs elan, running the tests does not. All steps: https://github.com/michaelreaton/Diesis/blob/main/proving/docs/first-proof.md
 
+For new code, write the claim first. Let `--propose` name an input that breaks it, repair the code and not the claim, and ask again until it says PROVED. This is Proof Driven Development.
+
 A proof covers the claim as it is written. Keep a cheap test of the lines around the method.
 
 ## Check a Lean project

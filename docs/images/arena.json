@@ -90,13 +90,7 @@
   {
    "place": 5,
    "name": "diesis",
-   "wrong": 0,
-   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103",
-   "date": "2026-12-28",
-   "instructions": 83246225281,
-   "wall": 13.320810079574585,
-   "cpu": 59.27748947,
-   "memory": 9572024320
+   "wrong": 0
   },
   {
    "place": 6,
@@ -125,11 +119,7 @@
   {
    "name": "pluplu",
    "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643/job/164315546785",
-   "date": "2027-01-01",
-   "instructions": 155721086509,
-   "wall": 3.333393096923828,
-   "cpu": 25.663467653,
-   "memory": 3967275008
+   "wall": 3.333393096923828
   }
  ],
  "faster count": 10,

@@ -59,24 +59,28 @@ def day(date, year=True):
 # What we keep of the results
 
 def rank(results):
-    """The order of the leaderboard, as lka.py of the Arena sorts it: wrongly accepted, then wrongly rejected, then the instructions for Mathlib, then how many were declined."""
+    """The order of the leaderboard, as lka.py of the Arena sorts it: wrongly accepted, then wrongly rejected, then the instructions for Mathlib, then how many tests have no verdict."""
     expected = {test["name"]: test["outcome"] for test in results["tests"]}
     rows = {checker["name"]: {} for checker in results["checkers"]}
     for result in results["results"]:
         if result["checker"] in rows and result["test"] in expected:
             rows[result["checker"]][result["test"]] = result
+    if missing := [(name, test) for name, answers in rows.items() for test in expected if test not in answers]:
+        raise Unfit(f"{len(missing)} answers are missing, so nobody knows the order")
 
     def key(name):
         answers = rows[name]
-        wrong = [sum(answers.get(test, {}).get("status") == said for test, outcome in expected.items() if outcome == right) for right, said in (("reject", "accepted"), ("accept", "rejected"))]
-        mathlib = answers.get("mathlib", {})
-        instructions = mathlib.get("instructions") if mathlib.get("status") == "accepted" else None
-        return *wrong, instructions or float("inf"), sum(r["status"] == "declined" for r in answers.values())
+        wrong = [sum(answers[test]["status"] == said for test, outcome in expected.items() if outcome == right) for right, said in (("reject", "accepted"), ("accept", "rejected"))]
+        instructions = (answers["mathlib"].get("instructions") or 0) if answers["mathlib"]["status"] == "accepted" else 0
+        return *wrong, instructions if instructions > 0 else float("inf"), sum(answer["status"] in ("declined", "error", "timeout") for answer in answers.values())
 
     return expected, rows, {name: key(name) for name in sorted(rows, key=key)}
 
 
 def figures(result):
+    measured = [result["instructions"], result["wall_time"], result["cpu_time"], result["max_rss"]]
+    if not all(isinstance(value, (int, float)) and 0 < value < float("inf") for value in measured):
+        raise Unfit(f"{result['checker']} has a figure for {result['test']} that is none: {measured}")
     return {"job": held(JOB, result["github_job_url"]), "date": held(r"\d{4}-\d\d-\d\d", result["date"][:10]), "instructions": int(result["instructions"]),
             "wall": float(result["wall_time"]), "cpu": float(result["cpu_time"]), "memory": int(result["max_rss"])}
 
@@ -91,11 +95,16 @@ def keep(results, before):
         status = ours.get(test, {}).get("status")
         if status not in {"accept": ("accepted",), "reject": ("rejected",), "either": ("accepted", "rejected")}[outcome]:
             raise Unfit(f"Diesis answered {status} to {test}, where {outcome} is expected")
+    if {(answer["checker_hash"], answer["checker_commit_date"]) for answer in ours.values()} != {(ours["mathlib"]["checker_hash"], checkers[OURS]["commit_date"])}:
+        raise Unfit(f"not all answers of Diesis are those of version {checkers[OURS]['version']}")
     said = Counter((outcome, ours[test]["status"]) for test, outcome in expected.items())
-    clean = [name for name in order if keys[name][:2] == (0, 0) and keys[name][2] < float("inf")]
+    clean = [name for name in order if keys[name][:2] == (0, 0) and rows[name]["mathlib"]["status"] == "accepted" and (rows[name]["mathlib"]["wall_time"] or 0) > 0]
     faster = sorted((name for name in clean if rows[name]["mathlib"]["wall_time"] < ours["mathlib"]["wall_time"]), key=lambda name: rows[name]["mathlib"]["wall_time"])
-    if order[:place] != clean[:place] or LEANS not in clean or {rows[name]["mathlib"]["test_hash"] for name in (OURS, LEANS)} != {ours["mathlib"]["test_hash"]}:
+    before_us = [keys[name][2] for name in order[:place - 1]]
+    if order[:place] != clean[:place] or any(n >= keys[OURS][2] for n in before_us) or LEANS not in clean or rows[LEANS]["mathlib"]["test_hash"] != ours["mathlib"]["test_hash"]:
         raise Unfit("the order of the checkers, or the file that they read, is not as the words expect it")
+    if int(checkers[OURS]["threads"]) < 2 or ours["mathlib"]["wall_time"] >= rows[LEANS]["mathlib"]["wall_time"]:
+        raise Unfit("the words expect several workers, and that Lean's kernel takes longer")
     shown = [*order[:max(SHOWN, place)], *([LEANS] if order.index(LEANS) >= max(SHOWN, place) else [])]
     totals = re.search(r"^Checked\s+([\d,]+).*?^Assumed\s+([\d,]+).*?^Failed\s+([\d,]+).*?^Budget\s+([\d,]+)", ours["mathlib"]["stdout"], re.M | re.S)
     if totals is None or totals.group(3) != "0" or totals.group(4) != "0":
@@ -107,8 +116,8 @@ def keep(results, before):
         "verdicts": {"accept": said["accept", "accepted"], "reject": said["reject", "rejected"], "either accepted": said["either", "accepted"], "either rejected": said["either", "rejected"]},
         "mathlib": {"checked": int(totals.group(1).replace(",", "")), "axioms": int(totals.group(2).replace(",", ""))},
         "workloads": {title: figures(ours[test]) for title, test in WORKLOADS},
-        "table": [{"place": order.index(name) + 1, "name": held(NAME, name), "wrong": sum(keys[name][:2]), **figures(rows[name]["mathlib"])} for name in shown],
-        "faster": [{"name": held(NAME, name), **figures(rows[name]["mathlib"])} for name in faster[:1]], "faster count": len(faster),
+        "table": [{"place": order.index(name) + 1, "name": held(NAME, name), "wrong": sum(keys[name][:2]), **({} if name == OURS else figures(rows[name]["mathlib"]))} for name in shown],
+        "faster": [{"name": held(NAME, name), "job": held(JOB, rows[name]["mathlib"]["github_job_url"]), "wall": float(rows[name]["mathlib"]["wall_time"])} for name in faster[:1]], "faster count": len(faster),
     }
     earlier = before.get("before")
     if before and before["version"] != new["version"]:
@@ -128,6 +137,11 @@ def size(n):
 
 def clock(seconds):
     return f"{seconds:.2f} s" if seconds >= 0.5 else f"{seconds * 1000:.0f} ms"
+
+
+def rough(seconds):
+    """Seconds for a sentence: whole ones, and a tenth where that is more than a tenth of the figure."""
+    return f"{seconds:.0f}" if seconds >= 9.5 else f"{seconds:.1f}".removesuffix(".0")
 
 
 def other(name):
@@ -150,7 +164,7 @@ def in_readme(a):
     lean = next(row for row in a["table"] if row["name"] == LEANS)
     mathlib, tests = a["workloads"]["Mathlib"], a["verdicts"]["accept"] + a["verdicts"]["reject"]
     return f"""Both are official results of the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on
-Lean {a['lean']} and the same type of machine, from runs on different days:
+Lean {a['lean']} and the same type of machine{'' if lean['date'] == mathlib['date'] else ', from runs on different days'}:
 [Diesis {a['version']}]({mathlib['job']}) on {day(mathlib['date'])},
 [Lean's kernel]({lean['job']}) on {day(lean['date'])}.
 
@@ -158,6 +172,11 @@ In that Arena, **Diesis {a['version']} placed {ordinal(a['place'])} of {a['check
 {ahead(a)}
 [The ranking and all figures](docs/arena.md)
 """
+
+
+def shown(a):
+    first = [row for row in a["table"] if row["place"] <= max(SHOWN, a["place"])]
+    return "all checkers" if len(first) == a["checkers"] else f"the first {word(len(first))} places" + (" and Lean’s own kernel" if len(first) < len(a["table"]) else "")
 
 
 def in_ranking(a):
@@ -176,10 +195,11 @@ Mathlib on Lean {a['lean']} in **{mathlib['wall']:.2f} seconds** using {word(a['
     out.append("| Rank | Checker | Wrong verdicts | Retired instructions | Wall time | CPU time | Peak RSS |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
     for row in a["table"]:
         ours = row["name"] == OURS
+        row = {**row, **mathlib} if ours else row
         bold, name = ("**" if ours else ""), (f"**Diesis {a['version']}**" if ours else other(row["name"]))
         out.append(f"| {row['place']} | [{name}]({row['job']}) | {row['wrong']} | {bold}{billion(row['instructions'])}{bold} | {bold}{row['wall']:.2f} s{bold} | {row['cpu']:.2f} s | {size(row['memory'])} |\n")
     out.append(f"""
-The table shows the first {word(max(SHOWN, a['place']))} places and Lean’s own kernel. The
+The table shows {shown(a)}. The
 [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
 wrongly accepted proofs, then by wrongly rejected ones, then by Mathlib
 instructions. It converts the count to virtual CPU time at six billion instructions per second.
@@ -241,7 +261,7 @@ def arena_pages(root, a):
     read = lambda name: (root / name).read_text(encoding="utf-8")
     picture = runpy.run_path(str(root / DRAW))
     readme = between("README.md", read("README.md"), BEGIN.format("the Arena"), END.format("the Arena"), in_readme(a))
-    readme = once("README.md", readme, r"checks all of Mathlib in \d+ seconds", f"checks all of Mathlib in {a['workloads']['Mathlib']['wall']:.0f} seconds")
+    readme = once("README.md", readme, r"checks all of Mathlib in [\d.]+ seconds", f"checks all of Mathlib in {rough(a['workloads']['Mathlib']['wall'])} seconds")
     readme = once("README.md", readme, r"Seconds to check all of Mathlib\.[^\"]*", picture["times_said"]())
     yield "README.md", readme
     yield "docs/arena.md", between("docs/arena.md", read("docs/arena.md"), BEGIN.format("the Arena"), END.format("the Arena"), in_ranking(a))
@@ -251,9 +271,9 @@ def arena_pages(root, a):
 
 def version_pages(root, version):
     """Each page that tells people which version to take."""
-    for name, pattern, least in (("README.md", r"(michaelreaton/Diesis@v|> Please update to )\d+\.\d+\.\d+", 2), ("docs/github-action.md", r"(michaelreaton/Diesis@v|in place of `v)\d+\.\d+\.\d+", 5),
-                                 *((project, r"(<Version>)\d+\.\d+\.\d+", 1) for project in PROJECTS)):
-        text, n = re.subn(pattern, lambda m: m.group(1) + version, (root / name).read_text(encoding="utf-8"))
+    for name, pattern, least in (("README.md", r"(michaelreaton/Diesis@|> Please update to )v?[\w.+-]*\w", 2), ("docs/github-action.md", r"(michaelreaton/Diesis@|in place of `)v[\w.+-]*\w", 5),
+                                 *((project, r"(<Version>)[^<]*", 1) for project in PROJECTS)):
+        text, n = re.subn(pattern, lambda m: m.group(1) + ("v" if m.group(1)[-1] in "@`" else "") + version, (root / name).read_text(encoding="utf-8"))
         if n != least:
             raise Unfit(f"{name}: names the version {n} times, and not {least}")
         yield name, text

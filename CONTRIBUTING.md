@@ -188,7 +188,7 @@ it found in other libraries, and its place in the Arena. So each release, and ea
    repair is proposed or merged. What a maintainer wrote, and a new version that may have a repair, it puts into an issue, because somebody has to
    read or try that: run the example of the report before you write *released* into [the list](proving/docs/bugs-found.md). `python3 proving/scripts/bug-reports.py`
    prints all that GitHub says. The list says *Last looked at for version X, on DATE*.
-3. **The Arena.** The same workflow reads the newest published results. The place, the speed and the memory in the README, in its picture, in
+3. **The Arena.** The same workflow reads the newest published results, and writes when a figure has changed. The place, the speed and the memory in the README, in its picture, in
    [docs/arena.md](docs/arena.md) and in [docs/nuget.md](docs/nuget.md) are written from them, and nobody changes them by hand. To do it now, run
    `python3 scripts/update-reports.py`.
 4. **The version.** `python3 scripts/update-reports.py --version X` writes it into the project files and into every example that names a release.

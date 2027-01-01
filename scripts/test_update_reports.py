@@ -19,9 +19,9 @@ def results(**mathlib):
     tests = [{"name": name, "outcome": outcome, "lean_version": "4.38.0-rc1"} for name, outcome in
              (("init-prelude", "accept"), ("init", "accept"), ("mathlib", "accept"), ("bad", "reject"), ("odd", "either"))]
     rows = [{"checker": checker, "test": test["name"], "status": "rejected" if test["outcome"] == "reject" else "accepted", "instructions": billions * 10**9, "wall_time": seconds, "cpu_time": seconds,
-             "max_rss": 2**30, "date": "2027-01-01 01:00:00 UTC", "github_job_url": JOB.format(1), "test_hash": "h", "stdout": TAIL} for checker, (billions, seconds) in mathlib.items() for test in tests]
+             "max_rss": 2**30, "checker_hash": checker, "checker_commit_date": "2026-12-31", "date": "2027-01-01 01:00:00 UTC", "github_job_url": JOB.format(1), "test_hash": "h", "stdout": TAIL} for checker, (billions, seconds) in mathlib.items() for test in tests]
     return {"meta": {"timestamp": "2027-01-01 01:00:11 UTC", "github_action_url": JOB.format(3)}, "tests": tests, "results": rows,
-            "checkers": [{"name": checker, "version": "9.1.0", "threads": 8} for checker in mathlib]}
+            "checkers": [{"name": checker, "version": "9.1.0", "threads": 8, "commit_date": "2026-12-31"} for checker in mathlib]}
 
 
 def small():
@@ -33,6 +33,8 @@ class ArenaTests(unittest.TestCase):
         new = update["keep"](small(), {})
         self.assertEqual((new["place"], new["checkers"], [row["name"] for row in new["table"]], new["faster count"], new["faster"][0]["name"]), (2, 4, ["quick", "diesis", "slow", "official"], 1, "slow"))
         self.assertIn("**Diesis 9.1.0 placed 2nd of 4** on 1 January 2027", update["in_readme"](new))
+        self.assertIn("The table shows all checkers.", update["in_ranking"](new))
+        self.assertIn("same type of machine:", update["in_readme"](new))
 
     def test_a_checker_with_a_wrong_verdict_stands_behind(self):
         arena = small()
@@ -47,6 +49,35 @@ class ArenaTests(unittest.TestCase):
             next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == test)["status"] = status
             with self.assertRaises(update["Unfit"], msg=test):
                 update["keep"](arena, {})
+
+    def test_nothing_is_written_from_results_that_are_not_whole(self):
+        def less(arena):
+            arena["results"].pop()
+
+        def old(arena):
+            next(c for c in arena["checkers"] if c["name"] == "diesis")["commit_date"] = None
+
+        def negative(arena):
+            next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == "init")["wall_time"] = -3.5
+
+        def alone(arena):
+            next(c for c in arena["checkers"] if c["name"] == "diesis")["threads"] = 1
+
+        for change in (less, old, negative, alone):
+            arena = small()
+            change(arena)
+            with self.assertRaises(update["Unfit"], msg=change.__name__):
+                update["keep"](arena, {})
+
+    def test_a_checker_without_a_count_can_be_faster_and_a_timeout_ends_a_tie(self):
+        arena = results(aaa=(80, 10.0), diesis=(80, 13.0), official=(90, 30.0), b=(91, 40.0), c=(92, 40.0), d=(93, 40.0), e=(94, 40.0))
+        with self.assertRaises(update["Unfit"]):
+            update["keep"](arena, {})
+        next(r for r in arena["results"] if r["checker"] == "aaa" and r["test"] == "init-prelude")["status"] = "timeout"
+        self.assertEqual(update["keep"](arena, {})["place"], 1)
+        next(r for r in arena["results"] if r["checker"] == "aaa" and r["test"] == "mathlib")["instructions"] = 0
+        new = update["keep"](arena, {})
+        self.assertEqual((new["place"], new["faster count"]), (1, 1))
 
     def test_what_comes_from_elsewhere_has_to_have_the_form_that_we_expect(self):
         for name, job in (("quick](https://example.org)", JOB.format(1)), ("<b>quick</b>", JOB.format(1)), ("quick", "https://example.org/job/2"), ("quick", JOB.format(1) + "?a")):

@@ -10,8 +10,8 @@ reports = runpy.run_path(str(ROOT / "scripts/check-reports.py"))
 OWN = "https://github.com/them/it/"
 
 
-def pull(number, state="open", merged=None, body="Fixes #7", own=OWN):
-    return {"event": "cross-referenced", "created_at": "2026-12-28T10:00:00Z",
+def pull(number, state="open", merged=None, body="Fixes #7", own=OWN, when="2026-12-31T10:00:00Z"):
+    return {"event": "cross-referenced", "created_at": when,
             "source": {"issue": {"html_url": f"{own}pull/{number}", "state": state, "title": "A repair", "body": body, "pull_request": {"merged_at": merged}}}}
 
 
@@ -20,8 +20,8 @@ def comment(who, when="2026-12-31T10:00:00Z"):
 
 
 def judge(state, *events, closed=None):
-    issue = {"state": "closed" if closed else "open", "state_reason": closed}
-    return bugs["judge"](state, "them/it", 7, issue, list(events), "2026-12-31")
+    issue = {"state": "closed" if closed else "open", "state_reason": closed, "closed_at": "2026-12-29T08:00:01Z" if closed else None}
+    return bugs["judge"](state, "them/it", 7, issue, list(events), "2026-12-31T00:00:00Z")
 
 
 class JudgeTests(unittest.TestCase):
@@ -34,7 +34,29 @@ class JudgeTests(unittest.TestCase):
         new, needs = judge("open", pull(9))
         self.assertEqual((new, needs), (f"open. A [repair]({OWN}pull/9) is proposed", []))
         self.assertEqual(judge(new, pull(9)), (None, []))
-        self.assertEqual(judge(new, pull(9), pull(10))[1], [f"one more repair is proposed: {OWN}pull/10"])
+        self.assertEqual(judge(new, pull(9), pull(10))[1], [f"{OWN}pull/10 proposes one more repair"])
+
+    def test_which_repair_closed_a_report_has_to_be_clear(self):
+        merged = pull(9, "closed", "2026-12-29T08:00:00Z")
+        for events in ((merged, {"event": "reopened", "created_at": "2026-12-29T09:00:00Z"}), (merged, pull(10, "closed", "2026-12-29T07:00:00Z")), (pull(9, "closed", "2026-12-20T08:00:00Z"),)):
+            new, needs = judge("open", *events, closed="completed")
+            self.assertEqual((new, len(needs)), (None, 1), events)
+        self.assertEqual(judge("open", pull(9), closed="not_planned")[0], None)
+
+    def test_what_somebody_has_looked_at_does_not_come_back(self):
+        old = "2026-12-30T10:00:00Z"
+        self.assertEqual(judge("open", pull(9, body="like #7", when=old), comment("MEMBER", old)), (None, []))
+        self.assertEqual(len(judge(f"[repaired]({OWN}pull/9) on 29 Dec", comment("MEMBER"), closed="completed")[1]), 1)
+
+    def test_no_answer_is_no_good_news(self):
+        for answer, found in (("It: timed out", None), ("It: 1.0 (2026-12-01)", []), ("It: 1.0 (2026-12-01), 1.1 (2026-12-29)", ["1.1"])):
+            bugs["versions_since"].__globals__["versions"] = lambda library, answer=answer: answer
+            self.assertEqual(bugs["versions_since"]("It", "2026-12-29"), found)
+        pages = {1: [{"event": "labeled"}] * 100, 2: [comment("OWNER")]}
+        bugs["timeline"].__globals__["github"] = lambda path: pages.get(int(path.rsplit("=", 1)[1]), {"error": "no"})
+        self.assertEqual(len(bugs["timeline"]("them/it", 7)), 101)
+        del pages[2]
+        self.assertIsNone(bugs["timeline"]("them/it", 7))
 
     def test_what_is_in_doubt_is_for_a_person(self):
         for events, closed in (((), "completed"), ((), "not_planned"), ((pull(9, "closed", "2026-12-29T08:00:00Z"),), "not_planned"), ((pull(9, body="like #7"),), None), ((pull(9, body="Fixes #70"),), None),
@@ -52,7 +74,9 @@ class JudgeTests(unittest.TestCase):
     def test_the_sentences_follow_the_tables(self):
         page, readme = ((ROOT / name).read_text(encoding="utf-8") for name in (reports["BUGS"], reports["README"]))
         self.assertEqual((reports["with_numbers"](page, page), reports["with_numbers"](readme, page)), (page, readme))
-        changed = page.replace("| open |", f"| [repaired]({OWN}pull/9) on 29 Dec |", 1)
+        first = next(line for line in page.splitlines() if reports["states_of"](line))
+        other = "open" if reports["states_of"](first)[0] in ("repaired", "released") else f"[repaired]({OWN}pull/9) on 29 Dec"
+        changed = page.replace(first, first.rstrip("|").rsplit("|", 1)[0] + f"| {other} |")
         self.assertTrue(list(reports["check_bugs"](changed, readme)))
         self.assertEqual(list(reports["check_bugs"](reports["with_numbers"](changed, changed), reports["with_numbers"](readme, changed))), [])
 

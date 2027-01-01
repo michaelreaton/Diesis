@@ -21,12 +21,14 @@ THEMES = {
     "dark": dict(ink="#f0f6fc", soft="#9198a1", line="#3d444d", card="#151b23", accent="#a792ff", good="#3fb950", bar="#59636e",
                  from_="#8a6dff", to="#d07bf0"),
 }
+rough = lambda seconds: f"{seconds:.0f}" if seconds >= 9.5 else f"{seconds:.1f}".removesuffix(".0")
 ARENA = json.loads((OUT / "arena.json").read_text(encoding="utf-8"))
 LEAN, OURS = next(row["wall"] for row in ARENA["table"] if row["name"] == "official"), ARENA["workloads"]["Mathlib"]
+THREADS = {2: "two", 4: "four", 8: "eight"}.get(ARENA["workers"], ARENA["workers"])
 SECONDS = [  # Mathlib
     ("Lean's kernel", "one thread", LEAN, f"{LEAN:.0f} s"),
-    ("Diesis", "processor time of its eight threads", OURS["cpu"], f"{OURS['cpu']:.0f} s"),
-    ("Diesis", "on the clock", OURS["wall"], f"{OURS['wall']:.0f} s"),
+    ("Diesis", f"processor time of its {THREADS} threads", OURS["cpu"], f"{rough(OURS['cpu'])} s"),
+    ("Diesis", "on the clock", OURS["wall"], f"{rough(OURS['wall'])} s"),
 ]
 METHODS = 202185  # in the 99 libraries of proving/docs/progress.md
 MODELS = [
@@ -99,7 +101,7 @@ def times(c):
     for who, what, seconds, says in SECONDS:
         y += 34
         ours = who == "Diesis"
-        length = round(widest * seconds / SECONDS[0][2], 1)
+        length = max(8, round(widest * seconds / max(row[2] for row in SECONDS), 1))
         out.append(f'<text x="0" y="{y}" font-family="{SANS}" font-size="14" fill="{c["soft"]}"><tspan fill="{c["ink"]}" '
                    f'font-weight="600">{html.escape(who, quote=False)}</tspan>, {what}</text>')
         out.append(f'<path d="M{left} {y - 14}h{length - 4:.1f}a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-{length - 4:.1f}z" '
@@ -109,8 +111,8 @@ def times(c):
 
 
 def times_said():
-    lean, processor, clock = (round(seconds) for _, _, seconds, _ in SECONDS)
-    return f"Seconds to check all of Mathlib. Lean's kernel with one thread: {lean}. Diesis: {processor} of processor time over eight threads, and {clock} on the clock."
+    lean, processor, clock = (rough(seconds) for _, _, seconds, _ in SECONDS)
+    return f"Seconds to check all of Mathlib. Lean's kernel with one thread: {lean}. Diesis: {processor} of processor time over {THREADS} threads, and {clock} on the clock."
 
 
 def bars(c, title, rows, whole, footer, said):
@@ -155,12 +157,18 @@ def badge(left, left_width, right, right_width, colour):
     ])
 
 
-def main():
+def pictures():
+    """The name of each file, and what is in it."""
     for theme, colours in THEMES.items():
         for name, draw in (("banner", banner), ("how-it-works", way), ("progress", progress), ("kernel", kernel), ("mathlib", times)):
-            (OUT / f"{name}-{theme}.svg").write_text(draw(colours), encoding="utf-8")
+            yield f"{name}-{theme}.svg", draw(colours)
     for name, *parts in BADGES:
-        (OUT / f"badge-{name}.svg").write_text(badge(*parts), encoding="utf-8")
+        yield f"badge-{name}.svg", badge(*parts)
+
+
+def main():
+    for name, text in pictures():
+        (OUT / name).write_text(text, encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

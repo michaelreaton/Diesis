@@ -29,18 +29,24 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # To see when somebody last said in the list of bugs that they had looked.
+          fetch-depth: 0
 
       - name: The place and the times in the Lean Kernel Arena
+        id: arena
         run: python3 -B scripts/update-reports.py
 
       # Also when the Arena says something for which there are no words yet.
       - name: What became of the bugs in other libraries
+        id: bugs
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B proving/scripts/bug-reports.py --write --needs "$RUNNER_TEMP/needs.md"
 
       - name: Commit what changed
+        id: publish
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
@@ -53,25 +59,30 @@ jobs:
             commit -q -m 'Bring the reports about the Arena and the bugs up to date'
           git push origin HEAD:main
 
+      # Only when main has what this run found out, or the issue would speak about a page that nobody sees.
       - name: Ask somebody to look at the rest
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.bugs.outcome == 'success' && steps.publish.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: Reports that somebody has to look at
+          ARENA: ${{ steps.arena.outcome }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [[ -f "$RUNNER_TEMP/needs.md" ]] || exit 0
+          if [[ "$ARENA" != success ]]; then
+            echo "- The results of the Lean Kernel Arena have something for which \`scripts/update-reports.py\` has no words, so they were not written. [The log]($RUN) says what." >> "$RUNNER_TEMP/needs.md"
+          fi
           number="$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')"
           if [[ ! -s "$RUNNER_TEMP/needs.md" ]]; then
             if [[ -n "$number" ]]; then gh issue close "$number" --comment 'Nothing is left to look at.'; fi
             exit 0
           fi
           {
-            echo 'This is what a script cannot decide about [the bugs that Diesis found](../blob/main/proving/docs/bugs-found.md):'
+            echo 'This is what a script cannot decide about [the bugs that Diesis found](../blob/main/proving/docs/bugs-found.md) and our place in the Arena:'
             echo
             cat "$RUNNER_TEMP/needs.md"
             echo
-            echo 'Change the state in the list if it has to change, and the date in "Last looked at". Then this issue closes itself.'
+            echo 'Change the state in the list if it has to change, and the sentence "Last looked at". What happened before that change counts as looked at, and when nothing is left this issue closes itself.'
           } > "$RUNNER_TEMP/body.md"
           if [[ -z "$number" ]]; then
             gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"

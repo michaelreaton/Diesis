@@ -19,7 +19,7 @@ class ReportTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
-        pictures = [f"docs/images/{name}-{theme}.svg" for name in ("progress", "kernel", "mathlib") for theme in ("light", "dark")]
+        pictures = [f"docs/images/{path.name}" for path in (ROOT / "docs/images").glob("*.svg")]
         for name in (reports["README"], reports["PROGRESS"], reports["BUGS"], reports["DRAW"], update["ARENA"], "docs/arena.md", "docs/nuget.md", "docs/github-action.md", *reports["PROJECTS"], *pictures):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.root / name)
@@ -33,15 +33,27 @@ class ReportTests(unittest.TestCase):
         self.assertIn(before, text)
         path.write_text(text.replace(before, after, 1), encoding="utf-8")
 
+    def change_state(self, state, numbers=False):
+        """Gives the first report another state, whatever it has today, and with `numbers` the sentences as well."""
+        text = (self.root / reports["BUGS"]).read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if reports["states_of"](line))
+        text = text.replace(line, f"{line.rstrip().rstrip('|').rstrip().rsplit(' | ', 1)[0]} | {state} |")
+        (self.root / reports["BUGS"]).write_text(reports["with_numbers"](text, text) if numbers else text, encoding="utf-8")
+        if numbers:
+            readme = (self.root / reports["README"]).read_text(encoding="utf-8")
+            (self.root / reports["README"]).write_text(reports["with_numbers"](readme, text), encoding="utf-8")
+
     def test_what_is_in_the_repository_agrees(self):
         self.assertEqual(self.wrong(), [])
 
     def test_a_report_that_changes_its_state_changes_the_numbers(self):
-        self.change(reports["BUGS"], "| open |", "| [released](https://example.org) today |")
+        self.change_state("open", numbers=True)
+        self.assertEqual(self.wrong(), [])
+        self.change_state("[released](https://example.org) today")
         self.assertEqual([w.split(":")[0] for w in self.wrong()], [reports["BUGS"], reports["README"]])
 
     def test_a_state_that_is_none_is_named(self):
-        self.change(reports["BUGS"], "| open |", "| sleeping |")
+        self.change_state("sleeping")
         self.assertIn(f"{reports['BUGS']}: 'sleeping' is no state of a report", self.wrong())
 
     def test_a_new_count_has_to_be_in_every_place(self):
@@ -70,7 +82,7 @@ class ReportTests(unittest.TestCase):
         figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))
         place = f"placed {update['ordinal'](figures['place'])} of"
         for name in ("README.md", "docs/arena.md", "docs/nuget.md"):
-            self.change(name, place, "placed 1st of")
+            self.change(name, place, "placed 99th of")
         self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/arena.md", "docs/nuget.md"])
 
     def test_the_picture_of_the_times_has_the_figures_of_the_arena(self):
@@ -82,8 +94,20 @@ class ReportTests(unittest.TestCase):
     def test_every_example_names_the_version_of_the_packages(self):
         for name in ("README.md", "docs/github-action.md"):
             path = self.root / name
-            path.write_text(re.sub(r"Diesis@v\d+\.\d+\.\d+", "Diesis@v1.0.0", path.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+            path.write_text(re.sub(r"(Diesis@v\d+\.\d+\.\d+)", r"\1-rc1", path.read_text(encoding="utf-8"), count=1), encoding="utf-8")
         self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/github-action.md"])
+
+    def test_a_proposed_repair_changes_the_sentence(self):
+        self.change_state("open", numbers=True)
+        self.change_state("open. A [repair](https://example.org) is proposed")
+        self.assertEqual(len(self.wrong()), 1)
+        self.change_state("open. A [repair](https://example.org) is proposed", numbers=True)
+        self.assertEqual(self.wrong(), [])
+
+    def test_a_share_has_to_fit_its_count(self):
+        share = f"{100 * runpy.run_path(str(self.root / reports['DRAW']))['MODELS'][-1][2] / runpy.run_path(str(self.root / reports['DRAW']))['METHODS']:.0f} %.\""
+        self.change(reports["README"], share, "99 %.\"")
+        self.assertEqual(len(self.wrong()), 1)
 
     def test_the_packages_have_one_version(self):
         text = (self.root / reports["PROJECTS"][0]).read_text(encoding="utf-8")
