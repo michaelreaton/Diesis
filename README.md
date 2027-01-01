@@ -126,7 +126,7 @@ We want one for all C# code that has a definite meaning. This is how far we are,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/progress-dark.svg">
-  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 47,844, 24 %." src="docs/images/progress-light.svg" width="816">
+  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 48,030, 24 %." src="docs/images/progress-light.svg" width="816">
 </picture>
 
 **[The progress report](proving/docs/progress.md)** has the count for each library, what stops the other methods, and what comes next. We count again for

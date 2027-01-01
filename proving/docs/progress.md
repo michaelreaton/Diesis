@@ -6,7 +6,7 @@ all C# code that has a definite meaning. This page says how far we are. We count
 <!-- the count: written by proving/scripts/count-models.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/progress-dark.svg">
-  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 47,844, 24 %." src="../../docs/images/progress-light.svg" width="816">
+  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 48,030, 24 %." src="../../docs/images/progress-light.svg" width="816">
 </picture>
 
 | Version | Date | Methods with a model | Of all 202,185 | Without the generic ones |
@@ -15,18 +15,19 @@ all C# code that has a definite meaning. This page says how far we are. We count
 | 2.1.0 | 27 December 2026 | 39,682 | 19.6 % | 24.5 % |
 | 2.1.1 | 28 December 2026 | 39,636 | 19.6 % | 24.5 % |
 | 2.2.0 | 31 December 2026 | 47,873 | 23.7 % | 29.6 % |
-| 2.3.0 | 1 January 2027 | 47,844 | 23.7 % | 29.6 % |
+| 2.3.0 | 1 January 2027 | 48,030 | 23.8 % | 29.7 % |
 
-Last counted for version 2.3.0, on 31 December 2026.
+Last counted for version 2.3.0, on 1 January 2027.
 
 - 40,356 of the methods have no model because they are generic, such as `Max<T>`. Diesis reads these for one concrete type at a time, such as `Max<int>`, and the count
   asks for none. They count as not read, and the last column leaves them out.
-- 3,079 of the 47,844 have a model under a condition that Diesis names, such as that two arrays are not the same one.
+- 3,082 of the 48,030 have a model under a condition that Diesis names, such as that two arrays are not the same one.
 <!-- end of the count -->
 
-- Versions 2.1.1 and 2.3.0 have fewer than the ones before them. We took models away that [did not say what .NET does](../../docs/changes.md#changes-in-211), or that
-  [could not be known to say it](../../docs/changes.md#changes-in-230). A smaller number is better than a wrong model, and that will happen again. Of the 29 that 2.3.0 has less, 19 need a library that is
-  not beside the others in our count, so that nobody can say which type they mean. For 18 of them we put it there, and then they have their model.
+- From version 2.3.0 on, we count each library with what it needs beside it; counted as before, 2.3.0 has 47,844 models, 29 fewer than 2.2.0.
+- Versions 2.1.1 and 2.3.0 lost models that the ones before them had. Those [did not say what .NET does](../../docs/changes.md#changes-in-211), or
+  [could not be known to say it](../../docs/changes.md#changes-in-230). A smaller number is better than a wrong model, and that will happen again. Of the 29, 19 have their
+  model back, because the library with the type that they use now lies beside theirs.
 - **A model is not a proof.** It is what a proof can be about.
 
 ## What works, and what is next
@@ -62,8 +63,8 @@ And because the step from compiled code to Lean is [tested and not proved](compi
 
 | | Methods | Counted on |
 |---|---:|---|
-| `Diesis.Core`, all methods that a person wrote | 2,632 | 31 December 2026 |
-| Have a model | 536 | 31 December 2026 |
+| `Diesis.Core`, all methods that a person wrote | 2,632 | 1 January 2027 |
+| Have a model | 536 | 1 January 2027 |
 | Have a proof about their answers | 7 | 31 December 2026 |
 
 The count is for the kernel of version 2.3.0, built for Lean 4.38.0-rc1. 26 of the 536 have a model under a condition. The seven are in
@@ -76,19 +77,19 @@ do, and its proof.
 ## What stops the other methods
 
 <!-- what stops them: written by proving/scripts/count-models.py -->
-The first thing that Diesis met and cannot read, for the 113,985 methods that are not generic and have no model. Many of them hold more than one
+The first thing that Diesis met and cannot read, for the 113,799 methods that are not generic and have no model. Many of them hold more than one
 such thing, so a step that removes one reason gives fewer models than the number beside it.
 
 | Reason | Methods |
 |---|---:|
-| Which method runs is not known before the program runs: interfaces, virtual methods, delegates | 25,898 |
-| An array or object that is changed and that more than one place can reach | 20,855 |
-| Static fields, and constructors whose class Diesis cannot read | 20,041 |
-| Direct work with memory: pointers, layouts, instructions of the processor | 17,969 |
-| What only the running program knows about a type | 10,627 |
-| A reference that may be null where nothing says so | 7,910 |
-| No code to read, because it is not C# or in an assembly that was missing | 4,585 |
-| Other reasons | 6,100 |
+| Which method runs is not known before the program runs: interfaces, virtual methods, delegates | 26,694 |
+| An array or object that is changed and that more than one place can reach | 21,164 |
+| Static fields, and constructors whose class Diesis cannot read | 20,400 |
+| Direct work with memory: pointers, layouts, instructions of the processor | 18,282 |
+| What only the running program knows about a type | 10,708 |
+| A reference that may be null where nothing says so | 8,018 |
+| No code to read, because it is not C# or in an assembly that was missing | 2,353 |
+| Other reasons | 6,180 |
 <!-- end of what stops them -->
 
 ## How we count
@@ -122,15 +123,15 @@ The share is of the methods that are not generic.
 | BitFaster.Caching | 2.6.1 | 1,120 | 76 | 1,003 | 65 % |
 | IdGen | 3.0.7 | 81 | 52 | 0 | 64 % |
 | MurmurHash | 1.0.3 | 85 | 51 | 1 | 61 % |
+| ScottPlot | 5.1.59 | 5,826 | 3,358 | 273 | 60 % |
 | S2Geometry | 1.0.3 | 779 | 426 | 74 | 60 % |
 | OpenTK.Mathematics | 4.9.4 | 3,764 | 2,260 | 1 | 60 % |
-| ScottPlot | 5.1.59 | 5,826 | 3,333 | 273 | 60 % |
-| SharpDX.Mathematics | 4.2.0 | 1,857 | 971 | 0 | 52 % |
+| SharpDX.Mathematics | 4.2.0 | 1,857 | 977 | 0 | 53 % |
 | Fractions | 8.3.2 | 198 | 103 | 0 | 52 % |
+| Spectre.Console | 0.57.2 | 1,907 | 811 | 293 | 50 % |
 | LanguageExt.Core | 4.4.9 | 20,208 | 1,393 | 17,427 | 50 % |
 | NAudio.Core | 3.4.0 | 1,669 | 801 | 28 | 49 % |
 | PublicHoliday | 4.2.0 | 1,425 | 688 | 2 | 48 % |
-| Spectre.Console | 0.57.2 | 1,907 | 761 | 293 | 47 % |
 | MonoGame.Framework | 3.8.6.1 | 4,404 | 1,772 | 194 | 42 % |
 | ICSharpCode.SharpZipLib | 1.4.2 | 1,385 | 575 | 10 | 42 % |
 | Nethermind.Evm.Precompiles | 2.3.0 | 246 | 99 | 3 | 41 % |
@@ -164,7 +165,7 @@ The share is of the methods that are not generic.
 | Google.Protobuf | 3.37.1 | 3,257 | 783 | 359 | 27 % |
 | MongoDB.Bson | 3.14.2 | 4,200 | 898 | 772 | 26 % |
 | IPAddressRange | 6.3.0 | 84 | 22 | 0 | 26 % |
-| Terminal.Gui | 2.6.0 | 6,325 | 1,504 | 529 | 26 % |
+| Terminal.Gui | 2.6.0 | 6,325 | 1,506 | 529 | 26 % |
 | OxyPlot | 2.2.1 | 1,606 | 383 | 115 | 26 % |
 | Neo.VM | 3.11.5 | 547 | 136 | 10 | 25 % |
 | CsvHelper | 34.1.0 | 865 | 158 | 238 | 25 % |
@@ -173,33 +174,33 @@ The share is of the methods that are not generic.
 | NewId | 4.0.1 | 99 | 24 | 0 | 24 % |
 | DateTimeExtensions | 6.0.3 | 682 | 163 | 5 | 24 % |
 | NodaMoney | 2.11.0 | 454 | 105 | 2 | 23 % |
+| MessagePack | 4.1.2 | 2,476 | 174 | 1,725 | 23 % |
 | Microsoft.Extensions.Primitives | 5.0.1 | 183 | 40 | 10 | 23 % |
 | Open.Numeric.Primes | 4.0.4 | 192 | 36 | 34 | 23 % |
-| MessagePack | 4.1.2 | 2,476 | 170 | 1,725 | 23 % |
 | NCrontab | 3.4.0 | 55 | 10 | 10 | 22 % |
 | Nethermind.Serialization.Rlp | 2.3.0 | 1,067 | 193 | 186 | 22 % |
 | Nethermind.Trie | 2.3.0 | 1,291 | 269 | 57 | 22 % |
+| Semver | 3.0.0 | 286 | 59 | 6 | 21 % |
 | System.Collections | .NET 10.0.16 | 725 | 12 | 667 | 21 % |
-| Akka | 1.5.76 | 4,324 | 721 | 731 | 20 % |
-| Semver | 3.0.0 | 286 | 56 | 6 | 20 % |
+| Akka | 1.5.76 | 4,324 | 722 | 731 | 20 % |
 | Ulid | 2.0.1 | 67 | 13 | 2 | 20 % |
 | DotNetty.Common | 0.7.6 | 1,042 | 163 | 204 | 19 % |
 | Crc32.NET | 2.1.0 | 63 | 12 | 0 | 19 % |
 | Nethermind.Consensus | 2.3.0 | 2,249 | 402 | 126 | 19 % |
-| Quartz | 4.10.1 | 7,262 | 1,274 | 444 | 19 % |
+| Quartz | 4.10.1 | 7,262 | 1,280 | 444 | 19 % |
 | Enums.NET | 5.0.0 | 967 | 68 | 602 | 19 % |
 | Nethermind.Blockchain | 2.3.0 | 2,531 | 442 | 121 | 18 % |
 | NumSharp | 0.81.0 | 21,335 | 3,473 | 2,127 | 18 % |
-| ClosedXML | 0.105.1 | 6,432 | 1,029 | 310 | 17 % |
-| Neo.Extensions | 3.11.6 | 103 | 15 | 13 | 17 % |
+| ClosedXML | 0.105.1 | 6,432 | 1,099 | 310 | 18 % |
+| Neo.Extensions | 3.11.6 | 103 | 16 | 13 | 18 % |
 | Ical.Net | 5.2.4 | 1,182 | 175 | 118 | 16 % |
 | K4os.Compression.LZ4 | 1.3.10 | 350 | 56 | 8 | 16 % |
+| Neo | 3.11.6 | 2,207 | 345 | 96 | 16 % |
 | System.Text.Json | .NET 10.0.16 | 3,411 | 456 | 608 | 16 % |
+| Nerdbank.Streams | 2.14.416 | 883 | 130 | 78 | 16 % |
 | ExtendedNumerics.BigDecimal | 3004.0.1.330 | 193 | 31 | 0 | 16 % |
-| Neo | 3.11.6 | 2,207 | 337 | 96 | 16 % |
 | Nethermind.TxPool | 2.3.0 | 1,156 | 135 | 301 | 16 % |
 | Nethermind.Crypto | 2.3.0 | 237 | 36 | 5 | 16 % |
-| Nerdbank.Streams | 2.14.416 | 883 | 120 | 78 | 15 % |
 | Hashids.net | 1.7.0 | 38 | 5 | 3 | 14 % |
 | System.Formats.Cbor | .NET 10.0.16 | 271 | 37 | 6 | 14 % |
 | Nethermind.Serialization.Json | 2.3.0 | 422 | 53 | 41 | 14 % |

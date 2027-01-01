@@ -1,13 +1,13 @@
 {
  "version": "2.3.0",
- "counted": "2026-12-31",
+ "counted": "2027-01-01",
  "libraries": {
   "Akka": {
    "version": "1.5.76",
-   "model": 716,
+   "model": 717,
    "condition": 5,
    "generic": 731,
-   "refused": 2872
+   "refused": 2871
   },
   "BitFaster.Caching": {
    "version": "2.6.1",
@@ -39,10 +39,10 @@
   },
   "ClosedXML": {
    "version": "0.105.1",
-   "model": 1002,
-   "condition": 27,
+   "model": 1070,
+   "condition": 29,
    "generic": 310,
-   "refused": 5093
+   "refused": 5023
   },
   "Combinatorics": {
    "version": "2.0.0",
@@ -249,10 +249,10 @@
   },
   "MessagePack": {
    "version": "4.1.2",
-   "model": 153,
+   "model": 157,
    "condition": 17,
    "generic": 1725,
-   "refused": 581
+   "refused": 577
   },
   "Microsoft.Extensions.Primitives": {
    "version": "5.0.1",
@@ -305,10 +305,10 @@
   },
   "Neo": {
    "version": "3.11.6",
-   "model": 323,
+   "model": 331,
    "condition": 14,
    "generic": 96,
-   "refused": 1774
+   "refused": 1766
   },
   "Neo.Cryptography.BLS12_381": {
    "version": "3.9.0",
@@ -319,10 +319,10 @@
   },
   "Neo.Extensions": {
    "version": "3.11.6",
-   "model": 14,
+   "model": 15,
    "condition": 1,
    "generic": 13,
-   "refused": 75
+   "refused": 74
   },
   "Neo.IO": {
    "version": "3.11.6",
@@ -347,10 +347,10 @@
   },
   "Nerdbank.Streams": {
    "version": "2.14.416",
-   "model": 118,
+   "model": 128,
    "condition": 2,
    "generic": 78,
-   "refused": 685
+   "refused": 675
   },
   "Nethermind.Blockchain": {
    "version": "2.3.0",
@@ -536,10 +536,10 @@
   },
   "Quartz": {
    "version": "4.10.1",
-   "model": 1163,
+   "model": 1169,
    "condition": 111,
    "generic": 444,
-   "refused": 5544
+   "refused": 5538
   },
   "RoaringBitmap": {
    "version": "0.0.9",
@@ -557,17 +557,17 @@
   },
   "ScottPlot": {
    "version": "5.1.59",
-   "model": 3126,
+   "model": 3151,
    "condition": 207,
    "generic": 273,
-   "refused": 2220
+   "refused": 2195
   },
   "Semver": {
    "version": "3.0.0",
-   "model": 56,
+   "model": 59,
    "condition": 0,
    "generic": 6,
-   "refused": 224
+   "refused": 221
   },
   "SharpCompress": {
    "version": "0.50.12",
@@ -578,10 +578,10 @@
   },
   "SharpDX.Mathematics": {
    "version": "4.2.0",
-   "model": 783,
+   "model": 789,
    "condition": 188,
    "generic": 0,
-   "refused": 886
+   "refused": 880
   },
   "Silk.NET.Maths": {
    "version": "2.23.0",
@@ -606,10 +606,10 @@
   },
   "Spectre.Console": {
    "version": "0.57.2",
-   "model": 756,
+   "model": 806,
    "condition": 5,
    "generic": 293,
-   "refused": 853
+   "refused": 803
   },
   "Sqids": {
    "version": "3.2.1",
@@ -662,10 +662,10 @@
   },
   "Terminal.Gui": {
    "version": "2.6.0",
-   "model": 1461,
-   "condition": 43,
+   "model": 1462,
+   "condition": 44,
    "generic": 529,
-   "refused": 4292
+   "refused": 4290
   },
   "TimeZoneConverter": {
    "version": "8.0.1",
@@ -697,21 +697,21 @@
   }
  },
  "reasons": {
-  "no code": 4585,
-  "static": 20041,
-  "calls": 25898,
-  "types": 10627,
-  "memory": 17969,
-  "null": 7910,
-  "shared": 20855,
-  "other": 6100
+  "no code": 2353,
+  "static": 20400,
+  "calls": 26694,
+  "types": 10708,
+  "memory": 18282,
+  "null": 8018,
+  "shared": 21164,
+  "other": 6180
  },
  "kernel": {
   "lean": "4.38.0-rc1",
   "model": 510,
   "condition": 26,
-  "generic": 0,
-  "refused": 2096
+  "generic": 102,
+  "refused": 1994
  },
  "history": [
   {
@@ -737,7 +737,7 @@
   {
    "version": "2.3.0",
    "date": "2027-01-01",
-   "models": 47844
+   "models": 48030
   }
  ],
  "by hand": {
@@ -767,11 +767,11 @@
   "numbers in sentences": [
    {
     "version": "2.3.0",
-    "models": 47844,
+    "models": 48030,
     "numbers": [
+     47844,
      29,
-     19,
-     18
+     19
     ]
    }
   ]
