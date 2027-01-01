@@ -35,10 +35,11 @@ MODELS = [
     ("2.0.0", "26 December", 30648),
     ("2.1.1", "28 December", 39636),
     ("2.2.0", "31 December", 47873),
+    ("2.3.0", "1 January", 47844),
 ]
-KERNEL = 2629  # methods of Diesis.Core of 2.2.0 for Lean 4.38.0-rc1, as proving/docs/progress.md has them
+KERNEL = 2632  # methods of Diesis.Core of 2.3.0 for Lean 4.38.0-rc1, as proving/docs/progress.md has them
 KERNEL_STEPS = [
-    ("Has a model", "in Lean", 535),
+    ("Has a model", "in Lean", 536),
     ("Has a proof", "in Lean", 7),
 ]
 BADGES = [  # file, words on the left and on the right with their widths, colour

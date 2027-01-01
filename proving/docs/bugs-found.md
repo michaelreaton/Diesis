@@ -8,7 +8,7 @@ proposed a repair. We tried each repair that is out with the example of its repo
 
 **State** says what the maintainers have answered: *open* means that nobody has confirmed the report yet, *confirmed* that a maintainer
 agrees, *repaired* that the repair is in their source, *released* that a version with it is out, and *declined* that they see it as intended.
-Last looked at for version 2.2.0, on 31 December 2026.
+Last looked at for version 2.3.0, on 1 January 2027.
 
 ## Found in a model that Diesis wrote
 

@@ -42,8 +42,8 @@ Diesis is two things in one tool: **a prover for C# methods**, and the **indepen
 [Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 13 seconds.
 
 > [!IMPORTANT]
-> Please update to 2.2.0. Versions 2.0.0 to 2.1.1 can accept a proof of `False` from a large file made for it, [when several workers check it](docs/changes.md#changes-in-220),
-> and some of their models of C# methods did not say what .NET does. Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
+> Please update to 2.3.0. Some models of C# methods in all versions before it [did not say what .NET does](docs/changes.md#changes-in-230). Versions 2.0.0 to 2.1.1 can also accept a proof of `False` from a
+> large file made for it, [when several workers check it](docs/changes.md#changes-in-220). Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
 
 <a id="proof-driven-development"></a>
 
@@ -126,7 +126,7 @@ We want one for all C# code that has a definite meaning. This is how far we are,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/progress-dark.svg">
-  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %." src="docs/images/progress-light.svg" width="816">
+  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 47,844, 24 %." src="docs/images/progress-light.svg" width="816">
 </picture>
 
 **[The progress report](proving/docs/progress.md)** has the count for each library, what stops the other methods, and what comes next. We count again for
@@ -202,7 +202,7 @@ the proofs have to be written. This is how far we are:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/kernel-dark.svg">
-  <img alt="Of the 2,629 methods of Diesis's own kernel, 535 have a model in Lean, 20 %, and 7 have a proof about their answers." src="docs/images/kernel-light.svg" width="816">
+  <img alt="Of the 2,632 methods of Diesis's own kernel, 536 have a model in Lean, 20 %, and 7 have a proof about their answers." src="docs/images/kernel-light.svg" width="816">
 </picture>
 
 - **Proved so far:** [four small calculations](proving/kernel/README.md) in seven methods, for every input that the kernel can give them. Among them are the keys under which the kernel remembers answers. Every test run compares these
@@ -242,7 +242,7 @@ A wrong proof, a `sorry` or a new axiom fails the run and is marked at its line:
 ```yaml
     steps:
       - uses: actions/checkout@v7
-      - uses: michaelreaton/Diesis@v2.2.0
+      - uses: michaelreaton/Diesis@v2.3.0
 ```
 
 <a id="give-it-to-an-ai-agent"></a>**From an AI agent** such as Claude Code, through a

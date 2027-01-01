@@ -5,7 +5,7 @@ all C# code that has a definite meaning. This page says how far we are. We count
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/progress-dark.svg">
-  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %." src="../../docs/images/progress-light.svg" width="816">
+  <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 47,844, 24 %." src="../../docs/images/progress-light.svg" width="816">
 </picture>
 
 | Version | Out on | Methods with a model | Of all 202,185 | Without the generic ones |
@@ -14,14 +14,16 @@ all C# code that has a definite meaning. This page says how far we are. We count
 | 2.1.0 | 27 December 2026 | 39,682 | 19.6 % | 24.5 % |
 | 2.1.1 | 28 December 2026 | 39,636 | 19.6 % | 24.5 % |
 | 2.2.0 | 31 December 2026 | 47,873 | 23.7 % | 29.6 % |
+| 2.3.0 | 1 January 2027 | 47,844 | 23.7 % | 29.6 % |
 
-Last counted for version 2.2.0, on 31 December 2026.
+Last counted for version 2.3.0, on 31 December 2026.
 
-- Version 2.1.1 has fewer than 2.1.0, because we took models away that [did not say what .NET does](../../docs/changes.md#changes-in-211). A smaller
-  number is better than a wrong model, and that will happen again.
+- Versions 2.1.1 and 2.3.0 have fewer than the ones before them. We took models away that [did not say what .NET does](../../docs/changes.md#changes-in-211), or that
+  [could not be known to say it](../../docs/changes.md#changes-in-230). A smaller number is better than a wrong model, and that will happen again. Of the 29 that 2.3.0 has less, 19 need a library that is
+  not beside the others in our count, so that nobody can say which type they mean. For 18 of them we put it there, and then they have their model.
 - 40,356 of the methods are generic, such as `Max<T>`. Diesis reads these for one concrete type at a time, such as `Max<int>`, and the count
   asks for none. They count as not read, and the last column leaves them out.
-- 3,079 of the 47,873 have a model under a condition that Diesis names, such as that two arrays are not the same one.
+- 3,079 of the 47,844 have a model under a condition that Diesis names, such as that two arrays are not the same one.
 - **A model is not a proof.** It is what a proof can be about.
 
 ## What works, and what is next
@@ -51,34 +53,34 @@ And because the step from compiled code to Lean is [tested and not proved](compi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/kernel-dark.svg">
-  <img alt="Of the 2,629 methods of Diesis's own kernel, 535 have a model in Lean, 20 %, and 7 have a proof about their answers." src="../../docs/images/kernel-light.svg" width="816">
+  <img alt="Of the 2,632 methods of Diesis's own kernel, 536 have a model in Lean, 20 %, and 7 have a proof about their answers." src="../../docs/images/kernel-light.svg" width="816">
 </picture>
 
 | | Methods | Counted on |
 |---|---:|---|
-| `Diesis.Core`, all methods that a person wrote | 2,629 | 31 December 2026 |
-| Have a model | 535 | 31 December 2026 |
+| `Diesis.Core`, all methods that a person wrote | 2,632 | 31 December 2026 |
+| Have a model | 536 | 31 December 2026 |
 | Have a proof about their answers | 7 | 31 December 2026 |
 
-The count is for the kernel of version 2.2.0, built for Lean 4.38.0-rc1. 26 of the 535 have a model under a condition. The seven are in
+The count is for the kernel of version 2.3.0, built for Lean 4.38.0-rc1. 26 of the 536 have a model under a condition. The seven are in
 [four proofs about Diesis itself](../kernel/README.md). It takes three steps to the goal, and the first one is not done: a model of every method, a statement of what the kernel as a whole must never
 do, and its proof.
 
 ## What stops the other methods
 
-The first thing that Diesis met and cannot read, for the 113,956 methods that are not generic and have no model. Many of them hold more than one
+The first thing that Diesis met and cannot read, for the 113,985 methods that are not generic and have no model. Many of them hold more than one
 such thing, so a step that removes one reason gives fewer models than the number beside it.
 
 | Reason | Methods |
 |---|---:|
-| Which method runs is not known before the program runs: interfaces, virtual methods, delegates | 25,936 |
-| An array or object that is changed and that more than one place can reach | 20,877 |
-| Static fields, and constructors whose class Diesis cannot read | 20,053 |
-| Direct work with memory: pointers, layouts, instructions of the processor | 17,972 |
-| What only the running program knows about a type | 10,634 |
+| Which method runs is not known before the program runs: interfaces, virtual methods, delegates | 25,898 |
+| An array or object that is changed and that more than one place can reach | 20,855 |
+| Static fields, and constructors whose class Diesis cannot read | 20,041 |
+| Direct work with memory: pointers, layouts, instructions of the processor | 17,969 |
+| What only the running program knows about a type | 10,627 |
 | A reference that may be null where nothing says so | 7,910 |
-| No code to read, because it is not C# or in an assembly that was missing | 4,467 |
-| Other reasons | 6,107 |
+| No code to read, because it is not C# or in an assembly that was missing | 4,585 |
+| Other reasons | 6,100 |
 
 ## How we count
 
@@ -87,8 +89,8 @@ model. We chose the libraries for the kinds of code in them: calculations, dates
 It is no random choice, and your own code will have another share.
 
 Having a model says nothing about whether it is right. So where we can make the inputs, we also run a method in .NET and in its model, and compare.
-In the last such run these were 36,591 methods of 85 of the libraries, with 2,355,392 inputs, and no answer was different. That run was made with
-version 2.2.0 on .NET 11. [`Diesis.Proving.Agreement`](../Diesis.Proving.Agreement) makes such runs.
+In the last such run these were 36,458 methods of 85 of the libraries, with 2,351,014 inputs, and no answer was different. That run was made with
+version 2.3.0 on .NET 11. On .NET 10 it was 36,440 methods with 2,345,782 inputs, and no difference either. [`Diesis.Proving.Agreement`](../Diesis.Proving.Agreement) makes such runs.
 
 <details>
 <summary><b>All 99 libraries</b></summary>
@@ -112,7 +114,7 @@ The share is of the methods that are not generic.
 | LanguageExt.Core | 4.4.9 | 20,208 | 1,393 | 17,427 | 50 % |
 | NAudio.Core | 3.4.0 | 1,669 | 801 | 28 | 49 % |
 | PublicHoliday | 4.2.0 | 1,425 | 688 | 2 | 48 % |
-| Spectre.Console | 0.57.2 | 1,907 | 779 | 293 | 48 % |
+| Spectre.Console | 0.57.2 | 1,907 | 761 | 293 | 47 % |
 | MonoGame.Framework | 3.8.6.1 | 4,404 | 1,772 | 194 | 42 % |
 | ICSharpCode.SharpZipLib | 1.4.2 | 1,385 | 575 | 10 | 42 % |
 | Nethermind.Evm.Precompiles | 2.3.0 | 246 | 99 | 3 | 41 % |
@@ -136,7 +138,6 @@ The share is of the methods that are not generic.
 | Nethermind.Evm | 2.3.0 | 3,412 | 639 | 1,351 | 31 % |
 | Humanizer | 3.0.10 | 2,369 | 718 | 48 | 31 % |
 | Nethermind.Core | 2.3.0 | 3,519 | 785 | 805 | 29 % |
-| Microsoft.Extensions.Primitives | 5.0.1 | 183 | 50 | 10 | 29 % |
 | System.Net.Primitives | .NET 10.0.16 | 470 | 130 | 19 | 29 % |
 | SharpCompress | 0.50.12 | 6,260 | 1,744 | 204 | 29 % |
 | protobuf-net.Core | 3.4.68 | 1,791 | 347 | 570 | 28 % |
@@ -156,6 +157,7 @@ The share is of the methods that are not generic.
 | NewId | 4.0.1 | 99 | 24 | 0 | 24 % |
 | DateTimeExtensions | 6.0.3 | 682 | 163 | 5 | 24 % |
 | NodaMoney | 2.11.0 | 454 | 105 | 2 | 23 % |
+| Microsoft.Extensions.Primitives | 5.0.1 | 183 | 40 | 10 | 23 % |
 | Open.Numeric.Primes | 4.0.4 | 192 | 36 | 34 | 23 % |
 | MessagePack | 4.1.2 | 2,476 | 170 | 1,725 | 23 % |
 | NCrontab | 3.4.0 | 55 | 10 | 10 | 22 % |
@@ -178,7 +180,7 @@ The share is of the methods that are not generic.
 | K4os.Compression.LZ4 | 1.3.10 | 350 | 56 | 8 | 16 % |
 | System.Text.Json | .NET 10.0.16 | 3,411 | 456 | 608 | 16 % |
 | ExtendedNumerics.BigDecimal | 3004.0.1.330 | 193 | 31 | 0 | 16 % |
-| Neo | 3.11.6 | 2,207 | 338 | 96 | 16 % |
+| Neo | 3.11.6 | 2,207 | 337 | 96 | 16 % |
 | Nethermind.TxPool | 2.3.0 | 1,156 | 135 | 301 | 16 % |
 | Nethermind.Crypto | 2.3.0 | 237 | 36 | 5 | 16 % |
 | Nerdbank.Streams | 2.14.416 | 883 | 120 | 78 | 15 % |
