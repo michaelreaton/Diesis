@@ -87,7 +87,7 @@ internal sealed partial class ClassesGiven
     /// <param name="Calls">The calls.</param>
     /// <param name="Fields">The fields that it names, and in what. A static field is in nothing.</param>
     /// <param name="Stores">What is written to which field, and in what.</param>
-    /// <param name="Codes">The methods whose code is given to a delegate.</param>
+    /// <param name="Codes">The methods whose code is given to a delegate. For a static one of an interface also the type whose own method it is.</param>
     /// <param name="Arrays">The arrays of which an element is read or named.</param>
     /// <param name="Elements">What is written to an element of which array.</param>
     /// <param name="Behind">What can stand at a place that came from somewhere.</param>
@@ -95,7 +95,7 @@ internal sealed partial class ClassesGiven
     /// <param name="Through">What is written to the place that an argument is, for each of them.</param>
     /// <param name="Used">What else is done with what comes from somewhere.</param>
     /// <param name="Empty">Which of the objects that it makes are arrays without an element.</param>
-    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, EntityHandle[] Codes,
+    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, (EntityHandle Method, EntityHandle? Constrained)[] Codes,
         Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty)
     {
         /// <summary>What comes from some places, without the variables and the places between them.</summary>
@@ -126,7 +126,7 @@ internal sealed partial class ClassesGiven
         var calls = new List<Site>();
         var fields = new List<(EntityHandle, Origin[])>();
         var stores = new List<(EntityHandle, Origin[], Origin[])>();
-        var codes = new List<EntityHandle>();
+        var codes = new List<(EntityHandle Method, EntityHandle? Constrained)>();
         var arrays = new List<Origin[]>();
         var elements = new List<(Origin[], Origin[])>();
         var behind = new List<Origin[]>();
@@ -194,7 +194,7 @@ internal sealed partial class ClassesGiven
                     Push([Make(now, default)]);
                     return;
                 case ILOpCode.Ldftn:
-                    codes.Add(CilStack.TokenOf(now));
+                    codes.Add((CilStack.TokenOf(now), CilStack.TypeBefore(code, i) is { } whose ? CilStack.TokenOf(whose) : null));
                     Push([new Origin(From.Code, codes.Count - 1)]);
                     return;
                 case ILOpCode.Ldelem or ILOpCode.Ldelem_ref or ILOpCode.Ldelema:

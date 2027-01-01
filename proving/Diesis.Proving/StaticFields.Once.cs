@@ -13,8 +13,9 @@ namespace Diesis.Proving;
 /// <param name="Constructor">The static constructor. Nil when the type has none, and then the field stays empty.</param>
 /// <param name="Value">The instruction that makes what the constructor puts there, when it does that in one place by which every way to its end goes.</param>
 /// <param name="Before">The one before it, when no other way leads to the value.</param>
+/// <param name="Whose">For a delegate of a static method of an interface, the instruction that names the type whose own method it is.</param>
 /// <param name="IsAlone">Whether nothing of the program has run until then but the constructor itself, so nobody of the program can have seen the field empty.</param>
-internal sealed record OnceSet(MethodDefinitionHandle Constructor, CilInstruction? Value, CilInstruction? Before, bool IsAlone);
+internal sealed record OnceSet(MethodDefinitionHandle Constructor, CilInstruction? Value, CilInstruction? Before, CilInstruction? Whose, bool IsAlone);
 
 internal sealed partial class StaticFields
 {
@@ -37,7 +38,7 @@ internal sealed partial class StaticFields
             || home.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) return null;
         MethodDefinitionHandle constructor = home.Metadata.GetTypeDefinition(definition.GetDeclaringType()).GetMethods()
             .FirstOrDefault(m => home.Metadata.StringComparer.Equals(home.Metadata.GetMethodDefinition(m).Name, ".cctor"));
-        var anything = new OnceSet(constructor, null, null, constructor.IsNil);
+        var anything = new OnceSet(constructor, null, null, null, constructor.IsNil);
         try
         {
             // The runtime itself gives this one its value.
@@ -54,7 +55,7 @@ internal sealed partial class StaticFields
             for (int i = 0; i < at; i++)
                 if (code[i].Operation is ILOpCode.Ret or ILOpCode.Jmp or ILOpCode.Switch || (code[i].IsBranch && code[i].Operand > code[at].Offset)) return anything;
             if (MakerOf(code, at) is not { } maker) return anything;
-            return new OnceSet(constructor, code[maker], maker > 0 && !IsTarget(code, code[maker]) ? code[maker - 1] : null, Enumerable.Range(0, at).All(i => RunsNobody(code, i)));
+            return new OnceSet(constructor, code[maker], maker > 0 && !IsTarget(code, code[maker]) ? code[maker - 1] : null, maker > 0 ? CilStack.TypeBefore(code, maker - 1) : null, Enumerable.Range(0, at).All(i => RunsNobody(code, i)));
         }
         // Whoever makes a model of the constructor says what is wrong there.
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)

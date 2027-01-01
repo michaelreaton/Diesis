@@ -17,9 +17,10 @@ internal sealed partial class ClassesGiven
     /// <param name="Named">For a method, the methods that call it by its name.</param>
     /// <param name="Virtual">For the name of a virtual method and the number of its parameters, the methods that call one.</param>
     /// <param name="Taken">The methods of which the address is taken. A delegate can call them.</param>
+    /// <param name="TakenByName">The name of each virtual one among them, and the number of its parameters. What a delegate calls then is the method of a class, or of the type for which a type parameter stands.</param>
     /// <param name="Unread">The names of called methods that are not found.</param>
     private sealed record CallsOf(ILookup<(CodeAssembly, MethodDefinitionHandle), MethodDefinitionHandle> Named, ILookup<(string Name, int Parameters), MethodDefinitionHandle> Virtual,
-        HashSet<(CodeAssembly, MethodDefinitionHandle)> Taken, HashSet<string> Unread);
+        HashSet<(CodeAssembly, MethodDefinitionHandle)> Taken, HashSet<(string Name, int Parameters)> TakenByName, HashSet<string> Unread);
 
     private readonly Dictionary<CodeAssembly, CallsOf?> _calls = [];
     private readonly Dictionary<(CodeAssembly, EntityHandle), CilMethod?> _named = [];
@@ -51,6 +52,7 @@ internal sealed partial class ClassesGiven
         var named = new HashSet<((CodeAssembly, MethodDefinitionHandle) Called, MethodDefinitionHandle By)>();
         var byObject = new HashSet<((string, int) Called, MethodDefinitionHandle By)>();
         var taken = new HashSet<(CodeAssembly, MethodDefinitionHandle)>();
+        var takenByName = new HashSet<(string, int)>();
         var unread = new HashSet<string>();
         try
         {
@@ -64,7 +66,11 @@ internal sealed partial class ClassesGiven
                     EntityHandle token = CilStack.TokenOf(instruction);
                     if (token.Kind is not (HandleKind.MethodDefinition or HandleKind.MethodSpecification or HandleKind.MemberReference) || IsOfField(assembly, token) || IsOfArray(assembly, token)) continue;
                     if (NamedBy(assembly, token) is not { } called) unread.Add(ShortNameOf(NameOf(assembly, token)));
-                    else if (!isCall) taken.Add((called.Assembly, called.Handle));
+                    else if (!isCall)
+                    {
+                        taken.Add((called.Assembly, called.Handle));
+                        if (called.IsVirtual) takenByName.Add((called.Name, called.Signature.ParameterTypes.Length));
+                    }
                     else
                     {
                         named.Add(((called.Assembly, called.Handle), handle));
@@ -72,7 +78,7 @@ internal sealed partial class ClassesGiven
                     }
                 }
             }
-            known = new CallsOf(named.ToLookup(static c => c.Called, static c => c.By), byObject.ToLookup(static c => c.Called, static c => c.By), taken, unread);
+            known = new CallsOf(named.ToLookup(static c => c.Called, static c => c.By), byObject.ToLookup(static c => c.Called, static c => c.By), taken, takenByName, unread);
         }
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
@@ -142,7 +148,7 @@ internal sealed partial class ClassesGiven
             }
             CallsOf calls = CallsIn(assembly)!;
             IEnumerable<MethodDefinitionHandle> by = calls.Named[(method.Assembly, method.Handle)];
-            if (method.IsVirtual) by = by.Union(calls.Virtual[(ShortNameOf(method.Name), method.Signature.ParameterTypes.Length)]);
+            if (HasPlace(method)) by = by.Union(calls.Virtual[(ShortNameOf(method.Name), method.Signature.ParameterTypes.Length)]);
             foreach (MethodDefinitionHandle handle in by)
             {
                 var open = new CilMethod(assembly, handle);
@@ -158,7 +164,7 @@ internal sealed partial class ClassesGiven
                 {
                     if (NamedBy(assembly, site.Method) is not { } named) continue;
                     bool isOne = named.Assembly == method.Assembly && named.Handle == method.Handle;
-                    if (!isOne && !(method.IsVirtual && named.IsVirtual && ShortNameOf(named.Name) == ShortNameOf(method.Name) && named.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length && MayRun(named, method))) continue;
+                    if (!isOne && !(HasPlace(method) && named.IsVirtual && named.IsStatic == method.IsStatic && ShortNameOf(named.Name) == ShortNameOf(method.Name) && named.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length && MayRun(named, method))) continue;
                     try
                     {
                         // For other types than these it is another call.
@@ -202,15 +208,18 @@ internal sealed partial class ClassesGiven
     private string? WhyNotFollowed(CodeAssembly assembly, CilMethod method)
         => CallsIn(assembly) is not { } calls ? $", as there is code in {assembly.Name} that cannot be read"
             : calls.Unread.Contains(ShortNameOf(method.Name)) ? $", as {assembly.Name} calls one of this name that is not found"
-            : calls.Taken.Contains((method.Assembly, method.Handle)) ? ", which a delegate calls"
-            : method.IsVirtual && IsFromAnother(method) ? ", which others call through its base class or an interface" : null;
+            : calls.Taken.Contains((method.Assembly, method.Handle)) || (HasPlace(method) && calls.TakenByName.Contains((ShortNameOf(method.Name), method.Signature.ParameterTypes.Length))) ? ", which a delegate calls"
+            : HasPlace(method) && IsFromAnother(method) ? ", which others call through its base class or an interface" : null;
+
+    /// <summary>Whether a method can be the one that runs when the code names another one: a virtual one, or a static one, which can be that of a type for an interface. Nothing marks such a static one.</summary>
+    private static bool HasPlace(CilMethod method) => method.IsVirtual || method.IsStatic;
 
     /// <summary>Whether a method is another one of a class or an interface of another assembly, so that code there can call it. Of a type whose file is not there nobody knows which methods it has.</summary>
     private static bool IsFromAnother(CilMethod method)
     {
         string name = ShortNameOf(method.Name);
         foreach ((CodeAssembly assembly, TypeDefinitionHandle type) in MemoryTranslator.AllAbove(MemoryCode.TypeOf(method), method.Assembly).Select(static a => a.Home))
-            if (assembly.IsMissing || (assembly != method.Assembly && CilMethod.OfType(assembly, type).Any(m => m.IsVirtual && m.Name == name && m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length))) return true;
+            if (assembly.IsMissing || (assembly != method.Assembly && CilMethod.OfType(assembly, type).Any(m => m.IsVirtual && m.IsStatic == method.IsStatic && m.Name == name && m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length))) return true;
         return false;
     }
 

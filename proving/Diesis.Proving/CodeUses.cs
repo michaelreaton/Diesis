@@ -104,7 +104,15 @@ internal sealed class CodeUses
                         // Of an interface that a struct has, the method of the struct runs.
                         if (behind is not null && !IsOpen(behind) && CodeTypes.IsStruct(behind) && CilMethod.InsteadOf(called, behind) is { } runs) Reach(runs);
                         Reach(called);
-                        if (instruction.Operation == ILOpCode.Ldftn) given = called;
+                        // Of a static method of an interface, the one of the type runs.
+                        bool isOfType = behind is not null && called.IsStatic;
+                        if (instruction.Operation == ILOpCode.Ldftn && !isOfType) given = called;
+                        if (isOfType && !IsOpen(behind!))
+                        {
+                            CilMethod own = CilMethod.ResolveIn(behind!, method.Assembly, CilStack.TokenOf(instruction), method.Context);
+                            Reach(own);
+                            if (instruction.Operation == ILOpCode.Ldftn) given = own;
+                        }
                         if (instruction.Operation != ILOpCode.Newobj) break;
                         CilType made = MemoryCode.TypeOf(called);
                         Make(made);

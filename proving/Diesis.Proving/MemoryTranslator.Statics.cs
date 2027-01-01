@@ -62,7 +62,8 @@ internal sealed partial class MemoryTranslator
             CilType type = MemoryCode.TypeOf(made);
             if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || type.Text == "System.String") return;
             bool isOfMethod = once.Before is { Operation: ILOpCode.Ldftn } && CodeTypes.IsDelegate(made.Assembly, made.DeclaringType);
-            CilMethod? runs = isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null;
+            CilType? whose = isOfMethod && once.Whose is { } named ? CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, CilStack.TokenOf(named), context)) : null;
+            CilMethod? runs = isOfMethod ? CilMethod.ResolveForDelegate(whose, assembly, CilStack.TokenOf(once.Before!.Value), context) : null;
             IsOfClass(number, type, state, runs);
             _notes.Classes.TryAdd(number, [type]);
             if (runs is not null) _notes.Codes.TryAdd(number, [runs]);

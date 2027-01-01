@@ -135,3 +135,35 @@ public static class DelegatesAsValues
         return first.GetHashCode() == second.GetHashCode();
     }
 }
+
+internal interface IStep
+{
+    static abstract int Next(int n);
+}
+
+internal readonly struct ByOne : IStep
+{
+    public static int Next(int n) => n + 1;
+}
+
+internal readonly struct ByTen : IStep
+{
+    public static int Next(int n) => n + 10;
+}
+
+internal static class KeptStep<T> where T : IStep
+{
+    public static readonly Func<int, int> Step = T.Next;
+}
+
+/// <summary>Delegates of static methods that an interface names and a type has.</summary>
+internal static class TakenByType
+{
+    private static int Of<T>(int n) where T : IStep { Func<int, int> step = T.Next; return step(n); }
+    private static int Given(Func<int, int> step, int n) { int sum = 0; for (int i = 0; i < (n & 7); i++) sum = step(sum); return sum; }
+    private static int OfGiven<T>(int n) where T : IStep => Given(T.Next, n);
+
+    public static int Both(int n) => Of<ByOne>(n) + (1000 * Of<ByTen>(n));
+    public static int BothGiven(int n) => OfGiven<ByOne>(n) + (1000 * OfGiven<ByTen>(n));
+    public static int BothKept(int n) => KeptStep<ByOne>.Step(n) + (1000 * KeptStep<ByTen>.Step(n));
+}

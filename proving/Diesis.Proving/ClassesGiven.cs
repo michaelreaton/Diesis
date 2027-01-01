@@ -528,7 +528,7 @@ internal sealed partial class ClassesGiven
                     CilMethod constructor = CilMethod.Resolve(assembly, made.Type, method.Context);
                     CilType ofNew = MemoryCode.TypeOf(constructor);
                     if (!CodeTypes.IsDelegate(ofNew)) return Known(ofNew) is var one && assembly.IsPartOfDotnet && !IsOneFamily(constructor, method) ? one with { IsByNet = true } : one;
-                    return !IsOpen(ofNew) && made.From is [{ Kind: From.Code, Number: var code }] && CilMethod.Resolve(assembly, shape.Codes[code], method.Context) is { IsOpen: false } runs && !runs.Context.OfType.Concat(runs.TypeArguments).Any(IsOpen) ? Answer.Calls(ofNew, runs) : Answer.NotFollowed($"a {ofNew.Text} of a method that nobody knows");
+                    return !IsOpen(ofNew) && made.From is [{ Kind: From.Code, Number: var code }] && Given(shape.Codes[code]) is { IsOpen: false } runs && !runs.Context.OfType.Concat(runs.TypeArguments).Any(IsOpen) ? Answer.Calls(ofNew, runs) : Answer.NotFollowed($"a {ofNew.Text} of a method that nobody knows");
                 }
             }
             if (made.Type.Kind == HandleKind.MethodSpecification) return Known(assembly.Types.GetSZArrayType(CilMethod.Resolve(assembly, made.Type, method.Context).TypeArguments[0]));
@@ -556,6 +556,13 @@ internal sealed partial class ClassesGiven
                 if (asked.Kind is CilTypeKind.Named or CilTypeKind.Generic && asked.Text is not ("System.ValueType" or "System.Enum" or "System.Object") && !CodeTypes.IsStruct(asked) && CilMethod.DefinitionOf(asked, assembly) is var (home, handle) && !CodeTypes.IsInterface(home, handle)) return true;
             }
             return false;
+        }
+
+        /// <summary>The method that a delegate gets. Of `T.Next` in C# the code names only the method of the interface.</summary>
+        private CilMethod? Given((EntityHandle Method, EntityHandle? Constrained) code)
+        {
+            CilType? whose = code.Constrained is { } type ? CodeTypes.AsInSignature(CilMethod.TypeAt(method.Assembly, type, method.Context)) : null;
+            return whose is not null && IsOpen(whose) ? null : CilMethod.ResolveForDelegate(whose, method.Assembly, code.Method, method.Context);
         }
 
         /// <summary>What a call gives, or what else is asked of the method that it runs.</summary>
