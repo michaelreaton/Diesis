@@ -9,6 +9,14 @@ The newest come first. Lines about speed are explained in [performance](performa
   the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
   end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
 
+**Please update if you prove C# methods with `ref`, `in`, `out` or spans.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does:
+
+- **Two places of different types that are one** ([279](https://github.com/michaelreaton/Diesis/issues/279)). `static int Read(ref Seat a, ref Coupon b) { b.Worth = 9; return a.Row; }` gives 9
+  when both structs lie over each other in a third one with `LayoutKind.Explicit`, which needs no `unsafe`. The model of `Read` had no condition when `Seat` and `Coupon` have a text each: Diesis took two places for
+  one only when they were of one type, when both had nothing but numbers, or when one type was inside the other. The same went for a number in a struct with a text that the method cannot name: a private field
+  of another struct, the mark of a `Nullable<T>` that says whether it has a value, or a field that the model leaves out. Now two such places can be one unless one of them has nothing but objects in it and the
+  other has none, which .NET never lays over each other. A theorem about such a method needs the condition `DifferentPlaces`. The test `CodeProofs` names the methods that you have to state again.
+
 **Methods that have a model now:**
 
 - More of LINQ: `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Last`, `Single` and their relatives with `OrDefault`

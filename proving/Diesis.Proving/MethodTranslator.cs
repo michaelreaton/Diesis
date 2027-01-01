@@ -724,7 +724,7 @@ internal sealed partial class MethodTranslator
                 Element(type.Element!.Parts[1].Type, kept);
                 return;
             }
-            if (type.Element is { } element) Element(element, CodeTypes.ElementOfList(code) ?? CodeTypes.ElementOfSpan(code) ?? CodeTypes.ElementOfMemory(code) ?? code.Element!);
+            if (type.Element is { } element) Element(element, CodeTypes.ElementIn(code));
             for (int i = 0; i < type.Parts.Count; i++)
             {
                 ModelField field = type.Parts[i];
@@ -742,15 +742,25 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    /// <summary>Whether the types of two places let them be one, or one of them be in the other.</summary>
-    private static bool MayMeet(Reached a, Reached b)
+    /// <summary>
+    /// Whether two places can be one, or one of them be in the other. Behind <c>ref</c>, <c>in</c>, <c>out</c> and a span is something that is somewhere else, so two of these can be one unless there is a reason why not. An array or
+    /// an object is known by its type, and so is the array or the text behind a memory.
+    /// </summary>
+    private bool MayMeet(Reached a, Reached b)
     {
+        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
+        if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
         return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
 
-        // Behind ref, in and out is something that is somewhere else, and a span or memory is no array of its own either.
-        static bool MayLead(Reached from, Reached to)
-            => (from.IsWithin ? from.Type : CodeTypes.ElementShown(from.Code) is not null ? from.Type.Element : null) is { } shown
-                && (to.IsWithin ? CodeTypes.MayLeadTo(to.Type, shown) : CodeTypes.MayLeadInto(to.Type, shown));
+        static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
+
+        bool MayLead(Reached from, Reached to)
+        {
+            (ModelType Type, CilType Code) whole = (to.Type, to.Code);
+            bool isInArray = !from.IsWithin && CodeTypes.ElementOfMemory(from.Code) is not null;
+            return (from.IsWithin ? (from.Type, from.Code) : CodeTypes.ElementShown(from.Code) is { } element ? (from.Type.Element!, element) : ((ModelType, CilType)?)null) is { } shown
+                && (to.IsWithin ? CodeTypes.MayLeadTo(types, whole, shown, isInArray) : CodeTypes.MayLeadInto(types, whole, shown, isInArray));
+        }
     }
 
     /// <summary>
@@ -1121,7 +1131,7 @@ internal sealed partial class MethodTranslator
                 record = record.Element!;
                 continue;
             }
-            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementOfList(type) ?? CodeTypes.ElementOfSpan(type) ?? CodeTypes.ElementOfMemory(type) ?? type.Element!, record.Element!);
+            (type, record) = step.Index is null ? (record.Parts[step.Field].Code!, record.Parts[step.Field].Type) : (CodeTypes.ElementIn(type), record.Element!);
         }
         return type;
     }
