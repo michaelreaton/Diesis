@@ -655,6 +655,8 @@ internal static class AnyClassSamples
 
     public static int Depth<T>(T one, int depth) => depth is <= 0 or > 5 ? 0 : 1 + Depth(new Box<T>(one), depth - 1);
 
+    public static int DepthOfText(string one, int depth) => Depth(one, depth);
+
     /// <summary>Two methods that call each other, each time with a longer type.</summary>
     public static bool IsEven<T>(T one, int depth) => depth is <= 0 or > 5 || IsOdd(new Box<T>(one), depth - 1);
 
@@ -714,6 +716,20 @@ internal static class AnyStructSamples
             return policy.KeyOf(policy.Make(key));
         }
     }
+
+    /// <summary>Only used with one struct, and any other one could stand there as well.</summary>
+    public static class Ring<T>
+        where T : struct
+    {
+        public static bool IsFull(int count) => count >= Most();
+
+        /// <summary>Nobody calls it here. What stands for the parameter is told by the other methods.</summary>
+        public static int Free(int count) => IsFull(count) ? 0 : Most() - count;
+
+        private static int Most() => typeof(T) == typeof(Triangle) ? 3 : 4;
+    }
+
+    public static bool IsFullOfTriangles(int count) => Ring<Triangle>.IsFull(count);
 
     public interface IWork<T>
     {

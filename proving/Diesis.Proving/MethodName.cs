@@ -115,7 +115,7 @@ internal sealed record MethodName(string Plain, IReadOnlyList<string> OfType, IR
     /// <summary>Types that fit a method, written as a name has them. Nothing when none are found, or none that a name can say.</summary>
     private static string Example(CilMethod declared, (GenericParameter Parameter, bool IsOfType)[] parameters)
     {
-        string[][] all = [.. TypeChoices.Of(declared).Select(c => c.Context.OfType.Concat(c.TypeArguments).Select((t, i) => t.Kind == CilTypeKind.AnyClass ? declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name) : t.Text).ToArray())
+        string[][] all = [.. TypeChoices.ExamplesFor(declared).Select(c => c.Context.OfType.Concat(c.TypeArguments).Select((t, i) => t.Kind == CilTypeKind.AnyClass ? declared.Assembly.Metadata.GetString(parameters[i].Parameter.Name) : t.Text).ToArray())
             .Where(static types => !Array.Exists(types, static t => t.Contains(AnyClass.Mark, StringComparison.Ordinal)))];
         if ((Array.Find(all, static types => Array.Exists(types, static t => t == "int")) ?? all.FirstOrDefault()) is not { } types) return "";
         string ofType = string.Join(", ", types.Where((_, i) => parameters[i].IsOfType)), ofMethod = string.Join(", ", types.Where((_, i) => !parameters[i].IsOfType));
