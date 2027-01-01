@@ -15,11 +15,11 @@ internal struct FourPlaces { private OnePlace _first; }
 /// <summary>It has pointers in it and no objects, so .NET leaves the fields in their order.</summary>
 internal struct Table { public int Count; public FourPlaces Rows; public int Last; }
 
-/// <summary>Both are written in the same way, apart from what the code at the address gives back.</summary>
+/// <summary>Both are written in the same way, apart from what the code at the address gives back. A method with a loop has a definition of its own.</summary>
 internal static unsafe class Runners
 {
-    [MethodImpl(MethodImplOptions.NoInlining)] public static int Run(delegate*<int, int> code, int n) => code == null ? n : 1;
-    [MethodImpl(MethodImplOptions.NoInlining)] public static int Run(delegate*<int, long> code, int n) => code == null ? n : 2;
+    public static int Run(delegate*<int, int> code, int n) { int sum = code == null ? 1 : 0; for (int i = 0; i < (n & 7); i++) sum += 3; return sum; }
+    public static int Run(delegate*<int, long> code, int n) { int sum = code == null ? 1 : 0; for (int i = 0; i < (n & 7); i++) sum += 5; return sum; }
 }
 
 /// <summary>Pointers and references that go through an array. Where one leads out of it, the model says nothing.</summary>
