@@ -52,7 +52,9 @@ internal sealed partial class MemoryTranslator
         {
             if (value.Operation == ILOpCode.Newarr)
             {
-                IsOfClass(number, assembly.Types.GetSZArrayType(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, token, context))), state);
+                CilType array = assembly.Types.GetSZArrayType(CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, token, context)));
+                IsOfClass(number, array, state);
+                _notes.Classes.TryAdd(number, [array]);
                 if (once.Before is { } count && NumberIn(count, null) is { Kind: StackKind.Int32, Single: { IsLiteral: true } length } && length.Literal <= int.MaxValue) _lengths[number] = length;
                 return;
             }
@@ -60,7 +62,10 @@ internal sealed partial class MemoryTranslator
             CilType type = MemoryCode.TypeOf(made);
             if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || type.Text == "System.String") return;
             bool isOfMethod = once.Before is { Operation: ILOpCode.Ldftn } && CodeTypes.IsDelegate(made.Assembly, made.DeclaringType);
-            IsOfClass(number, type, state, isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null);
+            CilMethod? runs = isOfMethod ? CilMethod.Resolve(assembly, CilStack.TokenOf(once.Before!.Value), context) : null;
+            IsOfClass(number, type, state, runs);
+            _notes.Classes.TryAdd(number, [type]);
+            if (runs is not null) _notes.Codes.TryAdd(number, [runs]);
             // The last thing that the constructor of an encoding is given says whether it throws.
             MemorySlot? last = once.Before is { } before ? NumberIn(before, null) : null;
             if ((made.Signature.ParameterTypes.Length < 2 || last is { Kind: StackKind.Int32, Single.IsLiteral: true }) && StrictBy(made, [.. made.Signature.ParameterTypes.Select(_ => last ?? new MemorySlot(StackKind.Int32, [_values.Literal(32, 0)]))]) is { } isStrict)

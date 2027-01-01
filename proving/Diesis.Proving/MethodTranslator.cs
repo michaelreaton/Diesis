@@ -30,6 +30,9 @@ internal sealed record MethodModel(
     /// <summary>Whether it is a model of the second kind, which is given all objects there are and says how they are at the end.</summary>
     public bool IsInMemory { get; init; }
 
+    /// <summary>For a model with one memory, what its values stand for.</summary>
+    public ModelNotes? Notes { get; init; }
+
     /// <summary>For a model with one memory, the arrays that it gives back to an <c>ArrayPool</c>.</summary>
     public IReadOnlyCollection<ModelValue> GivenBackToPool { get; init; } = [];
 
@@ -54,7 +57,7 @@ internal sealed record MethodModel(
     public IReadOnlyCollection<string> StartedTypes { get; init; } = [];
 
     /// <summary>The name of the model in Lean.</summary>
-    public string Name => LeanNames.Of(Method) + (IsInMemory ? LeanNames.InMemory : "");
+    public string Name => IsInMemory ? LeanNames.OfInMemory(Method) : LeanNames.Of(Method);
 
     /// <summary>How many blocks of the method were followed, each as often as there are copies of it.</summary>
     public int Followed { get; init; }
@@ -1235,7 +1238,16 @@ internal sealed partial class MethodTranslator
         while (open.TryPop(out StepPlace? place))
         {
             yield return place;
-            foreach (StepPlace next in place.Step.Places.Reverse()) open.Push(next);
+            int before = open.Count;
+            foreach (StepPlace next in place.Step.Places) open.Push(next);
+            if (open.Count - before > 1) Turn(before);
+        }
+
+        void Turn(int from)
+        {
+            StepPlace[] last = new StepPlace[open.Count - from];
+            for (int i = 0; i < last.Length; i++) last[i] = open.Pop();
+            foreach (StepPlace next in last) open.Push(next);
         }
     }
 

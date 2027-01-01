@@ -236,8 +236,14 @@ public static class MadeTextSamples
 
     // ---- the order of texts ---------------------------------------------------------------
 
+    // Each comparison is a statement of its own: .NET can run one with a constant text before the operands to its left.
     public static int PlacesForAnyLetters(string? a, string? b)
-        => (a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0) + (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase) ? 2 : 0) + (4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase)) + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    {
+        int all = a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase)) all += 2;
+        all += 4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase);
+        return all + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    }
 
     public static int Places(string? a, string? b) => a!.IndexOf(b!, StringComparison.Ordinal) + (100 * a.LastIndexOf(b!, StringComparison.Ordinal)) + (a.Contains(b!, StringComparison.Ordinal) ? 10_000 : 0);
 
@@ -251,7 +257,13 @@ public static class MadeTextSamples
 
     public static bool AreSameInACulture(string? a, string? b, bool isInvariant) => string.Equals(a, b, isInvariant ? StringComparison.InvariantCultureIgnoreCase : StringComparison.CurrentCulture);
 
-    public static int PlacesInTheCulture(string? a, string? b) => (a!.StartsWith(b!) ? 1 : 0) + (a.EndsWith(b!) ? 2 : 0) + (4 * a.IndexOf(b!)) + (400 * a.LastIndexOf(b!));
+    public static int PlacesInTheCulture(string? a, string? b)
+    {
+        int all = a!.StartsWith(b!) ? 1 : 0;
+        if (a.EndsWith(b!)) all += 2;
+        all += 4 * a.IndexOf(b!);
+        return all + (400 * a.LastIndexOf(b!));
+    }
 
     public static int PlaceWithItsLength(string a, string b, bool isAtTheEnd)
     {
@@ -456,6 +468,20 @@ public static class HalfMadeTextSamples
         var copy = (Encoding)Encoding.ASCII.Clone();
         copy.DecoderFallback = new DecoderReplacementFallback(b!);
         return copy.GetString(a!);
+    }
+
+    public static string OfACopyOfUtf8(byte[]? a, string? b)
+    {
+        var copy = (Encoding)Encoding.UTF8.Clone();
+        copy.DecoderFallback = new DecoderReplacementFallback(b!);
+        return copy.GetString(a!);
+    }
+
+    public static string OfACopyOfLatin1(byte[]? a, string? b)
+    {
+        var copy = (Encoding)Encoding.Latin1.Clone();
+        copy.DecoderFallback = new DecoderReplacementFallback(b!);
+        return copy.GetString(a!) + copy.DecoderFallback.MaxCharCount;
     }
 
     /// <summary>A class of the program can stand behind it, with letters of its own.</summary>

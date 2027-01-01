@@ -16,7 +16,7 @@ public class MissingLibraryTests
 {
     private const string Missing = "Diesis.Samples.Elsewhere", Here = "Diesis.Samples.Borrowed";
 
-    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere"];
+    private static readonly string[] s_types = ["EnumsFromElsewhere", "Lesson", "Taker", "LargeBasket", "TroubleHere", "FromElsewhere", "Guests"];
 
     public static TheoryData<bool, bool, string> Types()
     {
@@ -60,6 +60,41 @@ public class MissingLibraryTests
             Assert.Contains("\"virtual int Diesis.Samples.Elsewhere.Basket.Take(int)\"", both, StringComparison.Ordinal);
             Assert.DoesNotContain("\"virtual int Diesis.Samples.Elsewhere.Basket.Take(int)\"", TextOf(assembly, "LargeBasket.TakeBelow"), StringComparison.Ordinal);
         });
+
+    /// <summary>The library calls a method of a class that has an interface of it. Whether its file is there or not, the code of the program does not show all that this method is given.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_method_that_such_a_library_can_call_is_not_given_only_what_the_program_shows(bool isThere)
+        => WithSamples(optimized: true, isThere, static (_, assembly, _) =>
+        {
+            IReadOnlyList<OpenCall> calls = WhoDecides.Of(Assert.Single(CodeModels.Find(assembly, Here + ".Porter.Letters")));
+            Assert.Contains(calls, static c => c.Who == Decider.Code && c.Why!.Contains("which others call through its base class or an interface", StringComparison.Ordinal));
+        });
+
+    /// <summary>What a method of the library does, no code says that is there. So the name of the method decides, and the name says why.</summary>
+    [Theory]
+    [InlineData("FromElsewhere.TwiceOf", "int Diesis.Samples.Elsewhere.Tools.Twice(int)")]
+    [InlineData("Guests.TakenByOther", "int Diesis.Samples.Elsewhere.Basket.Take(int)")]
+    [InlineData("Guests.TakenByOneOf", "Diesis.Samples.Elsewhere.Basket.Take")]
+    public void A_call_into_such_a_library_is_decided_by_it(string method, string name)
+        => WithSamples(optimized: true, isThere: false, (_, assembly, _) =>
+        {
+            OpenCall[] calls = [.. WhoDecides.Of(Assert.Single(CodeModels.Find(assembly, Here + "." + method)))];
+            Assert.Equal(Decider.Name, calls.Max(static c => c.Who));
+            Assert.Contains(name + WhoDecides.NotThere, calls.SelectMany(static c => c.Names));
+        });
+
+    /// <summary>A class can be below a type without anybody seeing it, when it is derived from one of such a library.</summary>
+    [Fact]
+    public void Behind_no_type_are_all_classes_known_then()
+    {
+        WithSamples(optimized: true, isThere: true, static (_, assembly, _) => Assert.Equal(["Diesis.Samples.Borrowed.Coat"], ClassesBelow.AllBehind(ClassOf(assembly, "Coat"))!.Select(static c => c.Text)));
+        WithSamples(optimized: true, isThere: false, static (_, assembly, _) => Assert.Null(ClassesBelow.AllBehind(ClassOf(assembly, "Coat"))));
+    }
+
+    private static CilType ClassOf(CodeAssembly assembly, string name)
+        => MemoryCode.TypeOf(CilMethod.OfType(assembly, assembly.Metadata.TypeDefinitions.Single(t => assembly.NameOf(t) == Here + "." + name)).First());
 
     private static readonly string[] s_ofEnums = ["IsHigh", "IsBelow", "NumberOf", "Both", "WeightOf", "Raise", "CountOf"];
 

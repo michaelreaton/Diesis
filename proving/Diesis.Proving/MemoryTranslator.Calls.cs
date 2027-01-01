@@ -31,7 +31,13 @@ internal sealed partial class MemoryTranslator
             if (given[i] is { Kind: StackKind.Native, Single: var address } && !(address.IsLiteral && address.Literal == 1) && called.Signature.ParameterTypes[i - self] is var wanted && (wanted.IsPlace || IsPointer(wanted))) given[i] = PointerTo(address, state);
         if (_code.NameOfUnknown(instruction) is { } unknown)
         {
-            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs) CallKnown(runs, given, instruction, state, ref at);
+            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs)
+            {
+                // A method of a struct works on what is in the box.
+                if (CodeTypes.IsStruct(runs.Assembly, runs.DeclaringType)) given[0] = PlaceAt(on.Single, Number(0), Number(0), LayoutOf(exact, instruction)) with { IsInObject = true };
+                if (_code.IsUnknown(runs)) CallUnknown(ProgramBorder.NameOf(runs, isNew: false, isOfAnyClass: false), runs, given, instruction, state, ref at);
+                else CallKnown(runs, given, instruction, state, ref at);
+            }
             else CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
             return;
         }
@@ -42,7 +48,6 @@ internal sealed partial class MemoryTranslator
     {
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
-        AskOperands(called, given, instruction, state, at!);
         AskForNoCopies(called, given, instruction, state);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
@@ -87,7 +92,10 @@ internal sealed partial class MemoryTranslator
             return;
         }
         if (ArgumentsOf([.. MemoryCode.ParametersOf(called).Select(static p => p.Type)], given, instruction, state, ref at) is not { } arguments) return;
-        AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+        ModelValue result = AddCall(called, arguments, LayoutOf(called.Signature.ReturnType, instruction), null, instruction, state, ref at);
+        if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] } top] || number != result) return;
+        NoteClass(result, _method.Assembly.Library.ClassesGiven.GivenBy(called), given, state);
+        NoteSealed(top, state);
     }
 
     /// <summary>What a call is given, the memory first.</summary>
@@ -135,7 +143,8 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
+            Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         Throw(exception, after, state, failed, isOfCall: true);
         state.Memory = memory;
         at = next;
@@ -780,7 +789,7 @@ internal sealed partial class MemoryTranslator
     private static void TextOfBigInteger(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout layout = t.LayoutOf(MemoryCode.TypeOf(call.Method), call.Instruction);
-        if (call.Given.Length > 1 && !(call.Given[1].Single is { Operation: ModelOperation.Calculate, Arguments: [_, { Name: "X" or "x" or "D" or "R" or "G" }] } format && RealFunction.All[(int)format.Literal].Name == "Dotnet.literal"))
+        if (call.Given.Length > 1 && KnownTextOf(call.Given[1].Single) is not ("X" or "x" or "D" or "R" or "G"))
         {
             t.CallAsItIs(call, state, ref at);
             return;

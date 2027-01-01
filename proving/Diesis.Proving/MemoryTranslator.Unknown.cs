@@ -130,7 +130,7 @@ internal sealed partial class MemoryTranslator
         StepPlace next = at.Below(), failed = at.Below();
         string name = _method.Assembly.Library.NameOf(_method) ?? throw new NotModeledException("a method that nobody can tell from others", _method.Display);
         string from = offset.ToString(CultureInfo.InvariantCulture) + (way == 0 ? "" : $" on way {(way + 1).ToString(CultureInfo.InvariantCulture)}");
-        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {name} does from {from} on, because of {why.Construct}", IsRest = true, Written = null };
+        at.Step = new MemoryCallStep(_method, given, result, memory, next, exception, after, failed) { Unknown = $"what {name} does from {from} on, because of {why.Construct}", IsRest = true, Written = null, Origin = new CodeOrigin(_method, offset) };
         next.Step = new ReturnStep(_values.EndValue(_result, _returns.Leaves.Length == 0 ? null : result, WithoutFrame(memory, state)));
         failed.Step = new ReturnStep(_values.EndThrows(_result, exception, WithoutFrame(after, state)));
     }

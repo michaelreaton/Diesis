@@ -141,7 +141,9 @@ internal sealed partial class MemoryTranslator
             if (at is null || t.Either(isStrict, state, ref at, (MemoryState s, ref StepPlace? there) => Ask(t, s, ref there) ? made : null, (MemoryState _, ref StepPlace? _) => made) is null) return;
         }
         if (at is null) return;
-        state.Classes = state.Classes.SetItem(made, new KnownClass(type, IsStrict: isStrict));
+        // .NET itself can let others change it, as its `Clone` does: that makes a new one and says that it is not for reading alone.
+        bool isForGood = t._code.OriginOf(call.Instruction).Method.Assembly.Name != "System.Private.CoreLib";
+        state.Classes = state.Classes.SetItem(made, new KnownClass(type, IsStrict: isForGood ? isStrict : null));
         Push(state, t.OnObject(type, made));
 
         bool Ask(MemoryTranslator t, MemoryState s, ref StepPlace? there)

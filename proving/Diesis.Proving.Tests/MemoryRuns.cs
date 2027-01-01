@@ -176,6 +176,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>Which methods may run where the model says that nobody knows what they do.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Whether each run also shows that it is right who decides an unknown call.</summary>
+    public bool AsksWhoDecides { get; init; }
+
+    private (MethodModel Model, IReadOnlyDictionary<MemoryCallStep, Decider> Deciders)? _deciders;
+
+    private IReadOnlyDictionary<MemoryCallStep, Decider>? DecidersIn(MethodModel model)
+    {
+        if (!AsksWhoDecides) return null;
+        if (_deciders is not { } known || known.Model != model) _deciders = known = (model, WhoDecides.Of(model.Method).ToDictionary(static c => c.Call, static c => c.Who));
+        return known.Deciders;
+    }
+
     /// <summary>Is told the names of the calls of which the model does not know what they do, after a run in which they ran.</summary>
     public Action<IReadOnlyList<string>>? Asked { get; init; }
 
@@ -512,7 +524,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
     {
-        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun };
+        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun, Deciders = DecidersIn(model) };
         object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.

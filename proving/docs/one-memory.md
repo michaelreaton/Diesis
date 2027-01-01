@@ -74,6 +74,10 @@ object that the method can reach, throw, or not end. A method of .NET is never f
 A model stops as well before `Math.Max(double.NaN, Next())`. .NET can leave out all that `Next` does when it finds that the other operand is a constant that is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). In
 `Math.Max(x, Next())` only a caller could give it such a constant, and the model asks by [a condition](#what-the-model-assumes) that this does not happen.
 
+The same goes for `Add(prices[i], name.Equals("gift"))`. .NET compares with a constant text before it does what stands to the left ([133966](https://github.com/dotnet/runtime/issues/133966)), so a `name` that is null comes before an `i` that is too large.
+The model ends before such a statement when the part to the left can throw or write. It goes on where nobody can see the order: when `name` is a variable that nothing else can change and that is known to be there. `==` is not affected. A count of zeros
+beside a variable that another operand changes through a reference is such a case, too. A method with `int.Log2`, `long.Log2` or `nint.Log2` has no model at all, since .NET does not always do what their code says.
+
 And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Row, int>(ref row)`, or gets a pointer. .NET orders the fields of such a struct itself, and the objects come before the numbers, so the first one in the
 code is often not the first one in memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other, and so does `Unsafe.As<Row, string>(ref row)` when the first field of `Row`
 in the code is a `string`.

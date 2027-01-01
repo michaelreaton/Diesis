@@ -209,16 +209,25 @@ internal sealed class UntouchedObjects
         {
             // Texts and delegates stay as they are in any case.
             case "Dotnet.Memory.addObject" or "Dotnet.Memory.addObjectFrom" or "Dotnet.Memory.addNumbers" or "Dotnet.Memory.addArray" or "Dotnet.Memory.addBytes" or "Dotnet.Memory.addUnits" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.addThrown" when Made("Dotnet.Memory.next", before) is { } made && !_shared.Contains(made):
-                return own.SetItem(made, new Own(null));
+                return own.SetItem(InOrder(made), new Own(null));
             case "Dotnet.Memory.push" when Made("Dotnet.Memory.top", before) is { } frame:
-                return own.SetItem(frame, new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));
+                return own.SetItem(InOrder(frame), new Own(change.Arguments[1].Name!.Split(' ', System.StringSplitOptions.RemoveEmptyEntries).Length));
             case "Dotnet.Memory.pushBytes" or "Dotnet.Memory.pushArray" when Made("Dotnet.Memory.top", before) is { } row:
-                return own.SetItem(row, new Own(null));
+                return own.SetItem(InOrder(row), new Own(null));
             case "Dotnet.Memory.pop" or "Dotnet.Memory.drop":
                 return own.RemoveRange(own.Where(static o => o.Value.Parameter is null && o.Key.Operation == ModelOperation.Calculate && NameOf(o.Key) == "Dotnet.Memory.top").Select(static o => o.Key));
             default:
                 return own;
         }
+    }
+
+    /// <summary>When an object of the method was met first. The text of a model goes by that, as the order in a dictionary is another one each time.</summary>
+    private readonly Dictionary<ModelValue, int> _order = [];
+
+    private ModelValue InOrder(ModelValue made)
+    {
+        _order.TryAdd(made, _order.Count);
+        return made;
     }
 
     /// <summary>The number that a new object gets, when the model speaks of it anywhere.</summary>
@@ -324,11 +333,11 @@ internal sealed class UntouchedObjects
             }
             gifts.RemoveWhere(g => shown.TryGetValue(g, out List<(int First, int Count)>? cells) && cells.Count == named[g]);
         }
-        call.Untouched = manners is { HasUnknown: false } ? [] : [.. own.Where(static o => o.Value.Parameter is null).SelectMany(o => gifts.Contains(o.Key) ? [] : !named.ContainsKey(o.Key) ? [new UntouchedCells(o.Key, 0, null)]
+        call.Untouched = manners is { HasUnknown: false } ? [] : [.. own.Where(static o => o.Value.Parameter is null).OrderBy(o => _order[o.Key]).SelectMany(o => gifts.Contains(o.Key) ? [] : !named.ContainsKey(o.Key) ? [new UntouchedCells(o.Key, 0, null)]
             : shown.TryGetValue(o.Key, out List<(int First, int Count)>? cells) && o.Value.Cells is { } all ? Beside(o.Key, cells, all) : [])];
         own = own.RemoveRange(gifts);
         Set(call.MemoryOfFailed, own);
-        Set(call.Memory, manners is { ReturnsOwn: true } && call.Result.Type == ModelType.Bits64 ? own.SetItem(call.Result, new Own(null)) : own);
+        Set(call.Memory, manners is { ReturnsOwn: true } && call.Result.Type == ModelType.Bits64 ? own.SetItem(InOrder(call.Result), new Own(null)) : own);
         return given;
     }
 
@@ -368,14 +377,14 @@ internal sealed class UntouchedObjects
     /// <param name="own">The objects before.</param>
     /// <param name="names">The variables, and what each gets.</param>
     /// <param name="given">The objects that belong to nobody alone any more.</param>
-    private static Dictionary<ModelValue, Own> Renamed(ImmutableDictionary<ModelValue, Own> own, IEnumerable<(ModelValue Variable, ModelValue Value)> names, out HashSet<ModelValue> given)
+    private Dictionary<ModelValue, Own> Renamed(ImmutableDictionary<ModelValue, Own> own, IEnumerable<(ModelValue Variable, ModelValue Value)> names, out HashSet<ModelValue> given)
     {
         var named = new Dictionary<ModelValue, int>();
         var direct = new List<(ModelValue Variable, ModelValue Value)>();
         foreach ((ModelValue variable, ModelValue value) in names)
         {
             foreach (ModelValue one in NamedIn(value, own)) named[one] = named.GetValueOrDefault(one) + 1;
-            if (own.ContainsKey(value)) direct.Add((variable, value));
+            if (own.ContainsKey(value)) direct.Add((InOrder(variable), value));
         }
         given = [.. named.Keys];
         return direct.Where(d => named[d.Value] == 1).ToDictionary(static d => d.Variable, d => own[d.Value]);

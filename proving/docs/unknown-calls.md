@@ -24,6 +24,10 @@ The model asks first for what the program itself knows: the classes of the assem
 Where the code itself has made the object, its class is known, and the call is no question: `new Loud().Say()` through a variable of the type `Voice` runs the method of `Loud`. The same holds for an object that a `readonly` static field got from
 the static constructor, as the delegate in `static readonly Func<int, int> Twice = n => 2 * n;`.
 
+It is also known when another method gives the object, or a field has it, and the code there says which class it can have. In `foreach (int one in UpTo(end))` with a method `UpTo` of your own that uses `yield`, every call of the loop runs the code
+that the compiler has made of `UpTo`. A `private` or `readonly` field has what the code of its assembly writes there, so a call on `_first` is no question after `private readonly Link _first = new One();`. Where there can be objects of several
+classes, the model asks which one it is, and has no unknown call behind the last. One way on which the object can come from anywhere else is enough, such as a constructor that stores what it is given, and the call is unknown as before.
+
 ## Which calls are unknown
 
 - a call through an interface, a delegate or a virtual method, for an object of a class that the assembly does not know;
@@ -69,6 +73,8 @@ before it: `m1.keepAll m`. The list of these types is short and written out in t
 - **One thread.** Unknown code can start a thread that goes on when the call has ended. The model has the condition `Dotnet.OneThread` when the call gets anything with which it could do so and be seen.
 - **Nobody writes to a text without a reference for it.** `unsafe` code can write to any text of which it knows the address. A model does not allow for that, and neither does .NET.
 - **Nobody writes to a `readonly` static field after its static constructor**, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write in the code that it reads, and does not rely on the field if there is one.
+- **Only the code of an assembly writes to its private fields**, and to its `readonly` ones, where the model has the class of an object from such a field. Reflection, `Unsafe` and an `UnsafeAccessor` in another assembly could put an object of another
+  class there. A field with an attribute that is not for the compiler or for tools, such as `[JsonInclude]`, does not count, and neither do the fields of a class that has such an attribute or `[Serializable]`.
 - **Memory is safe on the other side.** Unknown code can end the program or write anywhere, when it uses pointers wrongly. A theorem speaks of calls in which it does not.
 
 ## What can be proved

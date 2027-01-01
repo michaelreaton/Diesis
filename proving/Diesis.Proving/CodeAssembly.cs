@@ -651,6 +651,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What the callers of a method have to know about its model with one memory. There is nothing here for methods that call each other.</summary>
     public Dictionary<CilMethod, UntouchedObjects.Manners> MannersInMemory { get; } = [];
 
+    /// <summary>What finished models have in them, for those who ask where objects go.</summary>
+    public Dictionary<CilMethod, ModelSummary> Summaries { get; } = [];
+
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
 
@@ -683,6 +686,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>The classes of an assembly of which there can be objects, and those of them that are exceptions.</summary>
     public Dictionary<(CodeAssembly Assembly, bool OnlyExceptions), CilType[]> ClassesOf { get; } = [];
+
+    /// <summary>What a type is derived from and has as interfaces. See <see cref="MemoryTranslator.AllAbove"/>.</summary>
+    public Dictionary<CilType, TypeAbove[]> Above { get; } = new(ByHome);
 
     /// <summary>For a method that a call names, the one that an object of a class runs.</summary>
     public Dictionary<CilMethod, Dictionary<CilType, CilMethod?>> RunBy { get; } = [];
@@ -771,10 +777,10 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             string?[] arguments = [.. type.Arguments.Select(NameOf)];
             return arguments.Contains(null) || NameOfGeneric(type.Element!) is not { } declared ? null : $"{declared}<{string.Join(", ", arguments)}>";
         }
-        if (type.Calling is { } calling)
+        if (type.Called.Length > 0)
         {
-            string?[] parts = [.. type.Arguments.Select(NameOf)];
-            return parts.Contains(null) ? null : $"delegate* {calling.ToString(CultureInfo.InvariantCulture)}<{string.Join(", ", parts)}>";
+            string?[] called = [.. type.Called.Select(NameOf)];
+            return called.Contains(null) ? null : $"delegate*{(type.IsUnmanaged ? " unmanaged" : "")}<{string.Join(", ", called)}>";
         }
         if (type.Element is not { } element) return type.Text;
         return NameOf(element) is { } of && type.Text.StartsWith(element.Text, StringComparison.Ordinal) ? of + type.Text[element.Text.Length..] : null;
@@ -810,7 +816,8 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         {
             CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
             CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
-            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null && a.Calling == b.Calling && AreOne(a.Arguments, b.Arguments),
+            CilTypeKind.Other when a.Called.Length > 0 => a.IsUnmanaged == b.IsUnmanaged && AreOne(a.Called, b.Called),
+            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && AreOne(a.Arguments, b.Arguments) : b.Element is null,
         });
 
     /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
@@ -841,6 +848,14 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         return true;
     }
 
+    private static bool AreOne(ImmutableArray<CilType> a, ImmutableArray<CilType> b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!IsOne(a[i], b[i])) return false;
+        return true;
+    }
+
     /// <summary>The type that has a name in a memory, or null when no model has named it.</summary>
     public CilType? TypeNamed(string name) => _typeNames.TryGetValue(name, out (string, CilType? Type) found) ? found.Type : null;
 
@@ -865,10 +880,10 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             case CilTypeKind.AnyClass:
                 return type.Text;
             default:
-                if (type.Calling is { } calling)
+                if (type.Called.Length > 0)
                 {
-                    string?[] given = [.. type.Arguments.Select(IdentityOf)];
-                    return given.Contains(null) ? null : $"*{calling.ToString(CultureInfo.InvariantCulture)}<{string.Join(' ', given)}>";
+                    string?[] called = [.. type.Called.Select(static t => AnyClass.IsIn(t) ? null : IdentityOf(t))];
+                    return called.Contains(null) ? null : $"{(type.IsUnmanaged ? "unmanaged " : "")}*<{string.Join(' ', called)}>";
                 }
                 // An array with several dimensions, or a pointer.
                 return type.Element is not null && type.Modifier is null && IdentityOf(type.Element) is { } of ? $"{type.Text} ({of})" : null;
@@ -889,6 +904,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>Structs that nobody has written, for type parameters that only a user of a library can fill.</summary>
     public StandIns StandIns => field ??= new StandIns(this);
+
+    /// <summary>Which classes the objects have that methods give and that stand in fields.</summary>
+    public ClassesGiven ClassesGiven { get; } = new();
+
+    /// <summary>The same with all origins, for those who ask from where an object comes.</summary>
+    public ClassesGiven Origins { get; } = new(forOrigins: true);
 
     /// <summary>Opens an assembly at a path. Others that refer to it by name get this one.</summary>
     public CodeAssembly Open(string path)
