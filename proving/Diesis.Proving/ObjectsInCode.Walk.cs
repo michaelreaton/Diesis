@@ -19,7 +19,10 @@ internal sealed partial class ObjectsInCode
         private readonly CodeAssembly _assembly = method.Assembly;
         private readonly Dictionary<int, Births[]> _calls = [];
         private readonly Dictionary<FieldDefinitionHandle, Births> _kept = [];
-        private readonly Dictionary<int, CilType> _types = [];
+
+        /// <summary>What the tokens of the method say. Without type parameters it is the same for the whole assembly.</summary>
+        private readonly Dictionary<EntityHandle, CilType> _types = method.Context == CilContext.None ? around._types : [];
+        private readonly Dictionary<EntityHandle, (CilType? Owner, CilType Gives, MethodSignature<CilType> Signature)> _signatures = method.Context == CilContext.None ? around._signatures : [];
 
         /// <summary>For each array that only the variables of this method have, what it has put there. An element is null before.</summary>
         private readonly Dictionary<int, Births> _inArrays = [];
@@ -53,8 +56,7 @@ internal sealed partial class ObjectsInCode
 
         private CilType TypeAt(EntityHandle token)
         {
-            int key = System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(token);
-            if (!_types.TryGetValue(key, out CilType? type)) _types.Add(key, type = Plain(CilMethod.TypeAt(_assembly, token, Method.Context)));
+            if (!_types.TryGetValue(token, out CilType? type)) _types.Add(token, type = Plain(CilMethod.TypeAt(_assembly, token, Method.Context)));
             return type;
         }
 
@@ -77,7 +79,7 @@ internal sealed partial class ObjectsInCode
                     return;
                 case (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldloc_3) or ILOpCode.Ldarg or ILOpCode.Ldarg_s or ILOpCode.Ldloc or ILOpCode.Ldloc_s:
                     int read = VariableOf(instruction)!.Value;
-                    state.Stack.Add(Referred.Contains(read) || !IsObject(_ofVariables[read]) ? [Birth.Elsewhere(_ofVariables[read])] : state.Variables[read]);
+                    state.Stack.Add(Referred.Contains(read) || !IsObject(_ofVariables[read]) ? around.OfType(_ofVariables[read]).Elsewhere : state.Variables[read]);
                     return;
                 case var store when CilStack.IsStore(store):
                     int written = VariableOf(instruction)!.Value;
@@ -108,7 +110,7 @@ internal sealed partial class ObjectsInCode
                     return;
                 case ILOpCode.Ldobj:
                     state.Pop();
-                    state.Stack.Add([Birth.Elsewhere(TypeAt(CilStack.TokenOf(instruction)))]);
+                    state.Stack.Add(around.OfType(TypeAt(CilStack.TokenOf(instruction))).Elsewhere);
                     return;
                 case ILOpCode.Ldind_ref:
                     state.Stack.Add([.. GiveAway(state.Pop()).Select(static p => Birth.Elsewhere(p.Type is { IsPlace: true } place ? place.Element : null))]);
@@ -232,7 +234,7 @@ internal sealed partial class ObjectsInCode
             if (IsValue(type) == true) return [Birth.Elsewhere(type)];
             return [.. value.Select(one => one.Kind switch
             {
-                BirthKind.Made => one,
+                BirthKind.Made or BirthKind.OfDotnet => one,
                 BirthKind.Kept => Birth.Kept(one.Field, type),
                 // The type that says more about the object is the one to keep.
                 _ => one.Type is { } known && TypesAbove.IsAtOrBelow(known, type) ? one : Birth.Elsewhere(type),
@@ -260,13 +262,20 @@ internal sealed partial class ObjectsInCode
 
         private void Call(CilInstruction instruction, CodeState<Birth> state)
         {
-            (CilType? owner, MethodSignature<CilType> called) = SignatureAt(CilStack.TokenOf(instruction), Method.Context);
+            EntityHandle token = CilStack.TokenOf(instruction);
+            if (!_signatures.TryGetValue(token, out (CilType? Owner, CilType Gives, MethodSignature<CilType> Signature) known))
+            {
+                known.Owner = OwnerAt(token, Method.Context, [], out known.Signature);
+                known.Gives = Plain(known.Signature.ReturnType);
+                _signatures.Add(token, known);
+            }
+            (CilType? owner, CilType gives, MethodSignature<CilType> called) = known;
             bool isNew = instruction.Operation == ILOpCode.Newobj, hasThis = called.Header.IsInstance;
             var given = new Births[called.ParameterTypes.Length + (hasThis ? 1 : 0)];
             for (int i = given.Length - 1; i >= (isNew ? 1 : 0); i--) given[i] = GiveAway(state.Pop());
             if (isNew)
             {
-                CilType type = owner ?? TypeOfThis(new CilMethod(_assembly, (MethodDefinitionHandle)CilStack.TokenOf(instruction)));
+                CilType type = owner ?? TypeOfThis(new CilMethod(_assembly, (MethodDefinitionHandle)token));
                 Births made = [IsValue(type) switch { true => Birth.Elsewhere(type), false => Birth.Made(type), _ => Birth.Elsewhere(type) }];
                 if (given.Length > 0) given[0] = made;
                 _made = _made.Union(made.Where(static o => o.Kind == BirthKind.Made));
@@ -276,24 +285,26 @@ internal sealed partial class ObjectsInCode
             }
             Note(instruction, given);
             if (called.ReturnType.Is(PrimitiveTypeCode.Void)) return;
-            CilType gives = Plain(called.ReturnType);
-            state.Stack.Add((IsTold(gives) ? around.GivenBy(instruction, Method, given) : null) ?? [Birth.Elsewhere(gives)]);
+            (Births unknown, bool isTold) = around.OfType(gives);
+            state.Stack.Add(isTold ? around.GivenBy(instruction, Method, given, gives) : unknown);
         }
 
-        /// <summary>The signature of a method that an instruction names, with what stands for the type parameters, and its type where the token says it.</summary>
-        private (CilType? Owner, MethodSignature<CilType> Signature) SignatureAt(EntityHandle token, CilContext context, ImmutableArray<CilType> ofMethod = default)
+        /// <summary>The signature of a method that an instruction names, with what stands for the type parameters. It gives the type with the method, where the token says it.</summary>
+        private CilType? OwnerAt(EntityHandle token, CilContext context, ImmutableArray<CilType> ofMethod, out MethodSignature<CilType> signature)
         {
             switch (token.Kind)
             {
                 case HandleKind.MethodSpecification:
                     MethodSpecification generic = _assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token);
-                    return SignatureAt(generic.Method, context, generic.DecodeSignature(_assembly.Types, context));
+                    return OwnerAt(generic.Method, context, generic.DecodeSignature(_assembly.Types, context), out signature);
                 case HandleKind.MethodDefinition:
-                    return (null, _assembly.Metadata.GetMethodDefinition((MethodDefinitionHandle)token).DecodeSignature(_assembly.Types, new CilContext(context.OfType, ofMethod.IsDefault ? [] : ofMethod)));
+                    signature = _assembly.Metadata.GetMethodDefinition((MethodDefinitionHandle)token).DecodeSignature(_assembly.Types, new CilContext(context.OfType, ofMethod));
+                    return null;
                 case HandleKind.MemberReference:
                     MemberReference reference = _assembly.Metadata.GetMemberReference((MemberReferenceHandle)token);
                     CilType? owner = reference.Parent.Kind == HandleKind.MethodDefinition ? null : TypeAt(reference.Parent);
-                    return (owner, reference.DecodeMethodSignature(_assembly.Types, new CilContext(owner?.Arguments ?? [], ofMethod.IsDefault ? [] : ofMethod)));
+                    signature = reference.DecodeMethodSignature(_assembly.Types, new CilContext(owner?.Arguments ?? [], ofMethod));
+                    return owner;
                 default:
                     throw new BadImageFormatException("A call names no method.");
             }

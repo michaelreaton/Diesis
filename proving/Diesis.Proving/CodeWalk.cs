@@ -67,7 +67,8 @@ internal abstract class CodeWalk<T>
     /// <summary>The instructions to which control can come from elsewhere than the one before, each with what the variables have there.</summary>
     private readonly Dictionary<int, CodeState<T>?> _entries = [];
 
-    private readonly HashSet<int> _open = [];
+    /// <summary>Those that are to be gone through again. From the first one on, the way is shortest.</summary>
+    private readonly SortedSet<int> _open = [];
 
     /// <summary>Where control goes when it leaves a <c>try</c>. A <c>finally</c> runs before, and which way goes through which is not asked.</summary>
     private readonly HashSet<int> _left = [];
@@ -116,7 +117,7 @@ internal abstract class CodeWalk<T>
         Enter(Code[0].Offset, new CodeState<T>(variables, []));
         while (_open.Count > 0)
         {
-            int start = _open.First();
+            int start = _open.Min;
             _open.Remove(start);
             From(start);
         }

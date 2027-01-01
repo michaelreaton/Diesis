@@ -20,6 +20,9 @@ internal enum BirthKind
     /// <summary>The code that is read makes it. So its class is known.</summary>
     Made,
 
+    /// <summary>.NET makes it, of one of its own classes. See <see cref="ObjectsOfDotnet"/>.</summary>
+    OfDotnet,
+
     /// <summary>It is in a field. What can be there is asked when the code that writes to the field is read.</summary>
     Kept,
 }
@@ -55,6 +58,9 @@ internal readonly struct Birth : IEquatable<Birth>
 
     /// <summary>An object of which nothing is known.</summary>
     public static readonly Births Unknown = [new Birth(BirthKind.Elsewhere, null, default, null)];
+
+    /// <summary>An object of some class of .NET.</summary>
+    public static readonly Birth OfDotnet = new(BirthKind.OfDotnet, null, default, null);
 
     public static Birth Elsewhere(CilType? type) => new(BirthKind.Elsewhere, type, default, null);
 
@@ -101,6 +107,20 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
     private readonly Dictionary<string, (MethodObjects? Objects, NotModeledException? Problem)> _read = [];
     private readonly Dictionary<FieldDefinitionHandle, Births?> _kept = [];
     private readonly Dictionary<MethodDefinitionHandle, int> _circles = [];
+
+    /// <summary>What the tokens of the assembly say where no type parameter stands for another type. Most of the code is such.</summary>
+    private readonly Dictionary<EntityHandle, (CilType? Owner, CilType Gives, MethodSignature<CilType> Signature)> _signatures = [];
+    private readonly Dictionary<EntityHandle, CilType> _types = [];
+    private readonly Dictionary<EntityHandle, CilMethod> _called = [];
+
+    private readonly Dictionary<CilType, (Births Elsewhere, bool IsTold)> _births = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>An object of a type that comes from elsewhere, and whether anybody asks for it. Both are asked for the same type many times.</summary>
+    private (Births Elsewhere, bool IsTold) OfType(CilType type)
+    {
+        if (!_births.TryGetValue(type, out (Births, bool) known)) _births.Add(type, known = ([Birth.Elsewhere(type)], IsTold(type)));
+        return known;
+    }
 
     /// <summary>What a method does with objects.</summary>
     /// <param name="method">A method of the assembly that has code.</param>
@@ -155,10 +175,16 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
         for (int i = 0; i < begins.Length; i++)
         {
             CilType type = i < ofObject ? TypeOfThis(method) : Plain(method.Signature.ParameterTypes[i - ofObject]);
-            begins[i] = given is not null && IsTold(type) ? given[i] : [Birth.Elsewhere(type)];
+            begins[i] = given is null || !IsTold(type) ? [Birth.Elsewhere(type)] : i < ofObject ? ForThis(given[i], type) : given[i];
         }
         return begins;
     }
+
+    /// <summary>The object of a method belongs to the type that has the method, also when the caller knows it by another one.</summary>
+    private static Births ForThis(Births given, CilType type)
+        => given.All(o => o.Kind != BirthKind.Elsewhere || IsKnownAs(o, type)) ? given : [.. given.Select(o => o.Kind != BirthKind.Elsewhere || IsKnownAs(o, type) ? o : Birth.Elsewhere(type))];
+
+    private static bool IsKnownAs(Birth one, CilType type) => one.Type is { } known && TypesAbove.IsAtOrBelow(known, type);
 
     private static CilType TypeOfThis(CilMethod method)
     {
@@ -225,7 +251,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
                 continue;
             }
             // In the code of a generic type its type parameters stand for themselves.
-            foreach (Birth one in kept) open.Push(one.Type?.Text.Contains('!') != false ? Birth.Elsewhere(next.Type) : one);
+            foreach (Birth one in kept) open.Push(one.Kind == BirthKind.OfDotnet || one.Type?.Text.Contains('!') == false ? one : Birth.Elsewhere(next.Type));
         }
         return all.ToImmutable();
     }
@@ -244,9 +270,19 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
     {
         FieldDefinition declared = assembly.Metadata.GetFieldDefinition(field);
         TypeDefinition around = assembly.Metadata.GetTypeDefinition(declared.GetDeclaringType());
-        return CodeTypes.IsHidden(assembly, field) && !assembly.ReferredFields.Contains(field) && !OwnFields.TellsOthers(assembly, declared.GetCustomAttributes()) && !OwnFields.TellsOthers(assembly, around.GetCustomAttributes())
+        // A public field that is `readonly` gets what it has from the constructors here.
+        bool isOfHere = CodeTypes.IsHidden(assembly, field) || ((declared.Attributes & FieldAttributes.InitOnly) != 0 && !assembly.Library.IsNothingHidden && !assembly.Library.ReachesField(assembly, field));
+        return isOfHere && !assembly.ReferredFields.Contains(field) && !OwnFields.TellsOthers(assembly, declared.GetCustomAttributes()) && !OwnFields.TellsOthers(assembly, around.GetCustomAttributes(), ForTestFrameworks)
             && (around.Attributes & OwnFields.Serializable) == 0 && (around.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.ExplicitLayout;
     }
+
+    /// <summary>The attributes by which a test framework finds its tests and says when they run. It calls the constructor and the methods of the class, and leaves its private fields alone.</summary>
+    private static readonly HashSet<string> ForTestFrameworks =
+    [
+        "Xunit.CollectionAttribute", "Xunit.CollectionAttribute`1", "Xunit.TraitAttribute",
+        "NUnit.Framework.CategoryAttribute", "NUnit.Framework.NonParallelizableAttribute", "NUnit.Framework.ParallelizableAttribute", "NUnit.Framework.TestFixtureAttribute",
+        "Microsoft.VisualStudio.TestTools.UnitTesting.DoNotParallelizeAttribute", "Microsoft.VisualStudio.TestTools.UnitTesting.TestCategoryAttribute", "Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute",
+    ];
 
     private Births? FindKept(FieldDefinitionHandle field)
     {
@@ -271,20 +307,54 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
 
     // ---- calls within the assembly ----------------------------------------------------------------
 
-    /// <summary>What a call gives when it runs a method of this assembly, and no other one can stand for that. Null when it is another call.</summary>
-    private Births? GivenBy(CilInstruction call, CilMethod caller, Births[] given)
+    /// <summary>What a call gives.</summary>
+    /// <param name="call">The instruction.</param>
+    /// <param name="caller">The method with the call.</param>
+    /// <param name="given">What it is called with, <c>this</c> first.</param>
+    /// <param name="gives">The type of the result.</param>
+    private Births GivenBy(CilInstruction call, CilMethod caller, Births[] given, CilType gives)
     {
-        if (!IsOwn(CilStack.TokenOf(call))) return null;
+        Births unknown = [Birth.Elsewhere(gives)];
         try
         {
-            CilMethod called = CilMethod.Resolve(assembly, CilStack.TokenOf(call), caller.Context);
-            if (called.Assembly != assembly || called.Address == 0 || (called.IsVirtual && (called.IsStatic || (call.Operation == ILOpCode.Callvirt && called.IsOverridable)))) return null;
-            return IsInACircle(caller.Handle, called.Handle) ? null : In(called, given).Result;
+            CilMethod called = Called(CilStack.TokenOf(call), caller.Context);
+            if (called.IsVirtual && called.IsStatic) return unknown;
+            if (call.Operation != ILOpCode.Callvirt || !called.IsOverridable) return GivenBy(called, caller, given) ?? ObjectsOfDotnet.GivenBy(called, given, gives) ?? unknown;
+            Births all = [];
+            foreach (Birth one in given[0]) all = all.Union(GivenOn(one, called, caller, given) ?? unknown);
+            return all.IsEmpty ? unknown : all;
         }
         catch (NotModeledException)
         {
-            return null;
+            return unknown;
         }
+    }
+
+    /// <summary>The method that a token of the assembly names. Most of them are asked for many times.</summary>
+    /// <exception cref="NotModeledException">It cannot be told.</exception>
+    public CilMethod Called(EntityHandle token, CilContext context)
+    {
+        if (context != CilContext.None) return CilMethod.Resolve(assembly, token, context);
+        if (!_called.TryGetValue(token, out CilMethod? known)) _called.Add(token, known = CilMethod.Resolve(assembly, token, context));
+        return known;
+    }
+
+    /// <summary>What a method of this assembly gives. Null when it is another one, or has no code, or calls the one that calls it.</summary>
+    private Births? GivenBy(CilMethod called, CilMethod caller, IReadOnlyList<Births> given)
+        => called.Assembly != assembly || called.Address == 0 || IsInACircle(caller.Handle, called.Handle) ? null : In(called, given).Result;
+
+    /// <summary>What a virtual method gives for one of the objects that there can be. Null when nobody can tell.</summary>
+    private Births? GivenOn(Birth one, CilMethod called, CilMethod caller, Births[] given)
+    {
+        if (ObjectsOfDotnet.GivenBy(called, one) is { } known) return known;
+        if (one.Kind != BirthKind.Made || MethodsOfObjects.Certain(one.Type!, called) is not { Count: > 0 } runs) return null;
+        Births all = [];
+        foreach (CilMethod method in runs)
+        {
+            if (GivenBy(method, caller, [[one], .. given.Skip(1)]) is not { } gives) return null;
+            all = all.Union(gives);
+        }
+        return all;
     }
 
     /// <summary>Whether a token names a method whose type is defined here.</summary>
@@ -345,9 +415,22 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
         var called = new HashSet<MethodDefinitionHandle>();
         if (address == 0) return called;
         foreach (CilInstruction instruction in CilCode.Read(assembly.BodyAt(address).GetILReader(), ""))
-            if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Jmp && IsOwn(CilStack.TokenOf(instruction))) called.UnionWith(DeclaredAt(CilStack.TokenOf(instruction)));
+        {
+            if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Jmp)) continue;
+            EntityHandle token = CilStack.TokenOf(instruction);
+            if (IsOwn(token)) called.UnionWith(DeclaredAt(token));
+            if (instruction.Operation == ILOpCode.Callvirt) called.UnionWith(OverridableMethods[MethodsOfObjects.LastPart(NameOf(token))]);
+        }
         return called;
     }
+
+    /// <summary>The own methods that can run where a call names one of an interface or of a base class, by the name of that one.</summary>
+    private ILookup<string, MethodDefinitionHandle> OverridableMethods => field ??= assembly.Metadata.TypeDefinitions
+        .SelectMany(t => assembly.Metadata.GetTypeDefinition(t).GetMethods().Where(m => (assembly.Metadata.GetMethodDefinition(m).Attributes & MethodAttributes.Virtual) != 0).Select(m => (Name: assembly.NameOfMethod(m), Method: m))
+            .Concat(MethodsOfObjects.FillersOf(assembly, t).SelectMany(f => IsOwn(f.Body) ? DeclaredAt(f.Body).Select(m => (f.Name, Method: m)) : [])))
+        .ToLookup(static m => MethodsOfObjects.LastPart(m.Name), static m => m.Method);
+
+    private string NameOf(EntityHandle token) => assembly.NameOfMethod(token.Kind == HandleKind.MethodSpecification ? assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method : token);
 
     /// <summary>The own methods that a token can name, by their name.</summary>
     private IEnumerable<MethodDefinitionHandle> DeclaredAt(EntityHandle token)

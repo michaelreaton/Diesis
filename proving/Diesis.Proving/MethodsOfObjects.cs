@@ -33,6 +33,55 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         return IsHome(assembly) ? On(assembly, type, IsKnown(assembly, type, exactly.Arguments) ? exactly.Arguments : null, called) : [];
     }
 
+    /// <summary>The same, wherever the methods stand, when it is certain. Otherwise null.</summary>
+    public static IReadOnlyList<CilMethod>? Certain(CilType exactly, CilMethod called)
+        => exactly.Kind is CilTypeKind.Named or CilTypeKind.Generic && TryFind(exactly, out CodeAssembly? assembly, out TypeDefinitionHandle type) && IsKnown(assembly, type, exactly.Arguments) ? Exactly(assembly, type, exactly.Arguments, called) : null;
+
+    /// <summary>
+    /// What another library can run of an object that a method of it is given, when it has the same name: <c>Convert.ToString(object)</c> calls <c>ToString</c>, and the <c>Equals</c> of a pair that of its parts. A static one can
+    /// have the object as one more parameter. What only the program declares is not known there.
+    /// </summary>
+    /// <param name="type">What is known of the object.</param>
+    /// <param name="isExactly">Whether the type is its class.</param>
+    /// <param name="name">The name of the method that is called.</param>
+    /// <param name="parameters">How many parameters it has.</param>
+    public IReadOnlyList<CilMethod> ByOthers(CilType? type, bool isExactly, string name, int parameters)
+    {
+        name = LastPart(name);
+        if (!MayRunByOthers(name, parameters)) return [];
+        (string, bool, string, int) key = (KeyOf(type), isExactly, name, parameters);
+        if (!_byOthers.TryGetValue(key, out IReadOnlyList<CilMethod>? known)) _byOthers.Add(key, known = [.. FindByOthers(type, isExactly, name, parameters).Distinct()]);
+        return known;
+    }
+
+    /// <summary>Whether there can be any, whatever the object is.</summary>
+    public bool MayRunByOthers(string name, int parameters) => FromOutside.Contains((LastPart(name), parameters)) || FromOutside.Contains((LastPart(name), parameters - 1));
+
+    private readonly Dictionary<(string Type, bool IsExactly, string Name, int Parameters), IReadOnlyList<CilMethod>> _byOthers = [];
+
+    /// <summary>The virtual methods that types of the program have from other libraries, and how many parameters each has.</summary>
+    private HashSet<(string Name, int Parameters)> FromOutside => field ??= [.. homes.SelectMany(static h => h.Metadata.TypeDefinitions.SelectMany(t => TypesAbove.Of(h, t, null)).Select(static a => (a.Assembly, a.Type)))
+        .Distinct().Where(a => !IsHome(a.Assembly)).SelectMany(static a => a.Assembly.Metadata.GetTypeDefinition(a.Type).GetMethods().Select(a.Assembly.Metadata.GetMethodDefinition)
+            .Where(static m => (m.Attributes & MethodAttributes.Virtual) != 0).Select(m => (a.Assembly.Metadata.GetString(m.Name), ParametersOf(a.Assembly.Metadata.GetBlobReader(m.Signature)))))];
+
+    private static int ParametersOf(BlobReader signature)
+    {
+        if (signature.ReadSignatureHeader().IsGeneric) signature.ReadCompressedInteger();
+        return signature.ReadCompressedInteger();
+    }
+
+    private IEnumerable<CilMethod> FindByOthers(CilType? type, bool isExactly, string name, int parameters)
+    {
+        // No object of the program is a number or a text.
+        if (type is { Kind: CilTypeKind.Primitive } && !type.Is(PrimitiveTypeCode.Object)) return [];
+        if (type is not { Kind: CilTypeKind.Named or CilTypeKind.Generic } || !TryFind(type, out CodeAssembly? assembly, out TypeDefinitionHandle found)) return Named(name, parameters).Concat(Named(name, parameters - 1));
+        // What a class has from above, and what those below it have.
+        HashSet<(CodeAssembly, TypeDefinitionHandle)> all = [(assembly, found), .. TypesAbove.Of(assembly, found, null).Select(static a => (a.Assembly, a.Type))];
+        if (!isExactly) all.UnionWith(homes.SelectMany(h => h.AnywhereBelow[(assembly, found)].Select(t => (h, t))));
+        (CodeAssembly, TypeDefinitionHandle, IReadOnlyList<CilType>?)[] types = [.. all.Where(t => IsHome(t.Item1) && FillersIn(t.Item1)[name].Contains(t.Item2)).Select(t => (t.Item1, t.Item2, t == (assembly, found) && IsKnown(assembly, found, type.Arguments) ? type.Arguments : (IReadOnlyList<CilType>?)null))];
+        return OfAny(name, parameters, [], types).Concat(OfAny(name, parameters - 1, [], types));
+    }
+
     /// <summary>What can run on an object of which only a type is known that it has, or not even that.</summary>
     public Answer Below(CilType? type, CilMethod called)
     {
@@ -89,8 +138,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         {
             foreach (TypeDefinitionHandle one in MayFill(home, called, at, isInterface))
             {
-                // The method around such a type ran where the object was made, and what is in the type is a part of it.
-                if (CodeTypes.IsInterface(home, one) || (home.IsMadeByCompiler(one) && home.HasHiddenName(one))) continue;
+                if (CodeTypes.IsInterface(home, one) || IsPartOfAnother(home, one)) continue;
                 if (!IsBelow(home, one, at, out IReadOnlyList<CilType>? arguments)) continue;
                 below.AddRange(On(home, one, arguments, called));
                 if (home == homes[^1]) own.Add(one);
@@ -105,9 +153,18 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         IEnumerable<TypeDefinitionHandle> below = home.AnywhereBelow[(at.Assembly, at.Type)];
         // A type can have a method of an interface from a base class that knows nothing of the interface.
         if (isInterface || CodeTypes.IsInterface(called.Assembly, called.DeclaringType)) return below;
-        if (!_fillers.TryGetValue(home, out ILookup<string, TypeDefinitionHandle>? fillers)) _fillers.Add(home, fillers = home.Metadata.TypeDefinitions.SelectMany(t => NamesIn(home, t).Distinct().Select(n => (Name: n, Type: t))).ToLookup(static f => f.Name, static f => f.Type));
         HashSet<TypeDefinitionHandle> all = [.. below];
-        return fillers[LastPart(called.Name)].Where(all.Contains);
+        return FillersIn(home)[LastPart(called.Name)].Where(all.Contains);
+    }
+
+    /// <summary>Whether the compiler has made a type for an iterator, a lambda or a list in brackets. The method around it ran where the object was made, and what is in the type is a part of that.</summary>
+    private static bool IsPartOfAnother(CodeAssembly home, TypeDefinitionHandle type) => home.IsMadeByCompiler(type) && home.HasHiddenName(type);
+
+    /// <summary>By the last part of a name: the types that have a virtual method with it, or one for the place of such a method.</summary>
+    private ILookup<string, TypeDefinitionHandle> FillersIn(CodeAssembly home)
+    {
+        if (!_fillers.TryGetValue(home, out ILookup<string, TypeDefinitionHandle>? fillers)) _fillers.Add(home, fillers = home.Metadata.TypeDefinitions.Where(t => !IsPartOfAnother(home, t)).SelectMany(t => NamesIn(home, t).Distinct().Select(n => (Name: n, Type: t))).ToLookup(static f => f.Name, static f => f.Type));
+        return fillers;
     }
 
     private static IEnumerable<string> NamesIn(CodeAssembly home, TypeDefinitionHandle type)
@@ -187,8 +244,10 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
     /// <summary>Whether an object of a type can have a method, as far as the types above it say.</summary>
     public static bool MayBeOf(CilType type, CilMethod called) => TryFind(type, out CodeAssembly? assembly, out TypeDefinitionHandle found) && IsAtOrBelow(assembly, found, (called.Assembly, called.DeclaringType));
 
-    /// <summary>All methods that the program has with a name and a number of parameters, and that an object could run for another one.</summary>
-    public IEnumerable<CilMethod> Named(string name, int parameters) => OfAny(name, parameters, [], homes.SelectMany(static h => h.Metadata.TypeDefinitions.Select(t => (h, t, (IReadOnlyList<CilType>?)null))));
+    /// <summary>All methods that the program has with a name, and that an object could run for another one.</summary>
+    /// <param name="name">The name.</param>
+    /// <param name="parameters">How many parameters they have. Null when nobody can tell.</param>
+    public IEnumerable<CilMethod> Named(string name, int? parameters = null) => OfAny(name, parameters, [], homes.SelectMany(h => FillersIn(h)[LastPart(name)].Select(t => (h, t, (IReadOnlyList<CilType>?)null))));
 
     /// <summary>All methods that some types have with the name of another one and as many parameters. When there is none, it is that one itself.</summary>
     private IReadOnlyList<CilMethod> OfAny(CilMethod called, IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)>? types = null)
@@ -197,7 +256,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         return found.Length > 0 || !IsHome(called.Assembly) ? found : [called];
     }
 
-    private IEnumerable<CilMethod> OfAny(string named, int parameters, IReadOnlyList<CilType> ofMethod, IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)> types)
+    private IEnumerable<CilMethod> OfAny(string named, int? parameters, IReadOnlyList<CilType> ofMethod, IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)> types)
     {
         var all = new HashSet<CilMethod>();
         string name = LastPart(named);
@@ -211,7 +270,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
             foreach ((EntityHandle body, string filled) in FillersOf(assembly, type))
                 if (LastPart(filled) == name) all.Add(body.Kind == HandleKind.MethodDefinition ? new CilMethod(assembly, (MethodDefinitionHandle)body, context) : CilMethod.Resolve(assembly, body, context));
         }
-        return all.Where(m => IsHome(m.Assembly) && m.Address != 0 && m.Signature.ParameterTypes.Length == parameters);
+        return all.Where(m => IsHome(m.Assembly) && m.Address != 0 && m.Signature.ParameterTypes.Length == (parameters ?? m.Signature.ParameterTypes.Length));
     }
 
     /// <summary>
@@ -222,5 +281,5 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         => assembly.Metadata.GetTypeDefinition(type).GetMethodImplementations().Select(assembly.Metadata.GetMethodImplementation).Select(i => (i.MethodBody, assembly.NameOfMethod(i.MethodDeclaration)));
 
     /// <summary>A method that fills a place of one interface only has the name of that interface before its own.</summary>
-    private static string LastPart(string name) => name.LastIndexOf('.') is > 0 and int dot ? name[(dot + 1)..] : name;
+    public static string LastPart(string name) => name.LastIndexOf('.') is > 0 and int dot ? name[(dot + 1)..] : name;
 }
