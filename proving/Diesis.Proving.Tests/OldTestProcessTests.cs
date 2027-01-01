@@ -56,10 +56,11 @@ public class OldTestProcessTests
         string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         try
         {
-            new OldTestAnswer(OldTestOutcome.Passed, "", "dotnet", [new("a.dll", false), new("", true)], [new(0, 0x06000001, "A.B", false), new(1, 0x06000002, "C.D", true)]).Write(path);
+            new OldTestAnswer(OldTestOutcome.Passed, "", "dotnet", [new("a.dll", false), new("", true)], [new(0, 0x06000001, "A.B", false), new(1, 0x06000002, "C.D", true)], [new("b.dll", 0x02000003, "E")]).Write(path);
             OldTestAnswer whole = OldTestAnswer.Read(path)!;
             Assert.Equal([new("a.dll", false), new("", true)], whole.Modules);
             Assert.Equal([new(0, 0x06000001, "A.B", false), new(1, 0x06000002, "C.D", true)], whole.Ran);
+            Assert.Equal([new("b.dll", 0x02000003, "E")], whole.Types);
             byte[] all = File.ReadAllBytes(path);
             for (int length = 0; length < all.Length; length++)
             {
@@ -89,6 +90,50 @@ public class OldTestProcessTests
         Assert.DoesNotContain(all, f => f.Part == "System.Diagnostics.Process" && starts.Concat(["Kill", "Terminate", "Signal", "Message"]).Any(s => f.Function.Contains(s, StringComparison.Ordinal)) && !f.Function.StartsWith("FormatMessage", StringComparison.Ordinal)
             && !f.Function.StartsWith("SystemNative_GetPlatform", StringComparison.Ordinal) && WatchedTest.OnlyLooks(f.Function));
     }
+
+    /// <summary>
+    /// Who in the core library takes the value of a field that other code has found. One of them does it for whoever calls it. The others compare two objects, fill an attribute as it is written, or describe what belongs to .NET.
+    /// So a later .NET that does it in another place is noticed here.
+    /// </summary>
+    [Fact]
+    public void Dotnet_reads_the_fields_of_others_only_where_somebody_looks()
+    {
+        using var library = new CodeLibrary(static _ => null);
+        CodeAssembly core = library.Open(typeof(object).Assembly.Location);
+        string NameOf(MethodDefinitionHandle method) => core.NameOfMethod(method);
+        bool Reads(CilInstruction instruction) => instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Ldftn or ILOpCode.Ldvirtftn && CilStack.TokenOf(instruction) is { Kind: HandleKind.MethodDefinition } called
+            && FoundByName.GivesAField(core.NameOf(core.Metadata.GetMethodDefinition((MethodDefinitionHandle)called).GetDeclaringType()), NameOf((MethodDefinitionHandle)called));
+        string[] found = [.. core.Metadata.MethodDefinitions.Where(m => core.Metadata.GetMethodDefinition(m).RelativeVirtualAddress is not 0 and int address && CilCode.Read(core.BodyAt(address).GetILReader(), "").Any(Reads))
+            .Select(m => $"{core.NameOf(core.Metadata.GetMethodDefinition(m).GetDeclaringType())}.{NameOf(m)}").Distinct().Order(StringComparer.Ordinal)];
+        Assert.Equal(
+        [
+            "System.Attribute.Equals", "System.Attribute.GetHashCode", "System.Diagnostics.Tracing.EventSource.AddProviderEnumKind", "System.Diagnostics.Tracing.ManifestBuilder.CreateManifestString",
+            "System.Reflection.CustomAttribute.AddCustomAttributes", "System.Reflection.Emit.DynamicILGenerator.GetTokenFor", "System.Reflection.FieldInfo.SetValue", "System.Reflection.MdFieldInfo.GetValueDirect",
+            "System.Runtime.CompilerServices.AsyncMethodBuilderCore.GetAsyncStateMachineDescription", "System.RuntimeType.InvokeMember", "System.Type.GetEnumData", "System.ValueType.Equals",
+        ], found);
+    }
+
+    /// <summary>.NET numbers the types that it loads. So one that it does not tell is missed.</summary>
+    [Fact]
+    public void A_type_that_dotnet_does_not_tell_is_missed()
+    {
+        var told = new Dictionary<uint, nint> { [6] = 60, [7] = 70, [9] = 90, [10] = 100 };
+        Assert.Equal([60, 70], OldTestRun.Between(told, 6, 7));
+        Assert.Contains("the types that it loads was lost", Assert.Throws<CodeNotReadException>(() => OldTestRun.Between(told, 7, 9)).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>To say what it has seen, the process runs methods of its own. They are not of the test.</summary>
+    [Fact]
+    public void What_the_process_itself_runs_is_not_in_its_answer()
+        => Assert.DoesNotContain(typeof(OldTestProcess).Assembly.Location, OldTestProcess.Run(Old("SignThroughHelpers"), "").Modules.Select(static m => m.Path));
+
+    /// <summary>What was read from a copy that is gone can be anything. Empty is the place of an assembly from bytes.</summary>
+    [Theory]
+    [InlineData("a b", "a b c", null)]
+    [InlineData("a b a", "a b c", "a")]
+    [InlineData("a a b", "a a", "b")]
+    [InlineData("a ", "a", "")]
+    public void A_file_that_is_unloaded_is_missed(string loaded, string there, string? missing) => Assert.Equal(missing, OldTestRun.Unloaded(loaded.Split(' '), there.Split(' ')));
 
     /// <summary>When somebody asks .NET for its events a second time, it ends what it has begun for the first, beside the one who asks. When that comes last, no event comes any more.</summary>
     [Fact]
