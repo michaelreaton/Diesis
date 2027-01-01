@@ -174,7 +174,7 @@ public class CompiledCodeTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = HasConditions(type) ? ModelsWithConditionsOf(path, type) : ModelsOf(path, type);
         // Both builds have one name, so each is loaded on its own.
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         int runs = 0;
         var wrong = new List<string>();
@@ -200,7 +200,6 @@ public class CompiledCodeTests
                 }
             }
         });
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -276,7 +275,7 @@ public class CompiledCodeTests
         string path = CompiledCodeSupport.Samples(optimized);
         CodeModels models = HasConditions(type) ? ModelsWithConditionsOf(path, type) : ModelsOf(path, type);
         var runner = new ModelRunner(models);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var random = new Random(3);
         int runs = 0;
@@ -293,7 +292,6 @@ public class CompiledCodeTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception ?? result?.Literal.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -968,13 +966,12 @@ public class CompiledCodeTests
         {
             string path = CompiledCodeSupport.Samples(optimized);
             Assert.Equal("a static field for an array that other code can change", Assert.Throws<NotModeledException>(() => ModelsOf(path, "Diesis.Samples.RefusedTablesInSpans.Of" + name)).Construct);
-            var context = new System.Runtime.Loader.AssemblyLoadContext("tables", isCollectible: true);
+            var context = LoadedCopies.New("tables");
             Type compiled = context.LoadFromAssemblyPath(path).GetType("Diesis.Samples.RefusedTablesInSpans")!;
             MethodInfo read = compiled.GetMethod("Of" + name)!;
             Assert.Equal(3, read.Invoke(null, [0]));
             compiled.GetMethod("Write" + name)!.Invoke(null, null);
             Assert.NotEqual(3, read.Invoke(null, [0]));
-            context.Unload();
         }
     }
 

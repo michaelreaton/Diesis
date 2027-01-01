@@ -132,7 +132,7 @@ public sealed class SharedObjectsTests
         public Ways(bool optimized)
         {
             string path = PathOf(optimized);
-            var context = new System.Runtime.Loader.AssemblyLoadContext("ways", isCollectible: true);
+            var context = LoadedCopies.New("ways");
             _assembly = context.LoadFromAssemblyPath(path);
             _thing = _assembly.GetType("Diesis.Samples.Ways.Thing")!;
             _holder = _assembly.GetType("Diesis.Samples.Ways.Holder")!;
@@ -142,7 +142,6 @@ public sealed class SharedObjectsTests
                 CodeAssembly samples = library.Open(path);
                 foreach (CilMethod method in CilMethod.OfType(samples, samples.Metadata.TypeDefinitions.Single(t => samples.NameOf(t) == type.FullName)).Where(static m => m.IsStatic && !m.IsMadeByCompiler)) Try(method);
             });
-            context.Unload();
         }
 
         private void Try(CilMethod method)

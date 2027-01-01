@@ -747,7 +747,7 @@ public class SpanMoreTests
         foreach (bool optimized in (bool[])[true, false])
         {
             string path = CompiledCodeSupport.Samples(optimized);
-            var context = new System.Runtime.Loader.AssemblyLoadContext("span-more-samples", isCollectible: true);
+            var context = LoadedCopies.New("span-more-samples");
             Assembly loaded = context.LoadFromAssemblyPath(path);
 
             CodeModels textModels = CompiledCodeTests.ModelsOf(path, "Diesis.Samples.RefusedSpans.OfAText");
@@ -769,7 +769,6 @@ public class SpanMoreTests
                 (ModelValue[] given, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(findModel, findMethod, [arr, wanted], static place => Assert.Fail(place));
                 Assert.True(findRunner.Agrees(findModel, given, result, exception, out string ends), $"Find({wanted}): model {ends}");
             }
-            context.Unload();
         }
     }
 

@@ -22,7 +22,7 @@ public sealed class SameObjectTests
     public void A_model_without_a_condition_is_right_when_two_references_are_to_one_object(bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("samples", isCollectible: true);
+        var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -63,7 +63,6 @@ public sealed class SameObjectTests
             runs += shared;
             if (shared > 0) methods++;
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs} in {methods} methods: {string.Join("\n", wrong.DistinctBy(static w => w[..w.IndexOf(" on (", StringComparison.Ordinal)]).Take(20))}");
         Assert.True(runs > 5000, $"only {runs} runs of {methods} methods");
     }

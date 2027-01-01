@@ -1232,8 +1232,7 @@ public class ReadOnlyFieldsTests
 
     private static void InDotnet(string path, Action<Assembly> then)
     {
-        var context = new AssemblyLoadContext("fields", isCollectible: true);
+        var context = LoadedCopies.New("fields");
         then(CompiledCodeSupport.LoadCopy(context, path));
-        context.Unload();
     }
 }

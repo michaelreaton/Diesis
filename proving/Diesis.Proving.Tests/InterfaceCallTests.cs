@@ -47,7 +47,7 @@ public class InterfaceCallTests
     public void Each_way_to_fill_a_place_in_an_interface_is_as_in_NET(string of, string expected, string without, bool optimized)
     {
         string path = CompiledCodeSupport.Samples(optimized);
-        var context = new System.Runtime.Loader.AssemblyLoadContext("interfaces", isCollectible: true);
+        var context = LoadedCopies.New("interfaces");
         Assembly loaded = context.LoadFromAssemblyPath(path);
         using CodeLibrary library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
@@ -78,7 +78,6 @@ public class InterfaceCallTests
                 if (!runner.Agrees(model, given, result, exception, out string ends)) wrong.Add($"{call}: the model {ends}, the method {exception ?? "does not"}");
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong: {string.Join("\n", wrong.DistinctBy(static w => w[..w.IndexOf(" on (", StringComparison.Ordinal)]))}");
         Assert.Equal(expected.Split(' ').Order(StringComparer.Ordinal), modeled.Order(StringComparer.Ordinal));
         Assert.Equal(without.Split(' ').Order(StringComparer.Ordinal), refused.Order(StringComparer.Ordinal));
@@ -98,7 +97,7 @@ public class InterfaceCallTests
     public void The_runtime_fills_each_place_with_the_same_method(string name, int atLeast)
     {
         string core = typeof(object).Assembly.Location, path = name == "Diesis.Samples" ? CompiledCodeSupport.Samples(true) : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(core)!, name + ".dll");
-        var context = new System.Runtime.Loader.AssemblyLoadContext("places", isCollectible: true);
+        var context = LoadedCopies.New("places");
         Assembly loaded = name == "Diesis.Samples" ? context.LoadFromAssemblyPath(path) : Assembly.Load(name);
         using CodeLibrary library = CodeLibrary.Beside(path, System.IO.Path.GetDirectoryName(core));
         var types = new RuntimeTypes(library, library.Load(name), loaded);
@@ -127,7 +126,6 @@ public class InterfaceCallTests
                 }
             }
         }
-        context.Unload();
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong, {same} the same: {string.Join("\n", wrong.Take(20))}");
         Assert.True(same >= atLeast, $"only {same} places");
     }

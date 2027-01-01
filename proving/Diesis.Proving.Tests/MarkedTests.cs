@@ -4,7 +4,6 @@
 using System;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -69,7 +68,7 @@ public sealed class MarkedTests
         foreach (bool optimized in new[] { true, false })
         {
             string path = CompiledCodeSupport.Samples(optimized);
-            var context = new AssemblyLoadContext("marked", isCollectible: true);
+            var context = LoadedCopies.New("marked");
             MethodBase compiled = context.LoadFromAssemblyPath(path).GetType(Samples.TrimEnd('.'), true)!.GetMethod(method)!;
             CodeModels models = CompiledCodeTests.ModelsOf(path, Samples + method);
             MethodModel model = models.Methods.Select(static m => m.Model).Single(m => m.Method.Name == method);
@@ -79,7 +78,6 @@ public sealed class MarkedTests
                 (ModelValue[] given, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(model, compiled, input, static place => Assert.Fail(place));
                 Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"{method}({string.Join(", ", input)}): the model {ends}, .NET {exception ?? result?.ToString()}");
             }
-            context.Unload();
         }
     }
 

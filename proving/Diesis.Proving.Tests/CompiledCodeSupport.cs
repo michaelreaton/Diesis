@@ -272,7 +272,7 @@ internal static class CompiledCodeSupport
         // A field of a base class in another assembly can have the number of one here.
         => KnownFields.GetValue(type, static _ => []).GetOrAdd((MetadataTokens.GetToken(field.Handle), field.Home?.Name), static (asked, of) => FieldsOf(of).Single(f => f.MetadataToken == asked.Token && (asked.Home is null || f.Module.Assembly.GetName().Name == asked.Home)), type);
 
-    /// <summary>The fields that were asked for already. A type of an assembly that is unloaded takes its own with it.</summary>
+    /// <summary>The fields that were asked for already.</summary>
     private static readonly ConditionalWeakTable<Type, System.Collections.Concurrent.ConcurrentDictionary<(int Token, string? Home), FieldInfo>> KnownFields = [];
 
     /// <summary>The method of an interface that gives a property, for the interface itself or for a class behind it.</summary>
