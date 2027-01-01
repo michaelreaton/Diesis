@@ -431,22 +431,27 @@ internal sealed partial class MemoryTranslator
         };
     }
 
-    /// <summary>
-    /// Whether what <c>Unsafe.As</c> gives has the same classes for the objects in it as what it is given. The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
-    /// </summary>
-    private static bool HasAlikeObjects(CilMethod called)
+    /// <summary><c>Unsafe.As</c> with two types: the same place, as one of another type.</summary>
+    private static void AsOfAnotherType(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        try
-        {
-            MemoryLayouts layouts = called.Assembly.Library.MemoryLayouts;
-            string[] from = [.. layouts.Of(called.TypeArguments[0]).ObjectTypes], to = [.. layouts.Of(called.TypeArguments[1]).ObjectTypes];
-            return to.Length == 0 || from.Length == 0 || from.AsSpan().StartsWith(to);
-        }
-        catch (NotModeledException)
-        {
-            // Who reads or writes there asks for the layout again, and is refused.
-            return true;
-        }
+        MemoryLayout from = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction), to = t.LayoutOf(call.Method.TypeArguments[1], call.Instruction);
+        if (!from.CanBeTakenAs(to)) throw t.Refuse(OrderOfNet, call.Instruction);
+        // The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
+        string[] has = [.. from.ObjectTypes], wanted = [.. to.ObjectTypes];
+        if (has.Length > 0 && !has.AsSpan().StartsWith(wanted)) throw t.Refuse("a reference to an object as one to an object of another class", call.Instruction);
+        SamePlace(t, call, state, ref at);
+    }
+
+    private const string OrderOfNet = "the place of a struct with references as one of another type, since .NET orders its fields itself";
+
+    /// <summary>What the variable said of the type is not so any more.</summary>
+    private static void SamePlace(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+        => Push(state, t.PlaceIn(call, 0) is var place && place.Layout is { } was ? place with { Layout = null, IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place);
+
+    /// <summary>A pointer and a reference to a byte do not say the type of what is there. So it has to be one of which everybody knows what stands first.</summary>
+    private void AskForKnownBegin(CilType type, CilInstruction instruction)
+    {
+        if (!LayoutOf(type, instruction).IsBeginKnown) throw Refuse(OrderOfNet, instruction);
     }
 
     private static Meaning? MeaningOfUnsafe(CilMethod called, int count, CilType? first)
@@ -456,16 +461,21 @@ internal sealed partial class MemoryTranslator
         {
             // An address that no object has. .NET makes a reference of it that is not null, and nobody may use it.
             case "AsRef" when first is { IsPlace: false }:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
-                    => Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
+                };
             case "AsPointer":
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
-            case "As" when called.TypeArguments.Count == 2 && !HasAlikeObjects(called):
-                return static (MemoryTranslator t, MemoryCall c, MemoryState _, ref StepPlace? _) => throw t.Refuse("a reference to an object as one to an object of another class", c.Instruction);
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
+                };
             case "As" when called.TypeArguments.Count == 2:
+                return AsOfAnotherType;
             case "AsRef":
-                // What the variable said of the type is not so any more.
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.PlaceIn(c, 0) is var place && place.Layout is { } was ? place with { Layout = null, IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place);
+                return SamePlace;
             case "BitCast" when called.TypeArguments.Count == 2:
                 return SameBytesAs;
             case "As" when called.TypeArguments.Count == 1:
@@ -513,9 +523,17 @@ internal sealed partial class MemoryTranslator
             case "InitBlock" or "InitBlockUnaligned" when count == 3:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.FillBlock(t.PlaceIn(c, 0), c.Given[1].Single, c.Given[2].Single, c.Instruction, s, ref at);
             case "ReadUnaligned" or "Read" when count == 1:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    t.Load(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction, s, ref at);
+                };
             case "WriteUnaligned" or "Write" when count == 2:
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.Store(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Given[1], c.Instruction, s, ref at);
+                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+                {
+                    t.AskForKnownBegin(c.TypeArgument, c.Instruction);
+                    t.Store(t.PlaceIn(c, 0), t.LayoutOf(c.TypeArgument, c.Instruction), c.Given[1], c.Instruction, s, ref at);
+                };
             default:
                 return null;
         }

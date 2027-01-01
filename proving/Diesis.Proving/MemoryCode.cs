@@ -334,7 +334,9 @@ internal sealed partial class MemoryCode
                 if (of.HandlerOffset == instruction.Offset) Write(instruction, ILOpCode.Ldloc, body.Exceptions[region]);
                 if (body.Unknown[region] < 0 || instruction.Offset < body.Unknown[region] || instruction.Offset >= of.HandlerOffset || instruction.Operation == ILOpCode.Endfilter) continue;
                 isUnknown = true;
-                if (instruction.Offset == body.Unknown[region]) WriteAnswer(body, instruction, of);
+                if (instruction.Offset != body.Unknown[region]) continue;
+                copy.At.Add(instruction.Offset, _next);
+                WriteAnswer(body, instruction, of);
             }
             if (isUnknown) continue;
             copy.At.Add(instruction.Offset, _next);

@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text.RegularExpressions;
@@ -36,6 +38,9 @@ public sealed class OneMemoryTests : IDisposable
     /// <summary>Methods that call something of which nobody knows what it does, with the reason. A run cannot say more than that then.</summary>
     private static readonly Dictionary<string, string> s_unknown = new()
     {
+        [nameof(OneMemorySamples.FirstByType)] = ".NET orders the fields of a struct with references itself",
+        [nameof(OneMemorySamples.IsFirstByPointer)] = "the same with a pointer",
+        [nameof(OneMemorySamples.GivesPlaceOfLongVector)] = "a vector that is as long as the processor has it",
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
         [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
@@ -120,11 +125,51 @@ public sealed class OneMemoryTests : IDisposable
     [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
     [InlineData(nameof(OneMemorySamples.GoesAnywhere), "because of a jump into the middle of a loop")]
     [InlineData(nameof(OneMemorySamples.AddsLongVectors), "because of a vector that is as long as the processor has it")]
+    [InlineData(nameof(OneMemorySamples.GivesPlaceOfLongVector), "because of a vector that is as long as the processor has it")]
+    [InlineData(nameof(OneMemorySamples.FirstByType), "because of the place of a struct with references as one of another type")]
+    [InlineData(nameof(OneMemorySamples.IsFirstByPointer), "because of the place of a struct with references as one of another type")]
     public void Where_a_model_ends_it_says_why(string name, string reason)
     {
         var models = new CodeModels();
         models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
         Assert.Contains(reason, models.Write(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
+    [Fact]
+    public void Structs_over_each_other_whose_fields_stand_in_another_order_have_no_model()
+    {
+        var problem = Assert.Throws<NotModeledException>(() => ModelOf(typeof(OneMemorySamples).GetMethod(nameof(OneMemorySamples.KeyOfOther), BindingFlags.Static | BindingFlags.NonPublic)!));
+        Assert.Equal("a type with a layout of its own", problem.Construct);
+    }
+
+    /// <summary>C# warns of a pointer to such a struct. In the instructions it is a number that can lead to anything.</summary>
+    [Theory]
+    [InlineData(typeof(OneMemorySamples.Only), false)]
+    [InlineData(typeof(OneMemorySamples.ObjectBehind), true)]
+    public void A_pointer_to_a_struct_leads_to_its_first_field_only_when_there_is_no_other(Type type, bool ends)
+    {
+        string folder = Directory.CreateTempSubdirectory("diesis-pointer-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "Written.dll");
+            var assembly = new PersistedAssemblyBuilder(new AssemblyName("Written"), typeof(object).Assembly);
+            TypeBuilder user = assembly.DefineDynamicModule("Written").DefineType("Written.User", TypeAttributes.Public);
+            ILGenerator code = user.DefineMethod("First", MethodAttributes.Public | MethodAttributes.Static, typeof(object), [type]).GetILGenerator();
+            code.Emit(OpCodes.Ldarga_S, (byte)0);
+            code.Emit(OpCodes.Conv_U);
+            code.Emit(OpCodes.Ldind_Ref);
+            code.Emit(OpCodes.Ret);
+            user.CreateType();
+            assembly.Save(path);
+            var models = new CodeModels();
+            models.AddInMemory(Assert.Single(CodeModels.Find(_library.Open(path), "Written.User.First")));
+            Assert.Equal(ends, models.Write().Contains("because of the place of a struct with references as one of another type", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>The method with the call has other parameters than the code at the address, so what it can reach says nothing of what that code can.</summary>
@@ -192,6 +237,19 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Contains(parameter, text[told..first], StringComparison.Ordinal);
         // Where the model ends at the exception, nothing was written yet.
         Assert.Contains(question, isAskedAfterTheFinally ? text[first..] : text[told..first], StringComparison.Ordinal);
+    }
+
+    /// <summary>A condition that changes nothing is a question, and the method goes on with each of the two answers.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AsksTheException))]
+    [InlineData(nameof(OneMemorySamples.AsksATask))]
+    public void A_model_goes_on_behind_a_condition_that_only_reads(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        string text = models.Write();
+        Assert.Contains("whether the condition of a catch holds", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("because of", text, StringComparison.Ordinal);
     }
 
     private MethodModel ModelOf(MethodInfo method)
@@ -267,6 +325,10 @@ public sealed class OneMemoryTests : IDisposable
             return type != typeof(object) ? animals : [.. animals, static () => "a text", static () => 7, static () => new int[2], static () => OneMemorySamples.Color.Blue, static () => typeof(int)];
         }
         if (type == typeof(OneMemorySamples.Code)) return [static () => null, static () => new OneMemorySamples.Code()];
+        if (type == typeof(OneMemorySamples.Only)) return [static () => default(OneMemorySamples.Only), static () => new OneMemorySamples.Only { It = s_dog }];
+        if (type == typeof(OneMemorySamples.ObjectBehind)) return [static () => default(OneMemorySamples.ObjectBehind), static () => new OneMemorySamples.ObjectBehind { Struct = { It = s_dog }, Object = "behind" }];
+        if (type == typeof(Memory<char>)) return [static () => default(Memory<char>), static () => new Memory<char>(new char[5], 1, 3)];
+        if (type == typeof(System.Threading.Tasks.Task)) return [static () => null, static () => System.Threading.Tasks.Task.CompletedTask, static () => System.Threading.Tasks.Task.FromCanceled(new System.Threading.CancellationToken(canceled: true))];
         if (type == typeof(OneMemorySamples.Measure)) return [static () => null, static () => new OneMemorySamples.Measure { Value = 1.5, Small = -2, Maybe = 3 }];
         if (type == typeof(OneMemorySamples.Either)) return [static () => default(OneMemorySamples.Either), static () => new OneMemorySamples.Either { Name = "a", Double = -1.25, Tag = s_dog, Kind = 9 }];
         if (type == typeof(OneMemorySamples.Holder)) return [static () => null, static () => new OneMemorySamples.Holder(), static () => new OneMemorySamples.Holder { One = { Name = "b", Double = 1e300, Tag = "c" }, Two = { Real = 0.5f } }];

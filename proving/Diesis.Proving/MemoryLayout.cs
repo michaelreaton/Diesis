@@ -118,6 +118,29 @@ internal sealed class MemoryLayout
     /// <summary>Whether each of its fields has cells of its own, so that nobody says how many bytes it has.</summary>
     public bool IsApart { get; init; }
 
+    /// <summary>Whether a struct with references says itself where its fields stand.</summary>
+    public bool HasOffsets { get; init; }
+
+    /// <summary>How the code wants the fields of a struct to stand of which each one has cells of its own: in their order or not, how closely, and in how many bytes.</summary>
+    public (TypeAttributes Kind, int Packing, int Size) Wanted { get; init; }
+
+    /// <summary>What surely stands at the beginning of such a struct: its only field. Null when there are more, since .NET orders them itself.</summary>
+    public MemoryLayout? First { get; init; }
+
+    /// <summary>Whether nobody has to know in which order .NET puts its fields: there is one thing, or the same one several times.</summary>
+    private bool IsInOrder => !IsApart || First is { IsInOrder: true };
+
+    /// <summary>Whether the first cell is what stands first in memory. In a struct with references that is often another field than the first one in the code.</summary>
+    public bool IsBeginKnown => IsInOrder || InNet is not null || First is { IsBeginKnown: true };
+
+    /// <summary>Whether a reference to a value of this type can be taken as one to a value of another type, so that the cells of the other are the first ones of this one in .NET, too.</summary>
+    public bool CanBeTakenAs(MemoryLayout other)
+    {
+        for (MemoryLayout? at = this; at is not null; at = at.First)
+            if (MemoryLayouts.StandAlike(at, other)) return true;
+        return IsBeginKnown && other.IsInOrder && other.Cells.Length <= (IsInOrder ? Cells.Length : 1);
+    }
+
     /// <summary>Whether a number of this type has a sign.</summary>
     public bool IsSigned { get; init; }
 
@@ -246,7 +269,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
         if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) return WithOffsets(type, assembly, fields);
         // Where .NET chooses the order, and where there is a reference, each field has cells of its own.
-        if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields, kind == TypeAttributes.SequentialLayout ? SizeInNet(fields, own) : null);
+        if (!hasOffsets && (kind == TypeAttributes.AutoLayout || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields, (kind, own.PackingSize, own.Size), kind == TypeAttributes.SequentialLayout ? SizeInNet(fields, own) : null);
 
         int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, size = 0, multiple = 1;
         var leaves = new List<MemoryLeaf>();
@@ -287,7 +310,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
     private static string NameOf(string field, string? below) => below is null ? field : $"{field}.{below}";
 
     /// <summary>A struct of which each field has cells of its own.</summary>
-    private static MemoryLayout Apart(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields, (int, int)? inNet)
+    private static MemoryLayout Apart(CilType type, CodeAssembly assembly, (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields, (TypeAttributes, int, int) wanted, (int, int)? inNet)
     {
         var leaves = new List<MemoryLeaf>();
         var cells = new List<int>();
@@ -301,7 +324,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             cells.AddRange(layout.Cells);
         }
         if (cells.Count > MostCells) throw new NotModeledException("a struct with more than 4096 fields");
-        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, InNet = inNet };
+        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, Wanted = wanted, First = fields is [var only] ? only.Layout : null, InNet = inNet };
     }
 
     /// <summary>How many bytes a struct has of which .NET leaves the fields in their order: one without objects. A pointer has 8.</summary>
@@ -357,7 +380,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             else cells.AddRange(order[i].Layout.Cells);
             isRaw |= isShared;
         }
-        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, IsRaw = isRaw };
+        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, IsRaw = isRaw, HasOffsets = true };
 
         // How long a struct with references is, .NET decides. Behind the last field it does not matter.
         int EndOf(int at)
@@ -368,10 +391,20 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
     }
 
-    /// <summary>Whether two types are one generic struct, and each part of it is the same with the type arguments of both. .NET orders the fields of a struct by what they are, so the order is the same, too.</summary>
+    /// <summary>Whether two types are one generic struct, and each part of it is the same with the type arguments of both. Then their order is the same, too.</summary>
     public static bool AreOneShape(MemoryLayout a, MemoryLayout b)
         => a is { IsApart: true, IsRaw: false, HasLeaves: true, Type.Kind: CilTypeKind.Generic } && b is { IsApart: true, IsRaw: false, HasLeaves: true, Type.Kind: CilTypeKind.Generic }
-            && a.Type.Element!.Assembly == b.Type.Element!.Assembly && a.Type.Element.Handle == b.Type.Element.Handle && a.Cells.AsSpan().SequenceEqual(b.Cells.AsSpan()) && a.Leaves.Length == b.Leaves.Length && a.BeginsWith(b, 0);
+            && a.Type.Element!.Assembly == b.Type.Element!.Assembly && a.Type.Element.Handle == b.Type.Element.Handle && a.Leaves.Length == b.Leaves.Length && a.BeginsWith(b, 0) && StandAlike(a, b);
+
+    /// <summary>
+    /// Whether .NET puts the parts of two types at the same places. It orders the fields of a struct with references by what they are: first the objects, then the numbers by their size, then the structs. So two structs have to be alike
+    /// field by field, and an object is not like a struct with one object in it.
+    /// </summary>
+    public static bool StandAlike(MemoryLayout a, MemoryLayout b)
+        => ReferenceEquals(a, b) || (a.IsStruct == b.IsStruct && a.Type.IsPlace == b.Type.IsPlace && !a.HasOffsets && !b.HasOffsets && a.Times == b.Times && a.Multiple == b.Multiple && a.InNet == b.InNet && a.IsApart == b.IsApart && a.Wanted == b.Wanted
+            && a.Cells.AsSpan().SequenceEqual(b.Cells.AsSpan()) && (!a.IsApart || (a.Fields.Count == b.Fields.Count && InTheirOrder(a).Zip(InTheirOrder(b)).All(static p => StandAlike(p.First.Layout, p.Second.Layout)))));
+
+    private static IEnumerable<MemoryField> InTheirOrder(MemoryLayout type) => type.Fields.Values.OrderBy(static f => f.Cell);
 
     /// <summary>A struct that has its only field many times.</summary>
     private static MemoryLayout Repeated(CilType type, CodeAssembly assembly, string name, FieldDefinitionHandle field, MemoryLayout one, int times)
@@ -396,6 +429,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             Multiple = one.Multiple,
             IsStruct = true,
             IsApart = !one.IsBytes,
+            First = one,
             Times = times,
             Fields = { [(assembly, field)] = new MemoryField(name, 0, 0, 0, one) },
             Gaps = one.IsBytes && hasLeaves ? GapsIn(leaves, one.Size * times) : [],

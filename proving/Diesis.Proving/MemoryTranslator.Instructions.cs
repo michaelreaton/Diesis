@@ -1147,6 +1147,9 @@ internal sealed partial class MemoryTranslator
         ILOpCode operation = instruction.Operation;
         if (a.Kind == StackKind.Place && operation is ILOpCode.Conv_u or ILOpCode.Conv_i)
         {
+            // A pointer can be used as one to any type, and no instruction says so.
+            if ((a.Variable?.Layout ?? a.Safe) is { IsBeginKnown: false }) throw Refuse(OrderOfNet, instruction);
+            if (a.Layout?.Type.Element is { } element) AskForKnownBegin(element, instruction);
             Push(state, AsPointer(a, instruction, state));
             return;
         }

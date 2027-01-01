@@ -85,8 +85,8 @@ internal static unsafe class Layouts
     public static bool AreSame(Key a, Key b) => MemoryMarshal.AsBytes(new ReadOnlySpan<Key>(ref a)).SequenceEqual(MemoryMarshal.AsBytes(new ReadOnlySpan<Key>(ref b)));
 
     /// <summary>The lower half stands first.</summary>
-    public static uint HalfOf(ulong[] all, int at) => MemoryMarshal.Cast<ulong, uint>(all)[at];
-    public static void SetHalf(ulong[] all, int at, uint to) => MemoryMarshal.Cast<ulong, uint>(all)[at] = to;
+    public static uint HalfOf(ulong[] all, int at) => MemoryMarshal.Cast<ulong, uint>(all.AsSpan())[at];
+    public static void SetHalf(ulong[] all, int at, uint to) => MemoryMarshal.Cast<ulong, uint>(all.AsSpan())[at] = to;
     public static ulong Bits(double it) => *(ulong*)&it;
     public static ulong Halves(uint low, uint high) { uint* two = stackalloc uint[2] { low, high }; return *(ulong*)two; }
 }
