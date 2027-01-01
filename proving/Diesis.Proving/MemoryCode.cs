@@ -542,7 +542,7 @@ internal sealed partial class MemoryCode
         if (constrained is not null && !CodeTypes.IsStruct(constrained) && !called.IsStatic) throw new NotModeledException("a call on a type parameter that is a class", method.Display, instruction.Offset);
         if (isNew && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName == "System.String") (called, isNew, instruction) = (MakerOfText(called, origin), false, instruction with { Operation = ILOpCode.Call });
         // A delegate and an exception of .NET are made here.
-        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called) && !(FreesHandles && !isNew && IsSmall(called, around) && CodeModels.WhyNotInMemory(called) is { Construct: HandleOfAnother }))
+        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called) && !(FreesHandles && !isNew && IsSmall(called, around) && FreesHandle(called) && CodeModels.WhyNotInMemory(called) is { Construct: HandleOfAnother }))
         {
             WriteUnknown(called, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, isOfAnyClass: false, origin);
             return;
@@ -663,6 +663,20 @@ internal sealed partial class MemoryCode
 
     // An enum has the hash code of its number.
     private static CilMethod? MethodOf(CilMethod called, CilType on) => CilMethod.InsteadOf(called, called.Name == "GetHashCode" && !called.IsStatic ? CodeTypes.Underlying(on) : on);
+
+    /// <summary>
+    /// Whether a short method frees a handle, by itself or by another short one. This is asked first, since whoever asks why such a method has no model follows all that it calls. For one that starts a task, that is half of .NET.
+    /// </summary>
+    private static bool FreesHandle(CilMethod method)
+    {
+        Dictionary<CilMethod, bool> known = method.Assembly.Library.FreesHandle;
+        if (known.TryGetValue(method, out bool frees)) return frees;
+        // One that calls itself does not free a handle by that.
+        known.Add(method, false);
+        if (!IsSmall(method, [])) return false;
+        return known[method] = CilCode.Read(BodyOf(method).GetILReader(), method.Display).Exists(i => i.Operation is ILOpCode.Call or ILOpCode.Callvirt && Named(method, i) is var called
+            && ((called.TypeName == "System.Runtime.InteropServices.GCHandle" && called.Name == "InternalFree") || FreesHandle(called)));
+    }
 
     /// <summary>Whether a method is short and simple enough to stand in the place of its call.</summary>
     private static bool IsSmall(CilMethod method, List<CilMethod> around)

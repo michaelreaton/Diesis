@@ -584,6 +584,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
 
+    /// <summary>The short methods of which it is known whether they free a handle, by themselves or by other short ones.</summary>
+    public Dictionary<CilMethod, bool> FreesHandle { get; } = [];
+
     /// <summary>Whether methods of .NET have a model with one memory, with all of .NET that they call.</summary>
     public Dictionary<CilMethod, bool> KnownOfDotnet { get; } = [];
 

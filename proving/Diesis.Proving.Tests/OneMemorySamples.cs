@@ -943,6 +943,13 @@ internal static unsafe class OneMemorySamples
         return value + 1;
     }
 
+    private static void StartsATask(System.Action work) => System.Threading.Tasks.Task.Run(work);
+
+    private static void FreesAHandle(object one)
+    {
+        using var pin = new PinnedGCHandle<object>(one);
+    }
+
     public static Nothing GivesNothing(int[] log) => log.Length > 1 ? Given(log) : new Nothing();
 
     // ---- rows of objects on the stack -------------------------------------------------------

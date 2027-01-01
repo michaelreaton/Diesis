@@ -159,6 +159,16 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Equal(isLost, models.Write().Contains(".lost", StringComparison.Ordinal));
     }
 
+    /// <summary>Why a method of .NET has no model for itself is asked only of one that frees a handle. Whoever asks follows all that the method calls, and for a task that is half of .NET.</summary>
+    [Theory]
+    [InlineData("StartsATask", false)]
+    [InlineData("FreesAHandle", true)]
+    public void Only_of_a_method_that_frees_a_handle_all_that_it_calls_is_followed(string name, bool isFollowed)
+    {
+        CodeModels.InMemoryOf(CompiledOf(typeof(OneMemorySamples).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!));
+        Assert.Equal(isFollowed, _library.RefusedInMemory.Count > 0);
+    }
+
     /// <summary>A pointer that was made from a number is this number, and nobody has to know where it leads.</summary>
     [Theory]
     [InlineData(nameof(OneMemorySamples.IsOneAddress))]
