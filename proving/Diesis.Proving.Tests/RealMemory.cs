@@ -50,10 +50,16 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public RunObject? Load(ulong number)
     {
-        if (!_objects.TryGetValue(number, out object? one)) return null;
+        return _objects.TryGetValue(number, out object? one) ? Load(one) : null;
+    }
+
+    private RunObject Load(object one)
+    {
         (string type, uint length, object?[] cells) = Read(one);
         return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one), Begin = BeginOf(one) };
     }
+
+    public RunObject NewArray(ulong type, uint length) => Load(Array.CreateInstance((Type)_objects[type], (int)length));
 
     /// <summary>For an array with several dimensions, how many elements each has, and its first index.</summary>
     public static (uint Count, uint First)[] DimensionsOf(object one)
@@ -123,6 +129,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     public bool Says(string question, ulong time)
     {
         if (question.Contains("room on the stack", StringComparison.Ordinal)) return true;
+        if (question == "whether the processor adds to a product before it is rounded") return System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported;
+        if (question.StartsWith("whether nothing is there: ", StringComparison.Ordinal) && OfSystem(question, time) is { } of) return of == 0;
         if (_said.TryGetValue((question, time), out bool answer)) return answer;
         answer = Said.Count < Answers.Count && Answers[Said.Count];
         Said.Add(answer);
@@ -132,6 +140,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public bool HasInstructions(string group)
     {
+        if (group == "Vector") return System.Numerics.Vector.IsHardwareAccelerated;
         bool isOfVectors = group.StartsWith("Vector", StringComparison.Ordinal);
         Type type = typeof(object).Assembly.GetType($"System.Runtime.Intrinsics.{(isOfVectors ? group : "X86." + group.Replace('.', '+'))}") ?? throw new NotSupportedException($"instructions with the name {group}");
         return (bool)type.GetProperty(isOfVectors ? "IsHardwareAccelerated" : "IsSupported")!.GetValue(null)!;
@@ -145,12 +154,17 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     /// </summary>
     public ulong Answer(string question, ulong time)
     {
+        if (OfSystem(question, time) is { } of) return (ulong)of;
         HasGivenNumbers = true;
         if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
         // Methods calculate with what lies between two of them, so that has to be another number for each seed, too.
         // Two of them have all numbers in opposite orders. Otherwise each could have the first one above the second one by chance, and the highest byte of the difference would be one that all agree on.
         ulong any = seed == 2 ? (ulong.MaxValue >> 8) - (Mix(Mix((time * 4) + 1) + 1) >> 8) : Mixed(time, 1) >> 8;
-        answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
+        // The bits of a real number: those of a large or a small one, above and below zero.
+        if (question == "what .NET leaves to the processor") any = Mixed(time, 1);
+        // An array of any length has no room in a run.
+        if (question.StartsWith("how long ", StringComparison.Ordinal)) any %= 100;
+        answer = seed switch { -1 => 0, -2 => 1, -3 when any >= 100 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
         _answers.Add((question, time), answer);
         return answer;
     }
@@ -196,9 +210,73 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
 
-    public bool TypeSays(ulong type, string question, ulong other)
-        => question.StartsWith("HasNo", StringComparison.Ordinal) ? TypeText(type, question["HasNo".Length..]) is null
-            : (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!;
+    public bool TypeSays(ulong type, string question, ulong other) => question switch
+    {
+        "ContainsGCPointers" => !CanBePinned((Type)_objects[type]),
+        "HasSameNumbersAs" => CanBeTakenOutAs((Type)_objects[type], (Type)_objects[other]),
+        "CannotBeElement" => CannotBeElement((Type)_objects[type]),
+        "CanBeCastInto" => CanBeCopiedInto((Type)_objects[type], (Type)_objects[other]),
+        _ when question.StartsWith("HasNo", StringComparison.Ordinal) => TypeText(type, question["HasNo".Length..]) is null,
+        _ => (bool)(other == 0 ? typeof(Type).GetProperty(question)!.GetValue(_objects[type]) : typeof(Type).GetMethod(question, [typeof(Type)])!.Invoke(_objects[type], [_objects[other]]))!,
+    };
+
+    /// <summary>Whether a value of a type comes out of an object of another one. .NET has no method that says it, so this tries.</summary>
+    private static bool CanBeTakenOutAs(Type type, Type of)
+        => of.IsValueType && (bool)typeof(RealMemory).GetMethod(nameof(Unboxes), BindingFlags.NonPublic | BindingFlags.Static)!.MakeGenericMethod(type).Invoke(null, [RealInputs.Unfinished(of)])!;
+
+    private static bool Unboxes<T>(object value)
+    {
+        try
+        {
+            _ = (T)value;
+            return true;
+        }
+        catch (InvalidCastException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether .NET copies from an array of one type to one of another at all. It says so also when there is nothing to copy.</summary>
+    private static bool CanBeCopiedInto(Type from, Type to)
+    {
+        try
+        {
+            Array.Copy(Array.CreateInstance(from.GetElementType()!, 0), Array.CreateInstance(to.GetElementType()!, 0), 0);
+            return true;
+        }
+        catch (ArrayTypeMismatchException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>.NET says it only when somebody tries.</summary>
+    private static bool CanBePinned(Type type)
+    {
+        object one = type == typeof(string) ? "" : type.IsArray ? Array.CreateInstance(type.GetElementType()!, new int[type.GetArrayRank()]) : RealInputs.Unfinished(type);
+        try
+        {
+            GCHandle.Alloc(one, GCHandleType.Pinned).Free();
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool CannotBeElement(Type type)
+    {
+        try
+        {
+            return Array.CreateInstance(type, 0) is null;
+        }
+        catch (NotSupportedException)
+        {
+            return true;
+        }
+    }
 
     public string CodeFor(string type, string method)
     {
@@ -217,8 +295,16 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
 
+    public int HashOfDelegate(ulong number) => _objects.TryGetValue(number, out object? one) && one is Delegate calls ? calls.GetHashCode() : throw new NotSupportedException("the hash code of a delegate that the model has made");
+
     /// <remarks>One run finds only zeros there and another one only ones. So a single bit that hangs on it is not the same in all of them by chance.</remarks>
-    public byte Leftover(ulong question) => seed switch { 1 => 0, 2 => 0xff, _ => (byte)Mixed(question, 2) };
+    public byte Leftover(ulong question)
+    {
+        // The numbers of these questions count the changes since the call.
+        ulong time = question >> 20;
+        if (InSystem(time) is { } call && time - call.Memory.Asked < (ulong)call.Written!.Count) return call.Written[(int)(time - call.Memory.Asked)][(int)(question & 0xfffff)];
+        return seed switch { 1 => 0, 2 => 0xff, _ => (byte)Mixed(question, 2) };
+    }
 
     private readonly Dictionary<ulong, (object? Target, object? Dependent)> _handles = [];
 
@@ -258,7 +344,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     private static IEnumerable<Assembly> NearestTo(Assembly loaded) => [loaded, .. AssemblyLoadContext.GetLoadContext(loaded)?.Assemblies ?? [], .. AppDomain.CurrentDomain.GetAssemblies()];
 
     /// <summary>What a type of .NET is called in a memory.</summary>
-    private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
+    private string NameOf(Type type) => type.IsPointer ? NameOf(type.GetElementType()!) + "*" : type.IsSZArray ? NameOf(type.GetElementType()!) + "[]" : library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
 
     /// <summary>The same, for an assembly in whose code the name stands.</summary>
     /// <param name="loaded">The assembly.</param>
@@ -268,6 +354,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     {
         if (known?.Invoke(name) is { } there) return there;
         if (name.EndsWith("[]", StringComparison.Ordinal)) return TypeNamed(loaded, name[..^2], known)?.MakeArrayType();
+        if (name.EndsWith(",]", StringComparison.Ordinal) && name.LastIndexOf('[') is var begin) return TypeNamed(loaded, name[..begin], known)?.MakeArrayType(name.Length - begin - 1);
+        if (name.EndsWith('*')) return TypeNamed(loaded, name[..^1], known)?.MakePointerType();
         if (name.EndsWith('>') && Opening(name) is > 0 and var at)
         {
             var parts = new List<Type?>();
@@ -292,7 +380,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return name switch
         {
             "string" => typeof(string), "object" => typeof(object), "bool" => typeof(bool), "char" => typeof(char), "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
-            "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
+            "void" => typeof(void), "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong), "float" => typeof(float), "double" => typeof(double), "nint" => typeof(nint), "nuint" => typeof(nuint),
             _ => null,
         };
 
@@ -333,9 +421,11 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         else if (type.IsArray && type.GetArrayRank() > 1) found = core.Types.GetArrayType(TypeOf(type.GetElementType()!), new ArrayShape(type.GetArrayRank(), [], []));
         else if (type == typeof(object)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         else if (type == typeof(string)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
+        else if (type == typeof(void)) found = core.Types.GetPrimitiveType(PrimitiveTypeCode.Void);
+        else if (type.IsPointer) found = core.Types.GetPointerType(TypeOf(type.GetElementType()!));
         else if (type.IsPrimitive) found = core.Types.GetPrimitiveType(Enum.Parse<PrimitiveTypeCode>(type.Name));
         else if (type.IsGenericType) found = core.Types.GetGenericInstantiation(Definition(type.GetGenericTypeDefinition()), [.. type.GetGenericArguments().Select(TypeOf)]);
-        else if (type.IsArray || type.IsPointer || type.IsByRef || type.IsGenericParameter || type.IsFunctionPointer) throw new NotSupportedException($"the type {type}");
+        else if (type.IsArray || type.IsByRef || type.IsGenericParameter || type.IsFunctionPointer) throw new NotSupportedException($"the type {type}");
         else found = CodeTypes.AsInSignature(Definition(type));
         _types.Add(type, found);
         return found;
@@ -468,8 +558,13 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             }
             case Delegate called:
             {
-                // One that calls several methods, has the first argument of its method, or calls one that was made while the program runs, is none that a model knows.
-                bool isKnown = called.HasSingleTarget && called.Method.DeclaringType is not null && called.Method.IsStatic == called.Target is null;
+                if (!called.HasSingleTarget)
+                {
+                    Delegate[] calls = called.GetInvocationList();
+                    return (NameOf(called.GetType()), (uint)calls.Length, [new RealReference(called.Target), new RunCode(""), .. calls.Select(static c => (object?)new RealReference(c))]);
+                }
+                // One that has the first argument of its method, or calls one that was made while the program runs, is none that a model knows.
+                bool isKnown = called.Method.DeclaringType is not null && called.Method.IsStatic == called.Target is null;
                 return (NameOf(called.GetType()), 0, isKnown ? [new RealReference(called.Target), new RunCode(NameOf(called.Method))] : [null, null]);
             }
             case string text:
@@ -548,7 +643,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             cells[first] = MemoryMarshal.CreateSpan(ref place, SizeOf(type, layout)).ToArray();
             if (type == typeof(DependentHandle)) Note(Unsafe.As<byte, DependentHandle>(ref place));
         }
-        else if (layout.IsPlace) throw new NotSupportedException($"a value of the type {type}");
+        else if (layout.IsPlace) cells[first] = PlaceOf(Unsafe.As<byte, nint>(ref place), type);
         else FillFields(cells, first, layout, ref place, type);
     }
 

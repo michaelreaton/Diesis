@@ -480,6 +480,9 @@ internal sealed class ModelWriter
             case ReturnStep end:
                 return LeanSyntax.Value(_result, Leaving(_root, null, end.Result is null ? null : Write(end.Result)));
 
+            case StopStep:
+                return LeanSyntax.NoEnd(_result);
+
             case NextStep next:
                 return Write(next);
 

@@ -541,9 +541,16 @@ internal sealed partial class WhoDecides
                 foreach (ModelValue change in all)
                 {
                     // A copy is taken for the object itself, as it has the same class and the same in it.
-                    if (ModelSummary.NameOf(change) == "addCopy") Collect(@in, change.Arguments[1], 0, found, change.Arguments[0]);
+                    string by = ModelSummary.NameOf(change);
+                    if (by is "addCopy" or "addCombined") Collect(@in, change.Arguments[1], 0, found, change.Arguments[0]);
                     else found.UnionWith(Made(@in, change));
+                    // Whoever calls a delegate that is made of two calls them both.
+                    if (by == "addCombined") Collect(@in, change.Arguments[2], 0, found, change.Arguments[0]);
                 }
+                return;
+            case "withoutCalls" or "callAt":
+                // What is left of a delegate, or one of those that it is made of.
+                Collect(@in, value.Arguments[1], 0, found, value.Arguments[0]);
                 return;
             case "staticsOf":
                 string owner = TextOf(@in, value.Arguments[0]);
@@ -632,6 +639,7 @@ internal sealed partial class WhoDecides
     {
         string name = ModelSummary.NameOf(change);
         if (name is "addBlankText" or "giveText" or "addText") return new Thing { IsObject = true, Classes = [(Text, null)] };
+        if (name == "addCallList") return new Thing { IsObject = true, Classes = [(_library.Load("System.Private.CoreLib").Types.GetSZArrayType(OfNet("System.Delegate")), null)] };
         if (name is "addBytes" or "addUnits") return new Thing { IsObject = true, Classes = [(Numbers(name == "addBytes" ? PrimitiveTypeCode.Byte : PrimitiveTypeCode.Char), null)] };
         if (name is not ("addObject" or "addObjectFrom" or "addNumbers" or "addArray" or "addThrown" or "addDelegate") || !@in.Summary.Model.Notes!.Types.TryGetValue(change.Arguments[1], out CilType? type)) return new Thing { IsObject = true };
         type = Put(type, @in);
@@ -974,6 +982,9 @@ internal sealed partial class WhoDecides
                 }
                 return;
             }
+            case "addCallList":
+                Put([MadeBy(@in, change)], [s_anyNumber], 0, Things(@in, change.Arguments[0], change.Arguments[1]));
+                return;
             case "addDelegate":
                 Put(Made(@in, change), [NumberOf(0)], 0, Things(@in, change.Arguments[0], change.Arguments[2]));
                 return;

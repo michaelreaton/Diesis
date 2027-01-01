@@ -32,6 +32,7 @@ internal sealed partial class MemoryTranslator
         if (called.Name == "BigMul" && called.IsStatic && called.Signature.ParameterTypes is [var x, var y, { IsPlace: true }] && called.Signature.ReturnType is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 } half
             && x.Is(half.Primitive) && y.Is(half.Primitive)) return LongProduct;
         if (RealTypeOf(called) is null) return null;
+        if (MeaningOfOpen(called) is { } open) return open;
         int count = called.Signature.ParameterTypes.Length;
         if (FunctionOfMath(called.Name, count) is not null && called.Signature.ReturnType.Is(called.Signature.ParameterTypes[0].Primitive))
             return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Real, t.Real(FunctionOfMath(c.Method.Name, c.Given.Length)!, [.. c.Given.Select((_, i) => t.RealIn(c, i))]));

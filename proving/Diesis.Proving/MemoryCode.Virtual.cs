@@ -489,9 +489,10 @@ internal sealed partial class MemoryCode
         int count = invoke.Signature.ParameterTypes.Length, self = _variables.Count, first = self + 1;
         ClassesGiven.Answer answer = origin.Method.Assembly.Library.ClassesGiven.On(origin.Method, origin.Offset);
         // All that it can call, when the code says where it comes from.
-        bool isAll = answer is { IsKnown: true, Arguments.Length: 0, Codes.Length: > 0 } && answer.Codes.All(IsReadable);
-        CilMethod[] known = isAll ? [.. answer.Codes] : [.. MethodsGivenTo(on, origin).Union(ShownAt(origin).Codes).Where(IsReadable)];
-        CilMethod[] comers = [.. (Arrivals?.At(Method, origin)?.Codes ?? []).Where(IsReadable)];
+        CilMethod[] codes = [.. answer.Codes.Where(Fits)];
+        bool isAll = answer is { IsKnown: true, Arguments.Length: 0 } && codes.Length > 0 && codes.All(IsReadable);
+        CilMethod[] known = isAll ? codes : [.. MethodsGivenTo(on, origin).Union(ShownAt(origin).Codes).Where(Fits).Where(IsReadable)];
+        CilMethod[] comers = [.. (Arrivals?.At(Method, origin)?.Codes ?? []).Where(Fits).Where(IsReadable)];
         if (!isAll) known = [.. comers.Union(known)];
         if (known.Length > MostClasses) known = isAll ? [] : comers;
         _variables.Add(new MemoryVariable(null, on, false));
@@ -547,8 +548,17 @@ internal sealed partial class MemoryCode
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         Write(origin, ILOpCode.Nop, 0);
 
+        // What is written into a field is known for a generic type with all its type arguments together. A delegate for objects never has a method for structs, nor the other way round.
+        bool Fits(CilMethod method) => method.Signature.ParameterTypes.Length != count
+            || method.Signature.ParameterTypes.Append(method.Signature.ReturnType).Zip(invoke.Signature.ParameterTypes.Append(invoke.Signature.ReturnType)).All(static p => !IsOneAnObject(p.First, p.Second));
+
         bool IsReadable(CilMethod method) => (method.Signature.ParameterTypes.Length == count || HasFirstArgument(method, count)) && !method.IsOpen && !GrowingTypes.Grows(Method, method);
     }
+
+    /// <summary>Whether one of two types is for objects, and the other for numbers or structs.</summary>
+    private static bool IsOneAnObject(CilType a, CilType b) => (CodeTypes.IsStruct(a) && IsForObjects(b)) || (CodeTypes.IsStruct(b) && IsForObjects(a));
+
+    private static bool IsForObjects(CilType type) => !CodeTypes.IsStruct(type) && !type.IsPlace && !type.Is(PrimitiveTypeCode.Void) && type.Text != CilTypeReader.FunctionPointer && !type.Text.EndsWith('*');
 
     /// <summary>How many parameters the calls of a delegate have.</summary>
     /// <param name="constructor">The constructor of its type.</param>

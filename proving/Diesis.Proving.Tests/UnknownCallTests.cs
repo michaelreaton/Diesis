@@ -64,6 +64,16 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal(wanted.Keeps, calls.Min(static c => c.Untouched.Count(static u => u.Count is null)));
     }
 
+    /// <summary>No file has code of .NET for these, so what they do is decided outside of all that a model could be made of.</summary>
+    [Theory]
+    [InlineData(nameof(CallsNativeCode), "what the function OfNoLibrary of diesis-has-no-such-library does, which is not written for .NET")]
+    [InlineData(nameof(Advises), "what the function madvise of libc does, which is not written for .NET")]
+    [InlineData(nameof(KeepsAnError), "what the function getppid of libc does, which is not written for .NET")]
+    [InlineData(nameof(AsHexadecimal), null)]
+    [InlineData(nameof(GivesTheSameTwice), null)]
+    public void A_call_says_what_it_asks_outside_of_NET(string name, string? asks)
+        => Assert.All(UnknownIn(ModelOf(Methods().Single(m => m.Name == name))), c => Assert.Equal(asks, c.Asks));
+
     /// <summary>.NET makes such methods itself, as for a compiled <c>Regex</c>. They belong to no type and have no name that a model could say.</summary>
     [Fact]
     public void A_run_says_of_a_delegate_for_a_method_made_at_run_time_that_no_model_knows_it()
@@ -132,8 +142,13 @@ public sealed class UnknownCallTests : IDisposable
     [InlineData(nameof(UnknownInsideSamples.Stops))]
     public void A_call_on_null_throws_before_anybody_is_asked(string name)
     {
-        MethodModel model = ModelOf(typeof(UnknownInsideSamples).GetMethod(name)!);
-        Assert.Single(UnknownIn(model));
+        MethodInfo method = typeof(UnknownInsideSamples).GetMethod(name)!;
+        MethodModel model = ModelOf(method);
+        Assert.NotEmpty(UnknownIn(model));
+        int asked = 0;
+        (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, Asked = names => asked += names.Count }.CompareInPieces(model, new RealCall(method), static () => [null]);
+        Assert.True(outcome == MemoryRunOutcome.Same, $"{name}: {outcome}, {about}");
+        Assert.Equal(0, asked);
         Assert.Contains("System.NullReferenceException", string.Concat(ModelWriter.Write(model).Select(static d => d.Write())), StringComparison.Ordinal);
     }
 

@@ -135,7 +135,7 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         ["System.GC"] = "only in a model with one memory: MemoryRunTests, Machine",
         ["System.Globalization.CompareInfo"] = "only in a model with one memory, in some cultures: MadeTextTests",
         ["System.Globalization.DateTimeFormatInfo"] = "the same",
-        ["System.Globalization.NumberFormatInfo"] = "the same",
+        ["System.Globalization.NumberFormatInfo"] = "the same, and that it runs no code of the program where a text is made: MemoryRunTests, Written.NumberByItsSigns",
         ["System.Globalization.TextInfo"] = "the same",
         ["System.Guid"] = "only that its methods let nobody have its address: OwnArraysTests",
         ["System.MulticastDelegate"] = "what a delegate is",

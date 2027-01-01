@@ -3,9 +3,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata.Ecma335;
 using System.Runtime.Loader;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -18,28 +22,31 @@ public class MemoryRunTests
     {
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
-        // .NET throws in the constructor when there is no list or an empty place in it.
-        ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
-        ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
-        // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
-        ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
+        // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
+        ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
+        ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
+        ["Threads.OfLazyThatFails(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
+        ["Tasks.AwaitsFault(string)"] = "Nobody knows what virtual string System.Exception.get_Message() does.",
+        ["Tasks.Cancels(int)"] = "Nobody knows what virtual void System.Threading.ContextCallback.Invoke(object) does.",
+        ["Tasks.Runs(int)"] = "Nobody knows what virtual void System.Threading.Tasks.TaskScheduler.QueueTask(System.Threading.Tasks.Task) does.",
+        ["DelegatesAsValues.TakenAway(bool)"] = "Nobody knows what virtual bool object.Equals(object) does.",
+        // The random bytes of the system.
+        ["Asked.OfGuid()"] = "a number that only the system knows decides on the way",
+        // The model has the hash code of a delegate as a number that it does not know.
+        ["DelegatesAsValues.SameHash(int)"] = "the hash code of a delegate that the model has made",
+        ["CastsAndArrays.ClearAll(System.Array)"] = "Nobody knows what void System.Array.Clear(System.Array) does.",
         // Inputs for a struct with pointers in it are not made.
-        ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
-        ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
-        // What a part does that writes itself, and what a provider of the program does, is a call that nobody knows.
+        // A class of the program or a provider writes a part of a text. Such a part is a call of its own, and the model does not know what it does.
         ["Written.Room()"] = ByAFormat,
         ["Written.RoomBehindALiteral()"] = ByAFormat,
         ["Written.RoomBehindANumber(int)"] = ByAFormat,
         ["Written.RoomBehindAText(string)"] = ByAFormat,
         ["Written.IsSameRoom(int)"] = ByAFormat,
-        // .NET looks for the letters of the format at an address.
-        ["Written.InNoFormat(int)"] = "where an address leads",
         ["Written.InAnyFormat(int, string)"] = "a part of a text in a format that the code does not say",
         ["Written.NumberByAFormatter(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
         ["Written.TextByAFormatter(string)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
         ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
-        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
     };
 
     private const string IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
@@ -51,7 +58,11 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+        // Such a model is about processors where these vectors have 32 bytes.
+        if (System.Numerics.Vector<byte>.Count == 32)
+            foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
         return data;
     }
 
@@ -69,7 +80,8 @@ public class MemoryRunTests
                 string? reason = s_notCompared.GetValueOrDefault(name) ?? (optimized ? s_notComparedOptimized.GetValueOrDefault(name) : null);
                 try
                 {
-                    CodeModels.InMemoryWithCallees(method);
+                    // What is compared is what stands in a file of Lean, too.
+                    new CodeModels().AddInMemory(method);
                     var make = new RealInputs(new Random(1), loaded);
                     MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 60, make);
                     compared += check.Same;
@@ -87,6 +99,153 @@ public class MemoryRunTests
         // Most inputs lead to something that can be compared.
         Assert.InRange(compared, 60, int.MaxValue);
     }
+
+    /// <summary>With the methods that it calls in the place of their calls, this one has far more instructions than the translator takes. Then it has its own instructions, and the calls stay calls.</summary>
+    [Fact]
+    public void A_method_that_gets_too_long_with_what_it_calls_keeps_its_calls()
+    {
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var written = new PersistedAssemblyBuilder(new AssemblyName("TooLong"), typeof(object).Assembly);
+            TypeBuilder steps = written.DefineDynamicModule("TooLong").DefineType("Steps", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+            MethodBuilder one = Define("One", il => il.Emit(OpCodes.Ldc_I4_7)), three = Define("Three", il => Repeat(il, 3, one)), all = Define("All", il => Repeat(il, 1_500, three));
+            steps.CreateType();
+            string path = Path.Combine(folder, "TooLong.dll");
+            written.Save(path);
+            WithLibrary(path, (library, assembly, loaded) =>
+            {
+                CilMethod method = MethodsOf(assembly, "Steps").Single(m => m.Name == all.Name);
+                Assert.Equal(1_500, CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Count);
+                MemoryCheck check = new MemoryRuns(library, loaded).Check(method, 5, new RealInputs(new Random(1), loaded));
+                Assert.Equal((5, null), (check.Same, check.Difference));
+            });
+
+            MethodBuilder Define(string name, Action<ILGenerator> write)
+            {
+                MethodBuilder method = steps.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(int)]);
+                ILGenerator il = method.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                write(il);
+                if (name == "One") il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ret);
+                return method;
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static void Repeat(ILGenerator il, int times, MethodBuilder called)
+        {
+            for (int i = 0; i < times; i++) il.Emit(OpCodes.Call, called);
+        }
+    }
+
+    /// <summary>The code gives back an object, and .NET gives the caller a task that has it. A model of the code alone would give the caller the object.</summary>
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(0x2000, "a method that the runtime makes into a task")]
+    public void A_method_that_the_runtime_makes_into_a_task_has_no_model_from_its_code(int implementation, string? reason)
+    {
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var written = new PersistedAssemblyBuilder(new AssemblyName("Waits"), typeof(object).Assembly);
+            TypeBuilder type = written.DefineDynamicModule("Waits").DefineType("Waits", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+            MethodBuilder method = type.DefineMethod("Gives", MethodAttributes.Public | MethodAttributes.Static, typeof(Task<object>), [typeof(Task<object>)]);
+            method.SetImplementationFlags((MethodImplAttributes)implementation);
+            method.GetILGenerator().Emit(OpCodes.Ldarg_0);
+            method.GetILGenerator().Emit(OpCodes.Ret);
+            type.CreateType();
+            string path = Path.Combine(folder, "Waits.dll");
+            written.Save(path);
+            using CodeLibrary library = CodeLibrary.Beside(path);
+            Assert.Equal(reason, CodeModels.WhyNotInMemory(MethodsOf(library.Open(path), "Waits").Single())?.Construct);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>The functions of the system run in the middle of the model and in its order. So it has to open, write and close what the method does, with the same bytes.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_model_does_with_files_what_the_compiled_method_does(bool optimized)
+    {
+        // .NET for another system asks other functions.
+        if (!OperatingSystem.IsLinux()) return;
+        var wrong = new List<string>();
+        int compared = 0;
+        WithSamples("Diesis.Samples.Memory", optimized, (library, assembly, loaded) =>
+        {
+            foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Files"))
+            {
+                // The model does not know the text of a message of .NET, and on most ways these two ask for its characters.
+                string? reason = method.Name is "OpensNothing" or "Names" ? "the characters of a text of .NET" : null;
+                MemoryCheck check = new MemoryRuns(library, loaded) { MayRun = static _ => true, AsksSystem = true }.CheckInPieces(method, 10, i => new RealInputs(new Random(i), loaded) { Below = 6 });
+                compared += check.Same;
+                if (check.Difference is { } difference) wrong.Add($"{method.Name}: {difference}");
+                else if (check.Lost > 0 || (reason is null ? check.Same == 0 : check.Why != reason)) wrong.Add($"{method.Name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+            }
+        });
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        Assert.InRange(compared, 60, int.MaxValue);
+    }
+
+    /// <summary>A text of .NET never changes, but while .NET makes it, whoever has the address of a character can write there. So until then it is no text for a model, and every call that nobody knows can change it.</summary>
+    [Theory, InlineData(true), InlineData(false)]
+    public void Others_change_a_text_until_it_is_finished(bool optimized)
+        => WithSamples("Diesis.Samples.Memory", optimized, static (library, assembly, loaded) =>
+        {
+            (s_keptLetter, s_keptObject) = (loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("At")!, loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("One")!);
+            foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Unfinished"))
+            {
+                CodeModels.InMemoryWithCallees(method);
+                var call = new RealCall(loaded.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!);
+                int asked = 0;
+                var runs = new MemoryRuns(library, loaded) { MayRun = static _ => true, Asked = names => asked += names.Count };
+                foreach (Delegate act in method.Signature.ParameterTypes[0].Text == "System.Action" ? [WritesAnX, WritesNothing, ThrowsAfterAnX] : new Delegate[] { WritesInto })
+                    foreach (int n in (int[])[0, 1, -3])
+                    {
+                        (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(CodeModels.InMemoryOf(method), call, () =>
+                        {
+                            s_keptLetter.SetValue(null, null);
+                            s_keptObject.SetValue(null, null);
+                            return method.Signature.ParameterTypes.Length == 1 ? [act] : [act, n];
+                        });
+                        Assert.True(outcome == MemoryRunOutcome.Same, $"{method.Name} with {act.Method.Name} and {n}: {outcome}, {about}");
+                    }
+                Assert.True(asked > 0, $"{method.Name}: no code that nobody knows has run.");
+                // The call is given nothing of the text. So what it can change there the model has to say of the text itself.
+                MemoryCallStep unknown = Assert.Single(CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => MethodTranslator.EveryPlace(CodeModels.InMemoryOf(m).Root)).Select(static p => p.Step).OfType<MemoryCallStep>(), static c => c.Unknown is not null);
+                Assert.Empty(unknown.Written ?? []);
+                Assert.Equal(method.Name != "OfAnArray", TextOf(method).Contains(".finishText ", StringComparison.Ordinal));
+            }
+        });
+
+    private static FieldInfo s_keptLetter = null!, s_keptObject = null!;
+
+    private static unsafe void WritesAnX()
+    {
+        if (Pointer.Unbox(s_keptLetter.GetValue(null)!) is var at && at is not null) *(char*)at = 'x';
+        if (s_keptObject.GetValue(null) is { } one) WritesInto(one);
+    }
+
+    private static void WritesNothing()
+    {
+    }
+
+    private static void ThrowsAfterAnX()
+    {
+        WritesAnX();
+        throw new InvalidOperationException();
+    }
+
+    private static unsafe void WritesInto(object one) => *(char*)Pointer.Unbox(one.GetType().GetField("At")!.GetValue(one)!) = 'x';
 
     /// <summary>A model knows where a copy goes that the method makes itself. Where the struct comes from somebody else, or goes to somebody else, it asks for what it cannot see.</summary>
     [Fact]
@@ -148,7 +307,7 @@ public class MemoryRunTests
         {
             string rest = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Calls.Rest")));
             Assert.Contains("isOf it \"Diesis.Samples.Memory.RealPause\"", rest, StringComparison.Ordinal);
-            Assert.Contains("\"void System.Threading.Thread.Sleep(int)\"", rest, StringComparison.Ordinal);
+            Assert.Contains("Compiled.Diesis.Samples.Memory.RealPause.Take.inMemory m it", rest, StringComparison.Ordinal);
             Assert.Contains("m.unknown (BitVec 32) \"virtual int Diesis.Samples.Memory.Pause.Take()\" it", rest, StringComparison.Ordinal);
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
@@ -192,9 +351,11 @@ public class MemoryRunTests
             .SelectMany(m => m.IsOpen ? assembly.Uses.Generic[m.Handle] : [m])];
 
     private static void WithSamples(string name, bool optimized, Action<CodeLibrary, CodeAssembly, Assembly> run)
+        => WithLibrary(Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll"), run);
+
+    private static void WithLibrary(string path, Action<CodeLibrary, CodeAssembly, Assembly> run)
     {
-        string path = System.IO.Path.Combine(AppContext.BaseDirectory, "samples", optimized ? "optimized" : "plain", name + ".dll");
-        var context = new AssemblyLoadContext(name, isCollectible: true);
+        var context = new AssemblyLoadContext(Path.GetFileNameWithoutExtension(path), isCollectible: true);
         try
         {
             using CodeLibrary library = CodeLibrary.Beside(path);

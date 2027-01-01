@@ -33,6 +33,9 @@ internal sealed partial class MemoryTranslator
         // The method of a struct is given the place of it.
         if (on is not null && !called.IsStatic) parameters[0] = _method.Assembly.Types.GetByReferenceType(on);
         if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
+        AskForNoCopies(called, given, instruction, state);
+        AskForFinished(given, state);
+        if (HasTwoHandlers(parameters.Append(type).Where(static t => t.IsPlace || CodeTypes.IsStruct(t)).Select(t => LayoutOf(t, instruction)))) throw Refuse(TwoHandlers, instruction);
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
         bool calculates = !isNew && !isNewOfAny && OnlyCalculates(called, instruction);
@@ -61,8 +64,9 @@ internal sealed partial class MemoryTranslator
         CodeAssembly from = origin.Method.Assembly;
         if (CilStack.TokenOf(instruction) is not { Kind: HandleKind.StandaloneSignature } token) throw Refuse("a damaged token", instruction);
         MethodSignature<CilType> signature = from.Metadata.GetStandaloneSignature((StandaloneSignatureHandle)token).DecodeMethodSignature(from.Types, origin.Method.Context);
+        Surroundings.Entry? asks = Surroundings.BehindAddressIn(origin.Method);
         if (signature.ParameterTypes.Append(signature.ReturnType).Any(AnyClass.IsIn)) throw Refuse("a call by an address with a type that is not known", instruction);
-        if (!from.Library.IsOfProgram(from) || signature.Header.IsInstance || signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a call by an address", instruction);
+        if ((!from.Library.IsOfProgram(from) && asks is null) || signature.Header.IsInstance || signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a call by an address", instruction);
         MemorySlot address = Pop(state, instruction);
         var given = new MemorySlot[signature.ParameterTypes.Length + 1];
         for (int i = given.Length - 2; i >= 0; i--) given[i] = Pop(state, instruction);
@@ -70,6 +74,13 @@ internal sealed partial class MemoryTranslator
         if (address.Leaves is [{ } code] && _addressOfCode.TryGetValue(code, out CilMethod? known) && known.IsStatic && known.Signature.ParameterTypes.Select(static p => p.Text).SequenceEqual(signature.ParameterTypes.Select(static p => p.Text)))
         {
             CallMethodAt(known, given[..^1], instruction, state, ref at);
+            return;
+        }
+        if (asks is { Effect: Surroundings.Effect.Number })
+        {
+            foreach (MemorySlot one in given) Tell(one, instruction, state);
+            MemoryLayout returns = LayoutOf(signature.ReturnType, instruction);
+            Push(state, OnStack(returns, [_values.Resize(Answer(asks.Asks, state), returns.Leaves[0].Width, signed: false)], instruction));
             return;
         }
         CilType number = from.Types.GetPrimitiveType(PrimitiveTypeCode.IntPtr);

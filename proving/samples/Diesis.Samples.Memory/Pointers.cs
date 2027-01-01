@@ -15,6 +15,13 @@ internal struct FourPlaces { private OnePlace _first; }
 /// <summary>It has pointers in it and no objects, so .NET leaves the fields in their order.</summary>
 internal struct Table { public int Count; public FourPlaces Rows; public int Last; }
 
+/// <summary>Both are written in the same way, apart from what the code at the address gives back. A method with a loop has a definition of its own.</summary>
+internal static unsafe class Runners
+{
+    public static int Run(delegate*<int, int> code, int n) { int sum = code == null ? 1 : 0; for (int i = 0; i < (n & 7); i++) sum += 3; return sum; }
+    public static int Run(delegate*<int, long> code, int n) { int sum = code == null ? 1 : 0; for (int i = 0; i < (n & 7); i++) sum += 5; return sum; }
+}
+
 /// <summary>Pointers and references that go through an array. Where one leads out of it, the model says nothing.</summary>
 internal static unsafe class Pointers
 {
@@ -59,8 +66,15 @@ internal static unsafe class Pointers
     /// <summary>An object is taken for a text. Where it is none, the model says nothing.</summary>
     public static int LengthOfAny(ref object? it) => Unsafe.As<object?, string?>(ref it)?.Length ?? -1;
 
+    private static T Taken<T>(object it) => Unsafe.As<object, T>(ref it);
+    public static int LengthOfTaken(int[] all, bool isOne) => isOne ? Taken<int[]>(all).Length : Taken<string>("one").Length;
+    public static object? PutThrough(ref object? it, string?[] with) { Unsafe.As<object?, string?[]>(ref it) = with; return it; }
+
     private static int Twice(int n) => 2 * n;
     public static int AddressesIn(int count) { var all = new delegate*<int, int>[count & 7]; for (int i = 1; i < all.Length; i++) all[i] = &Twice; return all.Length > 0 && all[0] == null ? all.Length : -1; }
+    private static long Wide(int n) => n * 3L;
+
+    public static int OfEither(int n) => Runners.Run(&Twice, n) + (10 * Runners.Run(&Wide, n));
     public static bool IsSomewhere(int n) => (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref n) > 4096;
     public static ref int Null() => ref Unsafe.NullRef<int>();
     public static bool IsNullPlace(bool isNull) { int own = 1; ref int at = ref isNull ? ref Null() : ref own; return Unsafe.IsNullRef(ref at); }

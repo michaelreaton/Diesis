@@ -176,6 +176,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>Which methods may run where the model says that nobody knows what they do.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Whether the models ask the system itself, and not for any answer that it could give.</summary>
+    public bool AsksSystem { get; init; }
+
     /// <summary>Whether each run also shows that it is right who decides an unknown call.</summary>
     public bool AsksWhoDecides { get; init; }
 
@@ -334,6 +337,11 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
     {
+        if (model.HasLongVectors && System.Numerics.Vector<byte>.Count != 32)
+        {
+            (lost, without) = (0, (MemoryRunOutcome.NotRun, "the model is about processors where a Vector<T> has 32 bytes"));
+            return null;
+        }
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
         if (WhyNotStarted(model.Method) is { } failed)
         {
@@ -368,19 +376,24 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             if (run.End.Memory.Asked > 0)
             {
                 // What differs between runs with other bytes in unwritten memory, nobody can compare. In two runs one byte can be the same by chance.
-                var others = new ModelRun[3];
-                for (int i = 0; i < others.Length; i++)
+                var others = new List<ModelRun>();
+                for (int i = 1; i <= 3; i++)
                 {
-                    ModelRun? other = Follow(model, call, make(), answers, i + 1, out _);
+                    ModelRun? other = Follow(model, call, make(), answers, i, out _);
                     without = (MemoryRunOutcome.NotRun, "it depends on memory that nobody has written");
-                    if (other?.End.Memory is null || other.End.IsThrown != run.End.IsThrown) return null;
-                    others[i] = other;
+                    // A model is lost with what .NET never gives, such as a block of memory that does not begin where it was asked to. Without this run more is compared, and not less.
+                    if (other is { End.Memory: null }) continue;
+                    if (other is null || other.End.IsThrown != run.End.IsThrown) return null;
+                    others.Add(other);
                 }
-                run = run with { Others = others };
+                if (others.Count < 2) return null;
+                run = run with { Others = [.. others] };
                 if (run.World.HasGivenNumbers)
                 {
                     ModelRun[] ended = [.. s_otherSeeds.Select(seed => Follow(model, call, make(), answers, seed, out _)).OfType<ModelRun>().Where(static r => r.End.Memory is not null)];
                     run = run with { WithOtherNumbers = ended, IsDecidedByNumbers = ended.Length < s_otherSeeds.Length || ended.Any(o => !o.Reached.SetEquals(run.Reached)) };
+                    // A result can be the same for three numbers and another one for the next, as the least of two is.
+                    run = run with { Others = [.. others, .. ended.Where(o => o.End.IsThrown == run.End.IsThrown && o.Reached.SetEquals(run.Reached))] };
                 }
             }
             runs.Add(run);
@@ -524,7 +537,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private ModelRun? Follow(MethodModel model, RealCall call, object?[] given, bool[] answers, int seed, out string why)
     {
-        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun, Deciders = DecidersIn(model) };
+        var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun, AsksSystem = AsksSystem, Deciders = DecidersIn(model) };
         object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.
@@ -704,7 +717,10 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             switch (model)
             {
                 case null: return null;
+                // Where the runtime has something that only it can read, the model has another number each time, and no object has it.
+                case ulong number when real is RealReference && number != 0 && after.Find(number) is null && second.Any(s => s is ulong other && other != number): return null;
                 case ulong number when real is RealReference to: return Match(number, to.Object, path);
+                case RunPlace { Object: 0 } when real is RunPlace { Object: 0 }: return null;
                 case RunCode code when real is RunCode there: return code == there ? null : $"{path}: the model calls {code.Method}, the method {there.Method}";
                 case byte[] bytes when real is byte[] there && bytes.Length == there.Length:
                     for (int i = 0; i < bytes.Length; i++)

@@ -48,6 +48,78 @@ public static class MadeTextSamples
         return all;
     }
 
+    private static string End(DefaultInterpolatedStringHandler a) => a.ToStringAndClear();
+
+    public static string InAHandlerThatIsAnArgument(int a, bool b) => End($"<{a}>{b}");
+
+    public static string InAHandlerThatIsChosen(int a, string? b)
+    {
+        DefaultInterpolatedStringHandler made = default;
+        if (a > 9)
+        {
+            made = new DefaultInterpolatedStringHandler(0, 1);
+            made.AppendFormatted(a);
+        }
+        made.AppendFormatted(b);
+        return made.ToStringAndClear();
+    }
+
+    public static string InARoomOnTheStack(int a, string? b) => string.Create(CultureInfo.InvariantCulture, stackalloc char[12], $"{a}|{b}|{a:x}");
+
+    /// <summary>The text stands in the room, and whoever has the room can change it.</summary>
+    public static string WrittenToTheRoom(int a, string? b)
+    {
+        Span<char> room = stackalloc char[6];
+        var made = new DefaultInterpolatedStringHandler(0, 2, CultureInfo.InvariantCulture, room);
+        made.AppendFormatted(a);
+        room[0] = 'X';
+        string first = made.ToString();
+        made.AppendFormatted(b);
+        room[1] = 'Y';
+        return first + made.ToStringAndClear();
+    }
+
+    /// <summary>A part that does not fit takes the whole text out of the room.</summary>
+    public static string WrittenToTheRoomBefore(uint a, string? b, int c)
+    {
+        Span<char> room = new char[c & 15];
+        var made = new DefaultInterpolatedStringHandler(0, 2, null, room);
+        made.AppendFormatted(a);
+        if (room.Length > 0) room[0] = '#';
+        made.AppendFormatted(b, 4);
+        if (room.Length > 0) room[0] = '+';
+        made.AppendFormatted(b, -3);
+        return made.ToStringAndClear();
+    }
+
+    public static string WhatIsInARoomOfSixteen(byte a, bool b)
+    {
+        Span<char> room = new char[16];
+        string all = string.Create(CultureInfo.InvariantCulture, room, $"{a,4}{b,-6}.");
+        return all + new string(room);
+    }
+
+    /// <summary>Each of them is copied once, and the copy is the only one that is used.</summary>
+    public static string HandlersThatAreHandedOn(int a, int b)
+    {
+        string all = "";
+        for (int i = 0; i < (b & 3); i++)
+        {
+            var made = new DefaultInterpolatedStringHandler(1, 1);
+            made.AppendFormatted(a);
+            made.AppendLiteral(";");
+            all += Ended(made);
+        }
+        return all;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string Ended(DefaultInterpolatedStringHandler made)
+    {
+        made.AppendLiteral("!");
+        return made.ToStringAndClear();
+    }
+
     public static string HandlerThatIsUsedAgain(int a)
     {
         var made = new DefaultInterpolatedStringHandler(1, 1);
@@ -93,6 +165,47 @@ public static class MadeTextSamples
 
     public static bool HoleGivesTheText(string? a) => ReferenceEquals($"{a}", a);
 
+    // ---- on two ways ----------------------------------------------------------------------
+
+    /// <summary>Both are the first object that the method makes.</summary>
+    public static string OneOfTwoTexts(bool isFirst, string? a)
+    {
+        string one = isFirst ? $"[{a}]" : $"<<{a}>>";
+        return one + one.Length + "!";
+    }
+
+    public static int LengthOfOneOfTwoTexts(bool isFirst, string? a)
+    {
+        int length;
+        if (isFirst)
+        {
+            string one = $"[{a}]";
+            length = one.Length;
+        }
+        else
+        {
+            string other = $"<<{a}>>";
+            length = other.Length + 100;
+        }
+        return length;
+    }
+
+    public static int TextOrArray(int a, string? b)
+    {
+        object one = a < 0 ? $"[{b}]" : a < 100 ? new byte[7] : new char[9];
+        return one is string text ? text.Length : ((Array)one).Length;
+    }
+
+    public static int BytesOrArray(bool isFirst) => (isFirst ? Encoding.Unicode.GetBytes("ab") : new byte[7]).Length;
+
+    public static int LastOfOneOfTwoTexts(bool isFirst, string? a)
+    {
+        string one = isFirst ? $"[{a}]" : $"<<{a}>>";
+        int all = 0;
+        for (int i = 0; i < one.Length; i++) all = (all * 31) + one[i];
+        return all + one.Length;
+    }
+
     // ---- string.Format --------------------------------------------------------------------
 
     public static string FormatOfTwo(int a, string? b) => string.Format("{{{1}}} {0,5:x2}{0,-5}|", a, b);
@@ -100,6 +213,31 @@ public static class MadeTextSamples
     public static string FormatOfFour(int a, int b, int c, int d) => string.Format(CultureInfo.InvariantCulture, "{3}{2}{1}{0}{0}", a, b, c, d);
 
     public static string FormatWithSpaces(int a) => string.Format("{0 , -7 :D2}|{0 }|}}", a);
+
+    /// <summary>A method runs between the array and the text that is made of it.</summary>
+    public static string FormatAfterACall(int a, string? b) => string.Format("{1}-{0}.", new object?[] { a, Doubled(b) });
+
+    /// <summary>The array stands on the evaluation stack while the methods run, and has two objects in it already.</summary>
+    public static string FormatWithACallInTheMiddle(int a, string? b) => string.Format("{1}-{0}{3}{4}{2}.", new object?[] { a, a < 0 ? "-" : b, Doubled(b), Doubled("x"), null });
+
+    private static string Doubled(string? a) => a + a;
+
+    public static string FormattableWithACall(int a, string? b) => FormattableString.Invariant($"{a,4}:{Doubled(b)}{{{DayOfWeek.Friday}}}") + FormattableString.CurrentCulture($"{a}");
+
+    public static string FormattableAtOnce(int a, string? b) => FormattableStringFactory.Create("{1}{0}{1}", a, a < 0 ? "-" : b).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>What is written into the array last stands in the text, whatever else the method calls.</summary>
+    public static string FormatOfARowInAVariable(int a, string? b)
+    {
+        object?[] row = [a, b];
+        object?[] same = row;
+        string twice = Doubled(b);
+        same[1] = twice.Length > 4 ? "!" : b;
+        return string.Format("{0}{1}", row) + twice;
+    }
+
+    /// <summary>An array says no more of itself than its type.</summary>
+    public static string FormatOfArrays(int a, string[]? b) => string.Format("{0} {1}", new int[a & 3], b);
 
     public static string FormatOfAClassOfTheProgram(ShownNumber? a, NamedNumber b) => string.Format("{0} {1}", a, b);
 
@@ -164,8 +302,14 @@ public static class MadeTextSamples
 
     // ---- the order of texts ---------------------------------------------------------------
 
+    // Each comparison is a statement of its own: .NET can run one with a constant text before the operands to its left.
     public static int PlacesForAnyLetters(string? a, string? b)
-        => (a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0) + (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase) ? 2 : 0) + (4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase)) + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    {
+        int all = a!.StartsWith(b!, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        if (a.EndsWith(b!, StringComparison.OrdinalIgnoreCase)) all += 2;
+        all += 4 * a.IndexOf(b!, StringComparison.OrdinalIgnoreCase);
+        return all + (400 * a.LastIndexOf(b!, StringComparison.OrdinalIgnoreCase));
+    }
 
     public static int Places(string? a, string? b) => a!.IndexOf(b!, StringComparison.Ordinal) + (100 * a.LastIndexOf(b!, StringComparison.Ordinal)) + (a.Contains(b!, StringComparison.Ordinal) ? 10_000 : 0);
 
@@ -179,7 +323,13 @@ public static class MadeTextSamples
 
     public static bool AreSameInACulture(string? a, string? b, bool isInvariant) => string.Equals(a, b, isInvariant ? StringComparison.InvariantCultureIgnoreCase : StringComparison.CurrentCulture);
 
-    public static int PlacesInTheCulture(string? a, string? b) => (a!.StartsWith(b!) ? 1 : 0) + (a.EndsWith(b!) ? 2 : 0) + (4 * a.IndexOf(b!)) + (400 * a.LastIndexOf(b!));
+    public static int PlacesInTheCulture(string? a, string? b)
+    {
+        int all = a!.StartsWith(b!) ? 1 : 0;
+        if (a.EndsWith(b!)) all += 2;
+        all += 4 * a.IndexOf(b!);
+        return all + (400 * a.LastIndexOf(b!));
+    }
 
     public static int PlaceWithItsLength(string a, string b, bool isAtTheEnd)
     {
@@ -230,9 +380,96 @@ public static class KnownSamples
     [MethodImpl(MethodImplOptions.AggressiveOptimization)] public static long InJanuary(int year, int day) => new DateTime(year % 3000, 1, day % 33).Ticks;
 }
 
+/// <summary>Two handlers that write into one array. What one of them appends stands in the text of the other.</summary>
+public static class CopiedHandlerSamples
+{
+    public static string Both(string a, string b)
+    {
+        var first = new DefaultInterpolatedStringHandler(4, 0);
+        first.AppendLiteral(a);
+        DefaultInterpolatedStringHandler second = first;
+        second.AppendLiteral(b);
+        first.AppendLiteral("-");
+        return first.ToString() + second.ToString();
+    }
+
+    public static string InTwoRounds(string a, int b)
+    {
+        var made = new DefaultInterpolatedStringHandler(4, 0);
+        made.AppendLiteral(a);
+        string all = "";
+        for (int i = 0; i < b; i++) all += WithAMark(made);
+        return all;
+    }
+
+    public static string BehindAReference(ref DefaultInterpolatedStringHandler a, string b)
+    {
+        DefaultInterpolatedStringHandler copy = a;
+        copy.AppendLiteral(b);
+        return copy.ToString();
+    }
+
+    public static string TwoThatSomebodyGives(DefaultInterpolatedStringHandler a, DefaultInterpolatedStringHandler b)
+    {
+        a.AppendLiteral("a");
+        b.AppendLiteral("b");
+        return a.ToString() + b.ToString();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string WithAMark(DefaultInterpolatedStringHandler made)
+    {
+        made.AppendLiteral("!");
+        return made.ToString();
+    }
+}
+
 /// <summary>Texts of which a model does not say each character, because others decide about them.</summary>
 public static class HalfMadeTextSamples
 {
+    /// <summary>A handler of a program that has one of .NET inside.</summary>
+    [InterpolatedStringHandler]
+    public ref struct Marked
+    {
+        private DefaultInterpolatedStringHandler _inside;
+        private int _holes;
+
+        public Marked(int length, int holes)
+        {
+            _inside = new DefaultInterpolatedStringHandler(length, holes);
+            _holes = 0;
+        }
+
+        public void AppendLiteral(string a) => _inside.AppendLiteral(a);
+
+        public void AppendFormatted<T>(T a)
+        {
+            _inside.AppendFormatted(a);
+            _holes++;
+        }
+
+        public readonly int Holes => _holes;
+
+        public string Take() => _inside.ToStringAndClear();
+    }
+
+    private static string Mark(Marked a) => a.Take() + a.Holes;
+
+    private static string MarkThere(ref Marked a) => a.Take() + a.Holes;
+
+    /// <summary>The methods of the handler do not know who made it, and with a provider that nobody knows.</summary>
+    public static string InAHandlerOfItsOwn(int a, string? b) => Mark($"{a}:{b}!") + MarkThere($"{b}{a}");
+
+    /// <summary>The room that the code gives has letters of the text in it afterwards. How many, the sizes of the parts decide.</summary>
+    public static string WhatStaysInARoom(int a, string? b)
+    {
+        Span<char> room = stackalloc char[6];
+        room.Fill('-');
+        string first = new(room);
+        string all = string.Create(CultureInfo.InvariantCulture, room, $"{a}{b}");
+        return first + all + new string(room);
+    }
+
     public static string OfAnyObject(object? a) => $"{a}!";
 
     public static string OfAnyObjectWithAFormat(object? a, int b) => string.Format("{1}{0,5:x}", a, b);
@@ -321,6 +558,81 @@ public static class HalfMadeTextSamples
     public static string OfAnyProvider(IFormatProvider? a, int b) => b.ToString(a);
 
     public static string FormatThatIsGiven(string? format, int a) => string.Format(format!, a);
+
+    /// <summary>Who has the array can write to it.</summary>
+    public static string FormatOfAnArrayThatOthersHave(int a, string? b)
+    {
+        object?[] row = [a, b];
+        Turn(row);
+        return string.Format("{0}{1}", row) + string.Format("{0}{1}", WithItself(new object?[2], a));
+    }
+
+    public static string FormatOfOneOfTwoArrays(int a, int b, string? c) => string.Format("{0}{1}", a < b ? new object?[] { a, c } : new object?[] { c, b }) + string.Format("{0}", a < b ? new object?[] { a } : new object?[] { b });
+
+    public static string FormattableOfAnyCulture(bool isInvariant, int a, string? b)
+    {
+        FormattableString all = $"{(a < 0 ? "-" : b)}{a}";
+        return all.ToString(isInvariant ? CultureInfo.InvariantCulture : null);
+    }
+
+    /// <summary>Who has the object can write to its array.</summary>
+    public static string FormattableThatOthersHave(int a, string? b)
+    {
+        FormattableString all = $"{a}{b}";
+        string first = Turned(all).ToString(CultureInfo.InvariantCulture);
+        return first + FormattableString.Invariant(all) + FormattableString.Invariant(Turned($"{b}{a}"));
+    }
+
+    private static FormattableString Turned(FormattableString all)
+    {
+        Turn(all.GetArguments());
+        return all;
+    }
+
+    private static void Turn(object?[] row) => (row[0], row[1]) = (row[1], row[0]);
+
+    private static object?[] WithItself(object?[] row, int a)
+    {
+        row[0] = a;
+        row[1] = row;
+        return row;
+    }
+
+    /// <summary>The array has two names, and is written to under the second one.</summary>
+    public static string FormatOfAnArrayWithTwoNames(bool isFirst, int a, string? b)
+    {
+        object?[] row = [a, b], other = [b, a];
+        object?[] one = isFirst ? row : other;
+        one[0] = "new";
+        return string.Format("{0}{1}", row) + string.Format("{0}{1}", other);
+    }
+
+    public static string FormatOfAnArrayThatIsReferredTo(int a, string? b)
+    {
+        object?[] row = [a, b], inside = [row];
+        ref object? first = ref row[0];
+        first = b;
+        ((object?[])inside[0]!)[1] = "inside";
+        return string.Format("{0}{1}", row);
+    }
+
+    public static string FormatOfAnArrayInALoop(int a, string? b)
+    {
+        object?[] row = [a, b];
+        string all = "";
+        for (int i = 0; i < 3; i++)
+        {
+            all += string.Format("{0}{1}", row);
+            row[0] = all;
+        }
+        return all;
+    }
+
+    public static string FormatOfTwoOrThree(int a, string? b)
+    {
+        object?[] row = a < 0 ? [b, "-"] : [b, "+", b];
+        return string.Format("{1}{0}", row);
+    }
 
     public static string FormatWithoutItsObject(int a)
     {

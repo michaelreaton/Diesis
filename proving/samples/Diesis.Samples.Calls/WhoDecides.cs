@@ -5,8 +5,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace Diesis.Samples.Calls;
 
@@ -362,22 +362,19 @@ internal static class WhoDecidesSamples
     /// <summary>It is a method of .NET that decides, or the object comes from one.</summary>
     internal static class ByName
     {
-        public static bool OfFile(string path) => File.Exists(path);
+        public static bool OfPattern(string text) => Regex.IsMatch(text, "^[a-z]+$");
 
-        private static T Newly<T>()
-            where T : new() => new();
+        /// <summary>.NET makes the object, and only its method knows of which class.</summary>
+        public static int OfNewByType(Type type) => ((IShape)Activator.CreateInstance(type)!).Corners();
 
-        /// <summary>.NET makes the object, and the type parameter says of which class.</summary>
-        public static int OfNewByType() => Newly<Triangle>().Corners();
+        public static int OfField(Type type) => new Keeper((IShape)Activator.CreateInstance(type)!).Corners();
+    }
 
-        private sealed class Keeper(IShape shape)
-        {
-            private readonly IShape _shape = shape;
+    private sealed class Keeper(IShape shape)
+    {
+        private readonly IShape _shape = shape;
 
-            public int Corners() => _shape.Corners();
-        }
-
-        public static int OfField() => new Keeper(Newly<Triangle>()).Corners();
+        public int Corners() => _shape.Corners();
     }
 
     internal static class Counting
@@ -449,6 +446,14 @@ internal static class WhoDecidesSamples
 
         /// <summary>Everybody can have such a shape, but in this array there is only the one.</summary>
         public static int OfElementAfterNull(string text) => new Triangles(text.Length).Corners();
+
+        private static T Newly<T>()
+            where T : new() => new();
+
+        /// <summary>The type parameter says of which class the object is.</summary>
+        public static int OfNewOfParameter() => Newly<Triangle>().Corners();
+
+        public static int OfFieldWithOne() => new Keeper(Newly<Triangle>()).Corners();
 
         public static int OfOwnDelegate() => Twice(static () => 3);
 

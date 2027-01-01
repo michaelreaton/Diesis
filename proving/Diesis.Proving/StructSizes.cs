@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
@@ -11,7 +12,7 @@ namespace Diesis.Proving;
 /// <summary>How many bytes a struct has of which .NET orders the fields itself, on a computer with 64 bits: one with objects in it, or one that leaves the order to .NET.</summary>
 /// <remarks>
 /// .NET puts the longest numbers first, before those of 8 bytes the objects, and behind all of them the structs in their order. No document says so. It is read from the code of the runtime, and tests compare the sizes of many types with
-/// those that .NET 10 and .NET 11 give.
+/// those that .NET 10 and .NET 11 give, and where there are no objects also the place of each field.
 /// </remarks>
 internal static class StructSizes
 {
@@ -54,26 +55,44 @@ internal static class StructSizes
         return at <= int.MaxValue ? new Room((int)at, multiple, false) : null;
     }
 
-    private static Room? InOrderOfNet((bool IsStruct, Room Room)[] fields)
+    private static Room? InOrderOfNet((bool IsStruct, Room Room)[] fields) => InOrderOfNet(fields, new long[fields.Length]);
+
+    /// <param name="fields">What is known of each field.</param>
+    /// <param name="places">Gets where each of them stands. That is so only when there are no objects.</param>
+    private static Room? InOrderOfNet((bool IsStruct, Room Room)[] fields, long[] places)
     {
         long at = 0;
         // Of a number alone, .NET takes the whole word.
         int largest = fields.Any(static f => !f.IsStruct) ? Pointer : 1;
         for (int bytes = Pointer; bytes >= 1; bytes /= 2)
         {
-            int count = fields.Count(f => !f.IsStruct && f.Room.Bytes == bytes);
-            if (count == 0) continue;
-            at = Up(at, bytes) + ((long)count * bytes);
+            for (int i = 0; i < fields.Length; i++)
+                if (!fields[i].IsStruct && fields[i].Room.Bytes == bytes) Put(i, bytes);
         }
-        foreach ((_, Room room) in fields.Where(static f => f.IsStruct))
+        for (int i = 0; i < fields.Length; i++)
         {
-            largest = Math.Max(largest, room.Multiple);
-            at = Up(at, room.Multiple) + room.Bytes;
+            if (!fields[i].IsStruct) continue;
+            largest = Math.Max(largest, fields[i].Room.Multiple);
+            Put(i, fields[i].Room.Multiple);
         }
         bool hasObjects = fields.Any(static f => f.Room.HasObjects);
         int multiple = at > Pointer ? hasObjects ? Pointer : largest : (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(at, 1));
         at = Up(Math.Max(at, 1), multiple);
         return at <= int.MaxValue ? new Room((int)at, multiple, hasObjects) : null;
+
+        void Put(int field, int each)
+        {
+            places[field] = Up(at, each);
+            at = places[field] + fields[field].Room.Bytes;
+        }
+    }
+
+    /// <summary>Where the fields of a struct stand that leaves their order to .NET and has nothing but bytes in it, how long it is, and what its place is a multiple of. Null when it is too long.</summary>
+    public static (int[] Places, int Size, int Multiple)? InOrderOfNet(IEnumerable<MemoryLayout> fields)
+    {
+        (bool, Room)[] all = [.. fields.Select(static f => (f.IsStruct, new Room(f.Size, f.Multiple, false)))];
+        var places = new long[all.Length];
+        return InOrderOfNet(all, places) is { } room ? ([.. places.Select(static p => (int)p)], room.Bytes, room.Multiple) : null;
     }
 
     private static long Up(long at, int multiple) => (at + multiple - 1) / multiple * multiple;

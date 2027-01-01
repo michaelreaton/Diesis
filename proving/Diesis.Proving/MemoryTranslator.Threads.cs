@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -16,9 +17,9 @@ internal sealed partial class MemoryTranslator
     private static Meaning? MeaningOfThread(CilMethod called, int count) => (called.Name, count) switch
     {
         ("InitializeCurrentThread", 0) => ObjectOfThread,
-        ("Sleep", 1) => SaysNothing,
-        // These two only let time go by.
-        ("SpinWait", 1) => Nothing,
+        ("SleepInternal", 1) => Sleep,
+        // These only let time go by.
+        ("SpinWait", 1) or ("UninterruptibleSleep0", 0) => Nothing,
         ("Yield", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) =>
         {
             t._conditions.Add(ConditionKind.OneThread);
@@ -26,15 +27,18 @@ internal sealed partial class MemoryTranslator
         },
         ("Initialize", 0) when !called.IsStatic => NewThread,
         ("get_OptimalMaxSpinWaitsPerSpinIteration", 0) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("how often a thread that waits goes around", s), 32, signed: false)),
-        ("JoinInternal", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
-        {
-            t._conditions.Add(ConditionKind.OneThread);
-            // Timeout.Infinite
-            ModelValue isPatient = t._values.Equal(c.Given[1].Single, t._values.Literal(32, uint.MaxValue));
-            t.PushBool(s, isPatient == t._values.True ? isPatient : t._values.Or(isPatient, t.Says("whether a thread ends in time", s)));
-        },
+        ("JoinInternal", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.EndsInTime(c.Given[1].Single, s)),
         _ => null,
     };
+
+    /// <summary>Whether another thread ends while this one waits for it.</summary>
+    private ModelValue EndsInTime(ModelValue milliseconds, MemoryState state)
+    {
+        _conditions.Add(ConditionKind.OneThread);
+        // Timeout.Infinite
+        ModelValue isPatient = _values.Equal(milliseconds, _values.Literal(32, uint.MaxValue));
+        return isPatient == _values.True ? isPatient : _values.Or(isPatient, Says("whether a thread ends in time", state));
+    }
 
     /// <summary>The constructors of <c>Thread</c> have the runtime make a thread for the object. It writes the address of what it has made, a number and the usual priority, and leaves the other fields as they are.</summary>
     private static void NewThread(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -70,7 +74,8 @@ internal sealed partial class MemoryTranslator
         CodeAssembly core = call.Method.Assembly;
         FieldDefinitionHandle field = core.Metadata.GetTypeDefinition(call.Method.DeclaringType).GetFields().Single(f => core.Metadata.StringComparer.Equals(core.Metadata.GetFieldDefinition(f).Name, "t_currentThread"));
         ModelValue name = t.NameIn(type, call.Instruction), isThere = t.Says("whether the runtime has an object for this thread already", state), old = t.Answer("the object of this thread", state);
-        if (!t.Require(t._values.Or(t._values.Not(isThere), t.Of("isOf", WithoutWrites(state.Memory), old, name)), ref at, Lost, state)) return;
+        // An answer that is no such object stands for none.
+        isThere = t._values.And(isThere, t.Of("isOf", WithoutWrites(state.Memory), old, name));
         // Where there was one before, nobody ever sees the new one.
         MemoryLayout layout = t.ObjectLayout(type, call.Instruction);
         ModelValue made = t.New(state);
@@ -206,16 +211,46 @@ internal sealed partial class MemoryTranslator
 
     // ---- texts ----------------------------------------------------------------------------
 
-    /// <summary>A new text with zeros, which .NET writes to before anybody else sees it.</summary>
+    /// <summary>A new text with zeros. The method of .NET that asks for it writes to it, or lets other code write to it, and then gives it back as a text.</summary>
     private static void BlankText(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
+        if (!MemoryCode.MakesText(t._code.OriginOf(call.Instruction).Method)) throw t.Refuse("a new text that is not given back", call.Instruction);
         ModelValue length = t.NativeIn(call, 0);
-        // For a longer one there is no memory.
-        if (!t.Require(t.UnsignedLess(length, t.Number(1UL << 29)), ref at, Lost, state)) return;
+        // None is longer.
+        if (!t.Fails(t._values.Not(t.UnsignedLess(length, t.Number(0x3fff_ffe0))), "System.OutOfMemoryException", state, ref at)) return;
         ModelValue made = t.New(state);
         CilType text = call.Method.Signature.ReturnType;
-        IsOfClass(made, text, state);
+        state.Classes = state.Classes.SetItem(made, new KnownClass(text, Length: t._values.Resize(length, 32, signed: false), IsBeingMade: true));
         state.Memory = t.Of("addBlankText", state.Memory, t._values.Resize(length, 32, signed: false));
         Push(state, t.OnObject(text, made));
+    }
+
+    /// <summary>A method of .NET that makes texts gives one back. From here on nobody changes it.</summary>
+    /// <param name="text">The text. It can be another one than the one that was made, as when there is nothing to do.</param>
+    /// <param name="state">What there is.</param>
+    private void FinishText(ModelValue text, MemoryState state)
+    {
+        // These are finished: a text of the code, null, and one that the method was given.
+        if (text.IsLiteral || KnownTextOf(text) is not null || _given.Contains(text)) return;
+        if (state.Classes.GetValueOrDefault(text) is { } known)
+        {
+            if (!known.IsBeingMade && known.Units is not null) return;
+            state.Classes = state.Classes.SetItem(text, known with { IsBeingMade = false });
+        }
+        state.Memory = Of("finishText", state.Memory, text);
+    }
+
+    /// <summary>The objects that the method was given.</summary>
+    private readonly HashSet<ModelValue> _given = [];
+
+    private void AskForFinished(MemorySlot[] given, MemoryState state)
+    {
+        foreach (MemorySlot one in given) if (one is { Kind: StackKind.Object, Leaves: [{ } number] }) AskForFinished(number, state);
+    }
+
+    /// <summary>A text that is being made stands in no object as a text, and goes to no method that could give it back or that nobody knows.</summary>
+    private void AskForFinished(ModelValue number, MemoryState state)
+    {
+        if (state.Classes.GetValueOrDefault(number) is { IsBeingMade: true }) throw new NotModeledException("a text that is given away before it is finished", _method.Display);
     }
 }

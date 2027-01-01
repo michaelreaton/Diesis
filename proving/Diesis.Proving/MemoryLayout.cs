@@ -117,6 +117,12 @@ internal sealed class MemoryLayout
     /// <summary>Whether a value is nothing but bytes, in one cell.</summary>
     public bool IsBytes => Cells is [>= 0] && !IsApart;
 
+    /// <summary>Whether it is another one on another processor: a <c>Vector&lt;T&gt;</c>, or something with one in it.</summary>
+    public bool IsOfProcessor { get => field || Fields.Values.Any(static f => f.Layout.IsOfProcessor); init; }
+
+    /// <summary>How many bytes a <c>Vector&lt;T&gt;</c> is taken to have. A model with one says so in its conditions.</summary>
+    public const int BytesOfVector = 32;
+
     /// <summary>How many bytes it has. Only for a type that <see cref="IsBytes"/>.</summary>
     public int Size => IsBytes ? Cells[0] : throw new NotModeledException($"the number of bytes of {Type.Text}");
 
@@ -131,9 +137,9 @@ internal sealed class MemoryLayout
 
     public bool HasPlaces => Cells.Contains(PlaceCell);
 
-    /// <summary>The names of the types that its fields say for the objects in it, one after the other.</summary>
-    public IEnumerable<string> ObjectTypes
-        => IsObject ? [Type.Text] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
+    /// <summary>The types that its fields say for the objects in it, one after the other.</summary>
+    public IEnumerable<CilType> ObjectTypes
+        => IsObject ? [Type] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
 
     /// <summary>Whether it is a struct, so that its parts stay apart on the evaluation stack.</summary>
     public bool IsStruct { get; init; }
@@ -144,7 +150,7 @@ internal sealed class MemoryLayout
     /// <summary>Whether each of its fields has cells of its own, so that nobody says how many bytes it has.</summary>
     public bool IsApart { get; init; }
 
-    /// <summary>Whether it is a struct that leaves the order of its fields to .NET, or has one that does. Then .NET also chooses the order in each struct that has it in a field.</summary>
+    /// <summary>Whether it is a struct with references or pointers that leaves the order of its fields to .NET, or has such a one in a field.</summary>
     public bool IsFree { get; init; }
 
     /// <summary>Whether a struct with references says itself where its fields stand.</summary>
@@ -312,7 +318,11 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         // What is in it nobody knows. One number stands for all of that, and for the number that an enum is.
         if (assembly.IsMissing) return new MemoryLayout { Type = type, Leaves = [new MemoryLeaf(LeafKind.Unknown, 64, 0, 0, null)], Cells = [8], IsStruct = true, IsApart = true, IsUnknown = true };
         bool isOfNet = assembly.Name == "System.Private.CoreLib";
-        if (isOfNet && name == "System.Numerics.Vector`1") throw new NotModeledException("a vector that is as long as the processor has it");
+        if (isOfNet && name == "System.Numerics.Vector`1")
+        {
+            // Its two fields are only the smallest one. In memory it begins at a multiple of 8, however long it is. So has one of a type that is no number, and each calculation with that one throws.
+            return new MemoryLayout { Type = type, Leaves = [.. Words(MemoryLayout.BytesOfVector)], Cells = [MemoryLayout.BytesOfVector], Multiple = 8, IsStruct = true, IsRaw = true, IsOfProcessor = true };
+        }
         (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields = FieldsOf(assembly, definition, type.Arguments, isStatic: false);
         TypeLayout own = definition.GetLayout();
         TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
@@ -324,20 +334,24 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         bool hasOffsets = kind == TypeAttributes.ExplicitLayout;
         if (hasOffsets && !fields.All(static f => f.Layout.IsBytes)) return WithOffsets(type, assembly, fields);
-        // A single number stands at the beginning, whoever chooses the order: `DateTime` is one.
-        bool isOneNumber = fields is [{ Layout: { IsBytes: true, IsStruct: false } }] && own is { Size: 0, PackingSize: 0 };
-        // Where .NET chooses the order, and where there is a reference, each field has cells of its own. It also does so for a struct with such a struct in it.
-        bool isFree = fields.Any(static f => f.Layout.IsFree) || kind == TypeAttributes.AutoLayout;
-        if (!hasOffsets && ((isFree && !(isOneNumber && kind == TypeAttributes.AutoLayout)) || !fields.All(static f => f.Layout.IsBytes))) return Apart(type, assembly, fields, (kind, own.PackingSize, own.Size), kind == TypeAttributes.SequentialLayout && !isFree ? SizeInNet(fields, own) : null);
+        // Where there is a reference, each field has cells of its own. Else everybody can know where .NET puts the fields, also when it chooses the order itself, as in a `ValueTuple<int, byte>`.
+        bool isFree = kind == TypeAttributes.AutoLayout;
+        (int[] Places, int Size, int Multiple)? inNet = isFree && own is { Size: 0, PackingSize: 0 } && fields.All(static f => f.Layout.IsBytes) ? StructSizes.InOrderOfNet(fields.Select(static f => f.Layout)) : null;
+        if (!hasOffsets && ((isFree && inNet is null) || !fields.All(static f => f.Layout.IsBytes)))
+        {
+            isFree |= fields.Any(static f => f.Layout.IsFree);
+            return Apart(type, assembly, fields, (kind, own.PackingSize, own.Size), kind == TypeAttributes.SequentialLayout && !isFree ? SizeInNet(fields, own) : null);
+        }
 
         int packing = own.PackingSize == 0 ? UsualPacking : own.PackingSize, size = 0, multiple = 1;
         var leaves = new List<MemoryLeaf>();
         var found = new Dictionary<(CodeAssembly, FieldDefinitionHandle), MemoryField>();
         var covered = new List<(int From, int To)>();
         bool hasLeaves = true;
-        foreach ((string field, FieldDefinitionHandle at, int offset, MemoryLayout layout) in fields)
+        for (int i = 0; i < fields.Length; i++)
         {
-            int each = Math.Min(packing, layout.Multiple), begins = hasOffsets ? offset : Up(size, each);
+            (string field, FieldDefinitionHandle at, int offset, MemoryLayout layout) = fields[i];
+            int each = Math.Min(packing, layout.Multiple), begins = hasOffsets ? offset : inNet is { } places ? places.Places[i] : Up(size, each);
             multiple = Math.Max(multiple, each);
             found.Add((assembly, at), new MemoryField(field, leaves.Count, 0, begins, layout));
             hasLeaves &= layout.HasLeaves && leaves.Count + layout.Leaves.Length <= MostLeaves;
@@ -345,6 +359,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             covered.Add((begins, begins + layout.Size));
             size = Math.Max(size, begins + layout.Size);
         }
+        if (inNet is { } chosen) (_, size, multiple) = chosen;
         if (isOfNet && (name is "System.Int128" or "System.UInt128" || name.StartsWith("System.Runtime.Intrinsics.Vector", StringComparison.Ordinal))) multiple = Math.Max(size, 1);
         int natural = Math.Max(Up(size, multiple), 1);
         bool isLonger = own.Size > natural;
@@ -358,7 +373,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             hasLeaves = size <= 8 * MostLeaves;
             leaves = hasLeaves ? [.. Words(size)] : [];
         }
-        return new MemoryLayout { Type = type, Leaves = [.. leaves], HasLeaves = hasLeaves, Cells = [size], Multiple = multiple, IsStruct = true, Fields = found, IsRaw = isRaw, IsFree = isFree, Gaps = isRaw ? [] : hasLeaves ? GapsIn(leaves, size) : GapsIn(found.Values, size) };
+        return new MemoryLayout { Type = type, Leaves = [.. leaves], HasLeaves = hasLeaves, Cells = [size], Multiple = multiple, IsStruct = true, Fields = found, IsRaw = isRaw, Gaps = isRaw ? [] : hasLeaves ? GapsIn(leaves, size) : GapsIn(found.Values, size) };
     }
 
     private const int MostLeaves = 256;
@@ -449,12 +464,12 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, IsRaw = isRaw, HasOffsets = true };
 
-        // How long a struct with references is, .NET decides. Behind the last field it does not matter.
+        // Behind the last field it does not matter how long it is.
         int EndOf(int at)
         {
             (_, _, int offset, MemoryLayout layout) = order[at];
             if (layout.IsBytes) return offset + layout.Size;
-            return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : throw new NotModeledException("a type with a layout of its own that has a reference");
+            return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : offset + (StructSizes.Of(layout) ?? throw new NotModeledException("a type with a layout of its own that has a reference"));
         }
     }
 

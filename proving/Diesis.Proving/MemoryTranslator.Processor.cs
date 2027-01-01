@@ -94,7 +94,7 @@ internal sealed partial class MemoryTranslator
     {
         "MemoryBarrier" when count == 0 => static (MemoryTranslator t, MemoryCall _, MemoryState _, ref StepPlace? _) => t._conditions.Add(ConditionKind.OneThread),
         "CompareExchange" when count == 3 => InOneStep,
-        "Exchange" or "ExchangeAdd" when count == 2 => InOneStep,
+        "Exchange" or "ExchangeAdd" or "And" or "Or" when count == 2 => InOneStep,
         _ => null,
     };
 
@@ -111,6 +111,8 @@ internal sealed partial class MemoryTranslator
         {
             "Exchange" => given,
             "ExchangeAdd" => t.Plus(was, given),
+            "And" => t._values.Binary(ModelOperation.And, was, given),
+            "Or" => t._values.Binary(ModelOperation.Or, was, given),
             _ => t._values.Select(t._values.Equal(was, t.Narrow(call.Given[2], layout, call.Instruction)[0]!), given, was),
         };
         if (t.Write(state, place, layout, [after], ValueSource.Own, call.Instruction, ref at)) Push(state, t.OnStack(layout, before, call.Instruction));
