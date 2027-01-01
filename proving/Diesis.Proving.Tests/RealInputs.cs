@@ -224,6 +224,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     private object? Object(Type type, int depth)
     {
         if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Calls(type, depth);
+        if (type == typeof(Type)) return OneType(depth);
         if (type.IsAssignableTo(typeof(Delegate)) || type.IsAssignableTo(typeof(MemberInfo)) || type == typeof(Array) || type.Namespace is { } space && (space.StartsWith("System.Threading", StringComparison.Ordinal) || space.StartsWith("System.IO", StringComparison.Ordinal) || space.StartsWith("System.Reflection", StringComparison.Ordinal))) return null;
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(4) != 0) return found[random.Next(found.Count)];
         // .NET alone can make one that works.
@@ -252,6 +253,17 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             there.Add(one);
             return one;
         }
+    }
+
+    /// <summary>A type of .NET, or an object of a class below <c>Type</c>, which answers in its own way.</summary>
+    private Type? OneType(int depth)
+    {
+        Type[] own = [.. Types.Where(static t => t is { IsAbstract: false, ContainsGenericParameters: false } && t.IsAssignableTo(typeof(Type)))];
+        int which = random.Next(10);
+        if (which > 1 || own.Length == 0 || depth > 4) return which switch { 0 => new TypeDelegator(typeof(int)), 1 => new TypeDelegator(typeof(string)), 2 => typeof(string), 3 => typeof(DayOfWeek), 4 => typeof(List<int>), 5 => typeof(IDisposable), 6 => typeof(int[]), _ => typeof(int) };
+        object made = Unfinished(own[random.Next(own.Length)]);
+        Fill(made, depth);
+        return (Type)made;
     }
 
     /// <summary>The generic classes of the assembly with the type arguments of a generic interface or class, and the usual ones of .NET, where they are below it.</summary>

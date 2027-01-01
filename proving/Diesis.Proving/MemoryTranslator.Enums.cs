@@ -260,10 +260,10 @@ internal sealed partial class MemoryTranslator
         MemoryLayout number = t.LayoutOf(table.Number, call.Instruction);
         int bits = number.Leaves[0].Width;
         bool isSigned = table.Number.Primitive is PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64;
-        ModelValue isAnyCase = parameters.Length > first + 1 && parameters[first + 1].Is(PrimitiveTypeCode.Boolean) ? t._values.Not(t._values.Equal(call.Given[first + 1].Single, t._values.Literal(32, 0))) : t._values.False;
         // Without a text there is nothing to read, as in one without a character.
-        ModelValue read = t._values.Calculate(RealFunction.Named("Dotnet.readEnum"), t.UnitsOf(string.Join(',', table.All.Select(static a => a.Name))), t.ValuesOf(table.All), isAnyCase, t._values.Literal(32, (uint)bits), t._values.Bool(isSigned),
-            isText ? t.UnitsOf(text.Single, state) : t.UnitsOfSpan(text, call, state));
+        if ((isText ? t.UnitsOf(text.Single, state) : t.UnitsOfSpan(text, call, state, ref at)) is not { } units) return;
+        ModelValue isAnyCase = parameters.Length > first + 1 && parameters[first + 1].Is(PrimitiveTypeCode.Boolean) ? t._values.Not(t._values.Equal(call.Given[first + 1].Single, t._values.Literal(32, 0))) : t._values.False;
+        ModelValue read = t._values.Calculate(RealFunction.Named("Dotnet.readEnum"), t.UnitsOf(string.Join(',', table.All.Select(static a => a.Name))), t.ValuesOf(table.All), isAnyCase, t._values.Literal(32, (uint)bits), t._values.Bool(isSigned), units);
         ModelValue status = t._values.Part(read, 0), found = t._values.Resize(t._values.Part(read, 1), bits, signed: false), isRead = t._values.Equal(status, t._values.Literal(32, 0));
         if (throws)
         {

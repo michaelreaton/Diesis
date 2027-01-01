@@ -62,7 +62,7 @@ public class MemoryRunTests
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
             foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
-                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
             foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");

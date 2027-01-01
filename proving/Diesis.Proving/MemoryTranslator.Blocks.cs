@@ -22,6 +22,8 @@ internal sealed partial class MemoryTranslator
         if (layout.IsBytes) return Of("holds", WithoutNumbers(state.Memory), on, cell, offset, count);
         AskForRow(on, cell, state);
         CilType array = _method.Assembly.Types.GetSZArrayType(layout.Type);
+        // A variable that is an array has as many cells as its type says.
+        if (CellsInRow(on, array, state) is { } row && (cell.IsLiteral || cell.Operation == ModelOperation.CellNumber) && offset.IsLiteral && offset.Literal == 0 && count.IsLiteral && cell.Literal + count.Literal <= (ulong)row) return _values.True;
         // The same cells are in an array of a more exact type.
         if (ExactOf(on, state) is { } exact && IsArrayLike(exact, array)) array = exact;
         return HoldsElements(WithoutWrites(state.Memory), on, NameIn(array, instruction), cell, offset, count, CanBeOfDerived(array) ? null : layout.Cells.Length);
@@ -159,7 +161,8 @@ internal sealed partial class MemoryTranslator
     private static void AreOverEachOther(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout element = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction);
-        ModelValue[] a = t.PartsOfSpan(call.Given[0], call.Method.TypeArguments[0], state, call.Instruction), b = t.PartsOfSpan(call.Given[1], call.Method.TypeArguments[0], state, call.Instruction);
+        // Of one that is longer than its object nobody knows what it lies over.
+        if (t.SpanIn(call.Given[0], call.Method.TypeArguments[0], call, state, ref at) is not { } a || t.SpanIn(call.Given[1], call.Method.TypeArguments[0], call, state, ref at) is not { } b) return;
         ModelValue none = t._values.Literal(32, 0), from = t._values.Binary(ModelOperation.Subtract, b[2], a[2]);
         ModelValue isInFirst = t.UnsignedLess(from, Bytes(a[3])), isInSecond = t.UnsignedLess(t._values.Binary(ModelOperation.Subtract, t.Number(0), Bytes(b[3])), from);
         t.PushBool(state, new[] { t._values.Not(t._values.Equal(b[3], none)), t._values.Equal(a[0], b[0]), t._values.Equal(a[1], b[1]), t._values.Or(isInFirst, isInSecond) }.Aggregate(t._values.Not(t._values.Equal(a[3], none)), t._values.And));
@@ -170,6 +173,45 @@ internal sealed partial class MemoryTranslator
     /// <summary>The object, the cell, the offset and the length of a <c>ReadOnlySpan&lt;T&gt;</c>.</summary>
     private ModelValue[] PartsOfSpan(MemorySlot span, CilType element, MemoryState state, CilInstruction instruction)
         => Written(Narrow(span, LayoutOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary).Types.GetGenericInstantiation(CoreType("System.ReadOnlySpan`1"), [element]), instruction), instruction), state, instruction);
+
+    /// <summary>
+    /// The same of a span that a call is given, when all its elements are there. Only the code that made a span says how long it is, and with <c>MemoryMarshal.CreateSpan</c> it can say more than there is. .NET does not look then, and reads or
+    /// writes what stands behind.
+    /// </summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue[]? SpanIn(MemorySlot span, CilType element, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue[] parts = PartsOfSpan(span, element, state, call.Instruction);
+        return AskForAll(parts, LayoutOf(element, call.Instruction), call.Instruction, state, ref at) ? parts : null;
+    }
+
+    /// <summary>Goes on only where all elements are there that a span says it has.</summary>
+    /// <param name="span">Its object, its cell, its offset and its length.</param>
+    /// <param name="element">What an element is.</param>
+    /// <param name="instruction">Who asks.</param>
+    /// <param name="state">What there is.</param>
+    /// <param name="at">Where steps are written.</param>
+    private bool AskForAll(ModelValue[] span, MemoryLayout element, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        if (IsWhole(span, element.Type, state)) return true;
+        MemorySlot first = PlaceAt(span[0], span[1], span[2], null);
+        ModelValue areThere = HasElements(state, first, CountOf(_values.Resize(span[3], 64, signed: false), element), element, instruction);
+        // More than one object stand in an array. One alone can stand anywhere, as in a field.
+        if (areThere != _values.True && span[3].IsLiteral && span[3].Literal == 1) areThere = Inside(state.Memory, first, element);
+        return Require(_values.Or(_values.Equal(span[3], _values.Literal(32, 0)), areThere), ref at, Lost, state);
+    }
+
+    /// <summary>Whether a span is a whole text or a whole array, as it is when the code makes one of these. Then nobody has to ask.</summary>
+    private bool IsWhole(ModelValue[] span, CilType element, MemoryState state)
+        => span is [{ } on, { IsLiteral: true, Literal: var cell }, { IsLiteral: true, Literal: var offset }, { } length] && cell == 0 && offset == 0 && IsLengthOf(on, length, state)
+            && ExactOrNull(on, state) is { } type && (type.Is(PrimitiveTypeCode.String) ? element.Is(PrimitiveTypeCode.Char) : type.Kind == CilTypeKind.Array && type.Element!.SameAs(element));
+
+    /// <summary>Whether a number says how long an object is. That never changes, so it does not matter when it was asked.</summary>
+    private bool IsLengthOf(ModelValue on, ModelValue length, MemoryState state)
+    {
+        if (length.Operation == ModelOperation.Select && length.Arguments[0] == IsNull(on) && length.Arguments[1] == _values.Literal(32, 0)) length = length.Arguments[2];
+        return length == LengthOf(state, on) || (length.Operation == ModelOperation.Calculate && RealFunction.All[(int)length.Literal].Name == "Dotnet.Memory.length" && length.Arguments[1] == on);
+    }
 
     // ---- arrays ---------------------------------------------------------------------------
 

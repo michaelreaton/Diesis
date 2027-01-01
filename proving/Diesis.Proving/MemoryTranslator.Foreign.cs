@@ -98,7 +98,7 @@ internal sealed partial class MemoryTranslator
                 // The system goes on to the end of the last page.
                 ModelValue page = t._values.Resize(t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize")), 64, signed: false), last = t.Plus(page, t._values.Literal(64, ulong.MaxValue));
                 ModelValue whole = t._values.Binary(ModelOperation.And, t.Plus(length, last), t._values.Unary(ModelOperation.Complement, last)), offset = t._values.Binary(ModelOperation.Subtract, from, begin);
-                if (!t.Require(t.Of("holds", WithoutNumbers(state.Memory), on, cell, offset, whole), ref at, Lost, state)) return;
+                if (!t.Require(t.Of("holds", t.WithoutNumbers(state.Memory), on, cell, offset, whole), ref at, Lost, state)) return;
                 state.Memory = t.Of("forget", state.Memory, on, cell, offset, whole);
                 break;
             }

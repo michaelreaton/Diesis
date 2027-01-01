@@ -71,6 +71,8 @@ internal static class Asked
     public static bool OfVariableWithoutName() => Environment.GetEnvironmentVariable(null!) is null;
     public static bool OfProcess() => Environment.ProcessId == Environment.ProcessId;
     public static long OfCollector(Node it) { GC.KeepAlive(it); GC.ReRegisterForFinalize(it); using var one = new Closed(); return it.Number; }
+    public static int OfFinalizer(object it) { GC.ReRegisterForFinalize(it); return 1; }
+    public static int OfNoFinalizer(object it) { Action<object> ends = GC.SuppressFinalize; ends(it); return 1; }
     public static bool OfWatch() { var it = Stopwatch.StartNew(); it.Stop(); return it.IsRunning; }
     public static int OfMade(bool refuses) { object it = refuses ? Activator.CreateInstance<Refusing>() : Activator.CreateInstance<Node>(); return it is Node ? 1 : 2; }
     public static int OfRefusing(int n) { try { Activator.CreateInstance<Refusing>(); return n; } catch (System.Reflection.TargetInvocationException it) { return ((RefusedException)it.InnerException!).Code; } }

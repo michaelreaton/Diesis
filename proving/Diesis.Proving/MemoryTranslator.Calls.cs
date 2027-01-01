@@ -426,8 +426,7 @@ internal sealed partial class MemoryTranslator
             "System.Buffers.SharedArrayPool`1" when called.Name == "Return" => GiveArrayBack,
             "System.Math" or "System.MathF" or "System.Double" or "System.Single" => MeaningOfMath(called),
             "System.BitConverter" => MeaningOfBits(called, count),
-            "System.ObjectDisposedException" when called.Name == "ThrowIf" && count == 2 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
-                => t.Fails(t._values.Not(t._values.Equal(c.Given[0].Single, t._values.Literal(32, 0))), "System.ObjectDisposedException", s, ref at),
+            "System.ObjectDisposedException" when called.Name == "ThrowIf" && count == 2 => ThrowIfDisposed,
             "System.Environment" => called.Name switch
             {
                 "get_SystemPageSize" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.Processor.pageSize"))),
@@ -910,7 +909,9 @@ internal sealed partial class MemoryTranslator
     /// <summary>The same for objects in an array, when the code says how many they are and all of them are of .NET.</summary>
     private static void TextOfMessageWithRow(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        if (t.ObjectsIn(call, 1, state) is { } parts && Array.TrueForAll(parts, part => t.IsWrittenByNet(part, null, state) == t._values.True)) t.PushText(state);
+        ModelValue[]? parts = t.ObjectsIn(call, 1, state, ref at);
+        if (at is null) return;
+        if (parts is not null && Array.TrueForAll(parts, part => t.IsWrittenByNet(part, null, state) == t._values.True)) t.PushText(state);
         else t.CallAsItIs(call, state, ref at);
     }
 

@@ -137,6 +137,13 @@ public sealed class OneMemoryTests : IDisposable
     [Theory]
     [InlineData("LastOfARow", false)]
     [InlineData("BehindARow", true)]
+    [InlineData("WritesARow", false)]
+    [InlineData("WritesTwoOfOne", true)]
+    // A span that the code makes of a whole text or array is as long as that.
+    [InlineData("ReadsAText", false)]
+    [InlineData("WritesIntoAnArray", false)]
+    [InlineData("WritesBytes", false)]
+    [InlineData("ReadsBytesAsCharacters", true)]
     public void A_model_says_nothing_of_what_stands_behind_a_row(string name, bool isLost)
     {
         var models = new CodeModels();

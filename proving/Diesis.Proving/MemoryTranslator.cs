@@ -1001,12 +1001,28 @@ internal sealed partial class MemoryTranslator
         return inside;
     }
 
+    /// <summary>The functions that only write numbers, and those that change something that is in no cell.</summary>
+    private static readonly HashSet<string> _writesNumbers = [.. new[] { "enter", "exit", "setHandle", "freeHandle", "write8", "write16", "write32", "write64", "write128", "writeDouble", "writeSingle", "writeUnits", "writeBytes", "fill", "clear", "copy", "forget" }.Select(static n => "Dotnet.Memory." + n)];
+
+    /// <summary>What <see cref="WithoutNumbers"/> found for a memory that depends on a question. Such memories stand in each other, and without this each one doubles the work.</summary>
+    private readonly Dictionary<ModelValue, ModelValue> _beforeNumbers = [];
+
     /// <summary>The memory before numbers were written to it. That changes no cell but for the numbers in it.</summary>
-    private static ModelValue WithoutNumbers(ModelValue memory)
+    private ModelValue WithoutNumbers(ModelValue memory)
     {
-        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (IsQuestion(name) || name is "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeDouble" or "Dotnet.Memory.writeSingle"))
-            memory = memory.Arguments[0];
-        return memory;
+        while (true)
+        {
+            if (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (IsQuestion(name) || _writesNumbers.Contains(name)))
+            {
+                memory = memory.Arguments[0];
+                continue;
+            }
+            if (memory.Operation != ModelOperation.Select) return memory;
+            if (_beforeNumbers.TryGetValue(memory, out ModelValue? found)) return found;
+            // Two ways that only write numbers have the same cells.
+            ModelValue before = WithoutNumbers(memory.Arguments[1]);
+            return _beforeNumbers[memory] = before == WithoutNumbers(memory.Arguments[2]) ? before : memory;
+        }
     }
 
     /// <summary>Whether a function only counts a question.</summary>

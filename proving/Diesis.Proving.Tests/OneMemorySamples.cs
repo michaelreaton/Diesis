@@ -1156,6 +1156,24 @@ internal static unsafe class OneMemorySamples
         return Unsafe.Add(ref four[0], 4);
     }
 
+    private static string WritesARow(int a, string b) => string.Format("{0}{1}{2}{3}", a, b, "c", "d");
+
+    /// <summary>No run has this one either, nor the last one below.</summary>
+    private static string WritesTwoOfOne(string a)
+    {
+        object? one = a;
+        return string.Format("{0}{1}", MemoryMarshal.CreateReadOnlySpan(ref one, 2));
+    }
+
+    private static int ReadsAText(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) ? number : -1;
+    private static bool WritesIntoAnArray(int number) => number.TryFormat(new char[12], out _, default, CultureInfo.InvariantCulture);
+    private static string WritesBytes(byte a) => Convert.ToHexString(new[] { a, a });
+    private static bool ReadsBytesAsCharacters(byte a)
+    {
+        byte[] all = [a, a];
+        return int.TryParse(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<byte, char>(ref all[0]), all.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+    }
+
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
 
     public static string? GivesOne(string? a) => LongestOf(new ReadOnlySpan<string?>(in a));

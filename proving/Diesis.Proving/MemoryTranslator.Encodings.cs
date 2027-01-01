@@ -210,7 +210,10 @@ internal sealed partial class MemoryTranslator
 
         // What is read.
         if (!isSpan && !Fails(_values.Or(IsNull(given[0].Single), intoArray ? IsNull(given[into].Single) : _values.False), "System.ArgumentNullException", state, ref at)) return null;
-        ModelValue[] from = isSpan ? PartsOfSpan(given[0], isDecoding ? ByteOfBytes : CharacterOfText, state, call.Instruction) : [given[0].Single, Number(0), Number(0), LengthOf(state, given[0].Single)];
+        string? inCode = isSpan && !isDecoding ? KnownTextOf(given[0]) : null;
+        ModelValue[]? from = !isSpan ? [given[0].Single, Number(0), Number(0), LengthOf(state, given[0].Single)]
+            : inCode is not null ? PartsOfSpan(given[0], CharacterOfText, state, call.Instruction) : SpanIn(given[0], isDecoding ? ByteOfBytes : CharacterOfText, call, state, ref at);
+        if (from is null) return null;
         if (hasPart)
         {
             (ModelValue first, ModelValue count) = (given[1].Single, given[2].Single);
@@ -229,13 +232,13 @@ internal sealed partial class MemoryTranslator
         }
         else if (hasRoomGiven)
         {
-            ModelValue[] span = PartsOfSpan(given[into], isDecoding ? CharacterOfText : ByteOfBytes, state, call.Instruction);
+            if (SpanIn(given[into], isDecoding ? CharacterOfText : ByteOfBytes, call, state, ref at) is not { } span) return null;
             (on, cell, offset, room) = (span[0], span[1], span[2], span[3]);
             // What is written could change what is still to be read.
             if (!Require(_values.Or(_values.Equal(room, none), _values.Not(_values.Equal(from[0], on))), ref at, Lost, state)) return null;
         }
 
-        ModelValue read = isText && !hasPart ? UnitsOf(given[0].Single, state) : isSpan && !isDecoding && KnownTextOf(given[0]) is { } known ? UnitsOf(known) : Of(isDecoding ? "bytesAt" : "unitsAt", state.Memory, from[0], from[1], from[2], from[3]);
+        ModelValue read = isText && !hasPart ? UnitsOf(given[0].Single, state) : inCode is not null ? UnitsOf(inCode) : isDecoding ? BytesAt(from, state) : UnitsAt(from, state);
         ModelValue number = _values.Literal(32, encoding.Number);
         string wrong = isDecoding ? "System.Text.DecoderFallbackException" : "System.Text.EncoderFallbackException";
         if (hasRoomGiven)

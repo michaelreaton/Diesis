@@ -19,13 +19,14 @@ internal sealed partial class MemoryTranslator
         MemoryLayout layout = t.LayoutOf(type, call.Instruction), length = t.LayoutOf(t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Int32), call.Instruction);
         ModelValue styles = call.Given[1].Single, info = call.Given[2].Single;
         int bits = layout.Leaves[0].Width;
+        if (t.UnitsOfSpan(call.Given[0], call, state, ref at) is not { } units) return;
         bool isNewer = call.Given.Length == 5, isSigned = type.Primitive is PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.IntPtr;
         // Without a sign, the culture is not asked.
         ModelValue hasSign = t._values.Not(t._values.Equal(t._values.Binary(ModelOperation.And, styles, t._values.Literal(32, 4)), t._values.Literal(32, 0)));
         if (!t.Fails(t._values.And(hasSign, t.IsNull(info)), "System.NullReferenceException", state, ref at)) return;
         ModelValue[] signs = t.SourceOf(info, state) == FormatSource.Invariant ? [t._values.True, t._values.False, t.UnitsOf("+"), t.UnitsOf("-")]
             : [HasField("_hasInvariantNumberSigns"), HasField("_allowHyphenDuringParsing"), TextIn("_positiveSign"), TextIn("_negativeSign")];
-        ModelValue read = t._values.Calculate(RealFunction.Named("Dotnet.readWhole"), [t._values.Bool(isNewer), t._values.Literal(32, (uint)bits), t._values.Bool(isSigned), styles, .. signs, t.UnitsOfSpan(call.Given[0], call, state)]);
+        ModelValue read = t._values.Calculate(RealFunction.Named("Dotnet.readWhole"), [t._values.Bool(isNewer), t._values.Literal(32, (uint)bits), t._values.Bool(isSigned), styles, .. signs, units]);
         if (!t.Write(state, t.PlaceIn(call, 3), layout, [t._values.Resize(t._values.Part(read, 1), bits, signed: false)], ValueSource.Own, call.Instruction, ref at)) return;
         if (isNewer && !t.Write(state, t.PlaceIn(call, 4), length, [t._values.Part(read, 2)], ValueSource.Own, call.Instruction, ref at)) return;
         Push(state, StackKind.Int32, t._values.Part(read, 0));

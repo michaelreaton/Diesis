@@ -319,18 +319,18 @@ internal sealed partial class MemoryTranslator
         CilType type = t.NumberOf(MemoryCode.TypeOf(call.Method)), number = t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Int32);
         if (t.Read(state, t.PlaceIn(call, 0), t.LayoutOf(type, call.Instruction), ref at) is not [{ } value] || at is null) return;
         ModelValue units = t.UnitsFor(value, type, format, provider, state), count = t._values.Length(units);
-        ModelValue[] into = t.Written(t.Narrow(call.Given[1], t.LayoutOf(call.Method.Signature.ParameterTypes[0], call.Instruction), call.Instruction), state, call.Instruction);
+        if (t.SpanIn(call.Given[1], t.CharacterOfText, call, state, ref at) is not { } into) return;
         ModelValue fits = t._values.Not(t.UnsignedLess(into[3], count));
         state.Memory = t._values.Select(fits, t.Of("writeUnits", state.Memory, into[0], into[1], into[2], units), state.Memory);
         if (t.Write(state, t.PlaceIn(call, 2), t.LayoutOf(number, call.Instruction), [t._values.Select(fits, count, t._values.Literal(32, 0))], ValueSource.Own, call.Instruction, ref at)) t.PushBool(state, fits);
     }
 
-    /// <summary>A text as a span: its characters are where they were.</summary>
+    /// <summary>A text as a span: its characters are where they were. Of null it is the empty one.</summary>
     private static void SpanOfText(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         ModelValue text = call.Given[0].Single;
-        if (KnownTextOf(text) is null) t.CallAsItIs(call, state, ref at);
-        else Push(state, t.OnStack(t.LayoutOf(call.Method.Signature.ReturnType, call.Instruction), [text, t.Number(0), t.Number(0), t.LengthOf(state, text)], call.Instruction));
+        ModelValue length = KnownTextOf(text) is null ? t._values.Select(t.Known(t.IsNull(text), at!), t._values.Literal(32, 0), t.LengthOf(state, text)) : t.LengthOf(state, text);
+        Push(state, t.OnStack(t.LayoutOf(call.Method.Signature.ReturnType, call.Instruction), [text, t.Number(0), t.Number(0), length], call.Instruction));
     }
 
     /// <summary>The characters of a span that has a text of the code in it. Null when it is another one, or not known.</summary>
@@ -418,8 +418,11 @@ internal sealed partial class MemoryTranslator
         ModelValue?[] leaves = Read(state, handler, layout, ref at);
         if (at is null) return null;
         if (leaves[FieldOf(layout, BufferOfHandler).First] is not { } buffer || leaves[FieldOf(layout, ProviderOfHandler).First] is not { } provider) throw Refuse("a variable that is read before it is written", instruction);
-        MemoryField room = FieldOf(layout, RoomOfHandler);
-        return (buffer.Type == CharactersOfText ? buffer : UnitsOf(buffer, state), provider, Written(leaves[room.First..(room.First + room.Layout.Leaves.Length)], state, instruction));
+        MemoryField its = FieldOf(layout, RoomOfHandler);
+        ModelValue[] room = Written(leaves[its.First..(its.First + its.Layout.Leaves.Length)], state, instruction);
+        // What it was given to begin with is a span as any other.
+        if (RoomIn(room, instruction, state) is { } parts && !AskForAll(parts, LayoutOf(CharacterOfText, instruction), instruction, state, ref at)) return null;
+        return (buffer.Type == CharactersOfText ? buffer : UnitsOf(buffer, state), provider, room);
     }
 
     private void WriteHandler(MemorySlot handler, MemoryLayout layout, ModelValue units, ModelValue provider, CilInstruction instruction, MemoryState state, ref StepPlace? at, ModelValue[]? room = null)
@@ -581,7 +584,7 @@ internal sealed partial class MemoryTranslator
             return Either(_values.Equal(leaves[FieldOf(layout, "hasValue").First], _values.Literal(8, 0)), state, ref at, (MemoryState _, ref StepPlace? _) => NoCharacters,
                 (MemoryState s, ref StepPlace? there) => UnitsOfPart(OnStack(LayoutOf(inside, call.Instruction), leaves[own.First..(own.First + own.Layout.Leaves.Length)], call.Instruction), inside, format, provider, call, s, ref there));
         }
-        if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1", Arguments: [var element] } && element.Is(PrimitiveTypeCode.Char)) return UnitsOfSpan(value, call, state);
+        if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1", Arguments: [var element] } && element.Is(PrimitiveTypeCode.Char)) return UnitsOfSpan(value, call, state, ref at);
         ModelValue number = value.Kind == StackKind.Object ? value.Single : BoxOf(type, value, call.Instruction, state, ref at);
         if (number.IsLiteral && number.Literal == 0 && isOfMachine) return NoCharacters;
         if (ExactOf(number, state) is { } exact) return isOfMachine ? UnitsOfObject(number, exact, format, provider, call, state, ref at) : UnitsByCall(number, null, format, provider, call, state, ref at);
@@ -821,9 +824,9 @@ internal sealed partial class MemoryTranslator
     {
         int first = call.Method.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.String) ? 0 : 1;
         ModelValue provider = first == 0 ? t.Number(0) : call.Given[0].Single;
-        if (KnownTextOf(call.Given[first].Single) is not { } format || PiecesOf(format) is not { } pieces || t.ObjectsIn(call, first + 1, state) is not { } objects || pieces.Exists(p => p.Hole >= objects.Length))
+        if (KnownTextOf(call.Given[first].Single) is not { } format || PiecesOf(format) is not { } pieces || t.ObjectsIn(call, first + 1, state, ref at) is not { } objects || pieces.Exists(p => p.Hole >= objects.Length))
         {
-            t.CallAsItIs(call, state, ref at);
+            if (at is not null) t.CallAsItIs(call, state, ref at);
             return;
         }
         if (t.UnitsOfFormat(pieces, objects, provider, call, state, ref at) is { } units) t.PushNewText(units, state);
@@ -915,9 +918,9 @@ internal sealed partial class MemoryTranslator
     {
         int first = call.Method.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.String) ? 1 : 2;
         ModelValue provider = first == 1 ? t.Number(0) : call.Given[1].Single, builder = t.ObjectIn(call);
-        if (t.SourceOf(provider, state) == FormatSource.Unknown || KnownTextOf(call.Given[first].Single) is not { } format || PiecesOf(format) is not { } pieces || t.ObjectsIn(call, first + 1, state) is not { } objects || pieces.Exists(p => p.Hole >= objects.Length))
+        if (t.SourceOf(provider, state) == FormatSource.Unknown || KnownTextOf(call.Given[first].Single) is not { } format || PiecesOf(format) is not { } pieces || t.ObjectsIn(call, first + 1, state, ref at) is not { } objects || pieces.Exists(p => p.Hole >= objects.Length))
         {
-            t.CallAsItIs(call, state, ref at);
+            if (at is not null) t.CallAsItIs(call, state, ref at);
             return;
         }
         if (!t.AskForObject(builder, state, ref at)) return;
@@ -1016,8 +1019,8 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>The objects that a call is given behind some other values: one by one, or in an array or a span of which the code says how long it is.</summary>
-    /// <returns>Null when the code does not say how many they are.</returns>
-    private ModelValue[]? ObjectsIn(MemoryCall call, int first, MemoryState state)
+    /// <returns>Null when the code does not say how many they are, and when the way ends here.</returns>
+    private ModelValue[]? ObjectsIn(MemoryCall call, int first, MemoryState state, ref StepPlace? at)
     {
         if (!IsRowOfObjects(call.Method.Signature.ParameterTypes[^1]))
         {
@@ -1028,6 +1031,8 @@ internal sealed partial class MemoryTranslator
         (ModelValue? array, ModelValue? cell, ModelValue? count) = row.Kind == StackKind.Object ? (row.Single, Number(0), IsNew(row.Single) ? LengthOf(state, row.Single) : null) : (row.Leaves[0], row.Leaves[1], row.Leaves[3]);
         if (count is not { IsLiteral: true } || (ulong)count.Literal > 64 || array is null || cell is null) return null;
         if (row.Kind == StackKind.Object && ObjectsOf(array, state) is { } known) return known;
+        // A span can say that it has more of them than there are.
+        if (row.Kind != StackKind.Object && !AskForAll([array, cell, row.Leaves[2]!, count], LayoutOf(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), call.Instruction), call.Instruction, state, ref at)) return null;
         return [.. Enumerable.Range(0, (int)count.Literal).Select(i => ObjectAt(state.Memory, array, CellAfter(cell, i)))];
     }
 

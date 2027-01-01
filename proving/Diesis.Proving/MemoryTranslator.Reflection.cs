@@ -89,10 +89,18 @@ internal sealed partial class MemoryTranslator
         {
             if (t.IsOneType(c, s, ref at) is { } same) t.PushBool(s, t._values.Not(same));
         },
-        // The first of the two takes any object.
+        // The one that takes any object asks for the same object. The one that takes a type asks it which type of .NET it stands for, and a class below `Type` says that itself.
         ("Equals", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            if (t.TypeIn(c, 0, s, ref at) is { } type) t.PushBool(s, t.IsOneObject(type, c.Given[1].Single));
+            if (t.TypeIn(c, 0, s, ref at) is not { } type) return;
+            ModelValue other = c.Given[1].Single;
+            ModelValue isKnown = c.Method.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.Object) ? t._values.True : t.IsNullOrOfNet(other, s);
+            if (isKnown == t._values.True) t.PushBool(s, t.IsOneObject(type, other));
+            else if (t.Either(isKnown, s, ref at, (MemoryState _, ref StepPlace? _) => t.IsOneObject(type, other), (MemoryState own, ref StepPlace? there) =>
+            {
+                t.CallAsItIs(c, own, ref there);
+                return there is null ? null : t._values.Not(t._values.Equal(t.Pop(own, c.Instruction).Single, t._values.Literal(32, 0)));
+            }) is { } same) t.PushBool(s, same);
         },
         ("GetHashCode", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
@@ -188,6 +196,17 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether an object is one that .NET has for a type. A program can derive classes of its own from <c>Type</c>.</summary>
     private ModelValue IsRuntimeType(ModelValue number, MemoryState state) => IsExactly(state, number, CoreType(ClassOfTypes), _now);
+
+    /// <summary>Whether a type is null or one of .NET. Every other one is of a class below <c>Type</c>, which answers in its own way.</summary>
+    private ModelValue IsNullOrOfNet(ModelValue type, MemoryState state) => _values.Or(IsNull(type), IsRuntimeType(type, state));
+
+    /// <summary><c>ObjectDisposedException.ThrowIf</c>. The message has the name of a class in it. Given a type, .NET asks it for its name, and a class below <c>Type</c> can have an answer of its own.</summary>
+    private static void ThrowIfDisposed(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue isDisposed = t._values.Not(t._values.Equal(call.Given[0].Single, t._values.Literal(32, 0)));
+        ModelValue isKnown = call.Method.Signature.ParameterTypes[1].Is(PrimitiveTypeCode.Object) ? t._values.True : t.IsNullOrOfNet(call.Given[1].Single, state);
+        if (t.Fails(t._values.And(isDisposed, isKnown), "System.ObjectDisposedException", state, ref at) && isKnown != t._values.True) t.CallAsItIs(call, state, ref at);
+    }
 
     /// <summary>What a call is given as a type. For an object of another class nothing is said.</summary>
     /// <returns>Null when the way ends here.</returns>

@@ -109,8 +109,10 @@ internal sealed partial class MemoryTranslator
             if (t.UnitsBehind(t.PlaceIn(c, 0), length, c.Instruction, s, ref at) is not { } a || t.UnitsBehind(t.PlaceIn(c, 1), length, c.Instruction, s, ref at) is not { } b) return;
             t.PushBool(s, t.AreSameLetters(a, b));
         },
-        ("IndexOfOrdinalIgnoreCase" or "LastIndexOfOrdinalIgnoreCase", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
-            => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.indexOfLetters"), t._values.Bool(c.Method.Name[0] == 'L'), t.UnitsOfSpan(c.Given[0], c, s), t.UnitsOfSpan(c.Given[1], c, s))),
+        ("IndexOfOrdinalIgnoreCase" or "LastIndexOfOrdinalIgnoreCase", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            if (t.UnitsOfSpan(c.Given[0], c, s, ref at) is { } all && t.UnitsOfSpan(c.Given[1], c, s, ref at) is { } part) Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.indexOfLetters"), t._values.Bool(c.Method.Name[0] == 'L'), all, part));
+        },
         _ => null,
     };
 
@@ -122,8 +124,10 @@ internal sealed partial class MemoryTranslator
         {
             ("ToUpper" or "ToLower", 1) when isOfSystem => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
                 => Push(s, StackKind.Int32, t._values.Resize(t._values.Calculate(RealFunction.Named("Dotnet.ordinalLetter"), t._values.Bool(c.Method.Name == "ToUpper"), t._values.Resize(c.Given[0].Single, 16, signed: false)), 32, signed: false)),
-            ("ToUpperOrdinal" or "ToLowerOrdinal", 2) when isOfSystem => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
-                => t.WriteUnits(c.Given[1], t._values.Calculate(RealFunction.Named("Dotnet.ordinalInCase"), t._values.Bool(c.Method.Name == "ToUpperOrdinal"), t.UnitsOfSpan(c.Given[0], c, s)), t.LengthOfSpan(c.Given[0], s, c), c, s, ref at),
+            ("ToUpperOrdinal" or "ToLowerOrdinal", 2) when isOfSystem => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+            {
+                if (t.UnitsOfSpan(c.Given[0], c, s, ref at) is { } units) t.WriteUnits(c.Given[1], t._values.Calculate(RealFunction.Named("Dotnet.ordinalInCase"), t._values.Bool(c.Method.Name == "ToUpperOrdinal"), units), t.LengthOfSpan(c.Given[0], s, c), c, s, ref at);
+            },
             ("ToUpper" or "ToLower", 1) when called.Signature.ParameterTypes[0] is { Kind: CilTypeKind.Primitive } of && (of.Is(PrimitiveTypeCode.Char) || of.Is(PrimitiveTypeCode.UInt32)) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
             {
                 bool isCharacter = c.Method.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.Char);
@@ -173,11 +177,12 @@ internal sealed partial class MemoryTranslator
         return Of("unitsAt", state.Memory, there.Leaves[0]!, there.Leaves[1]!, there.Leaves[2]!, length);
     }
 
-    private ModelValue UnitsOfSpan(MemorySlot span, MemoryCall call, MemoryState state)
-    {
-        ModelValue[] leaves = PartsOfSpan(span, CharacterOfText, state, call.Instruction);
-        return KnownTextOf(span) is { } known ? UnitsOf(known) : Of("unitsAt", state.Memory, leaves[0], leaves[1], leaves[2], leaves[3]);
-    }
+    /// <summary>The characters that stand in a span.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue? UnitsOfSpan(MemorySlot span, MemoryCall call, MemoryState state, ref StepPlace? at)
+        => KnownTextOf(span) is { } known ? UnitsOf(known) : SpanIn(span, CharacterOfText, call, state, ref at) is { } parts ? UnitsAt(parts, state) : null;
+
+    private ModelValue UnitsAt(ModelValue[] span, MemoryState state) => Of("unitsAt", state.Memory, span[0], span[1], span[2], span[3]);
 
     private CilType CharacterOfText => _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Char);
 
@@ -186,23 +191,32 @@ internal sealed partial class MemoryTranslator
     /// <summary>Where .NET asks the library of the system about two texts. What it says without a question, for the same text and for one without a character, stands in the code around it.</summary>
     private static Meaning? MeaningOfOrder(CilMethod called, int count) => (called.Name, count) switch
     {
-        ("CompareStringCore", 3) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
-            => Push(s, StackKind.Int32, t.Of("compareTexts", WithoutNewObjects(s.Memory), t.ObjectIn(c), c.Given[3].Single, t.UnitsOfSpan(c.Given[1], c, s), t.UnitsOfSpan(c.Given[2], c, s))),
+        ("CompareStringCore", 3) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            if (t.TwoTextsIn(c, s, ref at) is var (first, second)) Push(s, StackKind.Int32, t.Of("compareTexts", WithoutNewObjects(s.Memory), t.ObjectIn(c), c.Given[3].Single, first, second));
+        },
         ("StartsWithCore" or "EndsWithCore", 4) when IsSpanOfCharacters(called.Signature.ParameterTypes[0]) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
-            ModelValue[] asked = [t.ObjectIn(c), c.Given[3].Single, t._values.Bool(c.Method.Name == "EndsWithCore"), t.UnitsOfSpan(c.Given[1], c, s), t.UnitsOfSpan(c.Given[2], c, s)];
+            if (t.TwoTextsIn(c, s, ref at) is not var (text, part)) return;
+            ModelValue[] asked = [t.ObjectIn(c), c.Given[3].Single, t._values.Bool(c.Method.Name == "EndsWithCore"), text, part];
             ModelValue isThere = t.Of("beginsWith", [WithoutNewObjects(s.Memory), .. asked]);
             if (t.WriteLength(c, 4, isThere, isAtEdge: true, asked, s, ref at)) t.PushBool(s, isThere);
         },
         ("IndexOfCore", 5) when IsSpanOfCharacters(called.Signature.ParameterTypes[0]) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
+            if (t.TwoTextsIn(c, s, ref at) is not var (text, part)) return;
             ModelValue isFromEnd = t._values.Equal(c.Given[5].Single, t._values.Literal(32, 0));
-            ModelValue[] asked = [t.ObjectIn(c), c.Given[3].Single, isFromEnd, t.UnitsOfSpan(c.Given[1], c, s), t.UnitsOfSpan(c.Given[2], c, s)];
+            ModelValue[] asked = [t.ObjectIn(c), c.Given[3].Single, isFromEnd, text, part];
             ModelValue index = t.Of("indexInCulture", [WithoutNewObjects(s.Memory), .. asked]);
             if (t.WriteLength(c, 4, t._values.Not(t.Less(ModelOperation.SignedLess, index, t._values.Literal(32, 0))), isAtEdge: false, asked, s, ref at)) Push(s, StackKind.Int32, index);
         },
         _ => null,
     };
+
+    /// <summary>The characters of the first two parameters of a method, which are spans.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private (ModelValue First, ModelValue Second)? TwoTextsIn(MemoryCall call, MemoryState state, ref StepPlace? at)
+        => UnitsOfSpan(call.Given[1], call, state, ref at) is { } first && UnitsOfSpan(call.Given[2], call, state, ref at) is { } second ? (first, second) : null;
 
     private static bool IsSpanOfCharacters(CilType type) => type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1", Arguments: [var unit] } && unit.Is(PrimitiveTypeCode.Char);
 
