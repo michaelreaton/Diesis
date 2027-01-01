@@ -9,6 +9,12 @@ using System.Reflection.Metadata;
 
 namespace Diesis.Proving;
 
+/// <summary>A type that another one is derived from, or that it has as an interface.</summary>
+/// <param name="Type">The type.</param>
+/// <param name="Home">Where it is declared.</param>
+/// <param name="Variance">Whether <c>in</c> or <c>out</c> stands at each type parameter.</param>
+internal sealed record TypeAbove(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance);
+
 /// <summary>What the model says of the type of an object: casts, boxes, and which <c>catch</c> takes an exception.</summary>
 internal sealed partial class MemoryTranslator
 {
@@ -187,7 +193,13 @@ internal sealed partial class MemoryTranslator
     /// <summary>A type and all that it is derived from or has as interfaces, with where each is declared and whether <c>in</c> or <c>out</c> stands at each type parameter.</summary>
     /// <param name="type">The type.</param>
     /// <param name="assembly">Any assembly of the program.</param>
-    public static IEnumerable<(CilType Type, (CodeAssembly Assembly, TypeDefinitionHandle Type) Home, GenericParameterAttributes[] Variance)> AllAbove(CilType type, CodeAssembly assembly)
+    public static IReadOnlyList<TypeAbove> AllAbove(CilType type, CodeAssembly assembly)
+    {
+        if (!assembly.Library.Above.TryGetValue(type, out TypeAbove[]? known)) assembly.Library.Above.Add(type, known = [.. FindAbove(type, assembly)]);
+        return known;
+    }
+
+    private static IEnumerable<TypeAbove> FindAbove(CilType type, CodeAssembly assembly)
     {
         var open = new Stack<CilType>([type]);
         // The numbers of .NET have some interfaces on hundreds of ways.
@@ -199,7 +211,7 @@ internal sealed partial class MemoryTranslator
             if (seen.Count > MostAbove) throw new NotModeledException("a type that is derived from more than are followed", type.Text);
             (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(next, next.Assembly ?? next.Element?.Assembly ?? assembly);
             TypeDefinition definition = home.Metadata.GetTypeDefinition(handle);
-            yield return (next, (home, handle), next.Arguments.Length == 0 ? [] : [.. definition.GetGenericParameters().Select(p => home.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
+            yield return new TypeAbove(next, (home, handle), next.Arguments.Length == 0 ? [] : [.. definition.GetGenericParameters().Select(p => home.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask)]);
             var context = new CilContext(next.Arguments, []);
             if (!definition.BaseType.IsNil) open.Push(CilMethod.TypeAt(home, definition.BaseType, context));
             foreach (InterfaceImplementationHandle one in definition.GetInterfaceImplementations()) open.Push(CilMethod.TypeAt(home, home.Metadata.GetInterfaceImplementation(one).Interface, context));

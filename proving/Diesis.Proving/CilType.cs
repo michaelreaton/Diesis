@@ -134,13 +134,12 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     private static NotModeledException TooLong() => new("a type with a name of more than a hundred thousand letters");
 
     public CilType GetGenericInstantiation(CilType genericType, ImmutableArray<CilType> typeArguments)
-        => typeArguments.Sum(static t => (long)t.Text.Length) > MostLetters
-            ? throw TooLong()
-            : new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments))
-            {
-                Element = genericType,
-                Arguments = typeArguments,
-            };
+    {
+        long letters = 0;
+        foreach (CilType argument in typeArguments) letters += argument.Text.Length;
+        if (letters > MostLetters) throw TooLong();
+        return new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments)) { Element = genericType, Arguments = typeArguments };
+    }
 
     /// <summary>.NET loads no array with more dimensions, or with none.</summary>
     private const int MostDimensions = 32;

@@ -608,6 +608,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>The classes of an assembly of which there can be objects, and those of them that are exceptions.</summary>
     public Dictionary<(CodeAssembly Assembly, bool OnlyExceptions), CilType[]> ClassesOf { get; } = [];
 
+    /// <summary>What a type is derived from and has as interfaces. See <see cref="MemoryTranslator.AllAbove"/>.</summary>
+    public Dictionary<CilType, TypeAbove[]> Above { get; } = new(ByHome);
+
     /// <summary>For a method that a call names, the one that an object of a class runs.</summary>
     public Dictionary<CilMethod, Dictionary<CilType, CilMethod?>> RunBy { get; } = [];
 
@@ -729,7 +732,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         {
             CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
             CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
-            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null,
+            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && AreOne(a.Arguments, b.Arguments) : b.Element is null,
         });
 
     /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
@@ -756,6 +759,14 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     {
         if (a.Count != b.Count) return false;
         for (int i = 0; i < a.Count; i++)
+            if (!IsOne(a[i], b[i])) return false;
+        return true;
+    }
+
+    private static bool AreOne(ImmutableArray<CilType> a, ImmutableArray<CilType> b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
             if (!IsOne(a[i], b[i])) return false;
         return true;
     }

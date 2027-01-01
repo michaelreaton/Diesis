@@ -1217,7 +1217,16 @@ internal sealed partial class MethodTranslator
         while (open.TryPop(out StepPlace? place))
         {
             yield return place;
-            foreach (StepPlace next in place.Step.Places.Reverse()) open.Push(next);
+            int before = open.Count;
+            foreach (StepPlace next in place.Step.Places) open.Push(next);
+            if (open.Count - before > 1) Turn(before);
+        }
+
+        void Turn(int from)
+        {
+            StepPlace[] last = new StepPlace[open.Count - from];
+            for (int i = 0; i < last.Length; i++) last[i] = open.Pop();
+            foreach (StepPlace next in last) open.Push(next);
         }
     }
 

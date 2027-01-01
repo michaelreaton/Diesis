@@ -15,6 +15,23 @@ internal sealed partial class MemoryTranslator
 {
     private void FollowBlock(int block, MemoryState state, StepPlace from)
     {
+        // Without a variable in memory there is no object for them, and the method is followed again at once.
+        for (MemoryState? before = state.Frame is null ? null : state.Copy(); ; state = before.Copy())
+        {
+            try
+            {
+                FollowOnce(block, state, from);
+                return;
+            }
+            catch (NeedsPlace need) when (before is not null && PutInPlace(need.Variable, before))
+            {
+                // The block is followed again with it, as what was written of it does not count.
+            }
+        }
+    }
+
+    private void FollowOnce(int block, MemoryState state, StepPlace from)
+    {
         StepPlace? at = from;
         CilInstruction last = default;
         foreach (CilInstruction instruction in _blocks.Instructions(block))
