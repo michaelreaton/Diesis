@@ -145,7 +145,11 @@ internal sealed partial class MemoryTranslator
         KeepPins(called, arguments, state);
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
-        if (unknown is null && _method.Arrivals is { } its) model = its.With(model);
+        if (unknown is null && _method.Arrivals is { } its)
+        {
+            model = its.With(model);
+            types = [.. types, .. its.GivenTo(model, _method)];
+        }
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
         at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null || ProgramBorder.IsOfAnyClass(unknown) ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
             Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
@@ -678,7 +682,8 @@ internal sealed partial class MemoryTranslator
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
                     ModelValue number = c.Given[0].Kind == StackKind.Object ? c.Given[0].Single : throw t.Refuse("a value that is no object where one has to be", c.Instruction);
-                    ModelValue isOne = CodeTypes.IsStruct(c.TypeArgument) ? t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction)) : t.IsKind(s, number, c.TypeArgument, c.Instruction);
+                    ModelValue isOne = t.ExactOf(number, s) is { } exact && IsArrayLike(exact, c.TypeArgument) ? t._values.True
+                        : CodeTypes.IsStruct(c.TypeArgument) ? t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction)) : t.IsKind(s, number, c.TypeArgument, c.Instruction);
                     // .NET does not look. An object of another class would be taken for what it is not.
                     if (t.Require(t._values.Or(t._values.Equal(number, t.Number(0)), isOne), ref at, static (x, _, there) => there.Step = new ReturnStep(x._values.EndLost(x._result)), s)) Push(s, t.OnObject(c.TypeArgument, number));
                 };

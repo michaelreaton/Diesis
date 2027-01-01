@@ -259,7 +259,10 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     {
         if (!type.IsGenericType) yield break;
         Type[] arguments = type.GetGenericArguments();
-        if (arguments is [var element] && element.MakeArrayType() is var array && array.IsAssignableTo(type)) yield return array;
+        // A `string[]` is an `IList<object>` as well, and a `uint[]` is an `IList<int>`.
+        if (arguments is [var element])
+            foreach (Type one in (Type[])[element, .. element == typeof(object) ? [typeof(string)] : element == typeof(int) ? [typeof(uint)] : element == typeof(byte) ? (Type[])[typeof(sbyte)] : []])
+                if (one.MakeArrayType() is var array && array.IsAssignableTo(type)) yield return array;
         foreach (Type one in Types.Append(typeof(List<>)).Where(t => t is { IsAbstract: false, IsValueType: false, IsGenericTypeDefinition: true } && t.GetGenericArguments().Length == arguments.Length))
         {
             Type? made = null;

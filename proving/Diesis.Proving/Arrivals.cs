@@ -43,24 +43,30 @@ internal sealed class Arrivals : IEquatable<Arrivals>
     /// <summary>The method that uses the others, when this is for its own model. This has the name that it has without this.</summary>
     private readonly CilMethod? _user;
 
+    /// <summary>The type parameters of the user for which any class can stand, when one of them is in what comes to a call and the method with the call has no name for it. That method is given its name then.</summary>
+    private readonly IReadOnlyList<CilType> _ofUser;
+
     /// <summary>All of it as a text. Two with the same text are the same.</summary>
     private readonly string _text;
 
     private readonly Dictionary<CilMethod, CilMethod> _methods = [];
 
-    private static Arrivals Of(CodeLibrary library, CilMethod? user, Dictionary<Call, Comers> all)
+    private static Arrivals Of(CodeLibrary library, CilMethod? user, IReadOnlyList<CilType> ofUser, Dictionary<Call, Comers> all)
     {
-        var made = new Arrivals(user, all);
+        var made = new Arrivals(user, ofUser, all);
         Dictionary<string, Arrivals> known = library.Arrivals;
         if (!known.TryGetValue(made._text, out Arrivals? one)) known.Add(made._text, one = made);
         return one;
     }
 
-    private Arrivals(CilMethod? user, Dictionary<Call, Comers> all)
+    private Arrivals(CilMethod? user, IReadOnlyList<CilType> ofUser, Dictionary<Call, Comers> all)
     {
         _user = user;
         _all = all;
+        _ofUser = ofUser;
+        if (Given.Length == 0) _ofUser = [];
         var text = new StringBuilder();
+        if (_ofUser.Count > 0) text.Append(CultureInfo.InvariantCulture, $"with {string.Join(", ", _ofUser.Select(static t => t.Text))}\n");
         if (user is not null) text.Append(CultureInfo.InvariantCulture, $"for {NameOf(user)}\n");
         foreach ((string call, Comers its) in all.Select(static a => ($"{NameOf(a.Key.Method)} at {NameOf(a.Key.Origin.Method)}+{a.Key.Origin.Offset:x}", a.Value)).OrderBy(static a => a.Item1, StringComparer.Ordinal))
             text.Append(CultureInfo.InvariantCulture, $"{call}: {string.Join("; ", its.Classes.Select(static c => c.Text))} | {string.Join("; ", its.Codes.Select(NameOf))}\n");
@@ -78,10 +84,53 @@ internal sealed class Arrivals : IEquatable<Arrivals>
     /// <summary>What comes to a call, or null when nobody has said more of it than the code does. In the code of a short method that stands in another one, it is the same as in its own model when there is no more known.</summary>
     public Comers? At(CilMethod method, CodeOrigin origin) => _all.GetValueOrDefault(new Call(method, origin)) ?? _all.GetValueOrDefault(new Call(origin.Method, origin));
 
+    // ---- type parameters of the user ------------------------------------------------------
+
+    /// <summary>The names that the type parameters of a user have in a method that it uses. The method can have one with the same name itself.</summary>
+    /// <param name="ofUser">Those of the user.</param>
+    /// <param name="method">The method, as it is without this.</param>
+    public static IReadOnlyList<CilType> NamesIn(IReadOnlyList<CilType> ofUser, CilMethod method)
+    {
+        HashSet<string> used = [.. AnyClass.ParametersOf(method).Select(AnyClass.NameOf)];
+        return [.. ofUser.Select(t => AnyClass.New(AnyClass.NameOf(t), used))];
+    }
+
+    private bool IsGivenTo(CilMethod method, Comers comers, int index)
+        => !method.Equals(_user) && NamesIn(_ofUser, method)[index].Text is var name && AnyClass.ParametersOf([.. comers.Classes, .. comers.Codes.SelectMany(static c => c.Context.OfType.Concat(c.Context.OfMethod))]).Exists(t => t.Text == name);
+
+    /// <summary>Which of those of the user the methods here are given.</summary>
+    private int[] Given => field ??= [.. Enumerable.Range(0, _ofUser.Count).Where(i => _all.Any(a => IsGivenTo(a.Key.Method, a.Value, i)))];
+
+    /// <summary>The names of those that a method is given which has a model with this.</summary>
+    /// <param name="method">The method.</param>
+    public IReadOnlyList<CilType> NamesIn(CilMethod method)
+    {
+        if (_ofUser.Count == 0) return [];
+        CilMethod plain = method.With(null);
+        if (!_names.TryGetValue(plain, out IReadOnlyList<CilType>? known))
+        {
+            IReadOnlyList<CilType> all = NamesIn(_ofUser, plain);
+            _names.Add(plain, known = [.. Given.Select(i => all[i])]);
+        }
+        return known;
+    }
+
+    private readonly Dictionary<CilMethod, IReadOnlyList<CilType>> _names = [];
+
+    /// <summary>What the method with this gives another one for these, as it has them itself.</summary>
+    /// <param name="called">The other one, from <see cref="With"/>.</param>
+    /// <param name="by">The one with this.</param>
+    public IEnumerable<CilType> GivenTo(CilMethod called, CilMethod by)
+    {
+        if (called.Arrivals is not { _user: null, _ofUser.Count: > 0 } its) return [];
+        IReadOnlyList<CilType> all = _user is null ? NamesIn(_ofUser, by.With(null)) : _ofUser;
+        return its.Given.Select(i => all[i]);
+    }
+
     /// <summary>A method as it is used by another one.</summary>
     /// <param name="user">The other one, as it is without this.</param>
     /// <param name="all">What comes to the calls.</param>
-    public static CilMethod For(CilMethod user, Dictionary<Call, Comers> all) => all.Count == 0 ? user : user.With(Of(user.Assembly.Library, user, all));
+    public static CilMethod For(CilMethod user, Dictionary<Call, Comers> all) => all.Count == 0 ? user : user.With(Of(user.Assembly.Library, user, AnyClass.ParametersOf(user), all));
 
     /// <summary>A method that the model of one with this calls. It has as much of this as it needs for itself and for all that it calls, and nothing when it needs nothing.</summary>
     /// <param name="called">The method, as it is without this.</param>
@@ -91,7 +140,7 @@ internal sealed class Arrivals : IEquatable<Arrivals>
         if (called.Equals(_user)) return called.With(this);
         HashSet<CilMethod> reached = ReachedFrom(called);
         Dictionary<Call, Comers> its = _all.Where(a => reached.Contains(a.Key.Method)).ToDictionary();
-        known = its.Count == 0 ? called : called.With(Of(called.Assembly.Library, null, its));
+        known = its.Count == 0 ? called : called.With(Of(called.Assembly.Library, null, _ofUser, its));
         _methods.Add(called, known);
         return known;
     }

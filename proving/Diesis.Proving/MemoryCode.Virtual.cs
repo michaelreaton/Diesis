@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -191,7 +192,7 @@ internal sealed partial class MemoryCode
         AddAssemblies(on, assemblies);
         foreach (CilType argument in origin.Method.Context.OfType.Concat(origin.Method.Context.OfMethod)) AddAssemblies(argument, assemblies);
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
-            foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one)) Try(one);
+            foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one) && assembly.Library.Origins.CanBeAt(origin.Method, origin.Offset, one)) Try(one);
         // And those of which the code shows that they come there, wherever they are declared.
         ImmutableArray<CilType> shown = ShownAt(origin).Classes;
         if (found.Count + shown.Length <= MostClasses) foreach (CilType one in shown) Try(one, isShown: true);
@@ -269,13 +270,7 @@ internal sealed partial class MemoryCode
     {
         try
         {
-            if (type.Kind == CilTypeKind.Array)
-            {
-                // What an array has for the interfaces of collections, .NET keeps in a class of its own.
-                if (!called.Assembly.TryFindType("System.SZArrayHelper", out TypeDefinitionHandle helper) || !CodeTypes.IsInterface(called.Assembly, called.DeclaringType)) return null;
-                CilMethod[] alike = [.. CilMethod.OfType(called.Assembly, helper).Where(m => m.Name == called.Name && m.Signature.ParameterTypes.Length == called.Signature.ParameterTypes.Length)];
-                return alike is [var only] ? new CilMethod(only.Assembly, only.Handle, new CilContext([], [type.Element!])) : null;
-            }
+            if (type.Kind == CilTypeKind.Array) return FindRunByArray(called);
             if (CodeTypes.IsStruct(type)) return CilMethod.InsteadOf(called, type);
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
             CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
@@ -288,6 +283,26 @@ internal sealed partial class MemoryCode
             return null;
         }
     }
+
+    /// <summary>
+    /// The method that an array runs for one of an interface. For <c>IList&lt;T&gt;</c> and what is above it, .NET keeps the code in a class of its own, and runs it for the <c>T</c> of the interface: behind <c>IList&lt;object&gt;</c> a <c>string[]</c> is
+    /// asked for any object, and refuses to store one that is no text. What an array has for the interfaces without a type argument is in <see cref="Array"/>, as for an array with more than one dimension.
+    /// </summary>
+    private static CilMethod? FindRunByArray(CilMethod called)
+    {
+        CodeAssembly core = called.Assembly;
+        if (core.Name != "System.Private.CoreLib" || !CodeTypes.IsInterface(core, called.DeclaringType)) return null;
+        if (called.Context.OfType is [var of])
+        {
+            if (!s_ofArrays.Contains(core.NameOf(called.DeclaringType)) || !core.TryFindType("System.SZArrayHelper", out TypeDefinitionHandle helper)) return null;
+            CilMethod[] alike = [.. CilMethod.OfType(core, helper).Where(m => m.Name == called.Name && m.Signature.ParameterTypes.Length == called.Signature.ParameterTypes.Length)];
+            return alike is [var only] ? new CilMethod(only.Assembly, only.Handle, new CilContext([], [of])) : null;
+        }
+        return called.Context.OfType.Count == 0 && called.TypeArguments.Count == 0 && core.TryFindType("System.Array", out TypeDefinitionHandle array) && CilMethod.InsteadOf(core, array, [], called) is { IsAbstract: false } found ? found : null;
+    }
+
+    /// <summary>The interfaces with a type argument that an array has.</summary>
+    private static readonly FrozenSet<string> s_ofArrays = ["System.Collections.Generic.IEnumerable`1", "System.Collections.Generic.ICollection`1", "System.Collections.Generic.IList`1", "System.Collections.Generic.IReadOnlyCollection`1", "System.Collections.Generic.IReadOnlyList`1"];
 
     /// <summary>The classes of .NET that most often stand behind some interfaces.</summary>
     private static IEnumerable<CilType> UsualClassesOfNet(CilType on, CilMethod from)

@@ -627,11 +627,14 @@ internal static partial class CodeTypes
             if (!(visible is TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily or TypeAttributes.NestedFamORAssem || (forFriends && visible is not TypeAttributes.NestedPrivate))) return false;
             if (around.GetDeclaringType().IsNil) break;
         }
-        // Who cannot call a constructor cannot derive from a class.
+        // Who cannot call a constructor cannot derive from a class, and nobody can from one that is sealed.
         TypeDefinition definition = metadata.GetTypeDefinition(handle);
-        return (definition.Attributes & TypeAttributes.Interface) != 0 || definition.GetMethods().Select(metadata.GetMethodDefinition).Any(m => metadata.GetString(m.Name) == ".ctor"
-            && (m.Attributes & MethodAttributes.MemberAccessMask) is var access && (access is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem || (forFriends && access is not (MethodAttributes.Private or MethodAttributes.PrivateScope))));
+        return (definition.Attributes & TypeAttributes.Sealed) == 0 && ((definition.Attributes & TypeAttributes.Interface) != 0 || definition.GetMethods().Select(metadata.GetMethodDefinition).Any(m => metadata.GetString(m.Name) == ".ctor"
+            && (m.Attributes & MethodAttributes.MemberAccessMask) is var access && (access is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem || (forFriends && access is not (MethodAttributes.Private or MethodAttributes.PrivateScope)))));
     }
+
+    /// <summary>Whether an object of a class that a caller has written can stand behind a type. From some types only the compiler derives, and the classes that it makes have no methods of their own for what these have.</summary>
+    public static bool IsOfCallers(CilType type) => IsForOthers(type) && type is not { Kind: CilTypeKind.Named, Text: "System.Delegate" or "System.MulticastDelegate" or "System.Array" };
 
     public static bool HasFriends(CodeAssembly assembly)
         => assembly.HasAttributeOfDotnet(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");

@@ -40,12 +40,20 @@ public sealed class WhoDecidesTests : IDisposable
 
     [Theory]
     [InlineData("ByCaller", "OfBoth", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfHeldTable", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfHeldPair", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfRelayed", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfRelayedByName", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("ByNobody", "OfOwnList", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("ByNobody", "OfOwnParts", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("ByNobody", "OfShared", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("ByNobody", "OfOwnDelegate", "a System.Func<int> that runs lambda 1 in `Diesis.Samples.Calls.WhoDecidesSamples.ByNobody.OfOwnDelegate`")]
     public void A_class_that_the_model_does_not_ask_for_is_named(string kind, string method, string why)
         => Assert.Contains(CallsOf(kind, method, static m => m), c => c.Who == Decider.Code && c.Why == why);
+
+    [Fact]
+    public void A_caller_who_gives_an_object_of_a_sealed_class_does_not_decide_what_it_does()
+        => Assert.All(CallsOf("ByCaller", "OfSealedGiven", CodeModels.Closest), static c => Assert.Equal(c.Call.Method.Name == "Invoke" ? Decider.Caller : Decider.Nobody, c.Who));
 
     private OpenCall[] CallsOf(string kind, string method, Func<CilMethod, CilMethod> model)
     {

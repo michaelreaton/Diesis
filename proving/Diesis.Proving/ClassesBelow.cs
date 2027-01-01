@@ -166,9 +166,39 @@ internal sealed class ClassesBelow
     {
         if (_assembly.IsMissing || CodeTypes.IsForOthers(type, isNetOne: false)) return null;
         (CodeAssembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
-        if (OpenOnes.Contains(home) || NamesA("TypeBuilder", "DispatchProxy")) return null;
+        return OpenOnes.Contains(home) ? null : FindIn(type);
+    }
+
+    /// <summary>
+    /// All classes that the code of a program has behind a type that it declares itself. An object of any other class is one that somebody else has written, as .NET does not know the type. Null where there is one for each type that somebody
+    /// chooses, or where nobody can tell.
+    /// </summary>
+    public static IReadOnlyList<CilType>? InProgramBehind(CilType type)
+    {
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || CodeTypes.IsStruct(type)) return null;
+        CodeAssembly home = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!).Assembly;
+        if (home.IsPartOfDotnet || home.IsMissing) return null;
+        if (home.Classes._inProgram.TryGetValue(type, out CilType[]? known)) return known;
+        var found = new HashSet<CilType>(CodeLibrary.ByHome);
+        bool isKnown = true;
+        foreach (CodeAssembly one in home.Library.Program.Append(home).Distinct())
+        {
+            if (one.IsMissing || one.Classes.FindIn(type) is not { } its) isKnown = false;
+            else found.UnionWith(its);
+        }
+        home.Classes._inProgram.Add(type, known = isKnown ? [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)] : null);
+        return known;
+    }
+
+    private readonly Dictionary<CilType, CilType[]?> _inProgram = new(CodeLibrary.ByHome);
+
+    /// <summary>All classes of this assembly that can stand behind a type. Null when nobody can tell.</summary>
+    private CilType[]? FindIn(CilType type)
+    {
+        (CodeAssembly Assembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
+        if (NamesA("TypeBuilder", "DispatchProxy")) return null;
         // A type with `in` or `out` can stand for another one of its declaration.
-        if (_assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (_assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
+        if (home.Assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (home.Assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
         var found = new HashSet<CilType>(WaysOfPlain[home].Where(w => w.Above.Arguments.Zip(type.Arguments).All(static p => AnyClass.MayBeOne(p.First, p.Second))).Select(static w => w.Class), CodeLibrary.ByHome);
         foreach (Way way in WaysOfGeneric[home])
         {

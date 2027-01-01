@@ -244,6 +244,28 @@ internal sealed partial class MemoryTranslator
         _ => true,
     };
 
+    /// <summary>
+    /// Whether an array of the first type is one that a variable of the second can have, so that what is read from it is what the variable says: a <c>string[]</c> in one of the type <c>object[]</c>, or a <c>uint[]</c> in one of the type
+    /// <c>int[]</c>. What may be stored in it, the array itself decides.
+    /// </summary>
+    private static bool IsArrayLike(CilType array, CilType above)
+    {
+        if (array is not { Kind: CilTypeKind.Array, Element: { } of } || above is not { Kind: CilTypeKind.Array, Element: { } wanted }) return false;
+        if (CodeLibrary.IsOne(of, wanted)) return true;
+        if (!CodeTypes.IsStruct(of) && !CodeTypes.IsStruct(wanted)) return IsBelow(of, wanted) || IsArrayLike(of, wanted);
+        return BytesOfInteger(of) is var size && size > 0 && size == BytesOfInteger(wanted);
+    }
+
+    /// <summary>How many bytes a whole number has, or an enum of it, and 0 for anything else. To .NET a <c>char</c> and a <c>bool</c> are none.</summary>
+    private static int BytesOfInteger(CilType type) => CodeTypes.Underlying(type) is not { Kind: CilTypeKind.Primitive } number ? 0 : number.Primitive switch
+    {
+        PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte => 1,
+        PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 => 2,
+        PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 => 4,
+        PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr => 8,
+        _ => 0,
+    };
+
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>
     public static IEnumerable<CilType> ThatFit(CilType type, CilType above)
     {

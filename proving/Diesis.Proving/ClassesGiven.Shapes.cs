@@ -43,6 +43,9 @@ internal sealed partial class ClassesGiven
         /// <summary>No object, but the code of a method: <see cref="Shape.Codes"/>.</summary>
         Code,
 
+        /// <summary>No object, but the name of a type, a method or a field that the code has.</summary>
+        Token,
+
         /// <summary>What stands in an element of an array: <see cref="Shape.Arrays"/>.</summary>
         Element,
 
@@ -75,15 +78,15 @@ internal sealed partial class ClassesGiven
     private readonly record struct Origin(From Kind, int Number = 0);
 
     /// <summary>A call with where each thing that it is given comes from.</summary>
-    private sealed record Site(int Offset, ILOpCode Operation, EntityHandle Method, EntityHandle? Constrained, Origin[][] Given);
+    private sealed record Site(int Number, int Offset, ILOpCode Operation, EntityHandle Method, EntityHandle? Constrained, Origin[][] Given);
 
     /// <summary>What the code of a method says of the objects that go through it. Types are as the file names them, so one shape is enough for all types that stand for the type parameters.</summary>
     /// <param name="Returned">What it returns.</param>
     /// <param name="Variables">What is written to each argument and then to each local. The order of the writes is not looked at.</param>
     /// <param name="Made">The instructions that make an object, and what they name.</param>
     /// <param name="Calls">The calls.</param>
-    /// <param name="Fields">The fields that it names.</param>
-    /// <param name="Stores">What is written to which field.</param>
+    /// <param name="Fields">The fields that it names, and in what. A static field is in nothing.</param>
+    /// <param name="Stores">What is written to which field, and in what.</param>
     /// <param name="Codes">The methods whose code is given to a delegate.</param>
     /// <param name="Arrays">The arrays of which an element is read or named.</param>
     /// <param name="Elements">What is written to an element of which array.</param>
@@ -92,7 +95,7 @@ internal sealed partial class ClassesGiven
     /// <param name="Through">What is written to the place that an argument is, for each of them.</param>
     /// <param name="Used">What else is done with what comes from somewhere.</param>
     /// <param name="Empty">Which of the objects that it makes are arrays without an element.</param>
-    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, EntityHandle[] Fields, (EntityHandle Field, Origin[] Value)[] Stores, EntityHandle[] Codes,
+    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, EntityHandle[] Codes,
         Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty)
     {
         /// <summary>What comes from some places, without the variables and the places between them.</summary>
@@ -121,8 +124,8 @@ internal sealed partial class ClassesGiven
         var returned = new HashSet<Origin>();
         var made = new List<(ILOpCode, EntityHandle, Origin[])>();
         var calls = new List<Site>();
-        var fields = new List<EntityHandle>();
-        var stores = new List<(EntityHandle, Origin[])>();
+        var fields = new List<(EntityHandle, Origin[])>();
+        var stores = new List<(EntityHandle, Origin[], Origin[])>();
         var codes = new List<EntityHandle>();
         var arrays = new List<Origin[]>();
         var elements = new List<(Origin[], Origin[])>();
@@ -239,27 +242,27 @@ internal sealed partial class ClassesGiven
                     return;
                 }
                 case ILOpCode.Ldfld:
-                    PopPlace();
-                    Push([Field(now, From.Field)]);
+                    Push([Field(now, From.Field, PopPlace())]);
                     return;
                 case ILOpCode.Ldflda:
-                    PopPlace();
-                    Push([Field(now, From.PlaceOfField)]);
+                    Push([Field(now, From.PlaceOfField, PopPlace())]);
                     return;
                 case ILOpCode.Ldsfld:
-                    Push([Field(now, From.Field)]);
+                    Push([Field(now, From.Field, [])]);
                     return;
                 case ILOpCode.Ldsflda:
-                    Push([Field(now, From.PlaceOfField)]);
+                    Push([Field(now, From.PlaceOfField, [])]);
                     return;
                 case ILOpCode.Stfld or ILOpCode.Stsfld:
-                    stores.Add((CilStack.TokenOf(now), PopObject(Uses.Stored)));
-                    if (now.Operation == ILOpCode.Stfld) PopPlace();
+                {
+                    Origin[] value = PopObject(Uses.Stored);
+                    stores.Add((CilStack.TokenOf(now), now.Operation == ILOpCode.Stfld ? PopPlace() : [], value));
                     return;
+                }
                 case ILOpCode.Ldtoken:
                     // Whoever has the name of a field can write there.
-                    if (FieldNamedBy(assembly, now) is not null) stores.Add((CilStack.TokenOf(now), s_anywhere));
-                    Push(s_anywhere);
+                    if (FieldNamedBy(assembly, now) is not null) stores.Add((CilStack.TokenOf(now), s_anywhere, s_anywhere));
+                    Push([new Origin(From.Token)]);
                     return;
                 case ILOpCode.Initobj:
                     Write(Pop(), [new Origin(From.Null)]);
@@ -321,7 +324,7 @@ internal sealed partial class ClassesGiven
             if (given is [[{ Kind: From.PlaceOfField or From.PlaceOfVariable } resized], _] && IsResize(assembly, token))
             {
                 Store(resized, [Make(now with { Operation = ILOpCode.Newarr }, token)]);
-                calls.Add(new Site(now.Offset, now.Operation, token, null, given));
+                calls.Add(new Site(calls.Count, now.Offset, now.Operation, token, null, given));
                 return;
             }
             EntityHandle? constrained = CilStack.TypeBefore(code, i) is { } type ? CilStack.TokenOf(type) : null;
@@ -336,7 +339,7 @@ internal sealed partial class ClassesGiven
             }
             if (now.Operation == ILOpCode.Newobj) Push([Make(now, token, given is [_, [{ Kind: From.Code }] code] ? code : null)]);
             else if (puts > 0) Push([new Origin(From.Result, calls.Count)]);
-            calls.Add(new Site(now.Offset, now.Operation, token, constrained, given));
+            calls.Add(new Site(calls.Count, now.Offset, now.Operation, token, constrained, given));
         }
 
         Origin Make(CilInstruction now, EntityHandle type, Origin[]? from = null)
@@ -345,9 +348,9 @@ internal sealed partial class ClassesGiven
             return new Origin(From.Made, made.Count - 1);
         }
 
-        Origin Field(CilInstruction now, From kind)
+        Origin Field(CilInstruction now, From kind, Origin[] on)
         {
-            fields.Add(CilStack.TokenOf(now));
+            fields.Add((CilStack.TokenOf(now), on));
             return new Origin(kind, fields.Count - 1);
         }
 
@@ -370,7 +373,7 @@ internal sealed partial class ClassesGiven
         }
 
         // The place of a struct, of which one field is named. Each field of it is looked at by itself.
-        void PopPlace() => Pop();
+        Origin[] PopPlace() => Pop();
 
         void GiveAway(Origin[] one, Uses how = Uses.Other)
         {
@@ -392,7 +395,7 @@ internal sealed partial class ClassesGiven
 
         void Store(Origin to, Origin[] value)
         {
-            if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], value));
+            if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number].Item1, fields[to.Number].Item2, value));
             else if (to.Kind == From.PlaceOfVariable) variables[to.Number].UnionWith(value);
             else if (to.Kind == From.PlaceOfElement) elements.Add((arrays[to.Number], value));
             else if (to.Kind == From.Argument) through[to.Number].UnionWith(value);

@@ -20,7 +20,7 @@ public sealed class ClassesGivenTests : IDisposable
 
     public void Dispose() => _library.Dispose();
 
-    private static readonly Type[] s_samples = [typeof(ClassesGivenSamples), typeof(ElementsGivenSamples)];
+    private static readonly Type[] s_samples = [typeof(ClassesGivenSamples), typeof(ElementsGivenSamples), typeof(ArrayAsListSamples)];
 
     private static MethodInfo[] Methods() => [.. s_samples.SelectMany(static t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly))];
 
@@ -46,6 +46,24 @@ public sealed class ClassesGivenTests : IDisposable
             same++;
         }
         Assert.True(same > 0);
+    }
+
+    /// <summary>Before, a model said for some of them what the array says behind an interface with a type argument, which is something else.</summary>
+    [Theory]
+    [InlineData(nameof(ArrayAsOldListSamples.ByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.PutByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.PutAnotherByPosition))]
+    [InlineData(nameof(ArrayAsOldListSamples.WhereIsAnotherByObject))]
+    [InlineData(nameof(ArrayAsOldListSamples.EachAsObject))]
+    [InlineData(nameof(ArrayAsOldListSamples.HasOwnText))]
+    [InlineData(nameof(ArrayAsOldListSamples.WithTwoSides))]
+    public void What_the_runtime_alone_knows_of_an_array_is_an_unknown_answer(string name)
+    {
+        CilMethod method = Compiled(typeof(ArrayAsOldListSamples).GetMethod(name)!);
+        var models = new CodeModels();
+        models.AddInMemory(method);
+        (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded).Compare(CodeModels.InMemoryOf(method), new RealCall(typeof(ArrayAsOldListSamples).GetMethod(name)!), []);
+        Assert.True(outcome is MemoryRunOutcome.NotRun or MemoryRunOutcome.Lost, $"{outcome}: {about}");
     }
 
     /// <summary>What the code says of the methods that are called there. <c>?</c> stands for any class, and a number for an argument of the method.</summary>
@@ -89,6 +107,7 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData("OfEither", "One, Two")]
     [InlineData("FoundBy", "Two")]
     [InlineData("OfSame", "?")]
+    [InlineData("OfMoved", "null, One, Two")]
     [InlineData("OfKeptPlace", "?")]
     [InlineData("OfOtherType", "?")]
     public void An_element_has_what_is_written_there_when_nobody_else_has_the_array(string name, string classes) => Gives(typeof(ElementsGivenSamples), name, classes);
