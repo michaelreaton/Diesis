@@ -3620,28 +3620,6 @@ public sealed partial class TypeChecker
         return false;
     }
 
-    /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>
-    /// <remarks>
-    /// A recursive field has the shape <c>forall (y : Y), I params jdx</c>, and its hypothesis
-    /// is <c>forall (y : Y), motive jdx (field y)</c>.
-    /// </remarks>
-    private ExprId InductionHypothesisType(InductiveDecl decl, ExprId motive, Binder field, int nParams)
-    {
-        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
-        using Spine args = SpineOf(Whnf(body));
-        ExprId head = args.Head;
-
-        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
-            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                "a recursive field must conclude in the inductive");
-
-        var indices = Slice(in args, nParams, args.Count - nParams);
-        ExprId applied = Apply(field.FVar, FVarsOf(ys));
-        ExprId conclusion = Apply(Apply(motive, indices), [applied]);
-
-        return MkForall(Consumed(ys), conclusion);
-    }
-
     private void CheckSingleNamesAreNew(InductiveDecl decl, NameId recursorName)
     {
         int total = decl.Ctors.Length + 2;
@@ -3739,47 +3717,6 @@ public sealed partial class TypeChecker
             (_fieldMemo ??= new()).Begin();
         }
         return MentionsAny(members, root, _fieldMemo!);
-    }
-
-    /// <summary>
-    /// Whether a proposition may nevertheless eliminate into any universe.
-    /// </summary>
-    /// <remarks>
-    /// A Prop normally eliminates only into Prop: proof irrelevance means two proofs are
-    /// definitionally equal, so extracting data from one would let you prove that any two
-    /// values of the extracted type are equal. The exception is a subsingleton — at most one
-    /// constructor, and every field either a proof or already determined by the indices — for
-    /// which no information can be extracted that was not already there. Eq, False and And
-    /// rely on this; Or and Exists must not get it.
-    /// </remarks>
-    private bool IsSubsingleton(
-        InductiveDecl decl,
-        List<List<Binder>> ctorFields,
-        List<List<ExprId>> ctorIndices)
-    {
-        if (decl.Ctors.Length == 0) return true;    // False
-        if (decl.Ctors.Length > 1) return false;    // Or
-
-        List<Binder> fields = ctorFields[0];
-        List<ExprId> indices = ctorIndices[0];
-
-        foreach (Binder field in fields)
-        {
-            if (IsProp(field.Domain)) continue;
-
-            // The field must BE an index, not merely occur inside one. Occurring inside is
-            // unsound: `inductive Foo : Nat -> Prop | mk (n : Nat) : Foo (n % 2)` would admit
-            // large elimination, and `mk 0` and `mk 2` are both proofs of `Foo 0` — hence
-            // definitionally equal by proof irrelevance — so extracting the field would prove
-            // `0 = 2`. Only a field that is literally an index is pinned down by the index.
-            bool isAnIndex = false;
-            foreach (ExprId idx in indices)
-                if (idx.Value == field.FVar.Value) { isAnIndex = true; break; }
-
-            if (!isAnIndex) return false;           // Exists, Int.NonNeg
-        }
-
-        return true;
     }
 
     /// <summary>Whether a free variable occurs in a term.</summary>

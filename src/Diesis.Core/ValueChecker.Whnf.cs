@@ -2860,22 +2860,14 @@ internal sealed partial class ValueChecker
         }
     }
 
-    // The visible constructor heading a value, or null, with the reads of
-    // IsConstructorVal. A caller can reuse it for the unchanged value.
+    // The visible constructor heading a value, or null. A caller can reuse it
+    // for the unchanged value.
     private ConstructorMeta? ConstructorHead(uint val)
     {
         ref readonly ValNode n = ref base.ValueAt(val);
         uint head = n.Kind == ValKind.NeuApp ? n.A : val;
         ref readonly ValNode hn = ref base.ValueAt(head);
         return hn.Kind == ValKind.NeuConst ? FindVisibleConstructor(new NameId((int)hn.A)) : null;
-    }
-
-    private bool IsConstructorVal(uint val)
-    {
-        ref readonly ValNode n = ref base.ValueAt(val);
-        uint head = n.Kind == ValKind.NeuApp ? n.A : val;
-        ref readonly ValNode hn = ref base.ValueAt(head);
-        return hn.Kind == ValKind.NeuConst && FindVisibleConstructor(new NameId((int)hn.A)) is not null;
     }
 
     private bool TryCanonicalConstructor(RecursorMeta rec, uint major, out uint canonical)
