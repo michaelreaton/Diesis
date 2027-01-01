@@ -24,7 +24,7 @@ internal sealed partial class RealMemory
     public bool HasGivenUnknown { get; private set; }
 
     /// <summary>Variables of a method to which a call has a reference. They are an array while it runs.</summary>
-    private sealed record Shown(ulong Object, int Cell, int Offset, Array Array);
+    private sealed record Shown(ulong Object, int Cell, int Cells, int Offset, Array Array);
 
     public RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written)
     {
@@ -148,7 +148,8 @@ internal sealed partial class RealMemory
         if (assembly.ManifestModule.ModuleVersionId != method.Assembly.ModuleId) throw new NotSupportedException($"another build of {method.Assembly.Name}");
         MethodBase found = assembly.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!;
         if (method.Context.OfType.Count > 0) found = MethodBase.GetMethodFromHandle(found.MethodHandle, TypeFor(MemoryCode.TypeOf(method), parameters, types).TypeHandle)!;
-        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).MakeGenericMethod([.. method.TypeArguments.Select(t => TypeFor(t, parameters, types))]) : found;
+        // In a generic type .NET gives the method with its own type parameters put in.
+        return method.TypeArguments.Count > 0 ? ((MethodInfo)found).GetGenericMethodDefinition().MakeGenericMethod([.. method.TypeArguments.Select(t => TypeFor(t, parameters, types))]) : found;
     }
 
     /// <summary>A type of .NET for one of the code.</summary>
@@ -314,12 +315,14 @@ internal sealed partial class RealMemory
         if (number == 0) throw new NotSupportedException("a reference that leads nowhere");
         if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset, type) ?? throw new NotSupportedException("a reference to a static field"), count);
         if (memory.Find(number) is not { Type: "variables" } holder) throw new NotSupportedException("a reference to what is no object of .NET");
-        if (shown.Any(s => s.Object == number)) throw new NotSupportedException("two references to variables of one method");
         MemoryLayout layout = LayoutOf(type);
+        int cells = layout.IsBytes ? 1 : count * layout.Cells.Length;
+        // Each is an array of its own, and one variable cannot be in two of them.
+        if (shown.Any(s => s.Object == number && s.Cell < (int)cell + cells && (int)cell < s.Cell + s.Cells)) throw new NotSupportedException("two references to one variable of a method");
         Array array = Array.CreateInstance(type, count);
-        object?[] cells = layout.IsBytes ? [holder.Cells[cell] is byte[] bytes ? bytes[(int)offset..((int)offset + (count * SizeOf(type, layout)))] : null] : holder.Cells[(int)cell..((int)cell + (count * layout.Cells.Length))];
-        WriteElements(array, cells, 0, layout, type);
-        shown.Add(new Shown(number, (int)cell, (int)offset, array));
+        object?[] there = layout.IsBytes ? [holder.Cells[cell] is byte[] bytes ? bytes[(int)offset..((int)offset + (count * SizeOf(type, layout)))] : null] : holder.Cells[(int)cell..((int)cell + cells)];
+        WriteElements(array, there, 0, layout, type);
+        shown.Add(new Shown(number, (int)cell, cells, (int)offset, array));
         return new RealSpan(array, 0, count);
     }
 }

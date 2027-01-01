@@ -77,7 +77,7 @@ internal static partial class TypeChoices
 
     /// <summary>
     /// Choices of types for the parameters of a method that .NET lets stand there. First one struct is tried for all parameters for which only a struct can stand, and any class for the others. If none fits, the interfaces that are asked say which
-    /// structs there are.
+    /// structs there are. If there are none, a struct that nobody has written stands there, see <see cref="StandIns"/>.
     /// </summary>
     /// <param name="method">The method as the file has it.</param>
     /// <param name="parameters">Its type parameters, those of its type first.</param>
@@ -103,7 +103,25 @@ internal static partial class TypeChoices
             yield return types;
         }
         if (isOneForAll) yield break;
-        foreach (CilType?[] types in new Search(method, parameters, canBeClass).Find(known, structs)) yield return types;
+        bool isFound = false;
+        foreach (CilType?[] types in new Search(method, parameters, canBeClass).Find(known, structs))
+        {
+            isFound = true;
+            yield return types;
+        }
+        if (isFound) yield break;
+        foreach (CilType?[] types in new Search(method, parameters, canBeClass).WithStandIns(known, structs)) yield return types;
+    }
+
+    /// <summary>The types for a method where a struct that nobody has written stands for some parameters. See <see cref="StandIns"/>.</summary>
+    /// <param name="method">The method as the file has it.</param>
+    /// <param name="chosen">What stands for the others, or null for any class.</param>
+    /// <param name="isStandIn">For which parameters it stands.</param>
+    /// <returns>Null where no such struct can stand.</returns>
+    public static CilType?[]? WithStandIns(CilMethod method, CilType?[] chosen, bool[] isStandIn)
+    {
+        GenericParameter[] parameters = [.. AnyClass.ParametersIn(method).Select(static p => p.Parameter)];
+        return new Search(method, parameters, [.. parameters.Select(p => AnyClass.CanBeClass(method.Assembly, p))]).WithStandIns(chosen, isStandIn);
     }
 
     private static bool NamesOther(CodeAssembly assembly, GenericParameter parameter) => NamedBy(assembly, parameter).Any(i => i != PlaceOf(assembly, parameter));

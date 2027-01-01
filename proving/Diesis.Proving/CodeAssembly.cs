@@ -801,6 +801,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         return new CilMethod(written, written.Metadata.MethodDefinitions.Single(), new CilContext([], types));
     }
 
+    /// <summary>Structs that nobody has written, for type parameters that only a user of a library can fill.</summary>
+    public StandIns StandIns => field ??= new StandIns(this);
+
     /// <summary>Opens an assembly at a path. Others that refer to it by name get this one.</summary>
     public CodeAssembly Open(string path)
     {
@@ -877,7 +880,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     public CodeAssembly Load(string name)
     {
-        if (_loaded.TryGetValue(name, out CodeAssembly? known)) return known;
+        if ((_loaded.GetValueOrDefault(name) ?? StandIns.Named(name)) is { } known) return known;
         string path = find(name) ?? throw new NotModeledException($"the missing assembly {name}");
         try
         {
@@ -954,6 +957,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     public void Dispose()
     {
         foreach (CodeAssembly assembly in _read.Concat(_pipelines.Values)) assembly.Dispose();
+        StandIns.Dispose();
         _read.Clear();
         _loaded.Clear();
         _besides.Clear();
