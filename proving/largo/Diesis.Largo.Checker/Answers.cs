@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -116,7 +117,7 @@ public sealed class Answers
         _at = declaration;
         int tag = _trees.Tag(declaration);
         if (tag is not (Definition or Theorem or Opaque)) return false;
-        string reason;
+        string reason, where = "";
         try
         {
             ReadConstants();
@@ -137,14 +138,14 @@ public sealed class Answers
         catch (NoAnswerException refusal)
         {
             reason = refusal.Message;
-            if (Trace) _where = string.Join(" < ", new System.Diagnostics.StackTrace(refusal).GetFrames().Take(7).Select(x => x.GetMethod()?.Name));
+            if (Trace != null) where = string.Join(" < ", new System.Diagnostics.StackTrace(refusal).GetFrames().Take(7).Select(x => x.GetMethod()?.Name));
         }
         catch (InsufficientExecutionStackException)
         {
             reason = "too deep";
         }
         Refused[reason] = Refused.GetValueOrDefault(reason) + 1;
-        if (Trace) Console.WriteLine($"  {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}: {reason}, terms {_steps.NewTermCount} facts {_core.FactCount} {_where}");
+        Trace?.WriteLine($"  {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}: {reason}, terms {_steps.NewTermCount} facts {_core.FactCount} {where}");
         GiveUp();
         _steps.LevelFacts.ForgetNotes();
         return false;
@@ -162,7 +163,7 @@ public sealed class Answers
         int other = _core.Fact(valueHasType).Right;
         int same = _search.Equal(other, typeTerm);
         if (!Search.IsEqual(same)) { reason = "the value has another type"; return false; }
-        if (Trace && _steps.NewTermCount + _core.FactCount > 1 << 18) Console.WriteLine($"  terms {_steps.NewTermCount} facts {_core.FactCount} {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}");
+        if (Trace != null && _steps.NewTermCount + _core.FactCount > 1 << 18) Trace.WriteLine($"  terms {_steps.NewTermCount} facts {_core.FactCount} {NameText(_trees.Part(_trees.Part(declaration, 0), 0))}");
         int level = FromLevel(_core.Term(reduced).First);
         (_walked, _walkedNow) = (0, _walkedNow + 1);
         int typeAt = Walk(typeTerm), valueAt = Walk(valueTerm);
@@ -281,9 +282,8 @@ public sealed class Answers
         return (Expression(field), Expression(Apply(Apply(Constant(zero, "Array", "mk"), type), list)));
     }
 
-    /// <summary>Whether to tell of every declaration that the interpreter has to check alone, and of every large search.</summary>
-    internal bool Trace { get; init; }
-    private string _where = "";
+    /// <summary>Where to tell of every declaration that the interpreter has to check alone, and of every large search.</summary>
+    internal TextWriter? Trace { get; init; }
     private int _at = -1;
     /// <summary>Where the check has stopped. Only for the trace, and a block has no name of its own.</summary>
     internal string At() => (_trees.Tag(_at) is Definition or Theorem or Opaque ? NameText(_trees.Part(_trees.Part(_at, 0), 0)) : "another declaration") + $", {_steps.NewTermCount} terms";

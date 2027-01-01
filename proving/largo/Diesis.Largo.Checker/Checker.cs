@@ -96,11 +96,11 @@ public sealed class Checker(string folder)
         Declarations = file.Length;
         if (!holdsTrees) declarations = order.Prepare(declarations, file);
         machine.UsePins(pins ?? trees.List([]));
-        Answers answers = Answers = new Answers(machine, new Trees(machine, MostCells) { GivesParts = true }, MostTerms) { Trace = Trace };
+        Answers answers = Answers = new Answers(machine, new Trees(machine, MostCells) { GivesParts = true }, MostTerms) { Trace = Trace ? Console.Out : null };
         for (int i = 0; i < declarations.Count; i++)
         {
             if (Accepted >= MostDeclarations) throw new DeclinedException("stopped after as many declarations as asked for");
-            if (Trace && i % 20000 == 0) Console.WriteLine($"  at {i} of {declarations.Count}: {Environment.CpuUsage.TotalTime.TotalSeconds:F0} s, {Environment.WorkingSet >> 20} MB, {machine.Cells()} cells");
+            if (Trace && i % 20000 == 0) Console.WriteLine($"  at {i} of {declarations.Count}: {Environment.CpuUsage.TotalTime.TotalSeconds:F0} s, {Environment.WorkingSet >> 20} MiB, {machine.Cells()} cells");
             if (UseRules && answers.TryDeclare(declarations[i]))
             {
                 Accepted++;

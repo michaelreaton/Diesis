@@ -137,6 +137,27 @@ public sealed class TextTests : IDisposable
         foreach (int other in new[] { Term(("String", 0), ("Subtype", 0)), Term(("Subtype", 0), ("ByteArray", 0)), Term(("String", 0), ("String", 0)), Term(("ByteArray", 0), ("ByteArray", 0)), Term(("String", 1), ("ByteArray", 0)), Term(("String", 0), ("ByteArray", 1)), Term(("String", 0)) }) Assert.Equal(0, Reduce(other));
     }
 
+    /// <summary>Where the search has stopped is said only of the declaration at which it did.</summary>
+    [Fact]
+    public void TheTraceSaysNothingAboutAnEarlierRefusal()
+    {
+        var rules = new Diesis.Rules.Rules();
+        var trees = new Trees(rules);
+        rules.UsePins(trees.List([]));
+        using var trace = new StringWriter();
+        var answers = new Answers(rules, new Trees(rules) { GivesParts = true }) { Trace = trace };
+        int none = trees.Tree(0), proposition = trees.Tree(2, none);
+        // The first value is a free variable, which has no place in a file, and the second one has another type.
+        foreach ((string name, int value) in new[] { ("first", trees.Tree(1, none)), ("second", proposition) })
+        {
+            Assert.False(answers.TryDeclare(trees.Tree(2, trees.Tree(0, trees.Tree(1, none, trees.Text(name)), none, proposition), value)));
+        }
+        string[] lines = trace.ToString().Split(trace.NewLine);
+        Assert.Equal(3, lines.Length);
+        Assert.Matches(@"^  \.first: a free variable, terms \d+ facts \d+ .*TryDeclare", lines[0]);
+        Assert.Matches(@"^  \.second: the value has another type, terms \d+ facts \d+ $", lines[1]);
+    }
+
     [Fact]
     public void ATextOpensToNothingBeforeTextsAreDeclared()
     {
