@@ -534,6 +534,14 @@ internal static class AnyClassSamples
 
     public static bool IsMarked<T>(IMarked<T> marked, T one) => marked.Is(one);
 
+    /// <summary>No class here has it, so nobody knows what it picks.</summary>
+    public interface IPicks
+    {
+        T Pick<T>(T one);
+    }
+
+    public static T PickedBy<T>(IPicks? by, T one) => by is null ? one : by.Pick(one);
+
     public static bool IsMarkedTwice<T>(MarkedTwice<T> marked, T one) => ((IMarked<T>)marked).Is(one);
 
     public static bool IsMarkedInNew<T>(T one)
