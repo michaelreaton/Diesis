@@ -18,7 +18,7 @@ namespace Diesis.Samples.Memory;
 internal static class OfDotnet
 {
     /// <summary>For this many signs .NET has a table of them, and hands it on by a pointer to a span.</summary>
-    public static int FirstSign(string text) => text.IndexOfAny("\u00e4\u00f6\u00fc\u00df.,;aeiou".ToCharArray());
+    public static int FirstSign(string text, char more) => text.IndexOfAny((more + "\u00e4\u00f6\u00fc\u00df.,;aeiou").ToCharArray());
 
     public static int FirstOfAny(string text, char[] signs) => text.IndexOfAny(signs);
 
