@@ -70,6 +70,9 @@ object that the method can reach, throw, or not end. A method of .NET is never f
 A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
 happen, or that the operands do nothing but calculate, the model has the maximum.
 
+And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Pair, object>(ref pair)`, or gets a pointer. .NET orders the fields of such a struct itself, so the first one in the code is often not the first one in
+memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other.
+
 ## What the model assumes
 
 Of the memory at the beginning:
