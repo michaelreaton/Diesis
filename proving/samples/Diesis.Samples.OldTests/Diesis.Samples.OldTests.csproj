@@ -4,6 +4,8 @@
   <PropertyGroup>
     <RootNamespace>Diesis.Samples.OldTests</RootNamespace>
     <IsPackable>false</IsPackable>
+    <!-- For a function that is called by its address. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <SamplesOptimize Condition="'$(SamplesOptimize)' == ''">true</SamplesOptimize>
     <Optimize>$(SamplesOptimize)</Optimize>
     <IntermediateOutputPath>$(BaseIntermediateOutputPath)samples-$(SamplesOptimize)/</IntermediateOutputPath>
@@ -11,6 +13,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Diesis.Samples\Diesis.Samples.csproj" />
+  </ItemGroup>
+
+  <!-- What test classes are marked with. -->
+  <ItemGroup>
+    <PackageReference Include="xunit.extensibility.core" Version="2.9.3" />
   </ItemGroup>
 
 </Project>

@@ -1094,6 +1094,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool IsMadeByCompiler => Assembly.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.CompilerGeneratedAttribute");
 
+    /// <summary>Whether its code in C# has <c>await</c> in it. The compiler marks such a method, and writes what it does into a type of its own.</summary>
+    public bool IsAsync => Assembly.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.AsyncStateMachineAttribute");
+
     /// <summary>
     /// Whether the compiler has written the method for something that stands in the code in another way: a lambda, a property without a body, an event, a record. Then no list of methods has to name it.
     /// The mark of the compiler alone does not say so, since anybody can write it, and generators of code do. In a record, a method that has the mark and the name of one that the compiler writes there counts as such.

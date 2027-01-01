@@ -21,7 +21,7 @@ public static class Proofs
 
     /// <inheritdoc cref="CodeProofs.CheckByRunning"/>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    [RequiresDynamicCode("The project's assemblies are loaded a second time.")]
-    [RequiresUnreferencedCode("The project's assemblies are loaded a second time.")]
+    [RequiresDynamicCode("The project's assemblies are loaded in another process.")]
+    [RequiresUnreferencedCode("The project's assemblies are loaded in another process.")]
     public static ClaimResult CheckByRunning(CodeClaim claim) => s_file.CheckByRunning(claim);
 }

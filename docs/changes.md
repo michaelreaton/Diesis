@@ -14,10 +14,18 @@ The newest come first. Lines about speed are explained in [performance](performa
   We asked for the list of each of the 8,787 old tests in nine public C# projects. 828 of them call something that no proof can be about, such as a method of an interface for an unknown object, a delegate that they get from elsewhere, or a method by reflection. With the rule of 2.3.0 it was 1,040,
   although that one named neither delegates nor reflection.
 - **What `Check` still does not see** is what .NET or a package calls by itself: `CompareTo` while a list is sorted, `Equals` in `list.Contains(price)`, and the properties that a serializer reads. `CheckByRunning` names these.
-- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
+- **`CheckByRunning` runs each old test in a process of its own** ([277](https://github.com/michaelreaton/Diesis/issues/277), [278](https://github.com/michaelreaton/Diesis/issues/278)). Until now the test ran in a second copy of
+  your project, beside the first one. Whoever looked for a class by its name could find the first copy: a test with `Assembly.LoadFrom`, .NET with a `TypeConverter`, or a package. What was called there was not seen, and Diesis
+  said that the proof takes the place of the test. In a process of its own there is one copy, and everything that runs is seen. What cannot be seen is refused with its name: a program that the test starts, a native library,
+  something that the test has begun and that goes on when it has ended, an object that is not as its constructor makes one, and what only the test framework does, for a `[SetUp]`, a `Dispose`, a fixture, or a mark that Diesis
+  does not know. [The guide](../proving/docs/compiled-code.md) says what to write then, and names two things that are not seen. An old test that fails there gives a `CodeProofException` with the message of its exception, and no
+  longer that exception itself.
+  This costs time: one call for a small test took 1.6 to 2.9 seconds on a busy machine, and 0.1 before.
+- **An `Otherwise` that does not wait** is refused, by `Verify` and `Check` as well, when the lambda itself shows it: it calls an `async void` method, or it throws away what C# can wait for, as `static _ => OldTestAsync()` does, or puts
+  it into a variable that it never reads. Such a test passed whatever came out.
+- **`CheckByRunning` makes no copies of assemblies any more** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
   while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
-  the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
-  end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
+  the middle. One of these faults can be the cause, and we do not know whether it was. Now there is nothing to unload.
 
 **Please update if you prove C# methods with `ref`, `in`, `out` or spans.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does:
 
