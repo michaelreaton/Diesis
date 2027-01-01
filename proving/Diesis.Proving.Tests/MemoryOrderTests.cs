@@ -29,8 +29,8 @@ internal static class MemoryOrderSamples
     }
 
     // Both fail for the same text, and .NET writes the second one out for a constant.
-    public static int EndsWithBesideStartsWith(string? s) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (s.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
-    public static int EndsWithBesideStartsWithOfAnother(string? s, string? t) => unchecked((s!.StartsWith("(", StringComparison.Ordinal) ? 1 : 0) + (t!.EndsWith(")", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideStartsWith(string? s) => unchecked((s!.StartsWith("ab", StringComparison.Ordinal) ? 1 : 0) + (s.EndsWith("ab", StringComparison.Ordinal) ? 2 : 0));
+    public static int EndsWithBesideStartsWithOfAnother(string? s, string? t) => unchecked((s!.StartsWith("ab", StringComparison.Ordinal) ? 1 : 0) + (t!.EndsWith("ab", StringComparison.Ordinal) ? 2 : 0));
     public static int EndsWithBesideAChange(string? s, int n) { int x = n; try { return Taken(Set(ref x), s!.Length > 3) + (s.EndsWith("ab", StringComparison.Ordinal) ? 1 : 0); } catch (NullReferenceException) { return x; } }
 
     public static int EqualsInTheMiddle(string? s, int[] a) => Taken(a[0], s!.Equals("ab")) + a[1];

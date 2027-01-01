@@ -45,7 +45,7 @@ public sealed class LibraryCountTests
     {
         string json = Path.Combine(Dotnet, "System.Text.Json.dll");
         using CodeLibrary library = CodeLibrary.Beside(json, Dotnet);
-        CilMethod[] open = [.. Methods(library.Open(json)).Where(static m => m.IsOpen && m.TypeName == "System.Text.Json.Serialization.Metadata.JsonMetadataServices")];
+        CilMethod[] open = [.. Methods(library.Open(json)).Where(static m => m.IsOpen && m.TypeName is "System.Text.Json.Serialization.Metadata.JsonMetadataServices" or "System.Text.Json.Serialization.Converters.MemoryConverter`1")];
         Assert.Contains(open, static m => Assert.Throws<NotModeledException>(() => new CodeModels().AddWithCondition(m)).Construct != "a generic method or type without its type arguments");
         Assert.All(open, static m => Assert.Equal((Outcome.Generic, ""), LibraryCount.Ask(m)));
     }

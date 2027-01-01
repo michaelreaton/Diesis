@@ -33,7 +33,7 @@ public sealed class StructSizeTests
         foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions)
         {
             if (!CodeTypes.IsStruct(core, handle)) continue;
-            CilType declared = core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType);
+            CilType declared = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0));
             Type type = real.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
             int count = type.GetGenericArguments().Length;
             for (int i = 0; i < (count == 0 ? 1 : 12); i++)
@@ -56,7 +56,7 @@ public sealed class StructSizeTests
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         Assert.InRange(same, 1000, int.MaxValue);
 
-        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType) : throw new InvalidOperationException(name);
+        CilType StructOf(string name) => core.TryFindType(name, out TypeDefinitionHandle handle) ? CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, handle, 0)) : throw new InvalidOperationException(name);
     }
 
     /// <returns>Null for a type that .NET makes no value of, and for one that cannot be a type argument.</returns>
