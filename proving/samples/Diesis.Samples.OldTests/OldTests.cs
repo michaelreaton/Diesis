@@ -159,6 +159,10 @@ internal sealed class OldTests
         Require(Integers.Sign(7) == 1);
     }
 
+    public static ValueTask LaterAsValue => new(Later());
+
+    public static Task<int> LaterWithNumber() => Task.Run(static () => Integers.Sign(7));
+
     public static void Iterated() => Require(Signs().Sum() == 0);
 
     private static IEnumerable<int> Signs()
@@ -313,6 +317,12 @@ internal sealed class SignAfterMidpoint : SignOfAnObject
     {
         if (Integers.Midpoint(2, 4) != 3) throw new InvalidOperationException("Not in the middle.");
     }
+}
+
+/// <summary>No method of this project gives back the <c>Task</c> here: a delegate does.</summary>
+internal static class Kept
+{
+    public static Func<Task> Later { get; } = OldTests.Later;
 }
 
 /// <summary>An old test of a record, one method of which only has the mark of the compiler.</summary>

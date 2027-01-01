@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Threading.Tasks;
 
 namespace Diesis.Samples.OldTests;
 
@@ -32,6 +33,17 @@ internal static class Catalog
         nameof(OldTests.InLambda) => static _ => OldTests.InLambda(),
         nameof(OldTests.AsDelegate) => static _ => OldTests.AsDelegate(),
         nameof(OldTests.Later) => static _ => OldTests.Later().GetAwaiter().GetResult(),
+        // Nobody waits for these. C# has a warning only where it calls an async method of the same project, and does not use what that gives back.
+        "LaterThrownAway" => static reason => { _ = OldTests.Later(); },
+        "LaterThrownAwayAsValue" => static reason => { _ = OldTests.LaterAsValue; },
+        "LaterThrownAwayWithNumber" => static _ => OldTests.LaterWithNumber(),
+        "LaterThrownAwayOfAny" => static _ => Task.Run(static () => OldTests.LaterWithNumber()),
+        "LaterKept" => static _ =>
+        {
+            Task later = OldTests.LaterWithNumber();
+        },
+        "LaterOfDelegate" => static _ => Kept.Later(),
+        "LaterInVoid" => static async _ => await OldTests.Later(),
         nameof(OldTests.OverloadsProved) => static _ => OldTests.OverloadsProved(),
         nameof(OldTests.OverloadOfChar) => static _ => OldTests.OverloadOfChar(),
         nameof(OldTests.OverloadOfUint) => static _ => OldTests.OverloadOfUint(),

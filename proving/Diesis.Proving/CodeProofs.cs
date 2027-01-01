@@ -205,9 +205,30 @@ public sealed class CodeProofs
         lock (_asking)
         {
             long started = Stopwatch.GetTimestamp();
-            ClaimResult result = Check(proof, claim, found).By(proof.Kernels);
+            ClaimResult result = Waited(claim, Check(proof, claim, found)).By(proof.Kernels);
             found.Time = Stopwatch.GetElapsedTime(started);
             return result;
+        }
+    }
+
+    /// <summary>
+    /// The same answer, unless it lets an old test take part for which nobody waits. Such a test passes whatever it finds, and neither a proof nor <see cref="Verify"/> may go by that.
+    /// </summary>
+    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    private static ClaimResult Waited(CodeClaim claim, ClaimResult result)
+    {
+        if (claim.Otherwise is null || result.Status is not (ClaimStatus.Proved or ClaimStatus.CodeChanged)) return result;
+        try
+        {
+            using LoadedCode code = new();
+            return claim.Otherwise.GetInvocationList().Select(t => NotWaitedFor.In(code.MethodOf(t.Method))).FirstOrDefault(static n => n is not null) is not { } way ? result
+                : new ClaimResult(ClaimStatus.DoesNotReplace, $"{claim.Theorem} cannot be used with this old test: Otherwise {way}. So the test ends before its work is done, and passes whatever comes out. "
+                    + "Let Otherwise wait, as in _ => OldTestAsync().GetAwaiter().GetResult().");
+        }
+        catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
+        {
+            // Nobody reads this code here, and then the other questions about it have no answer either.
+            return result.Status == ClaimStatus.Proved ? new ClaimResult(ClaimStatus.DoesNotReplace, $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}") : result;
         }
     }
 
