@@ -517,20 +517,25 @@ internal sealed partial class MemoryTranslator
         Push(state, PlaceAt(place.Leaves[0]!, cell, place.Leaves[2]!, null) with { Moved = new PlaceMove(cell, 0, (name, element.Cells.Length)), IsInObject = true });
     }
 
-    /// <summary>How many bytes lie between two places in one cell.</summary>
+    /// <summary>How many bytes lie between two places. Of two in different cells it is the difference of their addresses, which nobody knows.</summary>
     /// <returns>Null when the way ends here.</returns>
     private ModelValue? Distance(MemorySlot from, MemorySlot to, MemoryState state, ref StepPlace? at)
     {
         if ((from.Variable ?? to.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
         if (Sure(from, state, ref at) is null || Sure(to, state, ref at) is null) return null;
-        if (!AskForOneCell(from, to, state, ref at)) return null;
-        (ModelValue a, ModelValue b) = (to.Leaves[2]!, from.Leaves[2]!);
-        return a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
+        ModelValue isOneCell = InOneCell(from, to, at), inOneCell = Between(to.Leaves[2]!, from.Leaves[2]!);
+        if (isOneCell == _values.True) return inOneCell;
+        ModelValue others = Between(AddressIn(state, to), AddressIn(state, from));
+        state.Memory = Of("askUnless", state.Memory, isOneCell);
+        return _values.Select(isOneCell, inOneCell, others);
+
+        ModelValue Between(ModelValue a, ModelValue b)
+            => a.IsLiteral && b.IsLiteral ? _values.Literal(64, a.Literal - b.Literal) : b.IsLiteral && b.Literal == 0 ? a : _values.Binary(ModelOperation.Subtract, a, b);
     }
 
     private void PushPlacesCompared(ILOpCode question, MemoryCall call, MemoryState state, ref StepPlace? at, bool isNot = false)
     {
-        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
+        if (Compare(question, PlaceIn(call, 0), PlaceIn(call, 1), call.Instruction, state, ref at, call.Method.TypeArguments is [var of] ? LayoutOf(of, call.Instruction) : null) is { } answer) PushBool(state, isNot ? _values.Not(answer) : answer);
     }
 
     // ---- types ----------------------------------------------------------------------------

@@ -289,6 +289,7 @@ internal sealed class RunMemory
                 (ulong after, ulong before) = (U(2) - U(5), U(5) - U(2));
                 return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
             case "ask": return With(null, asked: Asked + 1);
+            case "askUnless": return (bool)a[0] ? this : With(null, asked: Asked + 1);
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
             case "addressOf": return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));

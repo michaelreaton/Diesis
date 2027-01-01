@@ -94,6 +94,56 @@ public class MemoryRunTests
             Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
         });
 
+    /// <summary>Two references into two objects have two addresses. Nobody knows these, but the method goes on.</summary>
+    [Theory]
+    [InlineData("IsOneBegin")]
+    [InlineData("AreEqual")]
+    [InlineData("HaveSame")]
+    [InlineData("Meet")]
+    [InlineData("IsBefore")]
+    public void References_into_two_objects_are_compared_by_addresses(string name)
+        => WithSamples("Diesis.Samples.Memory", true, (library, assembly, loaded) =>
+        {
+            MemoryCheck check = new MemoryRuns(library, loaded).Check(MethodsOf(assembly, "Diesis.Samples.Memory.Pointers").Single(m => m.Name == name), 200, new RealInputs(new Random(1), loaded));
+            Assert.Null(check.Difference);
+            Assert.Equal(0, check.Lost);
+            Assert.InRange(check.Same, 20, 200);
+        });
+
+    /// <summary>The constructor of this one asks the runtime for its text, and does no more than that.</summary>
+    [Fact]
+    public void An_exception_with_a_text_of_the_runtime_has_a_model()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, _, _) =>
+        {
+            CilMethod full = Assert.Single(CodeModels.Find(library.Open(typeof(object).Assembly.Location), "System.ThrowHelper.ThrowOutOfMemoryException"));
+            Assert.Contains("System.OutOfMemoryException", new CodeModelsOfOne(full).Text, StringComparison.Ordinal);
+        });
+
+    /// <summary>Where a virtual call meets a class whose method has no model, the model is silent, and its comment says about what.</summary>
+    [Fact]
+    public void A_model_says_what_it_is_silent_about()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            CilMethod[] silent = [.. MethodsOf(assembly, "Diesis.Samples.Memory.Calls").Where(static m => CodeModels.WhyNotInMemory(m) is null && new CodeModelsOfOne(m).IsSilent)];
+            Assert.NotEmpty(silent);
+            foreach (CilMethod method in silent) Assert.Contains($"It says nothing where it comes to {CodeModels.InMemoryOf(method).SilentAbout.First()}", new CodeModelsOfOne(method).Text, StringComparison.Ordinal);
+        });
+
+    private sealed class CodeModelsOfOne
+    {
+        public CodeModelsOfOne(CilMethod method)
+        {
+            var models = new CodeModels();
+            models.AddInMemory(method);
+            Text = models.Write();
+            IsSilent = CodeModels.InMemoryOf(method).SilentAbout.Count > 0;
+        }
+
+        public string Text { get; }
+
+        public bool IsSilent { get; }
+    }
+
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
         => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)
             .SelectMany(m => m.IsOpen ? assembly.Uses.Generic.Where(g => g.Handle == m.Handle) : [m])];

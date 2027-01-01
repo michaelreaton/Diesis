@@ -673,7 +673,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The memory before numbers were written to it. That changes no cell but for the numbers in it.</summary>
     private static ModelValue WithoutNumbers(ModelValue memory)
     {
-        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is "Dotnet.Memory.ask" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128")
+        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is "Dotnet.Memory.ask" or "Dotnet.Memory.askUnless" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" or "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128")
             memory = memory.Arguments[0];
         return memory;
     }
@@ -681,7 +681,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The memory before anything was written to its objects. No write changes the type or the length of one.</summary>
     private static ModelValue WithoutWrites(ModelValue memory)
     {
-        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (name is "Dotnet.Memory.ask" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" || name.StartsWith("Dotnet.Memory.write", StringComparison.Ordinal))) memory = memory.Arguments[0];
+        while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name is var name && (name is "Dotnet.Memory.ask" or "Dotnet.Memory.askUnless" or "Dotnet.Memory.enter" or "Dotnet.Memory.exit" or "Dotnet.Memory.setHandle" or "Dotnet.Memory.freeHandle" || name.StartsWith("Dotnet.Memory.write", StringComparison.Ordinal))) memory = memory.Arguments[0];
         return memory;
     }
 
