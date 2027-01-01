@@ -286,7 +286,7 @@ internal sealed partial class MemoryTranslator
     {
         _ends = ends;
         _stops = stops;
-        _isAskedAbout = [.. code.Ordered.Values.SelectMany(static c => c.Operands.Append(c.Statement).Append(c.Call))];
+        _isAskedAbout = [.. code.Ordered.Values.SelectMany(static c => c.Operands.Append(c.Statement).Append(c.Call).Concat(c.Stored.Select(static s => s.Behind)))];
         _turns = turns;
         _begin = begin;
         _code = code;
@@ -1132,6 +1132,7 @@ internal sealed partial class MemoryTranslator
     private bool AskForObject(ModelValue number, MemoryState state, ref StepPlace? at)
     {
         if ((number.IsLiteral && number.Literal != 0) || IsNew(number)) return true;
+        if (_isAskedAbout.Count > 0 && at is not null) _askedForNull[at] = (number, state.Memory, state.Variables.Copy());
         if (!Fails(_values.Equal(number, Number(0)), "System.NullReferenceException", state, ref at)) return false;
         if (state.Classes.TryGetValue(number, out KnownClass? known) && known.OrNull) state.Classes = state.Classes.SetItem(number, known with { OrNull = false });
         return true;
@@ -1455,9 +1456,12 @@ internal sealed partial class MemoryTranslator
             if (ways.Any(w => w.Kind != first.Kind || w.Leaves.Length != first.Leaves.Length)) throw new NotModeledException("a choice between values of different types", _method.Display);
             var leaves = new ModelValue?[first.Leaves.Length];
             for (int i = 0; i < leaves.Length; i++)
-                if (ways.All(w => w.Leaves[i] is not null)) leaves[i] = One([.. ways.Select(w => w.Leaves[i]!)], name);
+                if (ways.All(w => w.Leaves[i] is not null)) leaves[i] = One(AsCharacters([.. ways.Select(w => w.Leaves[i]!)]), name);
             return first with { Leaves = leaves, Safe = ways.All(w => w.Safe == first.Safe) ? first.Safe : null, Slot = ways.All(w => w.Slot == first.Slot) ? first.Slot : null, IsSlotGiven = ways.Any(static w => w.IsSlotGiven), IsInObject = ways.All(static w => w.IsInObject), Source = ValueSource.Own, Layout = ways.Aggregate(first, static (a, b) => a with { Layout = OneLayout(a, b) }).Layout };
         }
+
+        // A text that is being made is characters in a variable. Before the first part, or when it comes from somewhere else, it is a text there.
+        ModelValue[] AsCharacters(ModelValue[] ways) => ways.Any(static w => w.Type == CharactersOfText) ? [.. ways.Select((w, i) => w.Type == CharactersOfText ? w : UnitsOf(w, states[i]))] : ways;
 
         // Null is of every class.
         KnownClass? OneClass(ModelValue[] ways)

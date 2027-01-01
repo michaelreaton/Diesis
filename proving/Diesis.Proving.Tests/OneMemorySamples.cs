@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
@@ -728,7 +729,7 @@ internal static unsafe class OneMemorySamples
         var sum = new Vector<int>(all);
         Vector<int> next = new(all, Vector<int>.Count);
         sum += next;
-        return sum.ToString("G").Length + next[0];
+        return sum.ToString("G", CultureInfo.InvariantCulture).Length + next[0];
     }
 
     /// <summary>The only thing that is done with the vector is that a method gets its place.</summary>

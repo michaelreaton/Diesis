@@ -36,17 +36,17 @@ public class MemoryRunTests
         // Inputs for a struct with pointers in it are not made.
         ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
         // A class of the program or a provider writes a part of a text. Such a part is a call of its own, and the model does not know what it does.
-        ["Written.Room()"] = FormatsByItself,
-        ["Written.RoomBehindALiteral()"] = FormatsByItself,
-        ["Written.RoomBehindANumber(int)"] = FormatsByItself,
-        ["Written.RoomBehindAText(string)"] = FormatsByItself,
-        ["Written.IsSameRoom(int)"] = FormatsByItself,
-        ["Written.NumberByAFormatter(int)"] = FormatsByItself,
-        ["Written.TextByAFormatter(string)"] = FormatsByItself,
-        ["Written.NumberByAProvider(int)"] = FormatsByItself,
+        ["Written.Room()"] = ByAFormat,
+        ["Written.RoomBehindALiteral()"] = ByAFormat,
+        ["Written.RoomBehindANumber(int)"] = ByAFormat,
+        ["Written.RoomBehindAText(string)"] = ByAFormat,
+        ["Written.IsSameRoom(int)"] = ByAFormat,
+        ["Written.NumberByAFormatter(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.TextByAFormatter(string)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
+        ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
     };
 
-    private const string IsLost = "the model is lost", FormatsByItself = "string string.Format(System.IFormatProvider, string, object)";
+    private const string IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };

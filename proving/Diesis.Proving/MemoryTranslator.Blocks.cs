@@ -248,6 +248,7 @@ internal sealed partial class MemoryTranslator
             if (dimensions == 0) t.CallAsItIs(c, s, ref at);
             else Push(s, StackKind.Int32, t._values.Literal(32, (ulong)dimensions));
         },
+        "CreateInstance" when count == 2 && called.Signature.ParameterTypes is [{ Text: "System.Type" }, var length] && length.Is(PrimitiveTypeCode.Int32) => NewArrayOfType,
         "Copy" when count is 3 or 5 && called.Signature.ParameterTypes[^1].Is(PrimitiveTypeCode.Int32) => CopyArray,
         _ => null,
     };
@@ -291,6 +292,33 @@ internal sealed partial class MemoryTranslator
         ModelValue fitting = t._values.Select(takesAll, count, t.Of("fitting", state.Memory, to.Single, from.Single, t._values.Resize(first, 64, signed: false), count));
         t.CopyElements(t.ElementAt(to.Single, second, layout), t.ElementAt(from.Single, first, layout), fitting, t.ElementsOf(to, call.Instruction), call.Instruction, state, ref at, layout);
         if (at is not null) t.Fails(t._values.Not(t._values.Equal(fitting, count)), "System.InvalidCastException", state, ref at);
+    }
+
+    /// <summary><c>Array.CreateInstance</c> with a type and a length. What the elements are, a model says when the type stands in the code. Else the type decides it.</summary>
+    private static void NewArrayOfType(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue length = call.Given[1].Single;
+        if (!t.Fails(t.IsNull(call.Given[0].Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNegative(length), "System.ArgumentOutOfRangeException", state, ref at)) return;
+        if (t.TypeIn(call, 0, state, ref at) is not { } type) return;
+        if (t.NamedType(type) is { } known && CanBeElement(known))
+        {
+            Push(state, t.OnObject(t._method.Assembly.Types.GetSZArrayType(known), t.AddArray(known, length, call.Instruction, state)));
+            return;
+        }
+        // No array has spans in it, or what stands for a type that is not given yet.
+        if (!t.Fails(t.SaysOf(type, "CannotBeElement"), "System.NotSupportedException", state, ref at)) return;
+        ModelValue made = t.New(state);
+        state.Memory = t.Of("addArrayOf", state.Memory, type, length);
+        Push(state, t.OnObject(t.CoreType("System.Array"), made));
+    }
+
+    /// <summary>Whether it is sure that there are arrays of a type that the code names.</summary>
+    private static bool CanBeElement(CilType type)
+    {
+        if (type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array) return true;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return type.Kind == CilTypeKind.Primitive && IsPrimitive(type);
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = (type.Element ?? type).Assembly!.Resolve((type.Element ?? type).Handle);
+        return !assembly.IsMissing && !CodeTypes.IsRefStruct(assembly, handle) && assembly.Metadata.GetTypeDefinition(handle).GetGenericParameters().Count == type.Arguments.Length;
     }
 
     /// <summary><c>GC.AllocateArray</c> and <c>GC.AllocateUninitializedArray</c>.</summary>

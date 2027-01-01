@@ -28,3 +28,42 @@ public static class TypeNameSamples
 
     public static string OfAGivenType(Type a) => (a.FullName ?? "none") + a.Name + (a.Namespace is null);
 }
+
+/// <summary>Arrays whose elements are of a type that is given as an object.</summary>
+public static class ArrayOfTypeSamples
+{
+    public static Array OfAGivenType(Type a, sbyte length) => Array.CreateInstance(a, length);
+
+    public static int LengthOf(Type a, byte length) => Array.CreateInstance(a, length).Length;
+
+    public static string[] OfTexts(sbyte length) => (string[])Array.CreateInstance(typeof(string), length);
+
+    public static (int, string)[] OfPairs(string a)
+    {
+        var made = ((int, string)[])Array.CreateInstance(typeof((int, string)), 2);
+        made[1] = (a.Length, a);
+        return made;
+    }
+
+    public static Array OfSpans() => Array.CreateInstance(typeof(Span<int>), 0);
+
+    public static Array OfADeclaration() => Array.CreateInstance(typeof(List<>), 0);
+
+    public static Array OfNothing() => Array.CreateInstance(typeof(void), 0);
+
+    public static object?[] OfTheClassOf(object a)
+    {
+        var made = (object?[])Array.CreateInstance(a.GetType(), 2);
+        made[0] = a;
+        return made;
+    }
+
+    public static Exception?[] OfExceptions(Exception a, Exception b)
+    {
+        var made = (Exception?[])Array.CreateInstance(a.GetType(), 2);
+        made[1] = b;
+        return made;
+    }
+
+    public static bool IsOfObjects(Type a) => Array.CreateInstance(a, 1) is object[] { Length: 1 } made && made[0] is null;
+}

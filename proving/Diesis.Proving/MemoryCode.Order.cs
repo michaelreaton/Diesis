@@ -40,6 +40,9 @@ internal sealed record OrderedCall(OrderKind Kind, CilMethod Called, int Call, i
 
     /// <summary>How many variables there were before the first operand. Those behind them belong to methods that are written out in between, and nobody sees them later.</summary>
     public required int Variables { get; init; }
+
+    /// <summary>The variables that the method itself sets between the beginning of the statement and its operands, each with the instruction behind the last time. .NET does not change the order of these.</summary>
+    public required (int Variable, int Behind)[] Stored { get; init; }
 }
 
 internal sealed partial class MemoryCode
@@ -72,9 +75,10 @@ internal sealed partial class MemoryCode
         if (called.Assembly.Name != "System.Private.CoreLib") return;
         if (MethodTranslator.IsSignedLogarithm(called) || (called.Name == "Log2" && constrained is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.IntPtr }))
             throw new NotModeledException(MethodTranslator.SignedLogarithm, body.Method.Display, body.Code[at].Offset);
-        OrderKind? kind = MethodTranslator.ComparesWithAText(called) ? OrderKind.Texts
+        // StartsWith and EndsWith without a StringComparison ask the culture, and .NET does not write these out.
+        OrderKind? kind = MethodTranslator.ComparesWithAText(called) && (called.Name == "Equals" || called.Signature.ParameterTypes.Length > 1) ? OrderKind.Texts
             : called.Name is "LeadingZeroCount" or "TrailingZeroCount" ? OrderKind.Zeros
-            : MethodTranslator.IsReplacedForReals(called) && !called.Signature.ParameterTypes.All(IsOfWholeNumbers) ? OrderKind.Reals : null;
+            : IsOfTheLarger(called) && MethodTranslator.IsReplacedForReals(called) && !called.Signature.ParameterTypes.All(IsOfWholeNumbers) ? OrderKind.Reals : null;
         if (kind is null) return;
         int count = called.Signature.ParameterTypes.Length + (called.IsStatic ? 0 : 1);
         if (BeginningsOf(body, at, count) is not var (statement, operands)) return;
@@ -88,8 +92,14 @@ internal sealed partial class MemoryCode
             Variables = begins < 0 ? _variables.Count : _made.FindLast(m => m.From <= begins).Count,
             IsAsItIs = [.. parts.Select(p => p is [var only] && IsStill(only))],
             MayBeConstant = [.. parts.Select(static p => p is not [.., { Operation: ILOpCode.Ldfld or ILOpCode.Ldelem or ILOpCode.Ldelem_ref or ILOpCode.Ldind_ref or ILOpCode.Ldobj }])],
+            Stored = [.. Enumerable.Range(statement, Math.Max(operands[0] - statement, 0)).Where(i => IsStore(body.Code[i].Operation)).GroupBy(i => WrittenVariable(body.Code[i])).Select(g => (g.Key, WrittenAt(g.Max() + 1)))],
             NamesReferred = parts.Any(p => p.Length == 0 || p.Any(i => (i.Operation == ILOpCode.Dup && isReferred.Contains(true)) || (NumberOf(body, i) is { } variable && isReferred[variable]))),
         });
+
+        // Of all that the runtime replaces, .NET leaves an operand out only where it looks for the larger or the smaller one.
+        static bool IsOfTheLarger(CilMethod called) => called.Name.StartsWith("Max", StringComparison.Ordinal) || called.Name.StartsWith("Min", StringComparison.Ordinal);
+
+        int WrittenVariable(CilInstruction store) => CilStack.ArgumentOf(store) is { } argument ? body.Arguments + argument : body.Locals + CilStack.LocalOf(store)!.Value;
 
         int WrittenAt(int index) => index < 0 ? -1 : copy.At.GetValueOrDefault(body.Code[index].Offset, NotHere);
 
@@ -105,7 +115,7 @@ internal sealed partial class MemoryCode
         var added = _code.Where(static i => i.Operation == ILOpCode.Br).Select(static i => i.Offset).ToHashSet();
         foreach ((int copy, int from) in copiedFrom)
         {
-            if (!added.Contains(copy) && _ordered.TryGetValue(from, out OrderedCall? call)) _ordered.Add(copy, call with { Call = copy, Statement = OwnOf(call.Statement), Operands = [.. call.Operands.Select(OwnOf)] });
+            if (!added.Contains(copy) && _ordered.TryGetValue(from, out OrderedCall? call)) _ordered.Add(copy, call with { Call = copy, Statement = OwnOf(call.Statement), Operands = [.. call.Operands.Select(OwnOf)], Stored = [.. call.Stored.Select(s => (s.Variable, OwnOf(s.Behind)))] });
 
             int OwnOf(int original)
             {

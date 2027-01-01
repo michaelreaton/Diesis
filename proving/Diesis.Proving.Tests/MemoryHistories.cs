@@ -378,6 +378,8 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     ulong IRunWorld.DataOf(string name) => throw new NotSupportedException();
 
+    RunObject IRunWorld.NewArray(ulong type, uint length) => throw new NotSupportedException();
+
     ulong IRunWorld.KeptNumber(ulong number) => throw new NotSupportedException();
 
     ulong IRunWorld.KeptName(string type, string name) => throw new NotSupportedException();

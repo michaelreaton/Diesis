@@ -207,6 +207,7 @@ Dotnet.Instruction.sumsOfWords
 Dotnet.LongVectors
 Dotnet.Memory
 Dotnet.Memory.addArray
+Dotnet.Memory.addArrayOf
 Dotnet.Memory.addBlankText
 Dotnet.Memory.addBlock
 Dotnet.Memory.addBytes

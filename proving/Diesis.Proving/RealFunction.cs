@@ -164,6 +164,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return new("Dotnet.typeGives", [number, name], number, false);
         yield return new("Dotnet.typeText", [number, name], units, false);
         yield return Make("typeOf", number, number);
+        yield return Make("addArrayOf", memory, number, ModelType.Bits32);
         yield return Make("isSameType", ModelType.Bool, number, number);
         yield return Make("placeAt", place, number);
         yield return Make("forgetKept", memory, number);
