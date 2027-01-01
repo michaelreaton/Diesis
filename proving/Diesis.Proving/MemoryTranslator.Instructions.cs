@@ -891,7 +891,7 @@ internal sealed partial class MemoryTranslator
                 CodeOrigin origin = _code.OriginOf(instruction);
                 CilMethod called = CilMethod.Resolve(origin.Method.Assembly, CilStack.TokenOf(instruction), origin.Method.Context);
                 if (Pop(state, instruction) is not { Kind: StackKind.Object } self) throw Refuse("a value that is no object where one has to be", instruction);
-                if (AskForObject(self.Single, state, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = called.IsOverridable ? new VirtualCode(called, self.Single) : called });
+                if (AskForObject(self.Single, state, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = called.IsOverridable ? new VirtualCode(called, self.Single, origin, _code.AskedBefore(instruction)) : called });
                 return;
             }
             case ILOpCode.Calli:

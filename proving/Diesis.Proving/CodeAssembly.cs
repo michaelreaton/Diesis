@@ -961,6 +961,15 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What the callers of a method have to know about its model with one memory. There is nothing here for methods that call each other.</summary>
     public Dictionary<CilMethod, UntouchedObjects.Manners> MannersInMemory { get; } = [];
 
+    /// <summary>What is known of the objects that come to calls, by its text.</summary>
+    public Dictionary<string, Arrivals> Arrivals { get; } = [];
+
+    /// <summary>The method of which was asked last who decides its unknown calls, with the answer.</summary>
+    public (CilMethod Method, IReadOnlyList<OpenCall> Calls)? LastDecided { get; set; }
+
+    /// <summary>Each method that was asked for as its model needs it, with all that is known of the objects that come to the calls of others.</summary>
+    public Dictionary<CilMethod, CilMethod> Closest { get; } = [];
+
     /// <summary>What finished models have in them, for those who ask where objects go.</summary>
     public Dictionary<CilMethod, ModelSummary> Summaries { get; } = [];
 
@@ -996,6 +1005,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
 
     /// <summary>What a type is derived from and has as interfaces. See <see cref="MemoryTranslator.AllAbove"/>.</summary>
     public Dictionary<CilType, TypeAbove[]> Above { get; } = new(ByHome);
+
+    /// <summary>For a type, which others can be it or be below it.</summary>
+    public Dictionary<CilType, Dictionary<CilType, bool>> CanStandBehind { get; } = new(ByHome);
 
     /// <summary>For a method that a call names, the one that an object of a class runs.</summary>
     public Dictionary<CilMethod, Dictionary<CilType, CilMethod?>> RunBy { get; } = [];
@@ -1456,6 +1468,19 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// <summary>For a method that a class inherits and that calls what the class has in its own way: the class. The method then has a model of its own for each such class. Else null.</summary>
     public CilType? On { get; init; }
 
+    /// <summary>Which objects come to its calls when a certain method uses it. It then has a model of its own, with one memory, for this use. Else null.</summary>
+    public Arrivals? Arrivals { get; private set; }
+
+    /// <summary>The same method for another use, or without one.</summary>
+    public CilMethod With(Arrivals? arrivals)
+    {
+        if (Equals(Arrivals, arrivals)) return this;
+        var other = (CilMethod)MemberwiseClone();
+        other.Arrivals = arrivals;
+        other._hash = null;
+        return other;
+    }
+
     /// <summary>Whether it is a lambda without captured variables. It has an object without fields, of which nobody ever asks anything.</summary>
     /// <remarks>Anybody can write the mark of the compiler. So the code is asked whether that is so.</remarks>
     public bool HasNoObject => _hasNoObject ??= !IsStatic && !IsConstructor && !IsVirtual && Assembly.IsMadeByCompiler(DeclaringType) && !CodeTypes.IsStruct(Assembly, DeclaringType) && Assembly.IsLast(DeclaringType)
@@ -1822,12 +1847,12 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool Equals(CilMethod? other) => other is not null && other.Assembly == Assembly && other.Handle == Handle
         && CodeLibrary.AreOne(Context.OfType, other.Context.OfType) && CodeLibrary.AreOne(TypeArguments, other.TypeArguments)
-        && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && CodeLibrary.IsOne(On, other.On));
+        && Equals(Arrivals, other.Arrivals) && Functions.SequenceEqual(other.Functions) && KnownTypes.SequenceEqual(other.KnownTypes) && Initializer == other.Initializer && (On is null ? other.On is null : other.On is not null && CodeLibrary.IsOne(On, other.On));
 
     public override bool Equals(object? obj) => Equals(obj as CilMethod);
 
     // A generic method can be there for thousands of types.
-    public override int GetHashCode() => _hash ??= HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text, CilContext.TextOf(Context.OfType), CilContext.TextOf(TypeArguments));
+    public override int GetHashCode() => _hash ??= HashCode.Combine(Assembly, Handle, Initializer, Arrivals, KnownTypes.Count, On?.Text, CilContext.TextOf(Context.OfType), CilContext.TextOf(TypeArguments));
 
     private int? _hash;
 }

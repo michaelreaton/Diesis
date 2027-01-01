@@ -332,7 +332,7 @@ internal sealed partial class MemoryTranslator
         _begin = begin;
         _code = code;
         _blocks = blocks;
-        _method = code.Method;
+        _method = code.Method.With(code.Arrivals);
         _layouts = new LayoutsOfMethod(_method.Assembly.Library.MemoryLayouts, _conditions);
         _returns = _layouts.Of(_method.Signature.ReturnType);
         _result = ResultOf(_returns);

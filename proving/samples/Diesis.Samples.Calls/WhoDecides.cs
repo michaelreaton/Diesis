@@ -196,6 +196,8 @@ internal static class WhoDecidesSamples
         public static int OfDictionary(Dictionary<int, IShape> shapes) => shapes[1].Corners();
 
         public static int OfLast(Stack<IShape> shapes) => shapes.Peek().Corners();
+
+        public static string OfBoth(object given, string name, bool isGiven) => string.Concat(isGiven ? given : new Named(name), "!");
     }
 
     /// <summary>It is a method of .NET that decides, or the object comes from one.</summary>
@@ -229,30 +231,10 @@ internal static class WhoDecidesSamples
     /// <summary>The code that is there decides, and a model could say what it does.</summary>
     internal static class ByCode
     {
-        public static string OfBoth(object given, string name, bool isGiven) => string.Concat(isGiven ? given : new Named(name), "!");
-
-        public static string OfOwnArray(string name)
-        {
-            object[] parts = [new Named(name), new Named("!")];
-            return string.Concat(parts);
-        }
-
-        public static string OfOwnList(string name)
-        {
-            var parts = new List<object> { new Named(name) };
-            return string.Concat(parts[0], "!");
-        }
-
         public static string OfWhatItMade(Album album) => album.First;
 
-        public static int OfRound() => Counting.Most(new Round());
-
-        /// <summary>Some texts are made character by character, and one is made by the first call of a method that keeps it.</summary>
-        public static int OfMadeText(int number)
-        {
-            object[] all = [$"number {number}", number.ToString(CultureInfo.InvariantCulture), string.Concat("a", number > 3 ? "b" : "")];
-            return all[number & 1].ToString()!.Length + all[2].ToString()!.Length;
-        }
+        /// <summary>Only .NET has classes behind this one. Nobody here asks for all of them.</summary>
+        public static int OfIterators(IEnumerable<int> all) => all.ToList().Count;
     }
 
     /// <summary>No way leads to the call.</summary>
@@ -286,6 +268,36 @@ internal static class WhoDecidesSamples
             int all = 0;
             for (int i = 0; i < 2; i++) all += next();
             return all;
+        }
+
+        public static string OfOwnParts(string name)
+        {
+            object[] parts = [new Named(name), new Named("!")];
+            return string.Concat(parts);
+        }
+
+        public static string OfOwnList(string name)
+        {
+            var parts = new List<object> { new Named(name) };
+            return string.Concat(parts[0], "!");
+        }
+
+        public static int OfRound() => Counting.Most(new Round());
+
+        /// <summary>Some texts are made character by character, and one is made by the first call of a method that keeps it.</summary>
+        public static int OfMadeText(int number)
+        {
+            object[] all = [$"number {number}", number.ToString(CultureInfo.InvariantCulture), string.Concat("a", number > 3 ? "b" : "")];
+            return all[number & 1].ToString()!.Length + all[2].ToString()!.Length;
+        }
+
+        private static readonly object[] s_shared = new object[Environment.ProcessorCount < 0 ? 0 : 2];
+
+        /// <summary>The array is not without an element, though there is a zero in front of it in the code.</summary>
+        public static string OfShared(string name)
+        {
+            s_shared[0] = new Named(name);
+            return string.Concat(s_shared[0], "!");
         }
 
         /// <summary>Another delegate of this type, which never comes there.</summary>

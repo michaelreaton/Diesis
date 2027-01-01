@@ -227,8 +227,22 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. What an object of the class can be is asked with <see cref="CanBe"/>.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
-        // What .NET says of an array is more than what the code has.
-        => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
+        => type.Kind == CilTypeKind.Array ? MayBeArray(above) : type.Kind == CilTypeKind.AnyClass || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
+
+    /// <summary>
+    /// Whether an array can stand behind a type. Each array is derived from <c>System.Array</c> and has its interfaces, and those of the collections with <c>T</c> for its elements, which the code of .NET does not say. It can have them for
+    /// other elements as well, as <c>IList&lt;uint&gt;</c> for an <c>int[]</c>.
+    /// </summary>
+    private static bool MayBeArray(CilType above) => above switch
+    {
+        { Kind: CilTypeKind.Named, Assembly: { } from } => from.Library.Load("System.Private.CoreLib") is var core && core.TryFindType("System.Array", out TypeDefinitionHandle array)
+            && from.Resolve(above.Handle) is var (assembly, handle) && (assembly.IsMissing || AllAbove(core.Types.GetTypeFromDefinition(core.Metadata, array, (byte)SignatureTypeKind.Class), core).Any(a => a.Home == (assembly, handle))),
+        { Kind: CilTypeKind.Generic, Element: { } declared } => declared.Text is "System.Collections.Generic.IList`1" or "System.Collections.Generic.ICollection`1" or "System.Collections.Generic.IEnumerable`1"
+            or "System.Collections.Generic.IReadOnlyList`1" or "System.Collections.Generic.IReadOnlyCollection`1" || declared.Assembly!.Resolve(declared.Handle).Assembly.IsMissing,
+        // `string` and the numbers are none.
+        { Kind: CilTypeKind.Primitive } => above.Is(PrimitiveTypeCode.Object),
+        _ => true,
+    };
 
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>
     public static IEnumerable<CilType> ThatFit(CilType type, CilType above)

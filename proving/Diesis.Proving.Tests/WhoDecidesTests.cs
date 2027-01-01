@@ -32,23 +32,24 @@ public sealed class WhoDecidesTests : IDisposable
     [MemberData(nameof(Samples))]
     public void Who_decides_an_unknown_call_is_found_from_where_its_object_comes(string kind, string method)
     {
-        OpenCall[] calls = CallsOf(kind, method);
+        OpenCall[] calls = CallsOf(kind, method, CodeModels.Closest);
         Decider worst = calls.Length == 0 ? Decider.Nobody : calls.Max(static c => c.Who);
         Assert.True(worst.ToString() == kind[2..], string.Join(Environment.NewLine, calls.Select(static c => $"{c.Who}: {c.Call.Unknown} <- {c.Why}")));
         Assert.All(calls, static c => Assert.Equal(c.Who == Decider.Code, c.Why is not null));
     }
 
     [Theory]
-    [InlineData("OfBoth", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
-    [InlineData("OfOwnArray", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
-    [InlineData("OfOwnList", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
-    [InlineData("OfMadeText", "an object of string")]
-    public void A_class_that_the_model_does_not_ask_for_is_named(string method, string why)
-        => Assert.Contains(CallsOf(nameof(WhoDecidesSamples.ByCode), method), c => c.Why == why);
+    [InlineData("ByCaller", "OfBoth", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfOwnList", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfOwnParts", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfShared", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("ByNobody", "OfOwnDelegate", "a System.Func<int> that runs lambda 1 in `Diesis.Samples.Calls.WhoDecidesSamples.ByNobody.OfOwnDelegate`")]
+    public void A_class_that_the_model_does_not_ask_for_is_named(string kind, string method, string why)
+        => Assert.Contains(CallsOf(kind, method, static m => m), c => c.Who == Decider.Code && c.Why == why);
 
-    private OpenCall[] CallsOf(string kind, string method)
+    private OpenCall[] CallsOf(string kind, string method, Func<CilMethod, CilMethod> model)
     {
         MethodInfo of = typeof(WhoDecidesSamples).GetNestedType(kind, BindingFlags.NonPublic)!.GetMethod(method)!;
-        return [.. TypeChoices.Of(new CilMethod(_library.Open(_loaded.Location), (MethodDefinitionHandle)MetadataTokens.EntityHandle(of.MetadataToken))).SelectMany(WhoDecides.Of)];
+        return [.. TypeChoices.Of(new CilMethod(_library.Open(_loaded.Location), (MethodDefinitionHandle)MetadataTokens.EntityHandle(of.MetadataToken))).Select(model).SelectMany(WhoDecides.Of)];
     }
 }

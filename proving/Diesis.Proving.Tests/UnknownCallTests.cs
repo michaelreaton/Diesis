@@ -199,7 +199,7 @@ public sealed class UnknownCallTests : IDisposable
         CodeAssembly assembly = _library.Open(_loaded.Location);
         CilMethod compiled = CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
         CodeModels.InMemoryWithCallees(compiled);
-        return CodeModels.InMemoryOf(compiled);
+        return CodeModels.InMemoryOf(CodeModels.Closest(compiled));
     }
 
     // ---- inputs ---------------------------------------------------------------------------

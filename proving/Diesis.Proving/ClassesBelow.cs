@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Threading;
 
 namespace Diesis.Proving;
 
@@ -43,6 +44,7 @@ internal sealed class ClassesBelow
     public ClassesBelow(CodeAssembly assembly)
     {
         _assembly = assembly;
+        _added = new(FindAdded, LazyThreadSafetyMode.None);
         foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
         {
             TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
@@ -174,6 +176,38 @@ internal sealed class ClassesBelow
             else if (way.Above.Arguments.Zip(type.Arguments).All(static p => MayMatch(p.First, p.Second))) return null;
         }
         return !_isWhole ? null : [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)];
+    }
+
+    /// <summary>For a class and an interface, whether a class of this assembly has the interface that the class above it does not have, or not with the same types. Then the method of the one above can run for it.</summary>
+    public bool AddsBelow((CodeAssembly, TypeDefinitionHandle) above, (CodeAssembly, TypeDefinitionHandle) added) => Added is not { } all || all.Contains((above, added));
+
+    private HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>? Added => _added.Value;
+
+    private readonly Lazy<HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>?> _added;
+
+    /// <summary>Null when it is not known of each class what is above it.</summary>
+    private HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>? FindAdded()
+    {
+        var found = new HashSet<((CodeAssembly, TypeDefinitionHandle), (CodeAssembly, TypeDefinitionHandle))>();
+        foreach (CilType one in _plain.Concat(_generic).Where(static t => !CodeTypes.IsStruct(t)))
+        {
+            try
+            {
+                IReadOnlyList<TypeAbove> all = MemoryTranslator.AllAbove(one, _assembly);
+                if (all.Any(static a => a.Home.Assembly.IsMissing)) return null;
+                TypeAbove[] interfaces = [.. all.Where(static a => CodeTypes.IsInterface(a.Home.Assembly, a.Home.Type))];
+                foreach (TypeAbove above in all.Where(a => !CodeTypes.IsInterface(a.Home.Assembly, a.Home.Type) && !CodeLibrary.IsOne(a.Type, one)))
+                {
+                    var known = new HashSet<CilType>(MemoryTranslator.AllAbove(above.Type, _assembly).Select(static a => a.Type), CodeLibrary.ByHome);
+                    foreach (TypeAbove added in interfaces) if (!known.Contains(added.Type)) found.Add((above.Home, added.Home));
+                }
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+        return found;
     }
 
     /// <summary>Whether a type can be another one when anything stands for its type parameters, which a file writes as <c>!0</c>.</summary>
