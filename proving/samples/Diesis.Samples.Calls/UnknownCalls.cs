@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Diesis.Samples.Calls;
 
@@ -691,6 +692,9 @@ internal static class UnknownInsideSamples
 
     /// <summary>With null, nobody is called.</summary>
     public static void Ends(IDisposable one) => one.Dispose();
+
+    /// <summary>The same for a method that no class can replace.</summary>
+    public static void Stops(CancellationTokenSource one) => one.Cancel();
 
     public struct Two
     {
