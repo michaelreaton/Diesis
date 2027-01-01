@@ -156,21 +156,11 @@ internal sealed partial class MemoryTranslator
             NewDelegate(type, call, state, ref at);
             return;
         }
-        if (IsExceptionOfNet(type))
+        // Of one that leaves the method at once, its class is enough. Its text is for a reader, and .NET may take it from its resources. Some constructors do more than to keep what they are given: that of AggregateException throws when there is no list.
+        if (IsExceptionOfNet(type) && IsThrownOut(call) && OnlyKeeps(call.Method, 0))
         {
-            // Some do more: that of AggregateException throws when there is no list.
-            if (!OnlyKeeps(call.Method, 0))
-            {
-                if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
-                else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
-                return;
-            }
-            // Of one that leaves the method at once, its class is enough. Its text is for a reader, and .NET may take it from its resources.
-            if (IsThrownOut(call))
-            {
-                Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
-                return;
-            }
+            Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
+            return;
         }
         // The runtime makes these itself, with a size that is not in the type.
         if (assembly.Name == "System.Private.CoreLib" && assembly.NameOf(handle) is "System.String" or "System.Array" or "System.Object[]") throw Refuse($"new {type.Text}", call.Instruction);

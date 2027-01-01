@@ -18,8 +18,6 @@ public class MemoryRunTests
     {
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
-        // .NET throws in the constructor when there is no list or an empty place in it.
-        ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.

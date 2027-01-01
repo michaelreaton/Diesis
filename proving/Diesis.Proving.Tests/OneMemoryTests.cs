@@ -53,8 +53,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.ClearsAny)] = "an array of a type that the code does not say",
         [nameof(OneMemorySamples.IsAbove)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
-        [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
-        [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
