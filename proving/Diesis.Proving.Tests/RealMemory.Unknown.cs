@@ -312,7 +312,7 @@ internal sealed partial class RealMemory
     {
         (ulong number, ulong cell, ulong offset) = ((ulong)(UInt128)parts[0], (ulong)(UInt128)parts[1], (ulong)(UInt128)parts[2]);
         if (number == 0) throw new NotSupportedException("a reference that leads nowhere");
-        if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset) ?? throw new NotSupportedException("a reference to a static field"), count);
+        if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset, type) ?? throw new NotSupportedException("a reference to a static field"), count);
         if (memory.Find(number) is not { Type: "variables" } holder) throw new NotSupportedException("a reference to what is no object of .NET");
         if (shown.Any(s => s.Object == number)) throw new NotSupportedException("two references to variables of one method");
         MemoryLayout layout = LayoutOf(type);

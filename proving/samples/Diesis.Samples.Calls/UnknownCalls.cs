@@ -170,6 +170,28 @@ internal static class UnknownCallSamples
         return n;
     }
 
+    /// <summary>.NET puts the object of this struct first, also where the code has it last.</summary>
+    public struct ObjectLast
+    {
+        public long Number;
+        public object? It;
+    }
+
+    public sealed class HasObjectLast
+    {
+        public int Before;
+        public ObjectLast Last;
+    }
+
+    public delegate void StructChanger(ref ObjectLast one);
+
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.StructChanger.Invoke(Diesis.Samples.Calls.UnknownCallSamples.ObjectLast&)")]
+    public static long ShowsAStructInAnObject(StructChanger change, HasObjectLast all)
+    {
+        change(ref all.Last);
+        return all.Last.Number + all.Before + (all.Last.It is null ? 100 : 200);
+    }
+
     // ---- what stays -----------------------------------------------------------------------
 
     [NobodyKnows(Action, Keeps = 1)]

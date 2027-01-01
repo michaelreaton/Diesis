@@ -1085,6 +1085,29 @@ internal static unsafe class OneMemorySamples
 
     public static bool IsWhereItsOtherIs(LeftAndRight all) => Unsafe.AreSame(ref all.Left, ref all.Right) || !Unsafe.AreSame(ref all.Right, ref all.Right);
 
+    /// <summary>.NET puts the object of such a struct first, also where the code has it last.</summary>
+    public struct ObjectLast
+    {
+        public long Number;
+        public object? It;
+    }
+
+    public sealed class HasObjectLast
+    {
+        public int Before;
+        public ObjectLast Last;
+    }
+
+    public static ref ObjectLast PlaceOfStruct(HasObjectLast all) => ref all.Last;
+
+    public static ref long PlaceOfNumber(HasObjectLast all) => ref all.Last.Number;
+
+    public static ref object? PlaceOfObject(HasObjectLast all) => ref all.Last.It;
+
+    public static ref ObjectLast PlaceOfElement(ObjectLast[] all, int i) => ref all[i];
+
+    public static ref long PlaceOfNumberInElement(ObjectLast[] all, int i) => ref all[i].Number;
+
     public static object? OnlyOne(Only one, object? other)
     {
         Unsafe.As<Only, object?>(ref one) ??= other;

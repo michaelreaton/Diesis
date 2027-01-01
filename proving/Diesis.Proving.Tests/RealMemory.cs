@@ -526,28 +526,36 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     }
 
     /// <summary>How many bytes a place of a model stands behind the first one of its object. Null for one of static fields.</summary>
-    public nint? DistanceOf(ulong number, ulong cell, ulong offset)
+    /// <param name="number">The object.</param>
+    /// <param name="cell">The cell of the model.</param>
+    /// <param name="offset">So many bytes behind the beginning of the cell.</param>
+    /// <param name="to">What the place leads to. A model knows a struct by its first cell, but .NET can have the field of this cell further behind, since it puts the objects of a struct first.</param>
+    public nint? DistanceOf(ulong number, ulong cell, ulong offset, Type to)
     {
         object one = _objects[number];
         if (one is Statics) return null;
         Type type = one.GetType();
-        if (one is not Array array) return one is string ? (nint)offset + TextStart : Within(library.MemoryLayouts.OfObject(TypeOf(type)), type, (int)cell) + (nint)offset;
+        if (one is not Array array) return one is string ? (nint)offset + TextStart : Within(library.MemoryLayouts.OfObject(TypeOf(type)), type, (int)cell, to) + (nint)offset;
         Type element = type.GetElementType()!;
         MemoryLayout layout = LayoutOf(element);
         nint start = Unsafe.ByteOffset(ref Unsafe.As<Raw>(array).First, ref MemoryMarshal.GetArrayDataReference(array));
         if (layout.IsBytes) return start + (nint)offset;
         (ulong number, ulong rest) at = (cell / (ulong)layout.Cells.Length, cell % (ulong)layout.Cells.Length);
-        return start + ((nint)at.number * RuntimeHelpers.SizeOf(element.TypeHandle)) + (at.rest == 0 ? 0 : Within(layout, element, (int)at.rest)) + (nint)offset;
+        return start + ((nint)at.number * RuntimeHelpers.SizeOf(element.TypeHandle)) + (at.rest == 0 && element == to ? 0 : Within(layout, element, (int)at.rest, to)) + (nint)offset;
     }
 
     /// <summary>The first character of a text stands behind its length.</summary>
     private const int TextStart = 4;
 
-    private nint Within(MemoryLayout layout, Type type, int cell)
+    private nint Within(MemoryLayout layout, Type type, int cell, Type to)
     {
         if (layout.Fields.Count == 0) return 0;
+        // All elements of an [InlineArray] are one field.
+        int each = layout.Times is { } times ? layout.Cells.Length / times : 0, before = each > 0 ? cell / each : 0;
+        cell -= before * each;
         (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).First();
-        return OffsetOf(field) - found.Value.Offset + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+        bool isThere = found.Value.Layout.Cells.Length == 1 || (cell == found.Value.Cell && field.FieldType == to);
+        return OffsetOf(field) - found.Value.Offset + (before == 0 ? 0 : before * RuntimeHelpers.SizeOf(field.FieldType.TypeHandle)) + (isThere ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell, to));
     }
 
     /// <summary>The same for a place of .NET.</summary>

@@ -519,7 +519,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             return $"the model {(end.IsThrown ? "throws " + after.Find((ulong)(UInt128)end.Result!)?.Type : "returns")}, the method {(thrown is null ? "returns" : "throws " + thrown.GetType() + ": " + thrown.Message + " " + thrown.StackTrace?.Split('\n').FirstOrDefault()?.Trim())}";
         if (after.Known.Any(n => after.Find(n)!.Type == "variables")) return "the model leaves variables of a method behind";
         string? different = thrown is not null ? comparison.Find([end.Result!], [new RealReference(thrown)], [], "the exception")
-            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, isKnown)
+            : call.Returns.IsByRef || call.Returns.IsPointer || RealCall.IsSpan(call.Returns) ? PlaceOf(world, (object[])end.Result!, (RealResult)result!, call.Returns.GetElementType() ?? call.Returns.GetGenericArguments()[0], isKnown)
             : call.Returns == typeof(void) ? null
             : comparison.Find(PartsOf(end.Result), world.PartsOf(result, call.Returns), [.. run.Others.Select(static o => PartsOf(o.End.Result))], "the result");
         different ??= comparison.FindInOld();
@@ -549,14 +549,14 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     private static object[] PartsOf(object? result) => result as object[] ?? [result!];
 
     /// <summary>What is wrong with a place or a span that the method returns. What stands there is compared with the object.</summary>
-    private static string? PlaceOf(RealMemory world, object[] model, RealResult real, bool isKnown)
+    private static string? PlaceOf(RealMemory world, object[] model, RealResult real, Type to, bool isKnown)
     {
         (ulong number, ulong cell, ulong offset) = ((ulong)(UInt128)model[0], (ulong)(UInt128)model[1], (ulong)(UInt128)model[2]);
         int length = model.Length == 3 ? 1 : (int)(uint)(UInt128)model[3];
         if (length != real.Length) return $"the span of the model has {length} elements, that of the method {real.Length}";
         // Of a new object nobody knows yet which one it is.
         if (!isKnown) return null;
-        nint? there = world.DistanceOf(number, cell, offset);
+        nint? there = world.DistanceOf(number, cell, offset, to);
         return there is null || there == real.Distance ? null : $"the place of the model is {there} bytes behind the beginning of its object, that of the method {real.Distance}";
     }
 
