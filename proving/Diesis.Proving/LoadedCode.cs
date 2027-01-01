@@ -54,11 +54,11 @@ internal sealed class LoadedCode : IDisposable
     }, Compare);
 
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    public CilMethod MethodOf(MethodInfo method)
+    public CilMethod MethodOf(MethodBase method)
     {
         if (method.DeclaringType is not { } type) throw new NotModeledException("a method without a type", method.Name);
         CodeAssembly assembly = Read(type.Assembly);
-        return new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext(TypesOf(type.GetGenericArguments()), TypesOf(method.GetGenericArguments())));
+        return new CilMethod(assembly, (MethodDefinitionHandle)MetadataTokens.EntityHandle(method.MetadataToken), new CilContext(TypesOf(type.GetGenericArguments()), method.IsConstructor ? [] : TypesOf(method.GetGenericArguments())));
     }
 
     /// <summary>The method that a text names, as in <c>Shop.Pricing.Clamp</c>, <c>Shop.Pricing.Clamp(int, int)</c> or <c>Shop.Pricing.Clamp, Shop</c>.</summary>
@@ -156,7 +156,25 @@ internal sealed class LoadedCode : IDisposable
         return uses;
     }
 
-    /// <summary>The same for a method that ran. Null when it follows from other code, and that is all.</summary>
+    /// <summary>The same for a method that ran in the process of an old test, from the file that it had loaded. Null when it follows from other code, and that is all.</summary>
+    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks for a method by its number.")]
+    public CodeUse? UseOf(CilMethod ran, AssemblyLoadContext context)
+    {
+        Assembly here;
+        try
+        {
+            here = context.LoadFromAssemblyName(new AssemblyName(ran.Assembly.Name));
+        }
+        catch (Exception missing) when (missing is FileNotFoundException or FileLoadException)
+        {
+            throw new CodeNotReadException($"The old test runs {ran.Display} of {ran.Assembly.Path}, and this program cannot load that: {missing.Message}", missing);
+        }
+        if (here.ManifestModule.ModuleVersionId != ran.Assembly.ModuleId) throw new CodeNotReadException($"The old test runs {ran.Display} of {ran.Assembly.Path}, and that is another build of {ran.Assembly.Name} than the one that is loaded.");
+        return UseOf(here.ManifestModule.ResolveMethod(MetadataTokens.GetToken(ran.Handle))!);
+    }
+
+    /// <summary>The same for a method that ran.</summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public CodeUse? UseOf(MethodBase method)
     {

@@ -4,11 +4,16 @@ The newest come first. Lines about speed are explained in [performance](performa
 
 ## Changes in 2.4.0
 
+- **`CheckByRunning` runs each old test in a process of its own** ([277](https://github.com/michaelreaton/Diesis/issues/277), [278](https://github.com/michaelreaton/Diesis/issues/278)). Until now the test ran in a second copy of your
+  project, beside the first one. Whoever looked for a class by its name could find the first copy: a test with `Assembly.LoadFrom`, .NET with a `TypeConverter`, or a package. What was called there was not seen, and Diesis said that the
+  proof takes the place of the test. In a process of its own there is one copy, and everything that runs is seen. What cannot be seen is refused with its name: a program that the test starts, a native library, a `Task` that nobody waits for,
+  an object that is not as its constructor makes one, and a `[SetUp]` or `Dispose` that only the test framework calls. [The guide](../proving/docs/compiled-code.md) says what to write then. An old test that fails there gives a
+  `CodeProofException` with the message of its exception, and no longer that exception itself.
+  This costs time: one call for a small test took 1 to 2 seconds on a busy machine, and less than 0.1 before.
 - **An `Otherwise` that nobody waits for** is refused, by `Verify` and `Check` as well. `static _ => OldTestAsync()` throws the `Task` away. Such a test passed whatever came out.
-- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
+- **`CheckByRunning` makes no copies of assemblies any more** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
   while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
-  the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
-  end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
+  the middle. One of these faults can be the cause, and we do not know whether it was. Now there is nothing to unload.
 
 ## Changes in 2.3.0
 

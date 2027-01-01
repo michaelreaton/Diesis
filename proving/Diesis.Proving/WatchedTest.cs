@@ -2,237 +2,136 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
-using System.Diagnostics.Tracing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
-using System.Runtime.CompilerServices;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Diesis.Proving;
 
 /// <summary>
-/// Runs an old test once and finds which methods of the project run. .NET compiles a method when it is called for the first time, and says so. For that the test
-/// runs in a second copy of the project's assemblies, in which nothing has been called yet.
+/// Runs an old test once, in a process of its own, and finds which methods of the project run. It gives an answer only when nothing else can have run: what nobody can see there is refused, with its name.
 /// </summary>
 internal static class WatchedTest
 {
-    // Long enough for a machine that does ten other things. When it is over there is an exception and no answer.
-    private static readonly TimeSpan s_patience = TimeSpan.FromMinutes(1);
+    private const string Nobody = "Nobody can see what runs there, so no proof can take the place of the test.";
 
-    /// <summary>
-    /// The copies of all old tests, which stay until the process ends. .NET 10 and 11 can crash when one is unloaded while other tests run (dotnet/runtime#140074 and #135588). An old test that ends the
-    /// process is worse than one that keeps memory.
-    /// </summary>
-    private static readonly ConcurrentBag<AssemblyLoadContext> s_kept = [];
+    /// <summary>The parts of .NET that can start another program or talk to one. No other part of it does, and a test looks for that in the .NET that runs.</summary>
+    internal static readonly string[] WaysOut = ["System.Diagnostics.Process", "System.IO.Pipes", "System.Net.HttpListener", "System.Net.Quic", "System.Net.Sockets"];
 
-    /// <returns>
-    /// The methods, as they are in the assemblies that are loaded already. <c>IsCertain</c> is false for one that another test may have called at the same time, because .NET does not say of
-    /// which copy it is.
-    /// </returns>
-    /// <exception cref="CodeNotReadException">The test cannot be run in this way.</exception>
-    [RequiresAssemblyFiles("The assemblies are loaded a second time from their files.")]
-    [RequiresDynamicCode("The assemblies are loaded a second time.")]
-    [RequiresUnreferencedCode("The assemblies are loaded a second time.")]
-    public static IReadOnlyCollection<(MethodBase Method, bool IsCertain)> Run(Action<string> test, string reason, ProjectAssemblies project)
+    // How the functions of the operating system begin that only look at processes. What is not among these is refused, also when a later .NET brings it.
+    private static readonly string[] s_onlyLook = ["Access", "CloseHandle", "ConvertError", "Enum", "FormatMessage", "Get", "Is", "K32", "mach_", "MultiByteToWideChar", "NtQuery", "Open", "proc_", "Query", "ReadLink", "SchedGet", "Stat", "StrError", "SysConf", "WideCharToMultiByte"];
+
+    // Questions about what is there when a test runs. In a process of its own the answer is another one.
+    private static readonly string[] s_contexts = ["Xunit.TestContext", "NUnit.Framework.TestContext", "Microsoft.VisualStudio.TestTools.UnitTesting.TestContext"];
+    private static readonly string[] s_sameEverywhere = ["get_Current", "get_CurrentContext", "get_CancellationToken", "get_Out", "get_Error", "get_Progress", "get_TestOutputHelper", "Write", "WriteLine", "SendDiagnosticMessage"];
+
+    /// <param name="test">The old test.</param>
+    /// <param name="reason">What it is given.</param>
+    /// <param name="project">Which assemblies belong to the project.</param>
+    /// <param name="code">The code of the project that is loaded here.</param>
+    /// <exception cref="CodeNotReadException">The test cannot be run in this way, or it does something that cannot be seen.</exception>
+    /// <exception cref="NotModeledException">The code of a method that ran cannot be read.</exception>
+    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
+    public static IReadOnlyCollection<CodeUse> Run(Action<string> test, string reason, ProjectAssemblies project, LoadedCode code)
     {
         if (AppContext.TryGetSwitch("System.Diagnostics.Tracing.EventSource.IsSupported", out bool isOn) && !isOn) throw new CodeNotReadException("This program is built without the events in which .NET says what it compiles.");
+        RequireSimple(test);
+        OldTestAnswer answer = OldTestProcess.Run(test, reason);
+
         Assembly tests = test.Method.Module.Assembly;
-        var copy = new Copy();
-        s_kept.Add(copy);
-        foreach (string path in Directory.GetFiles(Path.GetDirectoryName(tests.Location) ?? "", "*.dll"))
-            if (project.Contains(Path.GetFileNameWithoutExtension(path))) copy.LoadFromAssemblyPath(path);
-        MethodInfo again = (MethodInfo)copy.LoadFromAssemblyPath(tests.Location).ManifestModule.ResolveMethod(test.Method.MetadataToken)!;
-        object? self = again.IsStatic ? null : SameObject(test.Target!, again.DeclaringType!);
-        using Events events = Listen();
-        again.Invoke(self, BindingFlags.DoNotWrapExceptions, null, [reason], null);
-        events.WaitForMark(s_patience);
-        Assembly[] ofTheProject = [.. copy.Assemblies.Where(a => project.Contains(a))];
-        Compiled[] compiled = events.UntilNow();
-        AssemblyLoadContext original = AssemblyLoadContext.GetLoadContext(tests) ?? AssemblyLoadContext.Default;
-        return [.. MethodsOf([.. copy.Assemblies], ofTheProject, original, compiled, events).GroupBy(static m => m.Method).Select(static m => (m.Key, m.Any(static o => o.IsCertain)))];
+        AssemblyLoadContext context = AssemblyLoadContext.GetLoadContext(tests) ?? AssemblyLoadContext.Default;
+        string dotnet = RuntimeEnvironment.GetRuntimeDirectory();
+        var uses = new List<CodeUse>();
+        HashSet<(string, int)> all = [.. answer.Ran.Select(m => (answer.Modules[m.Module].Path, m.Token))];
+        var around = new AroundATest(test, m => all.Contains((m.Module.FullyQualifiedName, m.MetadataToken)), code);
+        // Only to look at what ran. It brings nothing in by name.
+        using var library = new CodeLibrary(static _ => null);
+        foreach (IGrouping<int, OldTestMethod> part in answer.Ran.GroupBy(static m => m.Module))
+        {
+            OldTestModule module = answer.Modules[part.Key];
+            bool isOfDotnet = module.Path.StartsWith(dotnet, StringComparison.Ordinal);
+            if (!isOfDotnet) RequireNone(part.Where(static m => m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
+            if (module.IsDynamic) continue;
+            if (isOfDotnet && !WaysOut.Contains(Path.GetFileNameWithoutExtension(module.Path))) continue;
+            if (!File.Exists(module.Path)) throw new CodeNotReadException($"The old test runs {part.First().Name}, which does not come from a file that is there{(module.Path.Length == 0 ? "" : ": " + module.Path)}. {Nobody}");
+            CodeAssembly read = library.Open(module.Path);
+            CilMethod[] ran = [.. part.Where(static m => !m.IsNative).Select(m => new CilMethod(read, (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.Token)))];
+            bool isOfTests = read.ModuleId == tests.ManifestModule.ModuleVersionId, isOfProject = project.Contains(read.Name);
+            RequireNone(ran.SelectMany(m => WaysOutOf(m, isOfDotnet)), isOfDotnet ? "starts another program, or talks to one" : "calls something that is not .NET");
+            if ((isOfTests || isOfProject) && ran.Select(AskedFor).FirstOrDefault(static a => a is not null) is { } asked)
+                throw new CodeNotReadException($"The old test {asked}. That can be something else when it runs with other tests, and then the test can run something else.");
+            if (isOfTests && ran.Select(static m => NotWaitedFor.In(m) is { } way ? $"{m.Display} {way}" : null).FirstOrDefault(static w => w is not null) is { } unwaited)
+                throw new CodeNotReadException($"In the old test {unwaited}. What that still runs when the test has ended is not seen. Let the test wait for it.");
+            if (isOfProject) uses.AddRange(ran.Where(m => !around.OnlyMakesTheObject(m)).Select(m => code.UseOf(m, context)).OfType<CodeUse>());
+        }
+        // Everything above is about what ran. This is about what did not.
+        around.RequireNothing();
+        return uses;
     }
 
-    /// <summary>
-    /// Events that do arrive. On a busy machine .NET now and then hands on nothing to a listener that begins just after another one has ended. Nothing has run yet, so a new one loses nothing.
-    /// </summary>
-    [RequiresDynamicCode("It compiles a method.")]
-    private static Events Listen()
+    private static void RequireNone(IEnumerable<string> ways, string does)
     {
-        const int Tries = 3;
-        for (int i = 1; ; i++)
-        {
-            var events = new Events();
-            try
-            {
-                events.WaitForMark(s_patience / Tries);
-                return events;
-            }
-            catch (CodeNotReadException) when (i < Tries)
-            {
-                events.Dispose();
-            }
-            catch
-            {
-                events.Dispose();
-                throw;
-            }
-        }
+        string all = string.Join(", ", ways.Distinct());
+        if (all.Length > 0) throw new CodeNotReadException($"The old test {does}: {all}. {Nobody}");
     }
 
-    /// <summary>The object of a lambda without variables, or one of a test class that needs nothing.</summary>
-    [RequiresUnreferencedCode("It calls a constructor that nothing else has to name.")]
-    private static object SameObject(object self, Type type)
+    /// <summary>One method that another process can find and call, and for an object one that it can make.</summary>
+    [RequiresUnreferencedCode("It looks for a constructor.")]
+    private static void RequireSimple(Action<string> test)
     {
-        ConstructorInfo? make = type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, []);
-        if (make is null || type.Name.Contains("DisplayClass", StringComparison.Ordinal))
-            throw new CodeNotReadException($"To run the old test a second time, an object of {self.GetType().Name} is needed, and only the test itself can make one. "
-                + "Give Otherwise a lambda that uses no variables and nothing of the test class.");
-        return make.Invoke(null);
+        if (!test.HasSingleTarget) throw new CodeNotReadException("Otherwise has more than one old test. Give it one lambda that calls them all.");
+        if (test.Method is { IsGenericMethod: true } || test.Method.DeclaringType is null || test.Method.IsStatic != test.Target is null)
+            throw new CodeNotReadException("Otherwise has a method that only this program can call. Give it a lambda, such as static _ => OldTest().");
+        if (test.Target?.GetType() is not { } type) return;
+        if (type.Name.Contains("DisplayClass", StringComparison.Ordinal))
+            throw new CodeNotReadException("The old test runs in a process of its own, and what its lambda has taken from this one is not there. Give Otherwise a lambda that uses no variables and nothing of the test class.");
+        if (type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, []) is null)
+            throw new CodeNotReadException($"The old test runs in a process of its own, and that needs an object of {type.Name}. Only the test itself can make one, since its constructor asks for something. {OldTestObject.Advice(type, "...")}");
     }
 
-    /// <summary>
-    /// The project's assemblies once more. All others are shared. Each method of such a copy is compiled when it is called, and .NET says so. In one that cannot be collected it would take code that is in the
-    /// file already (ReadyToRun) and say nothing.
-    /// </summary>
-    private sealed class Copy() : AssemblyLoadContext("The old test", isCollectible: true)
+    internal static bool OnlyLooks(string function) => s_onlyLook.Any(l => function.Replace("SystemNative_", "", StringComparison.Ordinal).StartsWith(l, StringComparison.Ordinal));
+
+    /// <summary>The functions outside of .NET that a method calls. Of .NET's own only those count that do more than look.</summary>
+    private static IEnumerable<string> WaysOutOf(CilMethod method, bool isOfDotnet)
     {
-        protected override Assembly? Load(AssemblyName assemblyName) => Assemblies.FirstOrDefault(a => a.GetName().Name == assemblyName.Name);
+        if (method.Address == 0) yield break;
+        MetadataReader metadata = method.Assembly.Metadata;
+        foreach (CilInstruction instruction in CodeOf(method))
+        {
+            if (instruction.Operation == ILOpCode.Calli && !isOfDotnet
+                && metadata.GetStandaloneSignature((StandaloneSignatureHandle)CilStack.TokenOf(instruction)).DecodeMethodSignature(method.Assembly.Types, CilContext.None).Header.CallingConvention is not (SignatureCallingConvention.Default or SignatureCallingConvention.VarArgs))
+                yield return $"a function by its address in {method.Display}";
+            if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Ldftn) || CilStack.TokenOf(instruction) is not { Kind: HandleKind.MethodDefinition } called) continue;
+            MethodDefinition named = metadata.GetMethodDefinition((MethodDefinitionHandle)called);
+            if ((named.Attributes & MethodAttributes.PinvokeImpl) == 0) continue;
+            string function = metadata.GetString(named.GetImport().Name);
+            if (!isOfDotnet || method.Assembly.Name != WaysOut[0] || !OnlyLooks(function))
+                yield return $"{function} in {method.Display}";
+        }
     }
 
-    /// <summary>
-    /// The methods of the copies among those that were compiled. Other tests may run at the same time and use the assemblies that were loaded first. What is compiled for them is
-    /// of other modules.
-    /// </summary>
-    [RequiresDynamicCode("It compiles a method.")]
-    [RequiresUnreferencedCode("It looks for methods by their names.")]
-    private static IEnumerable<(MethodBase Method, bool IsCertain)> MethodsOf(Assembly[] copies, Assembly[] ofTheProject, AssemblyLoadContext original, Compiled[] compiled, Events events)
+    /// <summary>What a method asks for that other tests, or the runner of the tests, can have put there. Or null.</summary>
+    private static string? AskedFor(CilMethod method)
     {
-        // The assembly of the tests is one of them. A method of the project can have become part of a method there.
-        Assembly[] used = [.. copies.Where(a => compiled.Any(m => TypeOf(a, m.Type) is not null))], named = [.. used.Intersect(ofTheProject)];
-        ulong[] modules = [.. used.Select(a => events.ModuleOf(a, compiled))];
-        Assembly[] shared = [.. AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic && !copies.Any(c => c.GetName().Name == a.GetName().Name))];
-        // Without the number of a module, the names decide alone. That can only be too much.
-        bool isExact = !modules.Contains(0UL);
-        foreach (Compiled method in compiled)
+        if (method.Address == 0) return null;
+        MetadataReader metadata = method.Assembly.Metadata;
+        foreach (CilInstruction instruction in CodeOf(method))
         {
-            bool isCertain = method.Module != 0 && modules.Contains(method.Module), isOfOthers = isExact && method.Module != 0 && !isCertain;
-            // Code of .NET, which all tests share, can have a method of the project in it. Its module does not say for whom.
-            if (isOfOthers && (method.Within is null || (used.Any(a => TypeOf(a, method.Within) is not null) && !shared.Any(a => TypeOf(a, method.Within) is not null)))) continue;
-            foreach (Assembly copy in named)
-            {
-                if (TypeOf(copy, method.Type) is not { } declaring || original.LoadFromAssemblyName(copy.GetName()).GetType(declaring.FullName!) is not { } known) continue;
-                foreach (MethodBase one in known.GetMembers(Declared).OfType<MethodBase>())
-                    if (one.Name == method.Name && (method.Token == 0 || one.MetadataToken == method.Token)) yield return (one, isCertain);
-            }
+            if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Callvirt) || CilStack.TokenOf(instruction) is not { Kind: HandleKind.MemberReference } called) continue;
+            MemberReference member = metadata.GetMemberReference((MemberReferenceHandle)called);
+            string type = method.Assembly.NameOf(member.Parent), name = metadata.GetString(member.Name);
+            if (name == "GetData" && type is "System.AppContext" or "System.AppDomain") return $"calls {type}.{name} in {method.Display}";
+            if (s_contexts.Contains(type) && !s_sameEverywhere.Contains(name)) return $"asks {type} for {name} in {method.Display}";
         }
+        return null;
     }
 
-    private const BindingFlags Declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-
-    /// <param name="assembly">Where it is defined.</param>
-    /// <param name="name">As in an event. Of a generic type the arguments follow the name.</param>
-    [RequiresUnreferencedCode("It looks for a type by its name.")]
-    private static Type? TypeOf(Assembly assembly, string name) => name.IndexOf('[', StringComparison.Ordinal) is >= 0 and int end ? assembly.GetType(name[..end]) : assembly.GetType(name);
-
-    /// <summary>A method that .NET has compiled.</summary>
-    /// <param name="Type">The type it is in, as the event writes it.</param>
-    /// <param name="Name">Its name there.</param>
-    /// <param name="Token">0 for a method that became part of another one: the events give only its name, and then all of that name count.</param>
-    /// <param name="Method">The number that .NET has given to the method, 0 for one that became part of another.</param>
-    /// <param name="Module">The number of the module that it is in. For a method that became part of another, the module of that one. 0 when it is not certain.</param>
-    /// <param name="Within">The type of the method that it became part of.</param>
-    private readonly record struct Compiled(string Type, string Name, int Token, ulong Method, ulong Module, string? Within);
-
-    /// <summary>A method that a thread has begun to compile.</summary>
-    private readonly record struct Begun(string Type, string Name, ulong Method, ulong Module);
-
-    /// <summary>What .NET compiles from now on, in this whole process.</summary>
-    private sealed class Events : EventListener
-    {
-        private const EventKeywords JustInTime = (EventKeywords)0x10, Inlining = (EventKeywords)0x1000;
-
-        private readonly ConcurrentQueue<Compiled> _compiled = [];
-
-        /// <summary>For each thread, the methods that it has begun to compile and not ended. To compile one, .NET may have to run others first, and compile them on the same thread.</summary>
-        private readonly ConcurrentDictionary<long, ImmutableList<Begun>> _begun = [];
-        private readonly ConcurrentDictionary<string, TaskCompletionSource> _marks = [];
-
-        public Events()
-        {
-            foreach (EventSource source in EventSource.GetSources())
-                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, JustInTime | Inlining);
-        }
-
-        /// <summary>The events arrive later, but in order. So everything that came before is here when a method that nobody else has is here.</summary>
-        [RequiresDynamicCode("It compiles a method.")]
-        public void WaitForMark(TimeSpan patience)
-        {
-            string name = "Mark" + Guid.NewGuid().ToString("N");
-            // The event may still come when nobody waits for it any more.
-            var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _marks[name] = seen;
-            var mark = new DynamicMethod(name, typeof(void), []);
-            mark.GetILGenerator().Emit(OpCodes.Ret);
-            mark.CreateDelegate<Action>()();
-            if (!seen.Task.Wait(patience)) throw new CodeNotReadException("The events in which .NET says what it compiles do not arrive.");
-            _marks.TryRemove(name, out _);
-        }
-
-        protected override void OnEventWritten(EventWrittenEventArgs eventData)
-        {
-            if (eventData.PayloadNames is not { } names || eventData.Payload is not { } values) return;
-            object? Value(string name) => names.IndexOf(name) is >= 0 and int at ? values[at] : null;
-            string Text(string name) => Value(name) as string ?? "";
-            if (eventData.EventName?.StartsWith("MethodLoadVerbose", StringComparison.Ordinal) == true)
-            {
-                string type = Text("MethodNamespace"), name = Text("MethodName");
-                if (_marks.TryGetValue(name, out TaskCompletionSource? mark)) mark.TrySetResult();
-                ulong method = Value("MethodID") as ulong? ?? 0;
-                _compiled.Enqueue(new(type, name, (int)(Value("MethodToken") as uint? ?? 0), method, Value("ModuleID") as ulong? ?? 0, null));
-                if (_begun.TryGetValue(eventData.OSThreadId, out var begun) && begun.FindLastIndex(b => b.Method == method) is >= 0 and int ended) _begun[eventData.OSThreadId] = begun.RemoveAt(ended);
-            }
-            else if (eventData.EventName?.StartsWith("MethodJittingStarted", StringComparison.Ordinal) == true)
-            {
-                var one = new Begun(Text("MethodNamespace"), Text("MethodName"), Value("MethodID") as ulong? ?? 0, Value("ModuleID") as ulong? ?? 0);
-                _begun.AddOrUpdate(eventData.OSThreadId, _ => [one], (_, all) => all.Add(one));
-            }
-            else if (eventData.EventName?.StartsWith("MethodJitInliningSucceeded", StringComparison.Ordinal) == true)
-            {
-                string within = Text("MethodBeingCompiledNamespace"), its = Text("MethodBeingCompiledName");
-                // Begun before anybody listened, and so before the old test ran.
-                if (!_begun.TryGetValue(eventData.OSThreadId, out var begun) || begun.IsEmpty) return;
-                // The event does not say which module the whole is in. The one at the beginning did. When that is not certain, the names decide.
-                ulong[] modules = [.. begun.Where(b => b.Type == within && b.Name == its).Select(static b => b.Module).Distinct()];
-                _compiled.Enqueue(new(Text("InlineeNamespace"), Text("InlineeName"), 0, 0, modules.Length == 1 ? modules[0] : 0, within));
-            }
-        }
-
-        /// <summary>All of now. Nothing here waits for a method that is still being compiled, for its beginning has said already whose it is.</summary>
-        public Compiled[] UntilNow() => [.. _compiled];
-
-        /// <summary>The number that .NET has given to the module of an assembly, 0 when that cannot be found out. A method tells it, and if none was compiled, one is.</summary>
-        [RequiresUnreferencedCode("It looks at the methods of an assembly.")]
-        [RequiresDynamicCode("It compiles a method.")]
-        public ulong ModuleOf(Assembly assembly, Compiled[] compiled)
-        {
-            if (Among(compiled) is not 0 and ulong found) return found;
-            MethodBase? one = assembly.GetTypes().Where(static t => !t.ContainsGenericParameters).SelectMany(static t => t.GetMembers(Declared).OfType<MethodBase>())
-                .FirstOrDefault(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null);
-            if (one is null) return 0;
-            RuntimeHelpers.PrepareMethod(one.MethodHandle);
-            WaitForMark(s_patience);
-            return Among([.. _compiled]);
-
-            ulong Among(Compiled[] all) => all.FirstOrDefault(m => m.Token != 0 && m.Method != 0 && TypeOf(assembly, m.Type) is { ContainsGenericParameters: false } type
-                && type.GetMembers(Declared).OfType<MethodBase>().Any(o => o.MetadataToken == m.Token && !o.ContainsGenericParameters && (ulong)o.MethodHandle.Value == m.Method)).Module;
-        }
-    }
+    private static List<CilInstruction> CodeOf(CilMethod method) => CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display);
 }

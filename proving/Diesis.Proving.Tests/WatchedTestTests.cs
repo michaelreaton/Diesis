@@ -12,20 +12,11 @@ using static Diesis.Proving.Tests.CodeProofsTests;
 
 namespace Diesis.Proving.Tests;
 
-/// <summary>
-/// Runs alone. What an old test runs is known by what .NET compiles meanwhile. When .NET makes a method part of a dynamic one, as a test does that calls the samples in this way, it does not say of which
-/// copy of the assembly the method is. Then its name decides, and it is counted, which can only be too much.
-/// </summary>
-[CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class CompilationGroup
-{
-    public const string Name = "what .NET compiles (not parallel)";
-}
-
-/// <summary>Old tests that run once more, to find out what they call. Those here that need others at the same time bring them.</summary>
-[Collection(CompilationGroup.Name)]
+/// <summary>Old tests that run once more, each in a process of its own, to find out what they call.</summary>
 public class WatchedTestTests
 {
+    private static readonly string[] s_atOnce = ["SignThroughHelpers", "SignAndName", "Later", "SignAndName", "InGenericType", "SignThroughHelpers"];
+
     internal static ClaimResult Run(string oldTest, params Type[] apart)
     {
         (string states, string print) = Agreed("Claims.sign_is_one_of_three");
@@ -43,55 +34,54 @@ public class WatchedTestTests
     {
         ClaimResult result = Run(oldTest);
         Assert.True(result.Status == ClaimStatus.Proved, result.Message);
-        // The second time has a copy of its own again.
+        // The second time has a process of its own again.
         Assert.Equal(ClaimStatus.Proved, Run(oldTest).Status);
     }
 
-    /// <summary>Test classes run side by side, so while an old test runs, .NET compiles methods of the same names for other tests.</summary>
-    [Fact]
-    public void What_other_tests_run_at_the_same_time_is_not_counted()
+    /// <summary>Test classes run side by side, so while an old test runs, other tests call methods of the same names here.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_other_tests_run_at_the_same_time_is_not_counted(bool fromDynamicCode)
     {
-        int calls = 0;
-        AppContext.SetData("Diesis.Samples.Others", () =>
+        using var stop = new CancellationTokenSource();
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var others = Task.Factory.StartNew(() =>
         {
-            var others = LoadedCopies.New("others");
-            Type integers = others.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers", throwOnError: true)!;
-            Assert.Equal(3, integers.GetMethod("Midpoint")!.Invoke(null, [2, 4]));
-            calls++;
-        });
-        try
-        {
-            ClaimResult result = Run("SignWhileOthersRun");
-            Assert.True(result.Status == ClaimStatus.Proved, result.Message);
-            Assert.Equal(1, calls);
-        }
-        finally
-        {
-            AppContext.SetData("Diesis.Samples.Others", null);
-        }
-    }
+            // One copy after another, so that .NET compiles the method again and again. They stay, so there is an end.
+            for (int i = 0; i < 50 && !stop.IsCancellationRequested; i++)
+            {
+                MethodInfo midpoint = LoadedCopies.New("others").LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers", throwOnError: true)!.GetMethod("Midpoint")!;
+                Assert.Equal(3, fromDynamicCode ? FromDynamicCode(midpoint) : midpoint.Invoke(null, [2, 4]));
+                begun.TrySetResult();
+            }
+        }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        await begun.Task;
+        ClaimResult result = Run("SignThroughHelpers");
+        await stop.CancelAsync();
+        await others;
+        Assert.True(result.Status == ClaimStatus.Proved, result.Message);
 
-    /// <summary>Here .NET names the small method that became part of a dynamic one, but not the copy of the project that it is from. So it is counted, and the message says that it may not be the old test's.</summary>
-    [Fact]
-    public void A_method_that_another_test_may_have_called_is_named_as_such()
-    {
-        AppContext.SetData("Diesis.Samples.Others", static () =>
+        static int FromDynamicCode(MethodInfo midpoint)
         {
-            var others = LoadedCopies.New("others");
-            MethodInfo midpoint = others.LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType("Diesis.Samples.Integers", throwOnError: true)!.GetMethod("Midpoint")!;
             var call = new DynamicMethod("call", typeof(int), [], typeof(WatchedTestTests).Module, skipVisibility: true);
             ILGenerator code = call.GetILGenerator();
             code.Emit(OpCodes.Ldc_I4_2);
             code.Emit(OpCodes.Ldc_I4_4);
             code.Emit(OpCodes.Call, midpoint);
             code.Emit(OpCodes.Ret);
-            Assert.Equal(3, call.CreateDelegate<Func<int>>()());
-        });
+            return call.CreateDelegate<Func<int>>()();
+        }
+    }
+
+    /// <summary>A delegate that another test has left in a place that all share. In a process of its own the old test does not find it, and it would seem to do less than it does.</summary>
+    [Fact]
+    public void A_test_that_asks_for_what_others_have_left_is_not_replaced()
+    {
+        AppContext.SetData("Diesis.Samples.Others", static () => { });
         try
         {
-            ClaimResult result = Run("SignWhileOthersRun");
-            Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], LeftOut(result));
-            Assert.Contains("another test that ran at the same time and called Diesis.Samples.Integers.Midpoint(int, int)", result.Message, StringComparison.Ordinal);
+            Assert.Contains("calls System.AppContext.GetData in Diesis.Samples.OldTests.OldTests.SignWhileOthersRun()", Refused("SignWhileOthersRun"), StringComparison.Ordinal);
         }
         finally
         {
@@ -99,7 +89,16 @@ public class WatchedTestTests
         }
     }
 
-    /// <summary>.NET says of which module a method is when it has compiled it. When the old test ends, it may be in the middle of one that another test has called.</summary>
+    private static string Refused(string oldTest) => Assert.Throws<CodeProofException>(() => Run(oldTest)).Message;
+
+    [Fact]
+    public async Task Several_old_tests_can_run_at_the_same_time()
+    {
+        ClaimResult[] all = await Task.WhenAll(s_atOnce.Select(static name => Task.Run(() => Run(name))));
+        Assert.Equal(s_atOnce.Select(static name => name == "SignAndName" ? ClaimStatus.DoesNotReplace : ClaimStatus.Proved), all.Select(static r => r.Status));
+    }
+
+    /// <summary>.NET says of which module a method is when it has compiled it. When the old test ends, it may be in the middle of one that another test has called. That is another process, and here nobody hears of it.</summary>
     [Fact]
     public async Task What_is_still_being_compiled_for_other_tests_is_not_counted()
     {
@@ -117,7 +116,7 @@ public class WatchedTestTests
         }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
         try
         {
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < 3; i++)
                 Assert.Equal(["Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()"], LeftOut(Run("SignAndHidden", Sample("Shelf"))));
         }
         finally
@@ -151,9 +150,96 @@ public class WatchedTestTests
         Assert.Equal(["Diesis.Samples.Payment.new(long, string)"], LeftOut(result));
     }
 
+    /// <summary>However the test gets at the assembly, and whoever looks for the class, there is one process and one copy.</summary>
+    [Theory]
+    [InlineData("SignAndLoadedFirst")]
+    [InlineData("SignAndFile")]
+    [InlineData("SignAndUsual")]
+    [InlineData("SignAndName")]
+    [InlineData("SignAndExpression")]
+    [InlineData("SignAndHandle")]
+    [InlineData("SignAndConverter")]
+    [InlineData("SignAfterHidden")]
+    [InlineData("SignAndFinalizer")]
+    public void A_method_that_the_old_test_finds_by_its_name_is_found(string oldTest)
+    {
+        string[] found = LeftOut(Run(oldTest, Sample("Counter")));
+        Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], found);
+    }
+
+    /// <summary>What nobody can see is refused, and the message names it.</summary>
+    [Theory]
+    [InlineData("SignAndBytes", "runs Diesis.Samples.Integers.", "which does not come from a file that is there")]
+    [InlineData("SignAndProcess", "starts another program, or talks to one: ", "Nobody can see what runs there")]
+#if NET11_0_OR_GREATER
+    [InlineData("SignAndRun", "starts another program, or talks to one: ", "Nobody can see what runs there")]
+    [InlineData("SignAndForget", "starts another program, or talks to one: ", "Nobody can see what runs there")]
+#endif
+    [InlineData("SignAndNotWaited", "SignAndNotWaited() throws away the Task of Run", "Let the test wait for it.")]
+    public void A_test_that_can_run_more_than_anybody_sees_is_not_replaced(string oldTest, string what, string why)
+    {
+        string message = Refused(oldTest);
+        Assert.Contains(what, message, StringComparison.Ordinal);
+        Assert.Contains(why, message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Another_build_of_the_project_is_not_taken_for_the_one_that_is_loaded()
+        => Assert.Contains("is another build of Diesis.Samples than the one that is loaded", Refused("SignAndOtherBuild"), StringComparison.Ordinal);
+
+    /// <summary>A function outside of .NET can start a program, or anything else. Nobody reads its code.</summary>
+    [Theory]
+    [InlineData("SignAndNative")]
+    [InlineData("SignAndHiddenNative")]
+    public void A_test_that_calls_a_native_function_is_not_replaced(string oldTest)
+    {
+        string expected = oldTest == "SignAndNative" ? $"{(OperatingSystem.IsWindows() ? "GetTickCount" : "getpid")} in Diesis.Samples.OldTests.OldTests.SignAndNative()"
+            : $"Diesis.Samples.OldTests.Native.{(OperatingSystem.IsWindows() ? "OfWindows" : "OfOthers")}";
+        Assert.Contains("calls something that is not .NET: " + expected, Refused(oldTest), StringComparison.Ordinal);
+    }
+
+    /// <summary>To look at a process starts none.</summary>
+    [Fact]
+    public void A_test_that_only_looks_at_its_process_is_replaced()
+    {
+        ClaimResult result = Run("SignAndOwnProcess");
+        Assert.True(result.Status == ClaimStatus.Proved, result.Message);
+    }
+
+    [Theory]
+    [InlineData("SignForIntegers")]
+    [InlineData("SignOfFreshObject")]
+    [InlineData("SignOfAnObject")]
+    [InlineData("SignOfFreshTime")]
+    public void A_test_of_an_object_like_any_other_of_its_class_is_replaced(string oldTest)
+    {
+        ClaimResult result = Run(oldTest);
+        Assert.True(result.Status == ClaimStatus.Proved, result.Message);
+    }
+
+    /// <summary>The process makes an object with the constructor. This one can be another, and then the test would do something else.</summary>
+    [Theory]
+    [InlineData("SignOfGivenObject", "is not as its constructor makes one", "new SignOfGivenObject().OldTest()")]
+    [InlineData("SignOfGivenTime", "is not as its constructor makes one", "new SignOfGivenTime().OldTest()")]
+    [InlineData("SignOfGivenList", "has something in SignOfGivenList._numbers", "new SignOfGivenList().OldTest()")]
+    public void A_test_of_an_object_that_can_be_another_is_not_replaced(string oldTest, string why, string advice)
+    {
+        string message = Refused(oldTest);
+        Assert.Contains(why, message, StringComparison.Ordinal);
+        Assert.Contains($"Let Otherwise make it, as in static _ => {advice}.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Two_old_tests_in_one_delegate_are_not_replaced()
+    {
+        (string states, string print) = Agreed("Claims.sign_is_one_of_three");
+        CodeClaim two = new() { Theorem = "Claims.sign_is_one_of_three", States = states, Fingerprint = print, About = [Method("Sign")], Otherwise = Old("SignAndHidden") + Old("Sign") };
+        Assert.Contains("more than one old test", Assert.Throws<CodeProofException>(() => CodeProofsTests.Proofs.CheckByRunning(two)).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void What_the_old_test_throws_is_not_hidden_when_it_runs()
-        => Assert.Equal("The old test failed.", Assert.Throws<InvalidOperationException>(static () => Run("SignAndFail")).Message);
+        => Assert.Contains("System.InvalidOperationException: The old test failed.", Refused("SignAndFail"), StringComparison.Ordinal);
 
     [Fact]
     public void A_test_that_needs_variables_cannot_be_run_again()

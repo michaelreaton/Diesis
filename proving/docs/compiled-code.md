@@ -57,7 +57,25 @@ needs a theorem that no model can have, about the method of the interface, and t
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
 For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
-When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
+
+**`CheckByRunning` gives the old test a process of its own.** It starts the same .NET with the same assemblies, and nothing but this test runs there. .NET compiles each method when it is first called, and says so, for the methods
+of your project, of packages and of .NET itself. So it does not matter who calls a method and how it was found. Diesis counts: when .NET has compiled one method more than it has told, there is no answer.
+One call for a small test took 1 to 2 seconds on a busy machine, and less than 0.1 before, with .NET 10 and with .NET 11. The process used 0.85 seconds of processor time and 280 MB of memory.
+
+What nobody can see there is refused. The message names it, and often says what to write:
+
+| The old test | Write |
+| --- | --- |
+| is called for an object that can have something in it: `Otherwise = tests.OldTest` | `static _ => new PricingTests().OldTest()` |
+| stands in a class with `[SetUp]`, `[TestInitialize]`, `Dispose`, `IAsyncLifetime`, a fixture or a constructor that does something | a lambda that calls these, too, or a class of its own for the claim and the old test |
+| stands in a project with `[AssemblyInitialize]`, or below a `[SetUpFixture]` | a lambda that calls that, too |
+| throws a `Task` away, or is `async void` | `static _ => OldTestAsync().GetAwaiter().GetResult()` |
+| starts a program, talks to one through a socket or a pipe, or calls a native library | nothing: it stays a test |
+| loads an assembly from bytes | `Assembly.LoadFrom` with its file |
+| asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
+
+The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. Two things it does not see: what a thread of the test still does when the test has ended, and what the
+test would do only after another one, since here it runs alone. `Verify` and `Check` refuse an `Otherwise` that throws a `Task` away, too. We have tried this with xUnit, NUnit and MSTest, and with no other framework.
 
 **Code in the test project counts as a part of the test.** A condition that stands beside the test is fine, and the theorem can speak about it. But if the product itself is in the same project as its tests,
 `Verify` cannot tell the two apart, and does not report a method of the product that the theorem leaves out. Keep the product in a project of its own.
