@@ -30,6 +30,8 @@ public class WatchedTestTests
     [InlineData("SignThroughHelpers")]
     [InlineData("Later")]
     [InlineData("InGenericType")]
+    [InlineData("SignAndWaited")]
+    [InlineData("SignWithConsole")]
     public void A_test_that_runs_nothing_else_is_replaced(string oldTest)
     {
         ClaimResult result = Run(oldTest);
@@ -88,6 +90,16 @@ public class WatchedTestTests
             AppContext.SetData("Diesis.Samples.Others", null);
         }
     }
+
+    /// <summary>A framework can have the questions in one type and the answers in another.</summary>
+    [Theory]
+    [InlineData("Xunit.ITestContext", "get_Test", true)]
+    [InlineData("Xunit.TestContextExtensions", "GetFixture", true)]
+    [InlineData("NUnit.Framework.TestContext.TestAdapter", "get_Name", true)]
+    [InlineData("Xunit.TestContext", "get_Current", false)]
+    [InlineData("Xunit.ITestContext", "get_CancellationToken", false)]
+    [InlineData("Diesis.Samples.Shelf", "get_Test", false)]
+    public void A_question_to_the_framework_about_the_run_is_noticed(string type, string name, bool isAbout) => Assert.Equal(isAbout, WatchedTest.IsAboutTheRun(type, name));
 
     private static string Refused(string oldTest) => Assert.Throws<CodeProofException>(() => Run(oldTest)).Message;
 
@@ -161,6 +173,7 @@ public class WatchedTestTests
     [InlineData("SignAndConverter")]
     [InlineData("SignAfterHidden")]
     [InlineData("SignAndFinalizer")]
+    [InlineData("SignAndFinalizers")]
     public void A_method_that_the_old_test_finds_by_its_name_is_found(string oldTest)
     {
         string[] found = LeftOut(Run(oldTest, Sample("Counter")));
@@ -175,7 +188,23 @@ public class WatchedTestTests
     [InlineData("SignAndRun", "starts another program, or talks to one: ", "Nobody can see what runs there")]
     [InlineData("SignAndForget", "starts another program, or talks to one: ", "Nobody can see what runs there")]
 #endif
-    [InlineData("SignAndNotWaited", "SignAndNotWaited() throws away the Task of Run", "Let the test wait for it.")]
+    [InlineData("SignAndNotWaited", "something that it has begun goes on: ", "Let the test wait for it")]
+    [InlineData("SignAndOperation", "goes on: Async: <Tomorrow>", "a Task.Delay that nobody needs any more ends with its CancellationToken")]
+    [InlineData("SignAndConfigured", "goes on: Async: <Tomorrow>", "Let the test wait for it")]
+    [InlineData("SignAndTimer", "goes on: a timer.", "a Timer and a CancellationTokenSource with a time end with Dispose")]
+    [InlineData("SignAndQueue", "goes on: work of the thread pool.", "Let the test wait for it")]
+    [InlineData("SignAndThread", "goes on: a thread.", "Let the test wait for it")]
+    [InlineData("SignAndUnseenThread", "goes on: a thread.", "Let the test wait for it")]
+    [InlineData("SignAndFinalizerWithTimer", "goes on: a timer.", "Let the test wait for it")]
+    [InlineData("SignAndFinalizersForEver", "finalizers that make new ones again and again", "Nobody can see what the last one runs")]
+    [InlineData("SignAndLibrary", "calls something that is not .NET: System.Runtime.InteropServices.NativeLibrary.TryLoad", "Nobody can see what runs there")]
+    [InlineData("SignAndDelegateOfAddress", "calls something that is not .NET: System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer", "Nobody can see what runs there")]
+    [InlineData("SignAndAddress", "calls something that is not .NET: a function by its address in Diesis.Samples.OldTests.OldTests.SignAndAddress()", "Nobody can see what runs there")]
+    [InlineData("SignAndWrittenAddress", "calls something that is not .NET: System.Reflection.Emit.DynamicILGenerator.EmitCalli", "Nobody can see what runs there")]
+    [InlineData("SignAndEndOfProcess", "gives .NET something to call at another time: System.AppDomain.add_ProcessExit", "Nobody can see what runs there")]
+    [InlineData("SignAndUnloading", "gives .NET something to call at another time: System.Runtime.Loader.AssemblyLoadContext.add_Unloading", "Nobody can see what runs there")]
+    [InlineData("SignAndHandleOfTheSystem", "gives .NET something to call at another time: System.Threading.ThreadPool.RegisterWaitForSingleObject", "Nobody can see what runs there")]
+    [InlineData("SignAndSignal", "gives .NET something to call at another time: System.Runtime.InteropServices.PosixSignalRegistration.", "Nobody can see what runs there")]
     public void A_test_that_can_run_more_than_anybody_sees_is_not_replaced(string oldTest, string what, string why)
     {
         string message = Refused(oldTest);
@@ -211,6 +240,7 @@ public class WatchedTestTests
     [InlineData("SignOfFreshObject")]
     [InlineData("SignOfAnObject")]
     [InlineData("SignOfFreshTime")]
+    [InlineData("SignOfFreshValue")]
     public void A_test_of_an_object_like_any_other_of_its_class_is_replaced(string oldTest)
     {
         ClaimResult result = Run(oldTest);
@@ -221,6 +251,10 @@ public class WatchedTestTests
     [Theory]
     [InlineData("SignOfGivenObject", "is not as its constructor makes one", "new SignOfGivenObject().OldTest()")]
     [InlineData("SignOfGivenTime", "is not as its constructor makes one", "new SignOfGivenTime().OldTest()")]
+    [InlineData("SignOfGivenStruct", "is not as its constructor makes one", "new SignOfGivenValue().OldTest()")]
+    [InlineData("SignOfGivenNumber", "is not as its constructor makes one", "new SignOfGivenValue().OldTest()")]
+    [InlineData("SignOfGivenRate", "is not as its constructor makes one", "new SignOfGivenValue().OldTest()")]
+    [InlineData("SignOfGivenText", "is not as its constructor makes one", "new SignOfGivenValue().OldTest()")]
     [InlineData("SignOfGivenList", "has something in SignOfGivenList._numbers", "new SignOfGivenList().OldTest()")]
     public void A_test_of_an_object_that_can_be_another_is_not_replaced(string oldTest, string why, string advice)
     {

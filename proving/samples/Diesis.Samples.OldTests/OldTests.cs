@@ -11,6 +11,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Threading;
@@ -170,6 +171,15 @@ internal sealed class OldTests
 
     public static Task<int> LaterWithNumber() => Task.Run(static () => Integers.Sign(7));
 
+    /// <summary>Nobody can wait for this one, and a test framework waits for it all the same.</summary>
+    public static async void LaterAndSilent() => await Later();
+
+    public static void Wait(Task later, out int done)
+    {
+        later.GetAwaiter().GetResult();
+        done = 1;
+    }
+
     public static void Iterated() => Require(Signs().Sum() == 0);
 
     private static IEnumerable<int> Signs()
@@ -297,14 +307,171 @@ internal sealed class OldTests
     public static void SignAndFinalizer()
     {
         Sign();
-        Require(new LooksAtTheEnd().ToString() is not null);
+        Require(new LooksAtTheEnd(0).ToString() is not null);
     }
 
-    /// <summary>It ends before the other half has run, and passes whatever comes out there.</summary>
+    /// <summary>The finalizer makes another such object, and only the last one calls the method.</summary>
+    public static void SignAndFinalizers()
+    {
+        Sign();
+        Require(new LooksAtTheEnd(3).ToString() is not null);
+    }
+
+    /// <summary>For the console .NET gives something to the operating system that it can call, and that runs nothing of a project.</summary>
+    public static void SignWithConsole()
+    {
+        Sign();
+        Console.WriteLine(Console.In.ReadLine());
+    }
+
+    public static void SignAndFinalizerWithTimer()
+    {
+        Sign();
+        Require(new BeginsAtTheEnd().ToString() is not null);
+    }
+
+    public static void SignAndFinalizersForEver()
+    {
+        Sign();
+        Require(new NeverEnds().ToString() is not null);
+    }
+
+    /// <summary>These end before something that they have begun, and pass whatever comes out there. In none of them does a Task get lost in the code.</summary>
     public static void SignAndNotWaited()
     {
         Sign();
-        _ = Task.Run(static () => Midpoint(Assembly.Load("Diesis.Samples")));
+        _ = Task.Run(WaitForEver);
+    }
+
+    public static void SignAndOperation()
+    {
+        Sign();
+        Task kept = Tomorrow();
+        s_kept = kept;
+        Require(!kept.IsFaulted);
+    }
+
+    public static void SignAndConfigured()
+    {
+        Sign();
+        _ = Tomorrow().ConfigureAwait(false);
+    }
+
+    public static void SignAndTimer()
+    {
+        Sign();
+        s_kept = new Timer(static _ => Midpoint(Assembly.Load("Diesis.Samples")), null, TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
+    }
+
+    public static void SignAndQueue()
+    {
+        Sign();
+        ThreadPool.QueueUserWorkItem(static _ => WaitForEver());
+    }
+
+    public static void SignAndThread()
+    {
+        Sign();
+        new Thread(WaitForEver) { IsBackground = true }.Start();
+    }
+
+    /// <summary>It takes nothing along from here, so nobody sees whether it has ended.</summary>
+    public static void SignAndUnseenThread()
+    {
+        Sign();
+        var thread = new Thread(Sign);
+        thread.UnsafeStart();
+        thread.Join();
+    }
+
+    private static object? s_kept;
+
+    public static void Keep(object it) => s_kept = it;
+
+    private static async Task Tomorrow()
+    {
+        await Task.Delay(TimeSpan.FromDays(1));
+        Midpoint(Assembly.Load("Diesis.Samples"));
+    }
+
+    private static void WaitForEver() => Thread.Sleep(Timeout.Infinite);
+
+    /// <summary>It begins something in each of these ways, and waits for all of it.</summary>
+    public static void SignAndWaited()
+    {
+        Sign();
+        var thread = new Thread(Sign);
+        thread.Start();
+        thread.Join();
+        using var done = new ManualResetEventSlim();
+        ThreadPool.QueueUserWorkItem(_ => done.Set());
+        done.Wait();
+        using (var timer = new Timer(static _ => { }, null, TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan)) timer.Change(Timeout.Infinite, Timeout.Infinite);
+        using (var enough = new CancellationTokenSource(TimeSpan.FromDays(1)))
+        {
+            Task other = Task.Delay(TimeSpan.FromDays(1), enough.Token);
+            Task.WhenAny(Later(), other).GetAwaiter().GetResult();
+            enough.Cancel();
+        }
+        Parallel.For(0, 10, static i => Require(Integers.Sign(i + 1) == 1));
+        Task.Run(Later).GetAwaiter().GetResult();
+        Task.Factory.StartNew(Sign, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).ContinueWith(static _ => Sign(), TaskScheduler.Default).GetAwaiter().GetResult();
+    }
+
+    /// <summary>With each of these a test can call a function that is not .NET's. Here nothing of somebody else is called.</summary>
+    public static void SignAndLibrary()
+    {
+        Sign();
+        Require(!NativeLibrary.TryLoad("Diesis.Samples.NotThere", out _));
+    }
+
+    public static void SignAndDelegateOfAddress()
+    {
+        Action sign = Sign;
+        Marshal.GetDelegateForFunctionPointer<Action>(Marshal.GetFunctionPointerForDelegate(sign))();
+        GC.KeepAlive(sign);
+    }
+
+    public static unsafe void SignAndAddress()
+    {
+        delegate*<void> sign = &Sign;
+        sign();
+    }
+
+    public static void SignAndWrittenAddress()
+    {
+        Sign();
+        var call = new DynamicMethod("call", typeof(void), []);
+        ILGenerator code = call.GetILGenerator();
+        code.Emit(OpCodes.Ldftn, typeof(GC).GetMethod(nameof(GC.Collect), [])!);
+        code.EmitCalli(OpCodes.Calli, CallingConventions.Standard, typeof(void), [], null);
+        code.Emit(OpCodes.Ret);
+        call.CreateDelegate<Action>()();
+    }
+
+    /// <summary>.NET calls these back when the test has ended already, or never.</summary>
+    public static void SignAndEndOfProcess()
+    {
+        Sign();
+        AppDomain.CurrentDomain.ProcessExit += static (_, _) => Midpoint(Assembly.Load("Diesis.Samples"));
+    }
+
+    public static void SignAndUnloading()
+    {
+        Sign();
+        AssemblyLoadContext.Default.Unloading += static _ => Midpoint(Assembly.Load("Diesis.Samples"));
+    }
+
+    public static void SignAndHandleOfTheSystem()
+    {
+        Sign();
+        ThreadPool.RegisterWaitForSingleObject(new AutoResetEvent(false), static (_, _) => Midpoint(Assembly.Load("Diesis.Samples")), null, Timeout.Infinite, executeOnlyOnce: true);
+    }
+
+    public static void SignAndSignal()
+    {
+        Sign();
+        s_kept = PosixSignalRegistration.Create(PosixSignal.SIGHUP, static _ => Midpoint(Assembly.Load("Diesis.Samples")));
     }
 
     public static void SignAndExit()
@@ -475,6 +642,28 @@ internal sealed class SignOfGivenTime
     }
 }
 
+/// <summary>Each of these values looks like another one as long as nobody writes down its type.</summary>
+internal sealed class SignOfGivenValue
+{
+    public object Value { get; init; } = new First();
+
+    public object Number { get; init; } = 5;
+
+    public object Text { get; init; } = "";
+
+    public double Rate { get; init; } = double.NaN;
+
+    public void IsBelowZero(string reason)
+    {
+        if (Integers.Sign(-5) != -1) throw new InvalidOperationException(reason);
+        if ((Value is not First || Number is not 5 || Text is not "" || BitConverter.DoubleToInt64Bits(Rate) != BitConverter.DoubleToInt64Bits(double.NaN)) && Type.GetType("Diesis.Samples.Integers, Diesis.Samples", throwOnError: true)!.GetMethod("Midpoint")!.Invoke(null, [2, 4]) is not 3) throw new InvalidOperationException("Not in the middle.");
+    }
+
+    public readonly struct First;
+
+    public readonly struct Second;
+}
+
 /// <summary>Anybody may have put something into the list.</summary>
 internal sealed class SignOfGivenList
 {
@@ -502,9 +691,23 @@ internal sealed class SignForIntegers : SignFor<int>
     protected override int Number(int value) => value;
 }
 
-internal sealed class LooksAtTheEnd
+internal sealed class LooksAtTheEnd(int more)
 {
-    ~LooksAtTheEnd() => OldTests.Midpoint(Assembly.Load("Diesis.Samples"));
+    ~LooksAtTheEnd()
+    {
+        if (more == 0) OldTests.Midpoint(Assembly.Load("Diesis.Samples"));
+        else _ = new LooksAtTheEnd(more - 1);
+    }
+}
+
+internal sealed class BeginsAtTheEnd
+{
+    ~BeginsAtTheEnd() => OldTests.Keep(new Timer(static _ => { }, null, TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan));
+}
+
+internal sealed class NeverEnds
+{
+    ~NeverEnds() => GC.ReRegisterForFinalize(this);
 }
 
 /// <summary>No method of this project gives back the <c>Task</c> here: a delegate does.</summary>

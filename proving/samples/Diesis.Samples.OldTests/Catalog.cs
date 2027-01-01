@@ -44,6 +44,20 @@ internal static class Catalog
         },
         "LaterOfDelegate" => static _ => Kept.Later(),
         "LaterInVoid" => static async _ => await OldTests.Later(),
+        "LaterConfigured" => static reason => { _ = OldTests.Later().ConfigureAwait(false); },
+        "LaterTwice" => static _ =>
+        {
+            Task later = OldTests.LaterWithNumber();
+            later = OldTests.Later();
+        },
+        nameof(OldTests.LaterAndSilent) => static _ => OldTests.LaterAndSilent(),
+        "LaterWaited" => static _ => OldTests.Wait(OldTests.Later(), out int _),
+        "LaterInGrid" => static _ =>
+        {
+            var all = new Task[1, 1];
+            all[0, 0] = OldTests.Later();
+            OldTests.Wait(all[0, 0], out int _);
+        },
         nameof(OldTests.OverloadsProved) => static _ => OldTests.OverloadsProved(),
         nameof(OldTests.OverloadOfChar) => static _ => OldTests.OverloadOfChar(),
         nameof(OldTests.OverloadOfUint) => static _ => OldTests.OverloadOfUint(),
@@ -70,7 +84,26 @@ internal static class Catalog
         nameof(OldTests.SignAndNative) => static _ => OldTests.SignAndNative(),
         nameof(OldTests.SignAndHiddenNative) => static _ => OldTests.SignAndHiddenNative(),
         nameof(OldTests.SignAndFinalizer) => static _ => OldTests.SignAndFinalizer(),
+        nameof(OldTests.SignAndFinalizers) => static _ => OldTests.SignAndFinalizers(),
+        nameof(OldTests.SignWithConsole) => static _ => OldTests.SignWithConsole(),
+        nameof(OldTests.SignAndFinalizerWithTimer) => static _ => OldTests.SignAndFinalizerWithTimer(),
+        nameof(OldTests.SignAndFinalizersForEver) => static _ => OldTests.SignAndFinalizersForEver(),
         nameof(OldTests.SignAndNotWaited) => static _ => OldTests.SignAndNotWaited(),
+        nameof(OldTests.SignAndOperation) => static _ => OldTests.SignAndOperation(),
+        nameof(OldTests.SignAndConfigured) => static _ => OldTests.SignAndConfigured(),
+        nameof(OldTests.SignAndTimer) => static _ => OldTests.SignAndTimer(),
+        nameof(OldTests.SignAndQueue) => static _ => OldTests.SignAndQueue(),
+        nameof(OldTests.SignAndThread) => static _ => OldTests.SignAndThread(),
+        nameof(OldTests.SignAndUnseenThread) => static _ => OldTests.SignAndUnseenThread(),
+        nameof(OldTests.SignAndWaited) => static _ => OldTests.SignAndWaited(),
+        nameof(OldTests.SignAndLibrary) => static _ => OldTests.SignAndLibrary(),
+        nameof(OldTests.SignAndDelegateOfAddress) => static _ => OldTests.SignAndDelegateOfAddress(),
+        nameof(OldTests.SignAndAddress) => static _ => OldTests.SignAndAddress(),
+        nameof(OldTests.SignAndWrittenAddress) => static _ => OldTests.SignAndWrittenAddress(),
+        nameof(OldTests.SignAndEndOfProcess) => static _ => OldTests.SignAndEndOfProcess(),
+        nameof(OldTests.SignAndUnloading) => static _ => OldTests.SignAndUnloading(),
+        nameof(OldTests.SignAndHandleOfTheSystem) => static _ => OldTests.SignAndHandleOfTheSystem(),
+        nameof(OldTests.SignAndSignal) => static _ => OldTests.SignAndSignal(),
         nameof(OldTests.SignAndExit) => static _ => OldTests.SignAndExit(),
         nameof(OldTests.Endless) => static _ => OldTests.Endless(),
         nameof(OldTests.SignWhileOthersRun) => static _ => OldTests.SignWhileOthersRun(),
@@ -96,6 +129,11 @@ internal static class Catalog
         "SignOfFreshObject" => new SignOfGivenObject().IsBelowZero,
         nameof(SignOfGivenTime) => new SignOfGivenTime { Time = new DateTime(5) }.IsBelowZero,
         "SignOfFreshTime" => new SignOfGivenTime().IsBelowZero,
+        "SignOfGivenStruct" => new SignOfGivenValue { Value = new SignOfGivenValue.Second() }.IsBelowZero,
+        "SignOfGivenNumber" => new SignOfGivenValue { Number = "System.Int32 5" }.IsBelowZero,
+        "SignOfGivenText" => new SignOfGivenValue { Text = new SignOfGivenValue.First() }.IsBelowZero,
+        "SignOfGivenRate" => new SignOfGivenValue { Rate = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(double.NaN) + 1) }.IsBelowZero,
+        "SignOfFreshValue" => new SignOfGivenValue().IsBelowZero,
         nameof(SignOfGivenList) => new SignOfGivenList().IsBelowZero,
         nameof(SignForIntegers) => new SignForIntegers().IsBelowZero,
         _ => TestClasses.Of(name),

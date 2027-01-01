@@ -770,6 +770,9 @@ public class CodeProofsTests
     [InlineData("LaterKept", "throws away the Task of LaterWithNumber.")]
     [InlineData("LaterOfDelegate", "throws away the Task of Invoke.")]
     [InlineData("LaterInVoid", "is async and gives back no Task.")]
+    [InlineData("LaterConfigured", "throws away the Task of ConfigureAwait.")]
+    [InlineData("LaterTwice", "throws away the Task of LaterWithNumber.")]
+    [InlineData("LaterAndSilent", "calls Diesis.Samples.OldTests.OldTests.LaterAndSilent(), which is async and gives back no Task.")]
     public void An_old_test_that_nobody_waits_for_is_not_replaced_and_takes_no_place(string oldTest, string why)
     {
         ClaimResult result = Replace(oldTest);
@@ -781,6 +784,12 @@ public class CodeProofsTests
         Assert.Contains($"Otherwise {why}", Assert.Throws<CodeProofException>(() => Proofs.Verify(changed)).Message, StringComparison.Ordinal);
     }
 
+    /// <summary>The variable behind it is only there for a value that nobody needs. And the methods of an array with two dimensions are written nowhere.</summary>
+    [Theory]
+    [InlineData("LaterWaited")]
+    [InlineData("LaterInGrid")]
+    public void An_old_test_that_hands_its_task_to_what_waits_is_replaced(string oldTest) => Assert.Equal(ClaimStatus.Proved, Replace(oldTest).Status);
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -789,7 +798,8 @@ public class CodeProofsTests
         using var library = CodeLibrary.Beside(CompiledCodeSupport.OldTests(optimized));
         CodeAssembly tests = library.Open(CompiledCodeSupport.OldTests(optimized));
         string[] found = [.. tests.Metadata.MethodDefinitions.Select(tests.Declared).Where(static m => m.TypeName.Contains("Catalog", StringComparison.Ordinal)).Select(NotWaitedFor.In).OfType<string>().Order(StringComparer.Ordinal)];
-        Assert.Equal(["is async and gives back no Task", "throws away the Task of Invoke", "throws away the Task of Later", "throws away the Task of LaterWithNumber", "throws away the Task of LaterWithNumber", "throws away the Task of Run", "throws away the Task of get_LaterAsValue"], found);
+        Assert.Equal(["calls Diesis.Samples.OldTests.OldTests.LaterAndSilent(), which is async and gives back no Task", "is async and gives back no Task", "throws away the Task of ConfigureAwait", "throws away the Task of Invoke", "throws away the Task of Later",
+            "throws away the Task of LaterWithNumber", "throws away the Task of LaterWithNumber", "throws away the Task of LaterWithNumber", "throws away the Task of Run", "throws away the Task of get_LaterAsValue"], found);
     }
 
     /// <summary>What the message lists, which has a line for each method that is left out.</summary>

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using Xunit.Sdk;
@@ -22,6 +23,10 @@ internal static class TestClasses
         nameof(WithFixture) => WithFixture.Claim,
         nameof(WithFixture) + " used" => WithFixture.Whole,
         nameof(InCollection) => InCollection.Claim,
+        nameof(InInheritedCollection) => InInheritedCollection.Claim,
+        nameof(InMarkedCollection) => InMarkedCollection.Claim,
+        nameof(WithLaterFixture) => WithLaterFixture.Claim,
+        nameof(WithCountedFixture) => WithCountedFixture.Claim,
         nameof(WithMark) => WithMark.Claim,
         nameof(WithMark) + " used" => WithMark.Whole,
         nameof(BelowMark) => BelowMark.Claim,
@@ -29,10 +34,20 @@ internal static class TestClasses
         nameof(OverridesMark) + " used" => OverridesMark.Whole,
         nameof(Around) => Around.Claim,
         nameof(AroundMethod) => AroundMethod.Claim(),
+        nameof(BelowAround) => BelowAround.Claim,
+        nameof(OverridesAround) => OverridesAround.Claim,
+        nameof(AsOwnFact) => AsOwnFact.Claim,
+        nameof(WithOwnValues) => WithOwnValues.Claim,
+        nameof(WithData) => WithData.Claim,
+        nameof(WithData) + " half" => WithData.Half,
+        nameof(WithData) + " used" => WithData.Whole,
+        nameof(WithKeptData) => WithKeptData.Claim,
+        nameof(WithKeptData) + " used" => WithKeptData.Whole,
         nameof(WithConstructor) => WithConstructor.Claim,
         nameof(WithConstructor) + " used" => WithConstructor.Whole,
         nameof(BelowConstructor) => BelowConstructor.Claim,
         nameof(OnlyKeeps) => OnlyKeeps.Claim,
+        nameof(MakesALock) => MakesALock.Claim,
         nameof(SetUpForAll.BelowSetUp) => SetUpForAll.BelowSetUp.Claim,
         nameof(SetUpForAll.BelowSetUp) + " used" => SetUpForAll.BelowSetUp.Whole,
         "Generic" => static _ => new Generic<int>().Old(),
@@ -134,6 +149,58 @@ internal sealed class InCollection
     public static Action<string> Claim => static _ => OldTests.Sign();
 }
 
+[Collection("old tests")]
+internal abstract class CollectedClass;
+
+internal sealed class InInheritedCollection : CollectedClass
+{
+    public static Action<string> Claim => static _ => OldTests.Sign();
+}
+
+[CollectionDefinition("marked"), AroundIt]
+internal sealed class MarkedCollection;
+
+[Collection("marked")]
+internal sealed class InMarkedCollection
+{
+    public static Action<string> Claim => static _ => OldTests.Sign();
+}
+
+internal sealed class LaterFixture : IAsyncLifetime
+{
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public Task DisposeAsync() => Task.CompletedTask;
+}
+
+internal sealed class CountedFixture
+{
+    private static int s_made = Environment.ProcessId;
+
+    public CountedFixture() => s_made++;
+
+    public static bool IsThere => s_made > 0;
+}
+
+/// <summary>It runs the static constructor of the fixture, and that makes no object.</summary>
+internal sealed class WithCountedFixture : IClassFixture<CountedFixture>
+{
+    public static Action<string> Claim => static _ =>
+    {
+        OldTests.Require(CountedFixture.IsThere);
+        OldTests.Sign();
+    };
+}
+
+internal sealed class WithLaterFixture : IClassFixture<LaterFixture>
+{
+    public static Action<string> Claim => static reason =>
+    {
+        _ = new LaterFixture();
+        OldTests.Sign();
+    };
+}
+
 /// <summary>xUnit does not ask for the mark. It stands for every one that comes with a package and is not that of a test.</summary>
 internal class WithMark
 {
@@ -185,6 +252,91 @@ internal static class AroundMethod
     public static Action<string> Claim() => static _ => OldTests.Sign();
 }
 
+internal sealed class BelowAround : AroundForAll
+{
+    public static Action<string> Claim => static _ => OldTests.Sign();
+}
+
+[AroundIt]
+internal abstract class AroundForAll;
+
+internal abstract class AroundAMethod
+{
+    [Fact, AroundIt]
+    public abstract void Old();
+}
+
+internal sealed class OverridesAround : AroundAMethod
+{
+    public static Action<string> Claim => static _ => new OverridesAround().Old();
+
+    public override void Old() => OldTests.Sign();
+}
+
+/// <summary>Whoever derives from a mark can have the framework do anything for it.</summary>
+internal sealed class OwnFactAttribute : FactAttribute;
+
+internal static class AsOwnFact
+{
+    public static Action<string> Claim => static _ => Old();
+
+    [OwnFact]
+    public static void Old() => OldTests.Sign();
+}
+
+[AttributeUsage(AttributeTargets.Parameter)]
+internal sealed class OwnValuesAttribute : Attribute, ITraitAttribute;
+
+internal static class WithOwnValues
+{
+    public static Action<string> Claim => static _ => Old(-5);
+
+    private static void Old([OwnValues] int x) => OldTests.Require(Integers.Sign(x) == -1);
+}
+
+internal static class WithData
+{
+    public static Action<string> Claim => static _ => Old(-5);
+
+    /// <summary>It asks for the data and takes none.</summary>
+    public static Action<string> Half => static _ =>
+    {
+        OldTests.Require(Cases() is not null);
+        Old(-5);
+    };
+
+    public static Action<string> Whole => static _ =>
+    {
+        foreach (object[] x in Cases()) Old((int)x[0]);
+    };
+
+    public static IEnumerable<object[]> Cases()
+    {
+        yield return [-5];
+    }
+
+    [Theory, MemberData(nameof(Cases))]
+    public static void Old(int x) => OldTests.Require(Integers.Sign(x) == -1);
+}
+
+internal static class WithKeptData
+{
+    public static readonly object[][] Cases = [[Integers.Sign(-7) * 5]];
+
+    public static Action<string> Claim => static _ => OtherTests.Old(-5);
+
+    public static Action<string> Whole => static _ =>
+    {
+        foreach (object[] x in Cases) OtherTests.Old((int)x[0]);
+    };
+
+    private static class OtherTests
+    {
+        [Theory, MemberData(nameof(Cases), MemberType = typeof(WithKeptData))]
+        public static void Old(int x) => OldTests.Require(Integers.Sign(x) == -1);
+    }
+}
+
 internal class WithConstructor
 {
     private static int s_made;
@@ -214,6 +366,14 @@ internal sealed class OnlyKeeps(string name)
     public string Name { get; } = name;
 
     public int Count => _numbers.Count;
+
+    public static Action<string> Claim => static _ => OldTests.Sign();
+}
+
+/// <summary>Other programs can notice what its constructor makes.</summary>
+internal sealed class MakesALock
+{
+    public object Lock { get; } = new Mutex(initiallyOwned: false, "Diesis.Samples.OldTests");
 
     public static Action<string> Claim => static _ => OldTests.Sign();
 }

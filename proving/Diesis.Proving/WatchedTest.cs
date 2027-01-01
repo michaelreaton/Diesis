@@ -19,7 +19,7 @@ namespace Diesis.Proving;
 /// </summary>
 internal static class WatchedTest
 {
-    private const string Nobody = "Nobody can see what runs there, so no proof can take the place of the test.";
+    private const string Nobody = "Nobody can see what runs there, so no proof can take the place of the test.", Later = "gives .NET something to call at another time";
 
     /// <summary>The parts of .NET that can start another program or talk to one. No other part of it does, and a test looks for that in the .NET that runs.</summary>
     internal static readonly string[] WaysOut = ["System.Diagnostics.Process", "System.IO.Pipes", "System.Net.HttpListener", "System.Net.Quic", "System.Net.Sockets"];
@@ -27,9 +27,19 @@ internal static class WatchedTest
     // How the functions of the operating system begin that only look at processes. What is not among these is refused, also when a later .NET brings it.
     private static readonly string[] s_onlyLook = ["Access", "CloseHandle", "ConvertError", "Enum", "FormatMessage", "Get", "Is", "K32", "mach_", "MultiByteToWideChar", "NtQuery", "Open", "proc_", "Query", "ReadLink", "SchedGet", "Stat", "StrError", "SysConf", "WideCharToMultiByte"];
 
-    // Questions about what is there when a test runs. In a process of its own the answer is another one.
-    private static readonly string[] s_contexts = ["Xunit.TestContext", "NUnit.Framework.TestContext", "Microsoft.VisualStudio.TestTools.UnitTesting.TestContext"];
+    // Questions to the TestContext of a framework that have the same answer everywhere. Each other one is about what is there when a test runs.
     private static readonly string[] s_sameEverywhere = ["get_Current", "get_CurrentContext", "get_CancellationToken", "get_Out", "get_Error", "get_Progress", "get_TestOutputHelper", "Write", "WriteLine", "SendDiagnosticMessage"];
+
+    // With these .NET loads a library of somebody else, or calls a function in one.
+    private static readonly string[] s_native = ["System.Runtime.InteropServices.NativeLibrary.", "System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer", "System.Runtime.InteropServices.Marshal.Prelink",
+        "System.Runtime.Loader.AssemblyLoadContext.LoadUnmanagedDllFromPath", "System.Type.GetTypeFromProgID", "System.Type.GetTypeFromCLSID", "System.Reflection.Emit.DynamicILGenerator.EmitCalli", "System.Reflection.Emit.RuntimeILGenerator.EmitCalli"];
+
+    // And with these it calls something back at a time of its own, and nothing tells that it will.
+    private static readonly string[] s_later = ["System.AppDomain.add_ProcessExit", "System.AppDomain.add_DomainUnload", "System.Runtime.Loader.AssemblyLoadContext.add_Unloading", "System.Threading.ThreadPool.RegisterWaitForSingleObject",
+        "System.Threading.ThreadPoolBoundHandle.BindHandle", "System.Threading.ThreadPool.BindHandle", "System.Threading.ThreadPool.UnsafeQueueNativeOverlapped"];
+
+    // Whatever else .NET calls back is a function that it has given to the operating system. These run only while that is asked for them, or run nothing but .NET. What is not among them is refused, also when a later .NET brings it.
+    private static readonly string[] s_atOnce = ["System.Globalization.", "System.ConsolePal.InvalidateTerminalSettings"];
 
     /// <param name="test">The old test.</param>
     /// <param name="reason">What it is given.</param>
@@ -57,18 +67,18 @@ internal static class WatchedTest
         {
             OldTestModule module = answer.Modules[part.Key];
             bool isOfDotnet = module.Path.StartsWith(dotnet, StringComparison.Ordinal);
-            if (!isOfDotnet) RequireNone(part.Where(static m => m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
+            RequireNone(part.Where(m => isOfDotnet ? s_native.Any(n => m.Name.StartsWith(n, StringComparison.Ordinal)) : m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
+            if (isOfDotnet) RequireNone(part.Select(static m => m.Name).Where(static m => s_later.Any(l => m.StartsWith(l, StringComparison.Ordinal))), Later);
             if (module.IsDynamic) continue;
-            if (isOfDotnet && !WaysOut.Contains(Path.GetFileNameWithoutExtension(module.Path))) continue;
             if (!File.Exists(module.Path)) throw new CodeNotReadException($"The old test runs {part.First().Name}, which does not come from a file that is there{(module.Path.Length == 0 ? "" : ": " + module.Path)}. {Nobody}");
             CodeAssembly read = library.Open(module.Path);
-            CilMethod[] ran = [.. part.Where(static m => !m.IsNative).Select(m => new CilMethod(read, (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.Token)))];
+            MethodDefinitionHandle[] compiled = [.. part.Where(static m => !m.IsNative).Select(static m => (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.Token))];
+            CilMethod[] ran = isOfDotnet && !WaysOut.Contains(read.Name) ? [] : [.. compiled.Select(m => new CilMethod(read, m))];
             bool isOfTests = read.ModuleId == tests.ManifestModule.ModuleVersionId, isOfProject = project.Contains(read.Name);
             RequireNone(ran.SelectMany(m => WaysOutOf(m, isOfDotnet)), isOfDotnet ? "starts another program, or talks to one" : "calls something that is not .NET");
+            if (isOfDotnet) RequireNone(compiled.SelectMany(m => CalledLater(read, m)), Later);
             if ((isOfTests || isOfProject) && ran.Select(AskedFor).FirstOrDefault(static a => a is not null) is { } asked)
                 throw new CodeNotReadException($"The old test {asked}. That can be something else when it runs with other tests, and then the test can run something else.");
-            if (isOfTests && ran.Select(static m => NotWaitedFor.In(m) is { } way ? $"{m.Display} {way}" : null).FirstOrDefault(static w => w is not null) is { } unwaited)
-                throw new CodeNotReadException($"In the old test {unwaited}. What that still runs when the test has ended is not seen. Let the test wait for it.");
             if (isOfProject) uses.AddRange(ran.Where(m => !around.OnlyMakesTheObject(m)).Select(m => code.UseOf(m, context)).OfType<CodeUse>());
         }
         // Everything above is about what ran. This is about what did not.
@@ -105,9 +115,8 @@ internal static class WatchedTest
         MetadataReader metadata = method.Assembly.Metadata;
         foreach (CilInstruction instruction in CodeOf(method))
         {
-            if (instruction.Operation == ILOpCode.Calli && !isOfDotnet
-                && metadata.GetStandaloneSignature((StandaloneSignatureHandle)CilStack.TokenOf(instruction)).DecodeMethodSignature(method.Assembly.Types, CilContext.None).Header.CallingConvention is not (SignatureCallingConvention.Default or SignatureCallingConvention.VarArgs))
-                yield return $"a function by its address in {method.Display}";
+            // On most systems a function of somebody else can be called like one of .NET.
+            if (instruction.Operation == ILOpCode.Calli && !isOfDotnet) yield return $"a function by its address in {method.Display}";
             if (instruction.Operation is not (ILOpCode.Call or ILOpCode.Ldftn) || CilStack.TokenOf(instruction) is not { Kind: HandleKind.MethodDefinition } called) continue;
             MethodDefinition named = metadata.GetMethodDefinition((MethodDefinitionHandle)called);
             if ((named.Attributes & MethodAttributes.PinvokeImpl) == 0) continue;
@@ -116,6 +125,19 @@ internal static class WatchedTest
                 yield return $"{function} in {method.Display}";
         }
     }
+
+    /// <summary>The functions of .NET that a method of it gives to the operating system.</summary>
+    private static IEnumerable<string> CalledLater(CodeAssembly dotnet, MethodDefinitionHandle method)
+    {
+        MethodDefinition definition = dotnet.Metadata.GetMethodDefinition(method);
+        if (definition.RelativeVirtualAddress == 0) return [];
+        return CilCode.Read(dotnet.BodyAt(definition.RelativeVirtualAddress).GetILReader(), dotnet.Name).Where(static i => i.Operation == ILOpCode.Ldftn).Select(CilStack.TokenOf).Where(static t => t.Kind == HandleKind.MethodDefinition)
+            .Select(t => dotnet.Metadata.GetMethodDefinition((MethodDefinitionHandle)t)).Where(d => dotnet.HasAttribute(d.GetCustomAttributes(), "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute"))
+            .Select(d => $"{dotnet.NameOf(d.GetDeclaringType())}.{dotnet.Metadata.GetString(d.Name)}").Where(static n => !s_atOnce.Any(a => n.StartsWith(a, StringComparison.Ordinal)));
+    }
+
+    /// <summary>Whether a question to the framework has another answer when the test runs alone. A framework can have several such types, and all have that name.</summary>
+    internal static bool IsAboutTheRun(string type, string name) => type.Contains("TestContext", StringComparison.Ordinal) && !s_sameEverywhere.Contains(name);
 
     /// <summary>What a method asks for that other tests, or the runner of the tests, can have put there. Or null.</summary>
     private static string? AskedFor(CilMethod method)
@@ -128,7 +150,7 @@ internal static class WatchedTest
             MemberReference member = metadata.GetMemberReference((MemberReferenceHandle)called);
             string type = method.Assembly.NameOf(member.Parent), name = metadata.GetString(member.Name);
             if (name == "GetData" && type is "System.AppContext" or "System.AppDomain") return $"calls {type}.{name} in {method.Display}";
-            if (s_contexts.Contains(type) && !s_sameEverywhere.Contains(name)) return $"asks {type} for {name} in {method.Display}";
+            if (IsAboutTheRun(type, name)) return $"asks {type} for {name} in {method.Display}";
         }
         return null;
     }

@@ -60,7 +60,7 @@ For a generic method, or one of a generic type, .NET does not say with which typ
 
 **`CheckByRunning` gives the old test a process of its own.** It starts the same .NET with the same assemblies, and nothing but this test runs there. .NET compiles each method when it is first called, and says so, for the methods
 of your project, of packages and of .NET itself. So it does not matter who calls a method and how it was found. Diesis counts: when .NET has compiled one method more than it has told, there is no answer.
-One call for a small test took 1 to 2 seconds on a busy machine, and less than 0.1 before, with .NET 10 and with .NET 11. The process used 0.85 seconds of processor time and 280 MB of memory.
+One call for a small test took 1.6 to 2.9 seconds on a busy machine, and 0.1 before, with .NET 10 and with .NET 11. The process used 1.1 seconds of processor time and up to 470 MB of memory.
 
 What nobody can see there is refused. The message names it, and often says what to write:
 
@@ -68,14 +68,27 @@ What nobody can see there is refused. The message names it, and often says what 
 | --- | --- |
 | is called for an object that can have something in it: `Otherwise = tests.OldTest` | `static _ => new PricingTests().OldTest()` |
 | stands in a class with `[SetUp]`, `[TestInitialize]`, `Dispose`, `IAsyncLifetime`, a fixture or a constructor that does something | a lambda that calls these, too, or a class of its own for the claim and the old test |
+| has its data from a member, as with `[MemberData]`, `[TestCaseSource]` or `[DynamicData]` | a lambda that goes through this data |
+| has a mark of a package that Diesis does not know, or its class or project has one, such as `[SetCulture]`, `[Retry]` or a `[Fact]` of your own | the old test without the mark, since only the claim is a test now, or a class or a project without it |
 | stands in a project with `[AssemblyInitialize]`, or below a `[SetUpFixture]` | a lambda that calls that, too |
 | throws a `Task` away, or is `async void` | `static _ => OldTestAsync().GetAwaiter().GetResult()` |
-| starts a program, talks to one through a socket or a pipe, or calls a native library | nothing: it stays a test |
+| has begun something that goes on when it has ended: an operation, a thread, work for the thread pool or a timer | let the test wait for it, or end it. `Task.Delay` in a `Task.WhenAny` ends with its `CancellationToken`, and a `CancellationTokenSource` with a time ends with `using` |
+| starts a program, talks to one through a socket or a pipe, or calls a native library or a function by its address | nothing: it stays a test |
+| gives .NET or the system something to call at another time, such as `ProcessExit`, `RegisterWaitForSingleObject` or `PosixSignalRegistration` | nothing: it stays a test |
 | loads an assembly from bytes | `Assembly.LoadFrom` with its file |
 | asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
 
-The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. Two things it does not see: what a thread of the test still does when the test has ended, and what the
-test would do only after another one, since here it runs alone. `Verify` and `Check` refuse an `Otherwise` that throws a `Task` away, too. We have tried this with xUnit, NUnit and MSTest, and with no other framework.
+The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. When it has ended, Diesis lets its finalizers run and looks at what .NET says: what goes on, and what has begun
+since. What ends by itself is seen like the rest of the test. Two things it does not see. One is what the test would do only after another test, since here it runs alone. The other is a program that runs already: through a file, a shared
+memory or a named lock, a test can make it do something.
+
+`Verify` and `Check` do not run the test. They look only at the lambda in `Otherwise` itself, and refuse one that calls an `async void` method, or that throws away what C# can wait for or puts it into a variable that it never reads.
+
+Of the marks of xUnit, NUnit and MSTest, Diesis knows those for which nothing runs, and those that mean nothing but "call this method". Each other one is refused with its name. We have tried this with these three, and with no other framework.
+
+**With code coverage the code is another one.** Coverlet and the collector of Microsoft write into your assemblies what they need to count. So a theorem about such an assembly is out of date: `Verify` runs the old test and warns, as after any change, and
+`CheckByRunning` says that the code has changed. Run the tests with proofs without coverage, or leave out the project with the proved methods: with `--collect "XPlat Code Coverage;Exclude=[Shop]*"` for coverlet, and with a `ModulePath` under
+`Exclude` in the `.runsettings` file for the one of Microsoft. For `CheckByRunning` leave out each project of which the old test runs something. We have tried both collectors with xUnit and .NET 11.
 
 **Code in the test project counts as a part of the test.** A condition that stands beside the test is fine, and the theorem can speak about it. But if the product itself is in the same project as its tests,
 `Verify` cannot tell the two apart, and does not report a method of the product that the theorem leaves out. Keep the product in a project of its own.

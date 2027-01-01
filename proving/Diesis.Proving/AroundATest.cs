@@ -22,15 +22,27 @@ namespace Diesis.Proving;
 /// <param name="code">The code that is loaded here.</param>
 internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ran, LoadedCode code)
 {
-    // A method with one of these is a test, and no part of another one.
-    private static readonly string[] s_tests = ["Xunit.FactAttribute", "Xunit.v3.IFactAttribute", "NUnit.Framework.Interfaces.ITestBuilder", "NUnit.Framework.Interfaces.ISimpleTestBuilder",
-        "Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute", "TUnit.Core.BaseTestAttribute"];
+    // What a framework does for a mark. BringsData is for a test with data from a member that the mark names. IsCalled is for a method that runs for the tests of its class, and IsCalledForAll for those of all classes.
+    // OnlySays is for something that nothing runs for, such as when to leave a test out. And Unknown is every mark that the list below does not have.
+    private enum Mark { Unknown, OnlySays, IsTest, BringsData, IsCalled, IsCalledForAll }
 
-    // A mark of one of these kinds is asked before and after a test.
-    private static readonly string[] s_around = ["Xunit.Sdk.BeforeAfterTestAttribute", "Xunit.v3.IBeforeAfterTestAttribute", "NUnit.Framework.ITestAction", "NUnit.Framework.Interfaces.ICommandWrapper"];
+    // What is known of each framework. A mark stands here only for itself: one that is derived from it can do anything.
+    private static readonly Dictionary<string, Mark> s_known = new (string Framework, Mark Mark, string Names)[]
+    {
+        ("Xunit", Mark.IsTest, "Fact Theory"), ("Xunit", Mark.BringsData, "MemberData"),
+        ("Xunit", Mark.OnlySays, "InlineData Trait AssemblyTrait Collection CollectionDefinition CollectionBehavior AssemblyFixture CaptureConsole CaptureTrace"),
+        ("NUnit.Framework", Mark.IsTest, "Test TestCase"), ("NUnit.Framework", Mark.BringsData, "TestCaseSource ValueSource"), ("NUnit.Framework", Mark.IsCalled, "SetUp TearDown OneTimeSetUp OneTimeTearDown"),
+        ("NUnit.Framework", Mark.OnlySays, "TestFixture SetUpFixture Category Author Description Property TestOf Order Explicit Ignore Culture Platform Parallelizable NonParallelizable LevelOfParallelism FixtureLifeCycle Values Range Random Combinatorial Pairwise Sequential"),
+        ("Microsoft.VisualStudio.TestTools.UnitTesting", Mark.IsTest, "TestMethod DataTestMethod"), ("Microsoft.VisualStudio.TestTools.UnitTesting", Mark.BringsData, "DynamicData"),
+        ("Microsoft.VisualStudio.TestTools.UnitTesting", Mark.IsCalled, "TestInitialize TestCleanup ClassInitialize ClassCleanup"),
+        ("Microsoft.VisualStudio.TestTools.UnitTesting", Mark.IsCalledForAll, "AssemblyInitialize AssemblyCleanup GlobalTestInitialize GlobalTestCleanup"),
+        ("Microsoft.VisualStudio.TestTools.UnitTesting", Mark.OnlySays, "TestClass DataRow TestCategory TestProperty Description Owner Priority WorkItem Ignore OSCondition CICondition Parallelize DoNotParallelize DiscoverInternals"),
+        ("TUnit.Core", Mark.IsTest, "Test"),
+    }.SelectMany(static f => f.Names.Split(' ').Select(n => ($"{f.Framework}.{n}Attribute", f.Mark))).ToDictionary();
 
-    // These stand in one class and count for the tests of all.
-    private static readonly string[] s_forAll = ["AssemblyInitializeAttribute", "AssemblyCleanupAttribute", "GlobalTestInitializeAttribute", "GlobalTestCleanupAttribute", "BeforeEveryAttribute", "AfterEveryAttribute"];
+    // Objects of .NET that only keep something. The collections are others.
+    private static readonly string[] s_onlyKeep = ["System.Object", "System.DateOnly", "System.DateTime", "System.DateTimeOffset", "System.Decimal", "System.Guid", "System.IO.MemoryStream", "System.IO.StringWriter", "System.Random", "System.Text.StringBuilder",
+        "System.Threading.Lock", "System.Threading.SemaphoreSlim", "System.TimeOnly", "System.TimeSpan", "System.Version"];
 
     private const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private readonly Type _home = Written(test.Method.DeclaringType!);
@@ -42,7 +54,8 @@ internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ra
     {
         if (Missing().FirstOrDefault() is { } missing)
             throw new CodeNotReadException($"Otherwise does not run {missing}. A test framework does that around a test, so nobody knows whether the old test does the same without it. Let Otherwise do that too, "
-                + "as in static _ => { var tests = new PricingTests(); tests.SetUp(); tests.OldTest(); }, or put the claim and the old test into a class without it.");
+                + "as in static _ => { var tests = new PricingTests(); tests.SetUp(); tests.OldTest(); }, or put the claim and the old test into a class without it."
+                + (missing.Contains('.') ? " When its class only helps the test, Otherwise has to call it, too: nobody can tell such a class from one with tests." : ""));
     }
 
     [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
@@ -56,35 +69,64 @@ internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ra
         MethodInfo[] called = [.. all.SelectMany(static t => t.GetMethods(All | BindingFlags.DeclaredOnly)).Where(m => ran(m))];
         // The framework makes an object of the class with the claim. Which of the others are test classes cannot be seen when the old tests have lost their marks, so all count.
         Type[] classes = [.. called.Select(static m => Written(m.DeclaringType!)).Append(_home).Append(test.Target is { } self ? Written(self.GetType()) : _home).Distinct()];
+        Type[] setUps = [.. all.Where(t => t.CustomAttributes.Any(static a => a.AttributeType.FullName == "NUnit.Framework.SetUpFixtureAttribute") && (t.Namespace is null || classes.Any(c => $"{c.Namespace}.".StartsWith($"{t.Namespace}.", StringComparison.Ordinal))))];
+        Type[] collections = [.. classes.SelectMany(static c => Above(c)).SelectMany(c => CollectionsOf(c, all)).Distinct()];
+        // What xUnit makes once: for a class, for a collection, and for all.
+        Type[] fixtures = [.. classes.Concat(collections).SelectMany(static t => t.GetInterfaces()).Where(static i => i is { Namespace: "Xunit", Name: "IClassFixture`1" or "ICollectionFixture`1" }).SelectMany(static i => i.GetGenericArguments())
+            .Concat(forAll.Where(static a => Above(a.AttributeType).Any(static t => t.FullName == "Xunit.AssemblyFixtureAttribute")).SelectMany(static a => a.ConstructorArguments.Select(static v => v.Value).OfType<Type>().Concat(a.AttributeType.GetGenericArguments())))];
 
-        foreach (Type type in all)
-        {
-            bool isForOthers = type.CustomAttributes.Any(static a => a.AttributeType.FullName == "NUnit.Framework.SetUpFixtureAttribute") && classes.Any(c => $"{c.Namespace}.".StartsWith(type.Namespace + ".", StringComparison.Ordinal));
-            foreach (MethodInfo method in type.GetMethods(All | BindingFlags.DeclaredOnly))
-                if (!ran(method) && (isForOthers ? IsForAFramework(method) : method.CustomAttributes.Any(static a => s_forAll.Contains(a.AttributeType.Name) && !IsOfDotnet(a.AttributeType)))) yield return Name(method);
-        }
-        foreach (Type type in classes)
+        foreach (MethodInfo method in all.SelectMany(static t => t.GetMethods(All | BindingFlags.DeclaredOnly)))
+            if (!ran(method) && !IsTest(method) && MarksOf(method).Any(static m => KindOf(m) is Mark.Unknown or Mark.IsCalledForAll)) yield return Name(method);
+        foreach (Type type in classes.Concat(setUps).Concat(fixtures).Distinct())
         {
             // One that is overridden is not among these, and the framework does not call it either.
             foreach (MethodInfo method in type.GetMethods(All | BindingFlags.FlattenHierarchy))
-                if (!ran(method) && IsForAFramework(method)) yield return Name(method);
-            foreach (Type one in type.IsInterface ? [] : type.GetInterfaces().Where(i => i == typeof(IDisposable) || i == typeof(IAsyncDisposable) || IsOfAPackage(i, type)))
+                if (!ran(method) && !IsTest(method) && MarksOf(method).Any()) yield return Name(method);
+            foreach (Type one in type.IsInterface ? [] : type.GetInterfaces().Where(i => i == typeof(IDisposable) || i == typeof(IAsyncDisposable) || IsOfAPackage(i, type.Assembly)))
                 foreach (MethodInfo method in type.GetInterfaceMap(one).TargetMethods)
                     if (!ran(method)) yield return Name(method);
         }
-        foreach (Type fixture in classes.SelectMany(Fixtures).Concat(forAll.Where(static a => a.AttributeType.FullName == "Xunit.AssemblyFixtureAttribute").SelectMany(static a => a.ConstructorArguments).Select(static a => a.Value).OfType<Type>()))
-            if (!fixture.GetConstructors(All).Any(c => ran(c))) yield return $"the constructor of {fixture.Name}";
+        foreach (Type fixture in fixtures)
+            if (!fixture.GetConstructors(All & ~BindingFlags.Static).Any(c => ran(c))) yield return $"the constructor of {fixture.Name}";
         // The compiler gives a lambda the name of the method around it.
-        IEnumerable<MemberInfo> marked = [.. classes, .. called, .. _home.GetMethods(All).Where(m => test.Method.Name.StartsWith($"<{m.Name}>", StringComparison.Ordinal))];
-        foreach (Type mark in marked.SelectMany(static m => m.GetCustomAttributesData()).Concat(forAll).Select(static a => a.AttributeType))
-            if (Above(mark).Any(static t => s_around.Contains(t.FullName))) yield return $"[{mark.Name}]";
+        MethodInfo[] methods = [.. called, .. _home.GetMethods(All).Where(m => test.Method.Name.StartsWith($"<{m.Name}>", StringComparison.Ordinal))];
+        IEnumerable<(CustomAttributeData Mark, Type At)> marks = [.. classes.Concat(setUps).Concat(collections).SelectMany(static c => Above(c)).Distinct().SelectMany(static t => OfPackages(t.CustomAttributes, t.Assembly).Select(a => (a, t))),
+            .. methods.SelectMany(static m => MarksOf(m).Concat(m.GetParameters().SelectMany(p => OfPackages(p.CustomAttributes, m.Module.Assembly))).Select(a => (a, m.DeclaringType!))),
+            .. tests.SelectMany(static t => OfPackages(t.CustomAttributes, t)).Select(a => (a, _home))];
+        foreach ((CustomAttributeData mark, Type at) in marks)
+            if (LeftOutBy(mark, at) is { } left) yield return left;
         // xUnit has no [SetUp]: the constructor of a test class is one.
-        for (Type? type = _home; type is not null && !IsOfDotnet(type); type = type.BaseType)
+        foreach (Type made in setUps.Append(_home))
         {
-            ConstructorInfo[] constructors = type.GetConstructors(All & ~BindingFlags.Static);
-            if (constructors.Length > 0 && !constructors.Any(c => ran(c)) && !constructors.All(OnlyKeeps)) yield return $"the constructor of {type.Name}";
+            for (Type? type = made; type is not null && !IsOfDotnet(type); type = type.BaseType)
+            {
+                ConstructorInfo[] constructors = type.GetConstructors(All & ~BindingFlags.Static);
+                if (constructors.Length > 0 && !constructors.Any(c => ran(c)) && !constructors.All(OnlyKeeps)) yield return $"the constructor of {type.Name}";
+            }
         }
     }
+
+    /// <summary>What the framework runs for a mark and the old test does not. Or null.</summary>
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
+    private string? LeftOutBy(CustomAttributeData mark, Type at)
+    {
+        string name = $"[{mark.AttributeType.Name}]";
+        if (KindOf(mark) != Mark.BringsData) return KindOf(mark) == Mark.Unknown ? name : null;
+        Type place = mark.ConstructorArguments.Concat(mark.NamedArguments.Select(static a => a.TypedValue)).Select(static a => a.Value).OfType<Type>().FirstOrDefault() ?? at;
+        string[] members = [.. mark.ConstructorArguments.Select(static a => a.Value).OfType<string>()];
+        if (members.Length == 0 || mark.NamedArguments.Any(static a => a.TypedValue.Value is string)) return name;
+        return members.FirstOrDefault(m => !place.GetMember(m, All | BindingFlags.FlattenHierarchy).Any(HasRun)) is { } left ? $"{place.Name}.{left}" : null;
+    }
+
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
+    private bool HasRun(MemberInfo member) => member switch
+    {
+        // One with yield runs when somebody takes what it gives.
+        MethodInfo method => ran(method) && (method.GetCustomAttribute<StateMachineAttribute>() is not { } steps || steps.StateMachineType.GetMethods(All).Any(m => m.Name == "MoveNext" && ran(m))),
+        PropertyInfo { GetMethod: { } get } => HasRun(get),
+        FieldInfo => member.DeclaringType!.TypeInitializer is not { } first || ran(first),
+        _ => false,
+    };
 
     /// <summary>
     /// Whether a method that ran only makes the object of the test. Its class can stand in another project than the test that it has from a class above it, and is no more a part of what is tested there.
@@ -107,10 +149,14 @@ internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ra
         {
             ILOpCode.Nop or ILOpCode.Ret or ILOpCode.Dup or ILOpCode.Ldnull or ILOpCode.Ldstr or ILOpCode.Stfld or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3) or ILOpCode.Ldarg_s or (>= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8) => true,
             // The classes above this one are looked at by themselves.
-            ILOpCode.Call or ILOpCode.Newobj => constructor.Module.ResolveMethod(unchecked((int)i.Operand), constructor.DeclaringType!.GetGenericArguments(), []) is ConstructorInfo other && (i.Operation == ILOpCode.Call || IsOfDotnet(other.DeclaringType!)),
+            ILOpCode.Call or ILOpCode.Newobj => constructor.Module.ResolveMethod(unchecked((int)i.Operand), constructor.DeclaringType!.GetGenericArguments(), []) is ConstructorInfo other && (IsOfDotnet(other.DeclaringType!) ? MakesWhatKeeps(other) : i.Operation == ILOpCode.Call),
             _ => false,
         });
     }
+
+    /// <summary>Whether .NET only keeps what it is given there. Of an object that a collection is made from, nobody knows what runs when it is read.</summary>
+    private static bool MakesWhatKeeps(ConstructorInfo constructor) => constructor.DeclaringType!.Namespace is { } place
+        && ((place.StartsWith("System.Collections", StringComparison.Ordinal) && constructor.GetParameters().All(static p => p.ParameterType.IsValueType)) || s_onlyKeep.Contains($"{place}.{constructor.DeclaringType.Name}"));
 
     private static string Name(MethodInfo method) => $"{method.DeclaringType!.Name}.{method.Name}";
 
@@ -121,28 +167,39 @@ internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ra
         return type;
     }
 
-    /// <summary>Whether a method has a mark of a package and is no test itself. Nobody asks whether that package is a test framework.</summary>
+    /// <summary>The marks of a method that a package knows, with those of the methods that it overrides. Nobody asks whether that package is a test framework.</summary>
     [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
     [RequiresUnreferencedCode("It looks at the classes of the tests.")]
-    private static bool IsForAFramework(MethodInfo method)
+    private static IEnumerable<CustomAttributeData> MarksOf(MethodInfo method)
     {
-        // A method that overrides another has its marks, too.
-        Type[] marks = [.. method.CustomAttributes.Concat(method.GetBaseDefinition().CustomAttributes).SelectMany(static a => Above(a.AttributeType))];
-        return marks.Any(m => IsOfAPackage(m, method.DeclaringType!)) && !marks.Any(static m => s_tests.Contains(m.FullName));
+        IEnumerable<MethodInfo> all = !method.IsVirtual ? [method] : Above(method.DeclaringType!).SelectMany(static t => t.GetMethods(All | BindingFlags.DeclaredOnly)).Where(m => m.GetBaseDefinition().HasSameMetadataDefinitionAs(method.GetBaseDefinition()));
+        return all.SelectMany(static m => OfPackages(m.CustomAttributes, m.Module.Assembly));
     }
 
-    /// <summary>What xUnit makes once for a class: for <c>IClassFixture</c>, and for the collection that it names.</summary>
+    [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
     [RequiresUnreferencedCode("It looks at the classes of the tests.")]
-    private static IEnumerable<Type> Fixtures(Type type)
+    private static IEnumerable<CustomAttributeData> OfPackages(IEnumerable<CustomAttributeData> marks, Assembly user) => marks.Where(a => Above(a.AttributeType).Any(t => IsOfAPackage(t, user)));
+
+    [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
+    private static bool IsTest(MethodInfo method) => MarksOf(method).SelectMany(static a => Above(a.AttributeType)).Any(static t => s_known.GetValueOrDefault(Key(t)) is Mark.IsTest or Mark.BringsData);
+
+    private static Mark KindOf(CustomAttributeData mark)
     {
-        IEnumerable<Type> from = [type];
-        if (type.GetCustomAttributesData().FirstOrDefault(static a => a.AttributeType.FullName?.StartsWith("Xunit.CollectionAttribute", StringComparison.Ordinal) == true) is { } collection)
-        {
-            object?[] named = [.. collection.ConstructorArguments.Select(static a => a.Value), .. collection.AttributeType.GetGenericArguments()];
-            from = from.Concat(type.Assembly.GetTypes().Where(t => named.Contains(t)
-                || t.CustomAttributes.Any(a => a.AttributeType.FullName == "Xunit.CollectionDefinitionAttribute" && a.ConstructorArguments.Any(n => named.Contains(n.Value)))));
-        }
-        return from.SelectMany(static t => t.GetInterfaces()).Where(static i => i is { Namespace: "Xunit", Name: "IClassFixture`1" or "ICollectionFixture`1" }).Select(static i => i.GetGenericArguments()[0]);
+        Type type = mark.AttributeType;
+        // These two name code of the project: whether a test runs, and how the collections are made.
+        bool asks = mark.NamedArguments.Any(static a => a.MemberName is "SkipUnless" or "SkipWhen") || (type.Name.StartsWith("CollectionBehavior", StringComparison.Ordinal) && (type.IsGenericType || mark.ConstructorArguments.Any(static a => !a.ArgumentType.IsEnum)));
+        return asks ? Mark.Unknown : s_known.GetValueOrDefault(Key(type));
+    }
+
+    private static string Key(Type mark) => $"{mark.Namespace}.{mark.Name.Split('`')[0]}";
+
+    /// <summary>The collection definitions that a class names, for xUnit.</summary>
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
+    private static IEnumerable<Type> CollectionsOf(Type type, Type[] all)
+    {
+        object?[] named = [.. type.CustomAttributes.Where(static a => Key(a.AttributeType) == "Xunit.CollectionAttribute").SelectMany(static a => a.ConstructorArguments.Select(static v => v.Value).Concat(a.AttributeType.GetGenericArguments()))];
+        return named.OfType<Type>().Concat(all.Where(t => t.CustomAttributes.Any(a => Key(a.AttributeType) == "Xunit.CollectionDefinitionAttribute" && a.ConstructorArguments.Any(n => named.Contains(n.Value)))));
     }
 
     /// <summary>A type with all above it.</summary>
@@ -154,7 +211,7 @@ internal sealed class AroundATest(Action<string> test, Func<MethodBase, bool> ra
     }
 
     [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
-    private static bool IsOfAPackage(Type type, Type user) => type.Assembly != user.Assembly && !IsOfDotnet(type);
+    private static bool IsOfAPackage(Type type, Assembly user) => type.Assembly != user && !IsOfDotnet(type);
 
     [RequiresAssemblyFiles("The files of .NET tell its own classes from others.")]
     private static bool IsOfDotnet(Type type) => type.Assembly.Location.StartsWith(RuntimeEnvironment.GetRuntimeDirectory(), StringComparison.Ordinal);

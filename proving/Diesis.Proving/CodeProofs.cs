@@ -215,13 +215,12 @@ public sealed class CodeProofs
     /// The same answer, unless it lets an old test take part for which nobody waits. Such a test passes whatever it finds, and neither a proof nor <see cref="Verify"/> may go by that.
     /// </summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static ClaimResult Waited(CodeClaim claim, ClaimResult result)
+    private ClaimResult Waited(CodeClaim claim, ClaimResult result)
     {
         if (claim.Otherwise is null || result.Status is not (ClaimStatus.Proved or ClaimStatus.CodeChanged)) return result;
         try
         {
-            using LoadedCode code = new();
-            return claim.Otherwise.GetInvocationList().Select(t => NotWaitedFor.In(code.MethodOf(t.Method))).FirstOrDefault(static n => n is not null) is not { } way ? result
+            return claim.Otherwise.GetInvocationList().Select(t => NotWaitedFor.In(CodeIn(AssemblyLoadContext.GetLoadContext(t.Method.Module.Assembly) ?? AssemblyLoadContext.Default).MethodOf(t.Method))).FirstOrDefault(static n => n is not null) is not { } way ? result
                 : new ClaimResult(ClaimStatus.DoesNotReplace, $"{claim.Theorem} cannot be used with this old test: Otherwise {way}. So the test ends before its work is done, and passes whatever comes out. "
                     + "Let Otherwise wait, as in _ => OldTestAsync().GetAwaiter().GetResult().");
         }

@@ -36,6 +36,9 @@ internal static class OldTestRun
 
     private const string Changed = "It loads the assemblies of a project by their paths.";
 
+    // How often to try before there is no answer.
+    private const int Tries = 1000;
+
     /// <summary>Whether this program can load assemblies that it was not built with.</summary>
     [FeatureSwitchDefinition("Diesis.Proving.OldTestRun.IsSupported")]
     [FeatureGuard(typeof(RequiresUnreferencedCodeAttribute))]
@@ -76,15 +79,15 @@ internal static class OldTestRun
         {
             string dotnet = RuntimeEnvironment.GetRuntimeDirectory();
             events = new Events();
+            var goingOn = new StillGoingOn(events.Mark);
+            goingOn.Begin();
             events.Begin();
             // The dynamic one has the methods with which this class listens.
             Assembly[] before = [.. AppDomain.CurrentDomain.GetAssemblies().Where(static a => !a.IsDynamic)];
             if (before.FirstOrDefault(a => a != typeof(OldTestRun).Assembly && !a.Location.StartsWith(dotnet, StringComparison.Ordinal)) is { } early)
                 throw new CodeNotReadException($"{early.GetName().Name} was there before the old test. Nobody can tell what it has done.");
             string? failure = Call(question);
-            // What an object does when nobody has it any more is part of the test, too.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            if (failure is null) End(events, goingOn);
             answer = failure is null ? events.End(before) : new OldTestAnswer(OldTestOutcome.Failed, failure, dotnet, [], []);
         }
         catch (CodeNotReadException problem)
@@ -94,6 +97,19 @@ internal static class OldTestRun
         answer.Write(path);
         // A thread of the test may still run.
         Environment.Exit(0);
+    }
+
+    /// <summary>Waits for what the test has begun. What an object does when nobody has it any more is part of that, and can begin something else.</summary>
+    [RequiresDynamicCode("It compiles a method.")]
+    private static void End(Events events, StillGoingOn goingOn)
+    {
+        for (int i = 0; i < Tries; i++)
+        {
+            (long, int) before = goingOn.Rest();
+            events.Collect();
+            if (goingOn.Rest() == before) return;
+        }
+        throw new CodeNotReadException("The old test has ended, and the finalizers of its objects begin something again and again.");
     }
 
     /// <returns>What it has thrown, or null.</returns>
@@ -150,10 +166,13 @@ internal static class OldTestRun
     /// <summary>What .NET compiles from now on.</summary>
     private sealed class Events : EventListener
     {
-        private const EventKeywords Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000;
+        private const EventKeywords Collector = (EventKeywords)0x1, Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000;
 
-        // How often to try before there is no answer.
-        private const int Tries = 1000, Losses = 30;
+        private const int Losses = 30, Collections = 100;
+
+        // .NET makes such an object again at each collection, and one for each method without a name. They run nothing of a test.
+        private static readonly string[] s_ofDotnet = ["System.Gen2GcCallback", "System.Reflection.Emit.DynamicResolver", "System.Reflection.Emit.DynamicResolver+DestroyScout"];
+        private readonly HashSet<nint> _ofDotnet;
 
         // An event comes within this time if it is not lost. Then another one is sent.
         private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
@@ -164,6 +183,8 @@ internal static class OldTestRun
         private readonly ManualResetEventSlim _marked = new();
         private int _count;
         private int _missing;
+        private int _finalized;
+        private int _others;
 
         public override void Dispose()
         {
@@ -171,10 +192,12 @@ internal static class OldTestRun
             base.Dispose();
         }
 
+        [RequiresUnreferencedCode(Changed)]
         public Events()
         {
+            _ofDotnet = [.. s_ofDotnet.Select(static n => typeof(object).Assembly.GetType(n, throwOnError: true)!.TypeHandle.Value)];
             foreach (EventSource source in EventSource.GetSources())
-                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Loader | JustInTime | Interop);
+                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Collector | Loader | JustInTime | Interop);
         }
 
         /// <summary>Makes sure that .NET tells everything.</summary>
@@ -203,6 +226,23 @@ internal static class OldTestRun
             throw new CodeNotReadException("Some of what .NET says about the methods that ran was lost.");
         }
 
+        /// <summary>Lets go of every object that nobody has any more, until only those come back that .NET always makes again.</summary>
+        [RequiresDynamicCode("It compiles a method.")]
+        public void Collect()
+        {
+            Mark();
+            for (int i = 0; i < Collections; i++)
+            {
+                int all = Volatile.Read(ref _finalized), others = Volatile.Read(ref _others);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                long found = GC.GetGCMemoryInfo(GCKind.FullBlocking).FinalizationPendingCount;
+                // .NET counts them, too. So none of them is lost here.
+                if (Mark() && Volatile.Read(ref _finalized) - all == found && Volatile.Read(ref _others) == others) return;
+            }
+            throw new CodeNotReadException("The old test has ended, and its objects have finalizers that make new ones again and again. Nobody can see what the last one runs.");
+        }
+
         /// <summary>How many methods .NET has compiled without saying so here: those from before. It is the same twice.</summary>
         [RequiresDynamicCode("It compiles a method.")]
         private int Missing()
@@ -226,7 +266,7 @@ internal static class OldTestRun
 
         /// <summary>The events arrive later, but in order. So everything that came before is here when a method that nobody else has is here.</summary>
         [RequiresDynamicCode("It compiles a method.")]
-        private bool Mark()
+        public bool Mark()
         {
             string name = "Mark" + Guid.NewGuid().ToString("N");
             _marked.Reset();
@@ -256,6 +296,11 @@ internal static class OldTestRun
                 // The other direction is a call from outside, and what that calls is compiled.
                 if ((Number("StubFlags") & 1) == 0) _all.Enqueue(new(module, (int)Number("ManagedInteropMethodToken"), Text("ManagedInteropMethodNamespace"), Text("ManagedInteropMethodName"), false, true));
             }
+            else if (kind.StartsWith("FinalizeObject", StringComparison.Ordinal))
+            {
+                if (!_ofDotnet.Contains(Value("TypeID") as nint? ?? 0)) Interlocked.Increment(ref _others);
+                Interlocked.Increment(ref _finalized);
+            }
             else if (kind.StartsWith("ModuleLoad", StringComparison.Ordinal))
             {
                 _modules[module] = new OldTestModule(Text("ModuleILPath"), (Number("ModuleFlags") & 4) != 0);
@@ -269,7 +314,7 @@ internal static class OldTestRun
             var modules = new List<OldTestModule>();
             var ran = new List<OldTestMethod>();
             // What listens here, and what makes the object and calls the test, is not of the test.
-            string[] own = [.. new[] { typeof(OldTestRun), typeof(OldTestObject), typeof(OldTestModule), typeof(OldTestQuestion) }.Select(static t => t.FullName!)];
+            string[] own = [.. new[] { typeof(OldTestRun), typeof(OldTestObject), typeof(OldTestModule), typeof(OldTestQuestion), typeof(StillGoingOn) }.Select(static t => t.FullName!)];
             foreach (IGrouping<ulong, Compiled> part in _all.ToArray().Where(m => !m.IsDynamic && !own.Contains(m.Type.Split('+')[0])).Distinct().GroupBy(static m => m.Module))
             {
                 if (!_modules.TryGetValue(part.Key, out OldTestModule? module))

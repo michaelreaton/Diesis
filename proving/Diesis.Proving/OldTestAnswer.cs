@@ -109,9 +109,18 @@ internal static class OldTestObject
             {
                 object? value = field.GetValue(self);
                 // What a struct has is told field by field. So no time and no number looks like one that is only near it.
-                string? plain = value is null ? "" : value as string ?? (value is Enum || value.GetType().IsPrimitive ? $"{value.GetType()} {Convert.ToString(value, CultureInfo.InvariantCulture)}" : null);
-                // How long it is comes first, so that no text can look like two.
-                text.Append(CultureInfo.InvariantCulture, $"{type}.{field.Name} {(value is null ? -1 : plain?.Length ?? 0)}:{plain};");
+                string? plain = value switch
+                {
+                    null => "",
+                    string all => all,
+                    // There is more than one NaN, and each is written alike.
+                    double.NaN => $"NaN {BitConverter.DoubleToInt64Bits((double)value)}",
+                    float.NaN => $"NaN {BitConverter.SingleToInt32Bits((float)value)}",
+                    _ => value is Enum || value.GetType().IsPrimitive ? Convert.ToString(value, CultureInfo.InvariantCulture) : null,
+                };
+                string name = value?.GetType().AssemblyQualifiedName ?? "";
+                // How long each part is comes before it. So no two objects are told alike.
+                text.Append(CultureInfo.InvariantCulture, $"{type}.{field.Name} {name.Length}:{name} {plain?.Length ?? 0}:{plain};");
                 if (plain is not null) continue;
                 // Of a struct that is a row of values, only the first one is a field.
                 if (value is not ValueType || value.GetType().IsDefined(typeof(InlineArrayAttribute), false) || value.GetType().IsDefined(typeof(UnsafeValueTypeAttribute), false)) throw new CodeNotReadException($"The object of the old test has something in {type.Name}.{field.Name}, and another object cannot be known to have the same. {Advice(self.GetType())}");
