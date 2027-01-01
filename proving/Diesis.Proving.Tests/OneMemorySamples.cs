@@ -691,6 +691,18 @@ internal static unsafe class OneMemorySamples
 
     public static int SizeOfWithPointer() => sizeof(WithPointer) + sizeof(WithPointer*);
 
+    /// <summary>With an empty span both pointers are null.</summary>
+    public static int SumOfSpan(ReadOnlySpan<char> text, int behind)
+    {
+        int sum = 0;
+        fixed (char* first = text)
+        {
+            char* end = first + text.Length;
+            for (char* at = first; at < end; at++) sum += *at;
+            return end + behind == end ? sum : -sum;
+        }
+    }
+
     public static int ThroughOneOrTheOther(byte[] all, bool isFirst)
     {
         fixed (byte* first = all)

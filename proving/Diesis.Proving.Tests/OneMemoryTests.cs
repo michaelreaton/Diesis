@@ -21,8 +21,8 @@ public sealed class OneMemoryTests : IDisposable
     /// <summary>Methods whose model is lost on some inputs, with the reason. On all others it has to say what happens.</summary>
     private static readonly Dictionary<string, string> s_lost = new()
     {
-        // With an empty array both pointers are null, and the model asks for a place there.
-        [nameof(OneMemorySamples.SumByPointer)] = "a null pointer that is moved",
+        // The code only looks at the pointer, but nobody says what an address outside of an object is.
+        [nameof(OneMemorySamples.SumOfSpan)] = "a pointer that leaves its object",
         // An array of characters where the field says that it has bytes. .NET does not look, and what it reads there nobody says.
         [nameof(OneMemorySamples.FirstOfAny)] = "an object of another type than its field",
         // The array can be a string[,], and .NET asks before it writes.
