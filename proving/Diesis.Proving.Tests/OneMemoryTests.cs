@@ -55,7 +55,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
         [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
         [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
-        [nameof(OneMemorySamples.AsksTheException)] = "the name of a class",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
@@ -261,8 +260,8 @@ public sealed class OneMemoryTests : IDisposable
             return [.. all.Where((_, i) => isPart[i])];
         }
 
-        // What is told before a question, or the question with all that it is given.
-        static bool IsAsked(string line) => line.Contains(".tell", StringComparison.Ordinal) || line.Contains(".unknown ", StringComparison.Ordinal);
+        // What is told before a question, or the question with all that it is given. The name of a type is an answer, too.
+        static bool IsAsked(string line) => line.Contains(".tell", StringComparison.Ordinal) || line.Contains(".unknown ", StringComparison.Ordinal) || line.Contains("Dotnet.typeText ", StringComparison.Ordinal);
     }
 
     /// <summary>Which number an address of code is, nobody knows. The name of the method stands in the question.</summary>

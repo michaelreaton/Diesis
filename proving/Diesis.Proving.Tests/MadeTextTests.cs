@@ -38,10 +38,7 @@ public sealed class MadeTextTests : IDisposable
     [Theory, MemberData(nameof(Made))]
     public void A_model_says_each_character_of_a_text_that_is_made(string name)
     {
-        CilMethod method = CompiledOf(MadeBy(name));
-        var models = new CodeModels();
-        models.AddInMemory(method);
-        string text = models.Write();
+        string text = WithAll(MadeBy(name));
         foreach (string gap in new[] { ".unknown ", "unknownText", "whether the compiler knows" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
         // The messages of its exceptions .NET has in a table for each language.
         Assert.Equal(Regex.Count(text, "tellName \"System\\.SR\\."), Regex.Count(text, "\\.giveText"));
@@ -215,13 +212,59 @@ public sealed class MadeTextTests : IDisposable
         }
     }
 
+    /// <summary>A message of .NET asks nobody of the program when what stands in it is of .NET.</summary>
+    [Theory]
+    [InlineData("WithANumber", false)]
+    [InlineData("WithNumbersThatHaveNoSign", false)]
+    [InlineData("WithAText", false)]
+    [InlineData("WithAnyObject", true)]
+    public void A_message_with_an_object_of_Dotnet_is_no_call_that_nobody_knows(string name, bool isCall)
+    {
+        MethodInfo method = typeof(MessageSamples).GetMethod(name)!;
+        // A run has no text of .NET to give to a call.
+        if (!isCall) Compare(method);
+        string text = WithAll(method);
+        Assert.Equal(isCall, text.Contains(" \"virtual string System.SR.Format(", StringComparison.Ordinal));
+        Assert.Equal(isCall ? 2 : 1, Regex.Count(text + "System.SR.Format(", @"System\.SR\.Format\("));
+    }
+
+    /// <summary>A number below zero is written as the culture of the thread has it. A builder is asked for its text, and the message has that in it.</summary>
+    [Fact]
+    public void A_message_with_a_number_and_a_builder_asks_the_culture_and_no_call_that_nobody_knows()
+    {
+        MethodInfo method = typeof(object).Assembly.GetType("System.Text.DecoderExceptionFallbackBuffer")!.GetMethod("Throw", BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic)!;
+        string text = WithAll(method);
+        Assert.Contains(".tellName \"System.SR.Format(string, object, object)\"", text, StringComparison.Ordinal);
+        Assert.Contains("(_plain : Dotnet.PlainCulture)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(".unknown ", text, StringComparison.Ordinal);
+        if (method.IsStatic) Compare(method);
+    }
+
+    /// <summary>A type writes its name. An object of another class that is derived from <c>Type</c> says itself how it is written.</summary>
+    [Fact]
+    public void A_message_with_a_type_asks_whether_it_is_one_of_Dotnet()
+    {
+        // .NET 10 has the first of them, and .NET 11 the second one.
+        MethodInfo method = typeof(object).Assembly.GetType("System.ThrowHelper")!.GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Single(static m => m.Name is "ThrowInvalidTypeWithPointersNotSupported" or "ThrowArgument_TypeContainsReferences");
+        string text = WithAll(method);
+        Assert.Contains(".isOf targetType \"System.RuntimeType\"", text, StringComparison.Ordinal);
+        Assert.Contains(" \"virtual string System.SR.Format(string, object)\"", text, StringComparison.Ordinal);
+        Assert.Contains(".tellName \"System.SR.Format(string, object)\"", text, StringComparison.Ordinal);
+        Compare(method);
+    }
+
+    private string WithAll(MethodInfo method)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(method));
+        return models.Write();
+    }
+
     /// <summary>The text of an exception begins with that of its class. What comes after it, the message, is virtual.</summary>
     [Fact]
     public void The_text_of_an_exception_begins_with_the_name_of_its_class()
     {
-        var models = new CodeModels();
-        models.AddInMemory(CompiledOf(typeof(Exception).GetMethod("ToString", [])!));
-        string text = models.Write();
+        string text = WithAll(typeof(Exception).GetMethod("ToString", [])!);
         foreach (string asked in new[] { "Dotnet.typeText v1 \"ToString\"", "m.keptTypeText v1 \"ToString\"" })
         {
             Assert.Contains(asked, text, StringComparison.Ordinal);

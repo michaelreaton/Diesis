@@ -523,14 +523,21 @@ internal sealed partial class MemoryTranslator
             return UnitsOfDate(date, [.. ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction)).Select(static l => l!)], plan, provider, state, ref at);
         if (AskedForText(exact) is { } asked && _code.MethodFor(asked, exact) is { } runs)
         {
-            MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
-                ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
-            MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
-                : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
-            CallKnown(runs, given, call.Instruction, state, ref at);
-            return at is null ? null : UnitsOf(PopObject(state, call.Instruction), state);
+            return AskForText(number, exact, asked, runs, format, provider, call, state, ref at) is { } text ? UnitsOf(text, state) : null;
         }
         return UnitsByCall(number, exact, format, provider, call, state, ref at);
+    }
+
+    /// <summary>The text that an object gives when it is asked for one.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue? AskForText(ModelValue number, CilType exact, CilMethod asked, CilMethod runs, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        MemorySlot self = CodeTypes.IsStruct(exact) && MemoryCode.TypeOf(runs) is { } its && CodeTypes.IsStruct(its)
+            ? PlaceAt(number, Number(0), Number(0), LayoutOf(exact, call.Instruction)) with { IsInObject = true } : OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), number);
+        MemorySlot[] given = asked.Signature.ParameterTypes.Length == 0 ? [self]
+            : [self, OnObject(TypeOfText, format is null ? Number(0) : LiteralOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary), format)), OnObject(asked.Signature.ParameterTypes[1], provider)];
+        CallKnown(runs, given, call.Instruction, state, ref at);
+        return at is null ? null : PopObject(state, call.Instruction);
     }
 
     /// <summary>The method by which .NET asks an object of this class for its text. Null for a class that writes into a span in a way of its own.</summary>

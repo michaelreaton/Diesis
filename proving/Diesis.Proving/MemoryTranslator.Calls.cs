@@ -801,14 +801,43 @@ internal sealed partial class MemoryTranslator
     /// <summary>The text of a message. It is made of the texts of some objects, and those of .NET itself do nothing else when they are asked for one.</summary>
     private static void TextOfMessage(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        foreach (MemorySlot part in call.Given)
+        // A class of .NET gives the same text however often it is asked, and all that it can do besides is to throw.
+        for (int i = 0; i < call.Given.Length; i++)
         {
-            if ((part.Kind == StackKind.Object && (IsNumber(part.Single) || part.Layout?.Type.Is(PrimitiveTypeCode.String) == true || (state.Classes.TryGetValue(part.Single, out KnownClass? known) && (known.Type.Text == ClassOfTypes || IsWholeNumber(CodeTypes.Underlying(known.Type))))))) continue;
-            // Another object says itself how it is written, and that can be a method of the program.
-            t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
-            return;
+            ModelValue part = call.Given[i].Single;
+            if (call.Given[i].Kind != StackKind.Object || t.ExactOf(part, state) is not { } exact || t.IsWrittenByNet(part, exact, state) != t._values.False) continue;
+            if (t.AskedForText(exact) is not { } asked || !CilMethod.DefinitionOf(exact, t._method.Assembly).Assembly.IsPartOfDotnet || t._code.MethodFor(asked, exact) is not { } runs) continue;
+            if (t.AskForText(part, exact, asked, runs, null, t.Number(0), call, state, ref at) is not { } its) return;
+            call.Given[i] = t.OnObject(t.TypeOfText, its);
         }
-        t.PushText(state);
+        ModelValue areOfNet = call.Given.Aggregate(t._values.True, (all, part) => t._values.And(all, part.Kind == StackKind.Object ? t.IsWrittenByNet(part.Single, part.Layout?.Type, state) : t._values.False));
+        ModelValue? text = t.Either(areOfNet, state, ref at, (MemoryState s, ref StepPlace? _) =>
+        {
+            t.PushText(s);
+            return t.PopObject(s, call.Instruction);
+        }, (MemoryState s, ref StepPlace? there) =>
+        {
+            // Another object says itself how it is written, and that can be a method of the program.
+            bool isOfAnyClass = call.Given.Any(part => part.Kind == StackKind.Object && t.ExactOrNull(part.Single, state) is null);
+            t.CallUnknown((isOfAnyClass ? "virtual " : "") + ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, s, ref there);
+            return there is null ? null : t.PopObject(s, call.Instruction);
+        });
+        if (text is not null) Push(state, t.OnObject(t.TypeOfText, text));
+    }
+
+    /// <summary>Whether only code of .NET runs when an object is asked for its text, and changes nothing. Null has none.</summary>
+    private ModelValue IsWrittenByNet(ModelValue number, CilType? type, MemoryState state)
+    {
+        if (number.Operation == ModelOperation.Select) return _values.Select(number.Arguments[0], IsWrittenByNet(number.Arguments[1], type, state), IsWrittenByNet(number.Arguments[2], type, state));
+        if (IsNumber(number) || type?.Is(PrimitiveTypeCode.String) == true || KnownTextOf(number) is not null) return _values.True;
+        if (ExactOrNull(number, state) is not { } known) return type?.Text is ClassOfTypes or "System.Type" ? _values.Or(IsNull(number), IsRuntimeType(number, state)) : _values.False;
+        bool asksCulture = CodeTypes.Underlying(known) is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64 or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.Single or PrimitiveTypeCode.Double }
+            || known.Text is "System.Decimal" or "System.Half" or "System.Int128";
+        // How a number below zero is written says the culture of the thread. A date is not among them: a calendar can have none for it.
+        if (asksCulture) _conditions.Add(ConditionKind.PlainCulture);
+        if (IsNumber(CodeTypes.Underlying(known)) || asksCulture || known.Text is ClassOfTypes or "System.UInt128" or "System.Guid" or "System.TimeSpan" || known.Is(PrimitiveTypeCode.String)) return _values.True;
+        // A class that says nothing itself has the name of its type.
+        return _values.Bool(AskedForText(known) is { } asked && _code.MethodFor(asked, known) is { TypeName: "System.Object" });
     }
 
     /// <summary>Such a text for the call that is looked at. It depends on what the call is given.</summary>

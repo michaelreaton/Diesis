@@ -1258,9 +1258,11 @@ internal sealed partial class MemoryTranslator
         }
     }
 
-    /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one.</summary>
+    /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one. Null is of every class.</summary>
     private static MemoryLayout? OneLayout(MemorySlot a, MemorySlot b)
-        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.SameAs(y.Type)) ? a.Layout : null;
+        => a.Kind != StackKind.Object || (a.Layout is { } x && b.Layout is { } y && x.Type.SameAs(y.Type)) || IsNullOfCode(b) ? a.Layout : IsNullOfCode(a) ? b.Layout : null;
+
+    private static bool IsNullOfCode(MemorySlot value) => value is { Kind: StackKind.Object, Leaves: [{ IsLiteral: true } number] } && number.Literal == 0;
 
     /// <summary>Whether a block does nothing but return a value that it has.</summary>
     private bool IsPlainEnd(int block)
@@ -1369,6 +1371,25 @@ internal sealed partial class MemoryTranslator
             return first with { Leaves = leaves, Safe = ways.All(w => w.Safe == first.Safe) ? first.Safe : null, Slot = ways.All(w => w.Slot == first.Slot) ? first.Slot : null, IsSlotGiven = ways.Any(static w => w.IsSlotGiven), IsInObject = ways.All(static w => w.IsInObject), Source = ValueSource.Own, Layout = ways.Aggregate(first, static (a, b) => a with { Layout = OneLayout(a, b) }).Layout };
         }
 
+        // Null is of every class.
+        KnownClass? OneClass(ModelValue[] ways)
+        {
+            KnownClass? one = null;
+            bool orNull = false;
+            for (int i = 0; i < ways.Length; i++)
+            {
+                if (ways[i] is { IsLiteral: true, Literal: var number } && number == 0)
+                {
+                    orNull = true;
+                    continue;
+                }
+                if (ClassOf(ways[i], states[i]) is not { } there || (one is not null && !there.Same(one with { OrNull = there.OrNull }))) return null;
+                one ??= there;
+                orNull |= there.OrNull;
+            }
+            return one is null ? null : one with { OrNull = orNull };
+        }
+
         ModelValue One(ModelValue[] ways, string? name)
         {
             // Behind loops, only the parameters are known.
@@ -1382,7 +1403,7 @@ internal sealed partial class MemoryTranslator
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (states[0].Classes.TryGetValue(ways[0], out KnownClass? known) && !ways.Where((w, i) => !states[i].Classes.TryGetValue(w, out KnownClass? there) || !there.Same(known)).Any()) classes = classes.SetItem(parameter, known);
+            if (OneClass(ways) is { } known) classes = classes.SetItem(parameter, known);
             return isBool ? _values.FromBool(parameter) : parameter;
         }
     }
@@ -1479,7 +1500,7 @@ internal sealed partial class MemoryTranslator
             if (IsNew(value)) _new.Add(variable);
             if (_fixed.Contains(value)) _fixed.Add(variable);
             if (_exceptions.Contains(value)) _exceptions.Add(variable);
-            if (state.Classes.TryGetValue(value, out KnownClass? known)) classes = classes.SetItem(variable, known);
+            if (ClassOf(value, state) is { } known) classes = classes.SetItem(variable, known);
             kept.Add(value, variable);
             return variable;
         }
