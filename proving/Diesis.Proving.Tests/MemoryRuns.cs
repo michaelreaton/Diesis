@@ -420,6 +420,23 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private readonly Dictionary<CilMethod, string?> _notStarted = [];
 
+    /// <summary>
+    /// The types whose static fields a method or one that it calls reads, when one of them calls something that no model knows. A run looks at them before it begins. Who first looks behind such a call finds what it has left there, and not what the model asks for.
+    /// </summary>
+    private string[] StaticsIn(CilMethod method)
+    {
+        if (_statics.TryGetValue(method, out string[]? known)) return known;
+        MethodModel[] all = [.. CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).Select(CodeModels.InMemoryOf)];
+        known = all.Any(static m => CodeModels.InMemoryCallsOf(m).Any(static c => c.Unknown is not null)) ? [.. all.SelectMany(static m => ClaimSearch.ValuesIn(m.Root)).Select(TypeOfStatics).OfType<string>().Distinct(StringComparer.Ordinal)] : [];
+        _statics.Add(method, known);
+        return known;
+    }
+
+    private static string? TypeOfStatics(ModelValue value)
+        => value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal].Name is "Dotnet.staticsOf" or "Dotnet.onceSet" && value.Arguments[0] is { Operation: ModelOperation.Text, Name: { } name } ? name : null;
+
+    private readonly Dictionary<CilMethod, string[]> _statics = [];
+
     /// <summary>With how many answers of the system a model runs at most.</summary>
     private const int MostAnswers = 12;
 
@@ -450,7 +467,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var world = new RealMemory(library, loaded, seed) { Answers = answers, MayRun = MayRun };
         object[] values = PartsOf(world, call, given);
         var memory = new RunMemory(world);
+        // First what the method is given: the same objects have the same numbers in each run then.
         LookAt(memory, values);
+        LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
@@ -466,24 +485,10 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         var of = (RealMemory)memory.World;
         // The number of an object, or that of the object in which a place is.
-        var open = new Queue<ulong>(roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0).Where(static n => n != 0).Distinct());
-        var seen = new HashSet<ulong>(open);
-        for (int i = 0; i < MostObjects && open.TryDequeue(out ulong next); i++)
-        {
-            RunObject? found;
-            try
-            {
-                found = memory.Find(next);
-            }
-            catch (NotSupportedException)
-            {
-                // The model may not need it.
-                continue;
-            }
-            // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
-            if (of.TryFind(next, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);
-            foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
-        }
+        IEnumerable<ulong> seen = of.LookAt(memory, roots.Select(r => r is RealReference to ? of.NumberOf(to.Object) : r is UInt128 number && of.TryFind((ulong)number, out _) ? (ulong)number : 0), MostObjects);
+        // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
+        foreach (ulong number in seen)
+            if (of.TryFind(number, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);
     }
 
     /// <summary>What a run of the model leaves behind that the method does not, or null.</summary>

@@ -55,6 +55,8 @@ internal sealed partial class RealMemory
     {
         if (call.Returns.IsByRef || RealCall.IsSpan(call.Returns)) throw new NotSupportedException("a place that a call gives of which nobody knows what it does");
         ulong[] known = [.. memory.Known];
+        // Of another object the model may have the number alone, and ask only behind the call what stood in it before.
+        LookAt(memory, [.. _objects.Keys], MostLookedAt);
         foreach (ulong number in known) if (memory.Find(number)!.Type is not ("variables" or "a table in a file")) Make(number, memory);
         foreach (ulong number in known) if (_objects.TryGetValue(number, out object? one)) Write(one, memory.Find(number)!, isNew: number >= RunMemory.FirstNew);
         var shown = new List<Shown>();
@@ -74,7 +76,7 @@ internal sealed partial class RealMemory
         (object? result, Exception? thrown) = call.Run(values);
         if (thrown is OutOfMemoryException or InsufficientExecutionStackException) throw new NotSupportedException(thrown.GetType().Name);
         var contents = new Dictionary<ulong, RunObject>();
-        foreach (ulong number in known)
+        foreach (ulong number in memory.Known.ToArray())
         {
             RunObject before = memory.Find(number)!;
             if (!_objects.ContainsKey(number)) continue;
@@ -96,6 +98,34 @@ internal sealed partial class RealMemory
         if (call.Returns == typeof(void)) return new RunEnd(null, false, left);
         object[] returned = [.. PartsOf(result, call.Returns).Select(p => p is RealReference to ? (UInt128)NumberOf(to.Object) : p)];
         return new RunEnd(returned.Length == 1 ? returned[0] : returned, false, left);
+    }
+
+    private const int MostLookedAt = 2000;
+
+    /// <summary>Reads what stands in some objects, and in all that can be found from there, so that the memory has it also when the objects change.</summary>
+    /// <param name="memory">The memory that is to have it.</param>
+    /// <param name="roots">The numbers of the objects. A zero is none.</param>
+    /// <param name="most">How many objects are read at most.</param>
+    /// <returns>The objects that were found.</returns>
+    public IReadOnlyCollection<ulong> LookAt(RunMemory memory, IEnumerable<ulong> roots, int most)
+    {
+        var open = new Queue<ulong>(roots.Where(static n => n != 0).Distinct());
+        var seen = new HashSet<ulong>(open);
+        for (int i = 0; i < most && open.TryDequeue(out ulong next); i++)
+        {
+            RunObject? found;
+            try
+            {
+                found = memory.Find(next);
+            }
+            catch (NotSupportedException)
+            {
+                // The model may not need it.
+                continue;
+            }
+            foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
+        }
+        return seen;
     }
 
     private HashSet<int>? _ofRuntime;
