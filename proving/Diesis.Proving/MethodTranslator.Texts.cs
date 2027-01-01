@@ -73,6 +73,37 @@ internal sealed partial class MethodTranslator
         => Fails(_values.IsNull(text), "System.NullReferenceException", ref place) ? _values.Units(text) : null;
 
     /// <summary>
+    /// The characters of several spans in a row, as a new text. .NET adds the lengths up with <c>checked</c>, so a sum that an <c>int</c> cannot say is an exception. Where the parts are whole texts, which are never that long,
+    /// this cannot happen, and the model does not ask.
+    /// </summary>
+    private bool JoinOfSpans(int count, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    {
+        var parts = new ModelValue[count];
+        for (int i = count - 1; i >= 0; i--) parts[i] = Read(state, SpanOf(Pop(state, instruction), state, instruction), instruction);
+        if (place is null) return false;
+        bool mayOverflow = parts.Sum(MostCharacters) > int.MaxValue;
+        ModelValue all = parts[0], length = _values.Length(parts[0]);
+        foreach (ModelValue part in parts.Skip(1))
+        {
+            all = _values.Append(all, part);
+            length = _values.Binary(ModelOperation.Add, length, _values.Length(part));
+            // Neither of the two is negative, and their sum is less than 2^32. So it is below zero exactly when it is too large.
+            if (mayOverflow && !Fails(_values.Compare(ModelOperation.SignedLess, length, _values.Literal(32, 0)), "System.OverflowException", ref place)) return false;
+            if (place is null) return true;
+        }
+        RequireRoomForText(length, instruction);
+        Push(state, _values.TextOf(all));
+        return true;
+    }
+
+    /// <summary>The largest number of characters that an array of them can have: for those of a whole text the limit of .NET, which is the same in all its versions for 64 bits, and for any other what an <c>int</c> can say.</summary>
+    private static long MostCharacters(ModelValue units) => units.Operation switch
+    {
+        ModelOperation.Units => units.Arguments[0] is { Operation: ModelOperation.Text, Name: { } known } ? known.Length : 0x3FFFFFDF,
+        _ => int.MaxValue,
+    };
+
+    /// <summary>
     /// With a constant text, .NET writes a comparison out where it is called, and all of it runs before the operands that stand to its left, though these come first. So the other text has to be one that they cannot
     /// change, and if the comparison fails for null, it has to be there. The constant can also be handed over, when .NET puts the method in the place of a call.
     /// </summary>
@@ -322,6 +353,8 @@ internal sealed partial class MethodTranslator
                 Push(state, _values.TextOf(all));
                 return true;
             }
+            case "Concat" when callee.IsStatic && types.Length is >= 2 and <= 5 && types.All(IsCharReadOnlySpan):
+                return JoinOfSpans(types.Length, instruction, state, ref place);
             case "op_Implicit" when callee.IsStatic && types is [var only] && IsString(only) && CodeTypes.ElementOfSpan(callee.Signature.ReturnType) is { } elem && elem.Is(PrimitiveTypeCode.Char):
             {
                 MakeImmutableSpan(_values.Units(PopText(state, instruction)), callee.Signature.ReturnType, instruction, state);

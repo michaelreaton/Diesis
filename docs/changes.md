@@ -25,6 +25,8 @@ The newest come first. Lines about speed are explained in [performance](performa
   ([264](https://github.com/michaelreaton/Diesis/issues/264)). For ASCII the model knows the answer, and `diesis --propose` proves that `"a.PDF"` is a PDF and what the last four characters of any PDF are. For other
   characters the answer depends on the computer, so a claim can use that equal texts have one length, and not that `"é"` is equal to `"É"`. Of the number from `Compare` the model knows the sign only. `Replace`, and
   dictionaries and sets with such a comparer, stay refused. Of the 161,766 methods of 85 public libraries, 40,813 have a model now, 59 more than without this.
+- `string.Concat` of spans, and with it `Path.Combine` and `Path.Join` of two or three parts, on Linux, macOS and Windows, each with its own rules ([265](https://github.com/michaelreaton/Diesis/issues/265)). `diesis --propose` finds that
+  `Path.Combine("/srv/shop", name)` is not always below `/srv/shop`. Nine more methods of the same libraries have a model with it.
 
 ## Changes in 2.3.0
 

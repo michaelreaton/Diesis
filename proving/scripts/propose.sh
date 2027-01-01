@@ -109,6 +109,11 @@ group() ( # NAME
             try PROVED ProposedInAnyCase.Rate ProposedInAnyCase.RateBySwitch --claim same
             theorems+=(Rate_same_as_RateBySwitch)
             ;;
+        paths)
+            # A name that is rooted leaves the folder.
+            for name in AnEmptyNameIsTheFolder ARootedNameIsAllThereIs; do try PROVED "ProposedPaths.$name"; theorems+=("${name}_holds"); done
+            try NO ProposedPaths.ItStaysBelowTheFolderWrong
+            ;;
         ascii)
             for name in WhiteSpaceIsSixCharacters ToLowerAddsThirtyTwo ACharacterIsAsciiBelow128; do try PROVED "ProposedAscii.$name"; theorems+=("${name}_holds"); done
             try PROVED ProposedAscii.FirstDelimiter ProposedAscii.FirstDelimiterByHelper --claim same
@@ -240,4 +245,4 @@ mkdir "$work/library"
 cp -r "$work/lambdas/Proofs/." "$work/library"
 # Without the claims, which are those of the first group alone.
 rm -rf -- "$work/library/Compiled.lean" "$work/library/.lake/diesis" "$work/library"/*_*.lean "$work/library/.lake/build/lib/lean"/Compiled.*
-printf '%s\n' limits questions running windows twice itself queries money spans texts anycase ascii letters bits places choices tables searches floats interfaces classes dates wrong | xargs -P 4 -I{} bash -c 'group "$1" > "$work/$1.txt" 2>&1; status=$?; cat "$work/$1.txt"; exit "$status"' _ {}
+printf '%s\n' limits questions running windows twice itself queries money spans texts anycase paths ascii letters bits places choices tables searches floats interfaces classes dates wrong | xargs -P 4 -I{} bash -c 'group "$1" > "$work/$1.txt" 2>&1; status=$?; cat "$work/$1.txt"; exit "$status"' _ {}
