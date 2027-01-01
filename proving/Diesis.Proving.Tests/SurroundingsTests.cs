@@ -23,7 +23,7 @@ public class SurroundingsTests
     /// <summary>What only one of the two versions of .NET has.</summary>
     private static readonly string[] s_onlyIn10 =
         [
-            "CloseHandle", "CreateEventExW", "Interop.Kernel32.GetMessage", "ReleaseMutex", "ResetEvent", "SetEvent", "SystemNative_Dup", "SystemNative_GetFileSystemType", "SystemNative_TryGetUInt32OSThreadId",
+            "CloseHandle", "CreateEventExW", "CreateSemaphoreExW", "Interop.Kernel32.GetMessage", "ReleaseMutex", "ReleaseSemaphore", "ResetEvent", "SetEvent", "SystemNative_Dup", "SystemNative_GetFileSystemType", "SystemNative_TryGetUInt32OSThreadId",
         ];
 
     private static readonly string[] s_onlyIn11 =
@@ -34,7 +34,7 @@ public class SurroundingsTests
             "SystemNative_LowLevelCrossProcessMutex_Release", "SystemNative_LowLevelCrossProcessMutex_SetAbandoned", "SystemNative_LowLevelCrossProcessMutex_SetOwnerProcessAndThreadId",
             "SystemNative_LowLevelCrossProcessMutex_Size", "SystemNative_LowLevelFutex_WaitOnAddress", "SystemNative_LowLevelFutex_WaitOnAddressTimeout", "SystemNative_LowLevelFutex_WakeByAddressSingle",
             "SystemNative_LowLevelMonitor_TimedWait", "SystemNative_MkDirAt", "SystemNative_OpenAt", "SystemNative_ReadFromNonblocking", "SystemNative_ReadV", "SystemNative_UnlinkAt", "SystemNative_WriteToNonblocking",
-            "SystemNative_WriteV", "ThreadNative_ClearWaitSleepJoinState", "ThreadNative_SetWaitSleepJoinState",
+            "SystemNative_WriteV", "System.Threading.LowLevelLock.SpinAndAcquire", "ThreadNative_ClearWaitSleepJoinState", "ThreadNative_SetWaitSleepJoinState",
         ];
 
     /// <summary>A name that .NET does not have any more would say nothing, and nobody would see it.</summary>
