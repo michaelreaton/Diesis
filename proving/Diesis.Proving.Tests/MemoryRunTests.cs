@@ -350,6 +350,19 @@ public class MemoryRunTests
             Assert.InRange(name, told, asked);
         });
 
+    /// <summary>All types of addresses of code are written in one way. .NET tells them apart by what the code takes and gives, and so does a model.</summary>
+    [Fact]
+    public void Two_addresses_of_code_have_one_type_where_dotnet_says_so()
+        => WithSamples("Diesis.Samples.Memory", true, static (_, assembly, loaded) =>
+        {
+            CilType[] types = [.. Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.CodeTypesInAList.Take")).Signature.ParameterTypes];
+            Type[] real = [.. loaded.GetType("Diesis.Samples.Memory.CodeTypesInAList", throwOnError: true)!.GetMethod("Take")!.GetParameters().Select(static p => p.ParameterType)];
+            Assert.Equal(real.Length, types.Length);
+            for (int i = 0; i < types.Length; i++)
+                for (int k = 0; k < types.Length; k++) Assert.True((real[i] == real[k]) == types[i].SameAs(types[k]), $"{i} and {k}: {real[i]} and {real[k]}");
+            Assert.Equal(11, real.Distinct().Count());
+        });
+
     /// <summary>A library can have a hidden class with the name of one of .NET, and then both can be in one file of Lean. Whoever asks for the method itself still finds it by its model.</summary>
     [Fact]
     public void A_hidden_class_with_a_name_of_dotnet_has_its_library_in_the_name_of_the_model()
