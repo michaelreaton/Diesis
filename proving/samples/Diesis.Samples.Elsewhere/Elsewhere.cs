@@ -110,3 +110,13 @@ public static class Tools
 
     public static int Use(Turn turn, int given) => turn(turn(given));
 }
+
+public interface IHost
+{
+    int Meet(object guest);
+}
+
+public static class Inn
+{
+    public static int MeetItself(IHost host) => host.Meet(host);
+}

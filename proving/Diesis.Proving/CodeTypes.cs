@@ -209,7 +209,7 @@ internal static partial class CodeTypes
         return IsDelegate(assembly, handle);
     }
 
-    private static string BaseOf(CodeAssembly assembly, TypeDefinition type)
+    public static string BaseOf(CodeAssembly assembly, TypeDefinition type)
     {
         if (type.BaseType.IsNil) return "";
         string name = assembly.NameOf(type.BaseType);
@@ -583,6 +583,30 @@ internal static partial class CodeTypes
         return (isListA && b.Kind == CilTypeKind.Array) || (isListB && a.Kind == CilTypeKind.Array);
 
         static bool IsList(CilType type) => type.Kind == CilTypeKind.Generic && type.Element!.Text == Collections + "List`1" && IsOfNet(type.Element);
+    }
+
+    /// <summary>Whether code of another assembly can have a class that is below a type.</summary>
+    /// <param name="type">The type.</param>
+    /// <param name="isNetOne">Whether all of .NET counts as one assembly. Its assemblies are friends of each other.</param>
+    public static bool IsForOthers(CilType type, bool isNetOne = true)
+    {
+        if (type.Kind == CilTypeKind.AnyClass || type.Is(PrimitiveTypeCode.Object)) return true;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return false;
+        // Any method can be given to a delegate.
+        if (IsDelegate(type)) return true;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!);
+        MetadataReader metadata = assembly.Metadata;
+        bool forFriends = !(isNetOne && assembly.IsPartOfDotnet) && HasFriends(assembly);
+        for (TypeDefinition around = metadata.GetTypeDefinition(handle); ; around = metadata.GetTypeDefinition(around.GetDeclaringType()))
+        {
+            TypeAttributes visible = around.Attributes & TypeAttributes.VisibilityMask;
+            if (!(visible is TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily or TypeAttributes.NestedFamORAssem || (forFriends && visible is not TypeAttributes.NestedPrivate))) return false;
+            if (around.GetDeclaringType().IsNil) break;
+        }
+        // Who cannot call a constructor cannot derive from a class.
+        TypeDefinition definition = metadata.GetTypeDefinition(handle);
+        return (definition.Attributes & TypeAttributes.Interface) != 0 || definition.GetMethods().Select(metadata.GetMethodDefinition).Any(m => metadata.GetString(m.Name) == ".ctor"
+            && (m.Attributes & MethodAttributes.MemberAccessMask) is var access && (access is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem || (forFriends && access is not (MethodAttributes.Private or MethodAttributes.PrivateScope))));
     }
 
     public static bool HasFriends(CodeAssembly assembly)

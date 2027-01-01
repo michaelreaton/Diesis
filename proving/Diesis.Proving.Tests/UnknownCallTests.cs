@@ -33,7 +33,7 @@ public sealed class UnknownCallTests : IDisposable
         MethodModel model = ModelOf(method);
         var call = new RealCall(method);
         int asked = 0;
-        var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, Asked = names => asked += names.Count };
+        var runs = new MemoryRuns(_library, _loaded) { MayRun = static _ => true, AsksWhoDecides = true, Asked = names => asked += names.Count };
         foreach (Func<object?>[] input in Inputs([.. method.GetParameters().Select(static p => p.ParameterType)]))
         {
             object?[] Make()

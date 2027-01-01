@@ -15,6 +15,23 @@ internal sealed partial class MemoryTranslator
 {
     private void FollowBlock(int block, MemoryState state, StepPlace from)
     {
+        // Without a variable in memory there is no object for them, and the method is followed again at once.
+        for (MemoryState? before = state.Frame is null ? null : state.Copy(); ; state = before.Copy())
+        {
+            try
+            {
+                FollowOnce(block, state, from);
+                return;
+            }
+            catch (NeedsPlace need) when (before is not null && PutInPlace(need.Variable, before))
+            {
+                // The block is followed again with it, as what was written of it does not count.
+            }
+        }
+    }
+
+    private void FollowOnce(int block, MemoryState state, StepPlace from)
+    {
         StepPlace? at = from;
         CilInstruction last = default;
         foreach (CilInstruction instruction in _blocks.Instructions(block))
@@ -25,7 +42,8 @@ internal sealed partial class MemoryTranslator
                 EndUnknown(instruction.Offset, why, 0, state, at!);
                 return;
             }
-            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }]);
+            _before[instruction.Offset] = new Before(at!, state.Memory, state.Stack is [.., { Kind: StackKind.Real }], _isAskedAbout.Contains(instruction.Offset) ? state.Variables.Copy() : null);
+            if (_code.Ordered.TryGetValue(instruction.Offset, out OrderedCall? ordered)) AskOrder(ordered, state, at!);
             Begin(_code.OriginOf(instruction).Method);
             if (!TryStep(instruction.Offset, () => Step(instruction, state, ref at))) return;
         }
@@ -605,6 +623,18 @@ internal sealed partial class MemoryTranslator
         Load(place, FieldLayout(instruction), instruction, state, ref at);
     }
 
+    /// <summary>Notes the class of the object that was read from a field just now.</summary>
+    private void NoteClassOfField(CilInstruction instruction, MemoryState state)
+    {
+        if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] }]) return;
+        (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
+        _notes.Fields.TryAdd(number, (assembly, handle, owner));
+        ClassesGiven.Answer answer = assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments);
+        if (answer.IsKnown && _notes.Classes.TryAdd(number, answer.Classes) && answer.Codes.Length > 0) _notes.Codes.TryAdd(number, answer.Codes);
+        NoteClass(number, answer, [], state);
+        NoteSealed(state.Stack[^1], state);
+    }
+
     private static bool IsText(CodeAssembly assembly, TypeDefinitionHandle type) => assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.String";
 
     /// <summary>What a field has in it.</summary>
@@ -653,7 +683,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The struct of a library whose file is not there that an array has as elements.</summary>
     private MemoryLayout? ElementOfMissing(MemorySlot array) => array.Layout?.Type is { Kind: CilTypeKind.Array, Element: { IsReference: false } of } && _layouts.Of(of) is { IsUnknown: true, IsStruct: true } missing ? missing : null;
 
-    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? Of("length", WithoutWrites(state.Memory), array);
+    private ModelValue LengthOf(MemoryState state, ModelValue array) => _lengths.GetValueOrDefault(array) ?? (KnownTextOf(array) is { } text ? _values.Literal(32, (UInt128)text.Length) : Of("length", WithoutWrites(state.Memory), array));
 
     /// <summary>The place of an element, after .NET has asked whether there is one.</summary>
     /// <returns>Null when the way ends here.</returns>
@@ -782,6 +812,12 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
                 PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
                 return;
+            case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsOfThatClass:
+            {
+                ModelValue number = PopObject(state, instruction);
+                if (ExactOf(number, state) is null) IsOfClass(number, _code.TypeAt(instruction)!, state);
+                return;
+            }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForCode:
                 PushBool(state, IsCode(PopObject(state, instruction), _code.MethodAt(instruction)!, instruction, state));
                 return;
@@ -892,7 +928,9 @@ internal sealed partial class MemoryTranslator
                 return;
             case ILOpCode.Ldstr:
             {
-                PushObject(state, LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction));
+                ModelValue text = LiteralOf(_code.OriginOf(instruction).Method.Assembly, instruction);
+                _classesOfValues.TryAdd(text, _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String));
+                PushObject(state, text);
                 return;
             }
             case ILOpCode.Ldtoken:
@@ -931,6 +969,7 @@ internal sealed partial class MemoryTranslator
             case ILOpCode.Ldfld:
                 if (state.Stack is [.., { Known: SeenAs { IsSure: true } sure }]) state.Stack[^1] = sure.Place with { Layout = null, Slot = null };
                 LoadField(instruction, state, ref at);
+                if (at is not null) NoteClassOfField(instruction, state);
                 return;
             case ILOpCode.Ldflda:
                 if (PlaceOfField(Pop(state, instruction), instruction, state, ref at) is { } field) Push(state, field);
@@ -950,7 +989,9 @@ internal sealed partial class MemoryTranslator
                 {
                     if (!LoadOnce(owner, assembly, handle, place, instruction, state)) Load(place, FieldLayout(instruction), instruction, state, ref at);
                     // .NET has made it before anybody can ask, and nothing writes there later.
-                    if (at is not null) NoteChoice(owner, assembly, handle, state.Stack[^1], state);
+                    if (at is null) return;
+                    NoteChoice(owner, assembly, handle, state.Stack[^1], state);
+                    NoteClassOfField(instruction, state);
                 }
                 else Store(place, FieldLayout(instruction), Pop(state, instruction), instruction, state, ref at);
                 return;
@@ -1036,7 +1077,9 @@ internal sealed partial class MemoryTranslator
                 // The instruction names no class, but the variable with the array does.
                 if (operation == ILOpCode.Ldelem_ref && array.Layout?.Type is { Kind: CilTypeKind.Array, Element: { } of } && _layouts.Of(of) is { IsObject: true } known) element = known;
                 if (ElementOfMissing(array) is { } missing) element = missing;
-                if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is { } place) Load(place, element, instruction, state, ref at);
+                if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
+                Load(place, element, instruction, state, ref at);
+                if (at is not null) NoteSealed(state.Stack[^1], state);
                 return;
             }
             case ILOpCode.Ldelema:
@@ -1109,6 +1152,7 @@ internal sealed partial class MemoryTranslator
         MemoryLayout element = ElementOf(instruction with { Operation = ILOpCode.Ldelem_ref });
         if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
         if (!AskForRoom(array.Single, array.Layout?.Type is { Kind: CilTypeKind.Array } type ? type : null, value.Single, instruction, state, ref at)) return;
+        KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
     }
 

@@ -53,7 +53,7 @@ internal sealed partial class MemoryTranslator
         CilType[] given = [.. called.Signature.ParameterTypes];
         CilType gives = called.Signature.ReturnType;
         // Nobody says what the others are.
-        if (name == "CreateScalarUnsafe" && count == 1 && NumberOf(given[0]) is { IsReal: true } real && ShapeOf(gives) is { IsReal: true } into && into.Width == real.Width)
+        if (name == "CreateScalarUnsafe" && count == 1 && ElementKindOf(given[0]) is { IsReal: true } real && ShapeOf(gives) is { IsReal: true } into && into.Width == real.Width)
             return (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
             {
                 ModelValue only = t.BitsNow(t.NumberIn(c, 0), s);
@@ -432,7 +432,7 @@ internal sealed partial class MemoryTranslator
     {
         MemorySlot place = PlaceIn(call, number);
         if (call.Given.Length == number + 1 || !call.Method.Signature.ParameterTypes[number + 1].Is(PrimitiveTypeCode.UIntPtr)) return place;
-        int bytes = NumberOf(call.Method.Signature.ParameterTypes[number].Element)?.Width / 8 ?? throw Refuse($"the method {call.Method.Display}", call.Instruction);
+        int bytes = ElementKindOf(call.Method.Signature.ParameterTypes[number].Element)?.Width / 8 ?? throw Refuse($"the method {call.Method.Display}", call.Instruction);
         return Moved(place, Times(NativeIn(call, number + 1), (ulong)bytes), false, state, ref at);
     }
 

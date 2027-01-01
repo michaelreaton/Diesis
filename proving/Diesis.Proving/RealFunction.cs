@@ -61,6 +61,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. new[] { 32, 64 }.SelectMany(static w => new[] { "gather", "scatter" }.Select(n => new RealFunction($"Dotnet.BitOperations.{n}{w}", [ModelType.Bits(w), ModelType.Bits(w)], ModelType.Bits(w), false))),
         .. OfMemory(),
         .. OfVectors(),
+        .. OfTexts(),
         new("Dotnet.Processor.has", [ModelType.Text], ModelType.Bool, false),
         new("Dotnet.Processor.pageSize", [], ModelType.Bits32, false),
         new("Dotnet.oldestGeneration", [], ModelType.Bits32, false),
@@ -71,7 +72,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
     private static IEnumerable<RealFunction> OfMemory()
     {
         ModelType memory = ModelType.Memory, number = ModelType.Bits64, name = ModelType.Text;
-        ModelType place = ModelType.TupleOf([number, number, number]);
+        ModelType place = ModelType.TupleOf([number, number, number]), units = ModelType.ArrayOf(ModelType.Bits16), bytes = ModelType.ArrayOf(ModelType.Bits8);
         foreach (int width in new[] { 8, 16, 32, 64, 128 })
         {
             yield return Make($"read{width}", ModelType.Bits(width), number, number, number);
@@ -181,8 +182,87 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("tellName", memory, name);
         yield return Make("tellMemory", memory, memory);
         yield return Make("pushArray", memory, name, ModelType.Cells, ModelType.Bits32);
+        yield return Make("unitsOf", units, number);
+        yield return Make("unitsAt", units, number, number, number, ModelType.Bits32);
+        yield return Make("addText", memory, ModelType.Characters);
+        yield return Make("madeText", number, units);
+        yield return Make("makeText", memory, units);
+        yield return Make("unknownText", ModelType.Characters);
+        yield return Make("writeUnits", memory, number, number, number, units);
+        yield return Make("withText", memory, number, units);
+        yield return Make("bytesAt", bytes, number, number, number, ModelType.Bits32);
+        yield return Make("writeBytes", memory, number, number, number, bytes);
+        yield return Make("addBytes", memory, bytes);
+        yield return Make("addUnits", memory, units);
+        yield return Make("keptName", number, name, units);
+        yield return Make("enumText", number, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number);
+        yield return Make("makeEnumText", memory, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number, units);
+        yield return Make("makeWrittenNumber", memory, number, units);
+        yield return Make("numberText", number, number);
+        yield return Make("makeNumberText", memory, number);
+        yield return Make("currentCulture", number);
+        yield return Make("currentNumbers", number);
+        yield return Make("numbersOf", number, number);
+        yield return Make("datesOf", number, number);
+        yield return Make("localZone", number, number);
+        yield return Make("dateInCulture", ModelType.TupleOf([ModelType.Bits32, units]), number, units, number, number);
+        yield return Make("lettersOf", number, number);
+        yield return Make("orderOf", number, number);
+        yield return Make("hasPlainLetters", ModelType.Bool, number);
+        yield return Make("inCase", units, number, ModelType.Bool, units);
+        yield return Make("isInCase", ModelType.Bool, number, ModelType.Bool, units);
+        yield return Make("letterInCase", ModelType.Bits16, number, ModelType.Bool, ModelType.Bits16);
+        yield return Make("compareTexts", ModelType.Bits32, number, ModelType.Bits32, units, units);
+        yield return Make("beginsWith", ModelType.Bool, number, ModelType.Bits32, ModelType.Bool, units, units);
+        yield return Make("indexInCulture", ModelType.Bits32, number, ModelType.Bits32, ModelType.Bool, units, units);
+        yield return Make("lengthInCulture", ModelType.Bits32, number, ModelType.Bits32, ModelType.Bool, ModelType.Bool, units, units);
 
         RealFunction Make(string function, ModelType result, params ModelType[] arguments) => new("Dotnet.Memory." + function, [memory, .. arguments], result, false);
+    }
+
+    /// <summary>What the library has for the characters of a text that is made of others and of numbers.</summary>
+    private static IEnumerable<RealFunction> OfTexts()
+    {
+        ModelType units = ModelType.ArrayOf(ModelType.Bits16), bytes = ModelType.ArrayOf(ModelType.Bits8);
+        yield return new("Dotnet.emptyText", [], ModelType.Bits64, false);
+        yield return new("Dotnet.invariantNumbers", [], ModelType.Bits64, false);
+        yield return new("Dotnet.encoded", [ModelType.Bits32, units, units], bytes, false);
+        yield return new("Dotnet.hasNoCode", [ModelType.Bits32, units], ModelType.Bool, false);
+        yield return new("Dotnet.encodedInto", [ModelType.Bits32, ModelType.Bool, units, ModelType.Bits32, units], ModelType.TupleOf([ModelType.Bits32, bytes]), false);
+        yield return new("Dotnet.decoded", [ModelType.Bits32, units, bytes], units, false);
+        yield return new("Dotnet.isBroken", [ModelType.Bits32, bytes], ModelType.Bool, false);
+        yield return new("Dotnet.decodedInto", [ModelType.Bits32, ModelType.Bool, units, ModelType.Bits32, bytes], ModelType.TupleOf([ModelType.Bits32, units]), false);
+        yield return new("Dotnet.areTooMany", [bytes], ModelType.Bool, false);
+        yield return new("Dotnet.areTooManyUnits", [units], ModelType.Bool, false);
+        yield return new("Dotnet.dateUnits", [units, ModelType.Bits64, ModelType.Bits64], units, false);
+        yield return new("Dotnet.spanUnits", [ModelType.Bits32, ModelType.Bits64], units, false);
+        yield return new("Dotnet.spanInFormat", [units, ModelType.Bits64], units, false);
+        yield return new("Dotnet.hasZero", [units], ModelType.Bool, false);
+        yield return new("Dotnet.toBase64", [ModelType.Bool, ModelType.Bool, bytes], units, false);
+        yield return new("Dotnet.fromBase64", [ModelType.Bool, units], ModelType.TupleOf([ModelType.Bool, bytes]), false);
+        yield return new("Dotnet.toHex", [ModelType.Bool, bytes], units, false);
+        yield return new("Dotnet.fromHex", [units], ModelType.TupleOf([ModelType.Bool, bytes]), false);
+        yield return new("Dotnet.enumUnits", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits64, units], units, false);
+        yield return new("Dotnet.isAmong", [ModelType.ArrayOf(ModelType.Bits64), ModelType.Bits64], ModelType.Bool, false);
+        yield return new("Dotnet.readEnum", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits32, ModelType.Bool, units], ModelType.TupleOf([ModelType.Bits32, ModelType.Bits64]), false);
+        yield return new("Dotnet.readWhole", [ModelType.Bool, ModelType.Bits32, ModelType.Bool, ModelType.Bits32, ModelType.Bool, ModelType.Bool, units, units, units], ModelType.TupleOf([ModelType.Bits32, ModelType.Bits64, ModelType.Bits32]), false);
+        yield return new("Dotnet.invariantDates", [], ModelType.Bits64, false);
+        yield return new("Dotnet.decimal", [ModelType.Bits64, ModelType.Bits32], units, false);
+        yield return new("Dotnet.hexadecimal", [ModelType.Bits64, ModelType.Bool, ModelType.Bits32], units, false);
+        yield return new("Dotnet.binary", [ModelType.Bits64, ModelType.Bits32], units, false);
+        yield return new("Dotnet.signed", [units, ModelType.Bits64, ModelType.Bits32], units, false);
+        yield return new("Dotnet.aligned", [units, ModelType.Bits32], units, false);
+        yield return new("Dotnet.spaces", [units, ModelType.Bits32], units, false);
+        yield return new("Dotnet.inCase", [ModelType.Bool, units], units, false);
+        yield return new("Dotnet.isInCase", [ModelType.Bool, units], ModelType.Bool, false);
+        yield return new("Dotnet.letterInCase", [ModelType.Bool, ModelType.Bits16], ModelType.Bits16, false);
+        yield return new("Dotnet.ordinalLetter", [ModelType.Bool, ModelType.Bits16], ModelType.Bits16, false);
+        yield return new("Dotnet.unicodeLetter", [ModelType.Bool, ModelType.Bits32], ModelType.Bits32, false);
+        yield return new("Dotnet.ordinalInCase", [ModelType.Bool, units], units, false);
+        yield return new("Dotnet.compareUnits", [units, units], ModelType.Bits32, false);
+        yield return new("Dotnet.sameLetters", [units, units], ModelType.Bool, false);
+        yield return new("Dotnet.indexOfUnits", [ModelType.Bool, units, units], ModelType.Bits32, false);
+        yield return new("Dotnet.indexOfLetters", [ModelType.Bool, units, units], ModelType.Bits32, false);
     }
 
     /// <summary>What the library has for the numbers of 8, 16 or 32 bits in a block of 64 bits.</summary>

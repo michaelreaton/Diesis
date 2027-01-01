@@ -30,6 +30,9 @@ internal sealed record MethodModel(
     /// <summary>Whether it is a model of the second kind, which is given all objects there are and says how they are at the end.</summary>
     public bool IsInMemory { get; init; }
 
+    /// <summary>For a model with one memory, what its values stand for.</summary>
+    public ModelNotes? Notes { get; init; }
+
     /// <summary>For a model with one memory, the arrays that it gives back to an <c>ArrayPool</c>.</summary>
     public IReadOnlyCollection<ModelValue> GivenBackToPool { get; init; } = [];
 
@@ -48,13 +51,16 @@ internal sealed record MethodModel(
     /// <summary>Whether the method has a <c>Vector&lt;T&gt;</c>, which is as long as the processor has it.</summary>
     public bool HasLongVectors { get; init; }
 
+    /// <summary>Whether the method asks for the culture of the thread, or for what .NET keeps of a culture, as <see cref="ConditionKind.PlainCulture"/> says it.</summary>
+    public bool AsksCulture { get; init; }
+
     /// <summary>
     /// The types whose static constructor may fail, or do something that others see, as far as the code tells. .NET runs it at the first use of the type. A model with one memory begins where that has been, so this has to be said.
     /// </summary>
     public IReadOnlyCollection<string> StartedTypes { get; init; } = [];
 
     /// <summary>The name of the model in Lean.</summary>
-    public string Name => LeanNames.Of(Method) + (IsInMemory ? LeanNames.InMemory : "");
+    public string Name => IsInMemory ? LeanNames.OfInMemory(Method) : LeanNames.Of(Method);
 
     /// <summary>How many blocks of the method were followed, each as often as there are copies of it.</summary>
     public int Followed { get; init; }
@@ -108,7 +114,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || StartedTypes.Count > 0 || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || AsksCulture || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -140,6 +146,7 @@ internal sealed record MethodModel(
         if (PassesStructs) yield return new ModelCondition(ConditionKind.StructsApart);
         if (KeepsOperands) yield return new ModelCondition(ConditionKind.OperandsKept);
         if (HasLongVectors) yield return new ModelCondition(ConditionKind.LongVectors);
+        if (AsksCulture) yield return new ModelCondition(ConditionKind.PlainCulture);
         foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
@@ -190,11 +197,12 @@ internal enum ConditionKind
     StructsApart,
     OperandsKept,
     LongVectors,
+    PlainCulture,
 }
 
 /// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, that nobody uses an array that was given back to a pool, or that no struct is copied partly over itself on a way that the model does not show.</summary>
 /// <param name="Kind">Which kind of condition this is.</param>
-/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/> and <see cref="ConditionKind.StructsApart"/>.</param>
+/// <param name="First">A place, the interface or the class. Null for <see cref="ConditionKind.BigIntegersFit"/>, <see cref="ConditionKind.UsualKeys"/>, <see cref="ConditionKind.OneThread"/>, <see cref="ConditionKind.ReturnedArrays"/>, <see cref="ConditionKind.StructsApart"/> and <see cref="ConditionKind.PlainCulture"/>.</param>
 /// <param name="Second">The other place. Only for <see cref="ConditionKind.DifferentPlaces"/>.</param>
 internal sealed record ModelCondition(ConditionKind Kind, string? First = null, string? Second = null)
 {
@@ -211,6 +219,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StructsApart => "whole",
         ConditionKind.OperandsKept => "kept",
         ConditionKind.LongVectors => "long",
+        ConditionKind.PlainCulture => "plain",
         _ => "fit",
     };
 
@@ -226,6 +235,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StructsApart => LeanSyntax.StructsApart,
         ConditionKind.OperandsKept => LeanSyntax.OperandsKept,
         ConditionKind.LongVectors => LeanSyntax.LongVectors,
+        ConditionKind.PlainCulture => LeanSyntax.PlainCulture,
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -242,6 +252,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StructsApart => "no struct that is given, returned or kept in a variable is written to a place that lies partly over the one where it was read before",
         ConditionKind.OperandsKept => ".NET leaves out no operand of Math.Max or Math.Min that does something",
         ConditionKind.LongVectors => "a Vector<T> has 32 bytes, as on a processor with AVX2",
+        ConditionKind.PlainCulture => "the culture of the thread is one of .NET and of no class derived from CultureInfo, and what .NET keeps of a culture was asked for before",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
     };
@@ -844,6 +855,7 @@ internal sealed partial class MethodTranslator
             : model.PassesStructs ? "a struct that may be copied partly over itself"
             : model.KeepsOperands ? "Math.Min or Math.Max with NaN and an operand that has an effect"
             : model.HasLongVectors ? "a vector that is as long as the processor has it"
+            : model.AsksCulture ? "a culture, which can be of a class of the program"
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
@@ -1235,7 +1247,16 @@ internal sealed partial class MethodTranslator
         while (open.TryPop(out StepPlace? place))
         {
             yield return place;
-            foreach (StepPlace next in place.Step.Places.Reverse()) open.Push(next);
+            int before = open.Count;
+            foreach (StepPlace next in place.Step.Places) open.Push(next);
+            if (open.Count - before > 1) Turn(before);
+        }
+
+        void Turn(int from)
+        {
+            StepPlace[] last = new StepPlace[open.Count - from];
+            for (int i = 0; i < last.Length; i++) last[i] = open.Pop();
+            foreach (StepPlace next in last) open.Push(next);
         }
     }
 

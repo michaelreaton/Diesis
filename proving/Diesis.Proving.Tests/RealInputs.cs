@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,7 +15,8 @@ using System.Runtime.InteropServices;
 namespace Diesis.Proving.Tests;
 
 /// <summary>
-/// Makes what a method can be given: any objects whose fields have values of their types. No program may ever make such ones, and the model speaks about them too. Some are given twice, so that two names lead to one thing.
+/// Makes what a method can be given: any objects whose fields have values of their types. No program may ever make such ones, and the model speaks about them too, but for fields of which the code says what can stand there. Some are
+/// given twice, so that two names lead to one thing.
 /// </summary>
 /// <param name="random">Where the choices come from.</param>
 /// <param name="loaded">The assembly of the method.</param>
@@ -30,6 +33,9 @@ internal sealed class RealInputs(Random random, Assembly loaded)
 
     /// <summary>Half of the numbers lie below this one. With objects of a program it is about as much as their arrays are long, so that a number leads to something.</summary>
     public int Below { get; init; } = 6;
+
+    /// <summary>The code, for the fields of which it says what can stand there. A model says nothing of an object that has anything else there.</summary>
+    public CodeLibrary? Library { get; init; }
 
     /// <summary>No object from before is given to the next call. Those of a program stay.</summary>
     public void Forget()
@@ -114,12 +120,26 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             random.NextBytes(bytes);
             return new BigInteger(bytes);
         }
+        if (Date(type) is { } date) return date;
         if (type.IsByRefLike) throw new NotSupportedException($"a value of the type {type}");
         if (Nullable.GetUnderlyingType(type) is { } content) return random.Next(3) == 0 ? null : Value(content, depth);
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(3) != 0) return found[random.Next(found.Count)];
         object made = Unwritten(type);
         Fill(made, depth);
         return made;
+    }
+
+    /// <summary>A point in time. Its constructors refuse most numbers, and .NET relies on that when it writes one. Null for another type.</summary>
+    private object? Date(Type type)
+    {
+        if (type != typeof(DateTime) && type != typeof(DateOnly) && type != typeof(TimeOnly) && type != typeof(DateTimeOffset)) return null;
+        long ticks = random.Next(8) switch { 0 => 0, 1 => DateTime.MaxValue.Ticks, 2 => random.NextInt64(3_652_059) * TimeSpan.TicksPerDay, 3 => random.NextInt64(315_537_897_600) * TimeSpan.TicksPerSecond, _ => random.NextInt64(DateTime.MaxValue.Ticks + 1) };
+        var time = new DateTime(ticks, (DateTimeKind)random.Next(3));
+        if (type == typeof(DateTime)) return time;
+        if (type == typeof(DateOnly)) return DateOnly.FromDateTime(time);
+        if (type == typeof(TimeOnly)) return TimeOnly.FromDateTime(time);
+        long least = Math.Max(-840, -(ticks / TimeSpan.TicksPerMinute)), most = Math.Min(840, (DateTime.MaxValue.Ticks - ticks) / TimeSpan.TicksPerMinute);
+        return new DateTimeOffset(ticks, TimeSpan.Zero).ToOffset(TimeSpan.FromMinutes(random.Next(3) == 0 ? 0 : random.NextInt64(least, most + 1)));
     }
 
     /// <summary>An object before its constructor has run. .NET runs the static constructor of the type first, and that can fail outside of the program that it was written for.</summary>
@@ -139,7 +159,50 @@ internal sealed class RealInputs(Random random, Assembly loaded)
     {
         for (Type? type = made.GetType(); type is not null; type = type.BaseType)
             foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer && !IsOfRuntime(field)) Set(field, made, Value(field.FieldType, depth + 1));
+                if (!field.FieldType.IsPointer && !field.FieldType.IsFunctionPointer && !IsOfRuntime(field)) Set(field, made, InField(field, depth + 1));
+    }
+
+    private object? InField(FieldInfo field, int depth)
+    {
+        if (WhatIsIn(field) is not { } known) return Value(field.FieldType, depth);
+        if (known.Classes.Length == 0 || random.Next(8) == 0) return null;
+        Type one = known.Classes[random.Next(known.Classes.Length)];
+        // There is no array of a class below in it, and no delegate of another method.
+        if (one.IsSZArray) return Elements(one.GetElementType()!, depth > 5 ? 0 : random.Next(6), depth, isExactly: true);
+        if (known.Codes.Length > 0 && one.IsAssignableTo(typeof(Delegate)))
+        {
+            MethodInfo runs = known.Codes[random.Next(known.Codes.Length)];
+            object? on = runs.IsStatic ? null : Object(runs.DeclaringType!, depth + 1);
+            return on is null && !runs.IsStatic ? null : runs.CreateDelegate(one, on);
+        }
+        return one == typeof(object) ? new object() : one.IsValueType ? Value(one, depth) : Object(one, depth);
+    }
+
+    private sealed record KnownContent(Type[] Classes, MethodInfo[] Codes);
+
+    private readonly Dictionary<FieldInfo, KnownContent?> _classes = [];
+    private RealMemory? _world;
+
+    /// <summary>The classes of the objects that the code puts into a field, and the methods of its delegates. Null when it can be any.</summary>
+    private KnownContent? WhatIsIn(FieldInfo field)
+    {
+        if (Library is null || field.FieldType.IsValueType) return null;
+        if (_classes.TryGetValue(field, out KnownContent? known)) return known;
+        try
+        {
+            Type owner = field.DeclaringType!;
+            CilType type = (_world ??= new RealMemory(Library, loaded)).TypeOf(owner);
+            FieldInfo declared = owner.IsGenericType ? owner.GetGenericTypeDefinition().GetField(field.Name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)! : field;
+            CodeAssembly home = CilMethod.DefinitionOf(type, Library.Load("System.Private.CoreLib")).Assembly;
+            ClassesGiven.Answer answer = Library.ClassesGiven.In(home, (FieldDefinitionHandle)MetadataTokens.EntityHandle(declared.MetadataToken), type.Arguments);
+            if (answer.IsKnown) known = new KnownContent([.. answer.Classes.Select(c => RealMemory.TypeNamed(loaded, Library.NameOf(c)!)).OfType<Type>()], [.. answer.Codes.Select(c => (MethodInfo)_world.MethodOf(c, []))]);
+        }
+        catch (NotSupportedException)
+        {
+            // The code has no name for it, and no model speaks about it.
+        }
+        _classes.Add(field, known);
+        return known;
     }
 
     /// <summary>Where an exception was thrown stands there as addresses, and the runtime trusts them.</summary>
@@ -163,6 +226,8 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         if (type.IsAssignableTo(typeof(MulticastDelegate)) && type.IsSealed) return depth > 5 ? null : Calls(type, depth);
         if (type.IsAssignableTo(typeof(Delegate)) || type.IsAssignableTo(typeof(MemberInfo)) || type == typeof(Array) || type.Namespace is { } space && (space.StartsWith("System.Threading", StringComparison.Ordinal) || space.StartsWith("System.IO", StringComparison.Ordinal) || space.StartsWith("System.Reflection", StringComparison.Ordinal))) return null;
         if (Found.TryGetValue(type, out List<object>? found) && random.Next(4) != 0) return found[random.Next(found.Count)];
+        // .NET alone can make one that works.
+        if (RealCultures.Make(type, random) is { } ofCulture) return ofCulture;
         List<object> there = _there.TryGetValue(type, out List<object>? known) ? known : _there[type] = [];
         // Once more what is there already.
         if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];

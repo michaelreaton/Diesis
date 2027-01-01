@@ -86,6 +86,9 @@ internal sealed partial class MemoryCode
             if (_typesAt.TryGetValue(from, out CilType? type)) _typesAt.Add(copy, type);
             if (_methodsAt.TryGetValue(from, out CilMethod? method)) _methodsAt.Add(copy, method);
             if (_forOneClass.Contains(from)) _forOneClass.Add(copy);
+            if (_classes.TryGetValue(from, out CilType? of)) _classes.Add(copy, of);
+            if (_codes.TryGetValue(from, out CilMethod? code)) _codes.Add(copy, code);
+            if (_asked.TryGetValue(from, out AskedFor? asked)) _asked.Add(copy, asked);
             if (_refusals.TryGetValue(from, out NotModeledException? refusal)) _refusals.Add(copy, refusal);
             if (_ofDimensions.TryGetValue(from, out ArrayMethod? ofDimensions)) _ofDimensions.Add(copy, ofDimensions);
             if (_readOnly.Contains(from)) _readOnly.Add(copy);
@@ -93,6 +96,7 @@ internal sealed partial class MemoryCode
             if (_places.TryGetValue(from, out Place place)) _places.Add(copy, place);
             if (_given.TryGetValue(from, out CilType[]? given)) _given.Add(copy, given);
         }
+        CopyOrder(copiedFrom);
     }
 
     /// <param name="method">The method.</param>
@@ -161,6 +165,11 @@ internal sealed partial class MemoryCode
         if (method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, body)) throw new NotModeledException("a method that the runtime replaces", method.Display);
         return body;
     }
+
+    /// <summary>Whether a method has code, and .NET runs this and nothing else.</summary>
+    public static bool SaysWhatItDoes(CilMethod method)
+        => method.Address != 0 && (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) == 0 && !IsReplaced(method)
+            && !(method.Assembly.IsPartOfDotnet && CallsOnlyItself(method, method.Assembly.BodyAt(method.Address)));
 
     /// <summary>Whether .NET takes the lock of the object, or of the type for a static method, before the first instruction, and leaves it at the end.</summary>
     public static bool TakesLock(CilMethod method) => (method.Implementation & MethodImplAttributes.Synchronized) != 0;
@@ -405,6 +414,7 @@ internal sealed partial class MemoryCode
             }
             if (isWritten) continue;
             copy.At.Add(instruction.Offset, _next);
+            if (_made is not [.., var last] || last.Count != _variables.Count) _made.Add((_next, _variables.Count));
             if (CilStack.ArgumentOf(instruction) is { } argument) Write(instruction, Renamed(instruction.Operation), body.Arguments + argument);
             else if (CilStack.LocalOf(instruction) is { } local) Write(instruction, Renamed(instruction.Operation), body.Locals + local);
             else if (instruction.Operation == ILOpCode.Ret && end is not null)
@@ -419,6 +429,7 @@ internal sealed partial class MemoryCode
             }
             else if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)
             {
+                if (instruction.Operation != ILOpCode.Newobj) NoteOrder(body, k, copy, constrained);
                 Call(method, instruction, constrained, constrained is null && k > 0 ? LoadedBy(body, k - 1) : null, body.Around);
                 constrained = null;
             }
@@ -616,7 +627,7 @@ internal sealed partial class MemoryCode
             CallDelegate(called, origin);
             return;
         }
-        if (isVirtual && called.IsOverridable && !_hasMeaning(called))
+        if (isVirtual && called.IsOverridable && (!_hasMeaning(called) || MemoryTranslator.IsForOneClass(called)))
         {
             CallVirtual(called, constrained, called.Signature.ParameterTypes.Length == 0 ? loaded : null, origin, around);
             return;

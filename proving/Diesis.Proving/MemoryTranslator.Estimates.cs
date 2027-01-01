@@ -25,8 +25,8 @@ internal sealed partial class MemoryTranslator
         CilType gives = called.Signature.ReturnType;
         Shape? vector = ShapeOf(given[0]), to = ShapeOf(gives);
         // A single number is a lane alone.
-        if ((vector is null ? NumberOf(given[0]) : (vector.Value.Width, vector.Value.IsSigned, vector.Value.IsReal)) is not { } of) return null;
-        bool areAlike = given.All(g => vector is null ? NumberOf(g) == of : ShapeOf(g) == vector), isSame = vector is null ? NumberOf(gives) == of : to == vector;
+        if ((vector is null ? ElementKindOf(given[0]) : (vector.Value.Width, vector.Value.IsSigned, vector.Value.IsReal)) is not { } of) return null;
+        bool areAlike = given.All(g => vector is null ? ElementKindOf(g) == of : ShapeOf(g) == vector), isSame = vector is null ? ElementKindOf(gives) == of : to == vector;
         switch (name)
         {
             case "MultiplyAddEstimate" when given.Length == 3 && areAlike && isSame && of.IsReal:
@@ -51,7 +51,7 @@ internal sealed partial class MemoryTranslator
                     return t._values.Select(isOpen, t.RealOfBits(a.Type, t._values.Resize(t.Answer(LeftToProcessor, s), width, signed: false)), t._values.Select(c.Method.Name == "MinNative" ? t.Real("lt", a, b) : t.Real("lt", b, a), a, b));
                 });
             case "ConvertToIntegerNative" or "ConvertToInt32Native" or "ConvertToUInt32Native" or "ConvertToInt64Native" or "ConvertToUInt64Native" when given.Length == 1 && of.IsReal:
-                if ((to is null ? NumberOf(gives) : (to.Value.Width, to.Value.IsSigned, to.Value.IsReal)) is not { IsReal: false, Width: 32 or 64 } whole || (to is null) != (vector is null) || to?.Count != vector?.Count) return null;
+                if ((to is null ? ElementKindOf(gives) : (to.Value.Width, to.Value.IsSigned, to.Value.IsReal)) is not { IsReal: false, Width: 32 or 64 } whole || (to is null) != (vector is null) || to?.Count != vector?.Count) return null;
                 return (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushEach(c, s, (i, width) =>
                     t.WholeOf(t.Real("truncate", t.RealAt(c, 0, i)), width, whole.IsSigned, t._values.Resize(t.Answer(LeftToProcessor, s), width, signed: false)));
             case "ShuffleNative" when given.Length == 2 && isSame && vector is { } lanes && ShapeOf(given[1]) is { IsReal: false } numbers && numbers.Width == lanes.Width && numbers.Blocks == lanes.Blocks:
@@ -85,8 +85,8 @@ internal sealed partial class MemoryTranslator
             PushLanes(call, state, i => bits[i]);
             return;
         }
-        ModelValue only = lane(0, NumberOf(gives)!.Value.Width);
-        if (!NumberOf(gives)!.Value.IsReal) PushNumber(call, state, only);
+        ModelValue only = lane(0, ElementKindOf(gives)!.Value.Width);
+        if (!ElementKindOf(gives)!.Value.IsReal) PushNumber(call, state, only);
         else Push(state, StackKind.Real, only.Type.IsBits ? RealOfBits(only.Type.Width == 64 ? ModelType.Double : ModelType.Single, only) : only);
     }
 

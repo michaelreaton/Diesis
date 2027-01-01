@@ -156,13 +156,13 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal("!T", Assert.Single(Assert.Single(all).TypeArguments).Text);
     }
 
-    /// <summary>A struct that somebody writes can do anything in the methods that the interfaces ask for, and in those that it has anyway. In a box its methods are those of the interface.</summary>
+    /// <summary>A struct that somebody writes can do anything in the methods that the interfaces ask for, and in those that it has anyway. In a box it has the same ones.</summary>
     [Theory]
     [InlineData("For", "void SomeStruct.{0}IAction.{0}IAction.Invoke(int)")]
     [InlineData("TextOf", "string SomeStruct.{0}IAction.ToString()")]
     [InlineData("IsSame", "bool SomeStruct.{0}IAction.Equals(object)", "int SomeStruct.{0}IAction.GetHashCode()")]
-    [InlineData("ThroughAnObject", "virtual void {0}IAction.Invoke(int)")]
-    [InlineData("BothNothings", "int SomeStruct.{0}IAsked.{0}IAsked.Nothing()", "virtual int {1}INobody.Nothing()")]
+    [InlineData("ThroughAnObject", "void SomeStruct.{0}IAction.{0}IAction.Invoke(int)")]
+    [InlineData("BothNothings", "int SomeStruct.{0}IAsked.{0}IAsked.Nothing()", "int SomeStruct.{0}IAsked.{1}INobody.Nothing()")]
     [InlineData("TwiceAndAt", "int SomeStruct.{0}IAsked.{0}IAsked.Twice()", "int SomeStruct.{0}IAsked.{0}IAsked.get_At()", "void SomeStruct.{0}IAsked.{0}IAsked.set_At(int)")]
     [InlineData("HasOnly")]
     [InlineData("CountIn")]
@@ -356,7 +356,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         (int same, List<string> lost) = (0, []);
         MethodBase compiled = Compiled(method, types)!;
         var world = new RealMemory(_library, _loaded);
-        var runs = new MemoryRuns(_library, _loaded) { Types = [.. (named ?? types).Select(t => _library.NameOf(world.TypeOf(t))!)], MayRun = static _ => true };
+        var runs = new MemoryRuns(_library, _loaded) { Types = [.. (named ?? types).Select(t => _library.NameOf(world.TypeOf(t))!)], MayRun = static _ => true, AsksWhoDecides = true };
         var call = new RealCall(compiled);
         for (int seed = 0; seed < inputs; seed++)
         {
@@ -375,7 +375,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     private object?[]? InputFor(MethodBase compiled, RealCall call, int seed)
     {
         StandInCode.Start(seed);
-        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types] };
+        var make = new RealInputs(new Random(seed), _loaded) { Types = [.. s_samples, .. madeUp.Types], Library = _library };
         object?[] given = [.. call.Given.Select(make.For)];
         if (compiled.IsStatic) return given;
         if (compiled.IsConstructor) given[0] = RuntimeHelpers.GetUninitializedObject(compiled.DeclaringType!);

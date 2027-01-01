@@ -1355,3 +1355,28 @@ internal static unsafe class ByAddressSamples
         return count + one;
     }
 }
+
+/// <summary>What a method asks an object that somebody gives it. Nobody knows the answer.</summary>
+internal static class AskingSamples
+{
+    public interface IHost
+    {
+        string Say(string word, int guest);
+    }
+
+    public static string Greets(IHost host, int guest) => host.Say("Hello", guest);
+
+    public static string GreetsToo(IHost host, int guest) => host.Say("Hello", guest);
+
+    public static string SaysGoodbye(IHost host, int guest) => host.Say("Goodbye", guest);
+
+    public static string GreetsTheNext(IHost host, int guest) => host.Say("Hello", guest + 1);
+
+    public static int Joins(IComparer<string> order, string first, string second) => order.Compare(first, second);
+
+    public static int JoinsTheOtherWay(IComparer<string> order, string first, string second) => order.Compare(second, first);
+
+    public static bool IsYes(IEqualityComparer<string> comparer, string word) => comparer.Equals(word, "yes");
+
+    public static bool IsNot(IEqualityComparer<string> comparer, string word) => comparer.Equals(word, "not");
+}

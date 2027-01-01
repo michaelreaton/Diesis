@@ -101,92 +101,18 @@ internal sealed partial class MemoryTranslator
         if (at is not null) Push(state, StackKind.Int64, t._values.Resize(t._values.Shift(ModelOperation.UnsignedShiftRight, product, t._values.Literal(32, 64)), 64, signed: false));
     }
 
-    // ---- the larger and the smaller of two ------------------------------------------------
-
-    /// <summary>A way has to end before an instruction that could be followed: .NET may leave out what the next ones do.</summary>
-    private sealed class NeedsStop(int offset, NotModeledException reason) : Exception
-    {
-        public int Offset { get; } = offset;
-
-        public NotModeledException Reason { get; } = reason;
-    }
-
-    /// <summary>The instructions at which each way ends, with the reason.</summary>
-    private readonly IReadOnlyDictionary<int, NotModeledException> _stops;
-
-    /// <summary>What there is before an instruction that was followed.</summary>
-    /// <param name="At">Where its steps are written.</param>
-    /// <param name="Memory">The memory.</param>
-    /// <param name="IsOnReal">Whether the last value on the stack is a real number.</param>
-    private readonly record struct Before(StepPlace At, ModelValue Memory, bool IsOnReal);
-
-    private readonly Dictionary<int, Before> _before = [];
-
-    /// <summary>
-    /// Asks whether .NET may leave out an operand of <c>Math.Max</c> or <c>Math.Min</c> with all that it does: https://github.com/dotnet/runtime/issues/133718. It does so when it finds that the other one is no number while it reads the code.
-    /// </summary>
+    /// <summary>Whether .NET cannot find that an operand is no number while it reads the code.</summary>
     /// <remarks>
     /// What stands in a local variable or in memory it does not know at that time, and what is on the stack when a block begins it has put into a variable. Everything else counts as known: a parameter can be, when .NET puts the method in the place of a call.
-    /// Where an operand may be left out, the model is one for a .NET that leaves out none, and says so in a condition. Where the code itself has a value that is no number, the model ends before the first operand.
     /// </remarks>
-    private void AskOperands(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, StepPlace at)
-    {
-        if (!(called.Name.StartsWith("Max", StringComparison.Ordinal) || called.Name.StartsWith("Min", StringComparison.Ordinal)) || given.Length != 2 || RealTypeOf(called) is null) return;
-        CodeOrigin origin = _code.OriginOf(instruction);
-        if (OperandsOf(origin) is not var (first, second)) return;
-        // The same method can stand in the place of several calls. What belongs to this one stands behind the one before.
-        IReadOnlyList<CilInstruction> code = _blocks.Code;
-        int end = 0, before = -1;
-        for (; code[end].Offset != instruction.Offset; end++)
-            if (_code.OriginOf(code[end]) == origin) before = end;
-        int begin = IndexOf(first), middle = IndexOf(second);
-        // Nobody can say what belongs to which operand.
-        bool isKnown = begin >= 0 && middle >= begin;
-        Before now = new(at, state.Memory, false);
-        bool firstActs = !isKnown || HasActed(Known(begin), Known(middle)), secondActs = !isKnown || HasActed(Known(middle), now);
-        if (!(secondActs && !(isKnown && IsHidden(given[0], begin, middle))) && !(firstActs && !(isKnown && IsHidden(given[1], middle, end)))) return;
-        // The code itself says that .NET does it.
-        if ((secondActs && IsNoNumber(given[0].Single) == _values.True) || (firstActs && IsNoNumber(given[1].Single) == _values.True))
-            throw new NeedsStop(isKnown ? code[begin].Offset : -1, Refuse("Math.Min or Math.Max with NaN and an operand that has an effect", instruction));
-        _conditions.Add(ConditionKind.OperandsKept);
-
-        int IndexOf(int offset)
-        {
-            for (int i = before + 1; i < end; i++)
-                if (_code.OriginOf(code[i]) == new CodeOrigin(origin.Method, offset)) return i;
-            return -1;
-        }
-
-        Before? Known(int index) => _before.TryGetValue(code[index].Offset, out Before known) ? known : null;
-
-        static bool HasActed(Before? from, Before? to) => from is not { } a || to is not { } b || a.At != b.At || a.Memory != b.Memory;
-    }
-
-    /// <summary>Where the code of each of the two operands of a call begins, in the method that has the call. Null when the first one is from an earlier block: .NET has put it into a variable then. -1 when nobody can say where it is.</summary>
-    private static (int First, int Second)? OperandsOf(CodeOrigin call)
-    {
-        List<CilInstruction> all = CilCode.Read(MemoryCode.BodyOf(call.Method).GetILReader(), call.Method.Display);
-        HashSet<int> jumpedTo = [.. all.SelectMany(static i => i.IsBranch && i.Operand != i.Next ? [(int)i.Operand, i.Next] : i.Targets.Length > 0 ? i.Targets.Append(i.Next) : [])];
-        int at = all.FindIndex(i => i.Offset == call.Offset), depth = 2, second = -1;
-        while (depth > 0)
-        {
-            if (at == 0 || jumpedTo.Contains(all[at].Offset)) return null;
-            (int takes, int puts) = CilStack.Of(call.Method.Assembly, all[--at]);
-            if (takes == int.MaxValue) return (-1, -1);
-            depth += takes - puts;
-            if (depth <= 1 && second < 0) second = all[at].Offset;
-        }
-        return (all[at].Offset, second);
-    }
-
-    /// <summary>Whether .NET cannot find that an operand is no number while it reads the code.</summary>
     /// <param name="value">The operand.</param>
     /// <param name="begin">The first of the instructions that make it.</param>
     /// <param name="end">The first one behind them.</param>
     private bool IsHidden(MemorySlot value, int begin, int end)
     {
+        if (value.Kind != StackKind.Real) return false;
         if (BitsOf(value.Single) is not null) return true;
-        List<CilInstruction> code = [.. _blocks.Code.Skip(begin).Take(end - begin)];
+        List<CilInstruction> code = [.. _blocks.Code.SkipWhile(i => i.Offset != begin).TakeWhile(i => i.Offset != end)];
         if (!code.TrueForAll(i => _before.ContainsKey(i.Offset))) return false;
         // Whole numbers only say where something stands, unless one of them becomes a real one.
         bool converts = code.Exists(i => i.Operation is ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_r_un && !_before[i.Offset].IsOnReal);

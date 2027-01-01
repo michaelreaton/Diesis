@@ -119,8 +119,18 @@ internal sealed partial class MemoryTranslator
         {
             if (t.TypeIn(c, 0, s, ref at) is { } type && t.Fails(t._values.Not(t.SaysOf(type, "IsGenericType")), "System.InvalidOperationException", s, ref at)) Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.IsType(t.GivesOf(type, "GetGenericTypeDefinition"))));
         },
+        ("get_IsActualEnum", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+        {
+            if (t.NamedType(c.Given[0].Single) is { Kind: CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive } type) t.PushBool(s, t._values.Bool(CodeTypes.Underlying(type) != type));
+            else t.CallAsItIs(c, s, ref at);
+        },
         ("GetEnumUnderlyingType", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
+            if (t.NamedType(c.Given[0].Single) is { } named && CodeTypes.Underlying(named) is var number && number != named)
+            {
+                Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.ObjectOfType(number, c.Instruction)));
+                return;
+            }
             if (t.TypeIn(c, 0, s, ref at) is { } type && t.Fails(t._values.Not(t.SaysOf(type, "IsEnum")), "System.ArgumentException", s, ref at)) Push(s, t.OnObject(t.CoreType(ClassOfTypes), t.IsType(t.GivesOf(type, "GetEnumUnderlyingType"))));
         },
         ("GetTypeCode", 1) when called.IsStatic => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>

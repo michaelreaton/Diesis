@@ -15,54 +15,79 @@ internal sealed class ClassesBelow
     private readonly record struct Way(CilType Class, CilType Above, GenericParameterAttributes[] Variance);
 
     private readonly CodeAssembly _assembly;
-    private readonly CilType[] _all;
+
+    /// <summary>Those without type parameters.</summary>
+    private readonly List<CilType> _plain = [];
+
+    /// <summary>These, and the generic ones as the code of the assembly uses them.</summary>
+    private CilType[] All => field ??= [.. _plain.Concat(Used()).OrderBy(static t => t.Text, StringComparer.Ordinal)];
 
     /// <summary>For each declaration the classes that are derived from it or have it as an interface, and with which types.</summary>
-    private readonly ILookup<(CodeAssembly, TypeDefinitionHandle), Way> _ways;
+    private ILookup<(CodeAssembly, TypeDefinitionHandle), Way> Ways => field ??= WaysOf(All);
+
+    /// <summary>The same for those without type parameters alone. This does not ask what the code of the assembly uses.</summary>
+    private ILookup<(CodeAssembly, TypeDefinitionHandle), Way> WaysOfPlain => field ??= WaysOf(_plain);
 
     /// <summary>The same for the generic classes, as the file has them, with <c>!0</c> for the first type parameter.</summary>
-    private readonly ILookup<(CodeAssembly, TypeDefinitionHandle), Way> _waysOfGeneric;
+    private ILookup<(CodeAssembly, TypeDefinitionHandle), Way> WaysOfGeneric => field ??= WaysOf(_generic);
+
+    private readonly List<CilType> _generic = [];
 
     private readonly Dictionary<CilType, CilType[]> _below = new(CodeLibrary.ByHome);
+
+    private readonly Dictionary<CilType, CilType[]?> _closed = new(CodeLibrary.ByHome);
+
+    /// <summary>Whether it is known of each class what is above it.</summary>
+    private bool _isWhole = true;
 
     public ClassesBelow(CodeAssembly assembly)
     {
         _assembly = assembly;
-        var all = new List<CilType>();
-        var generic = new List<CilType>();
         foreach (TypeDefinitionHandle handle in assembly.Metadata.TypeDefinitions)
         {
             TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
             if ((definition.Attributes & (TypeAttributes.Interface | TypeAttributes.Abstract)) != 0 || definition.BaseType.IsNil || IsOnlyOnStack(assembly, definition)) continue;
             CilType declared = CodeTypes.AsInSignature(assembly.Types.GetTypeFromDefinition(assembly.Metadata, handle, (byte)(CodeTypes.IsStruct(assembly, handle) ? SignatureTypeKind.ValueType : SignatureTypeKind.Class)));
             int count = definition.GetGenericParameters().Count;
-            if (count == 0) all.Add(declared);
-            else generic.Add(assembly.Types.GetGenericInstantiation(declared, [.. Enumerable.Range(0, count).Select(i => assembly.Types.GetGenericTypeParameter(CilContext.None, i))]));
+            if (count == 0) _plain.Add(declared);
+            else _generic.Add(assembly.Types.GetGenericInstantiation(declared, [.. Enumerable.Range(0, count).Select(i => assembly.Types.GetGenericTypeParameter(CilContext.None, i))]));
         }
-        // The generic ones as the code of the assembly uses them.
-        foreach (CilType one in assembly.Uses.Made)
-        {
-            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(one, assembly);
-            if (!IsOnlyOnStack(home, home.Metadata.GetTypeDefinition(handle))) all.Add(one);
-        }
-        _all = [.. all.OrderBy(static t => t.Text, StringComparer.Ordinal)];
-        _ways = WaysOf(_all);
-        _waysOfGeneric = WaysOf(generic);
+    }
 
-        ILookup<(CodeAssembly, TypeDefinitionHandle), Way> WaysOf(IEnumerable<CilType> classes) => classes.SelectMany(WaysOfOne).ToLookup(static a => a.Home, static a => a.Way);
+    private IEnumerable<CilType> Used()
+    {
+        foreach (CilType one in _assembly.Uses.Made)
+        {
+            (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(one, _assembly);
+            if (!IsOnlyOnStack(home, home.Metadata.GetTypeDefinition(handle))) yield return one;
+        }
+    }
+
+    private ILookup<(CodeAssembly, TypeDefinitionHandle), Way> WaysOf(IEnumerable<CilType> of)
+    {
+        return of.SelectMany(WaysOfOne).ToLookup(static a => a.Home, static a => a.Way);
 
         ((CodeAssembly, TypeDefinitionHandle) Home, Way Way)[] WaysOfOne(CilType one)
         {
             try
             {
-                return [.. MemoryTranslator.AllAbove(one, assembly).Select(a => (a.Home, new Way(one, a.Type, a.Variance)))];
+                return [.. Above(one).Select(a => (a.Home, new Way(one, a.Type, a.Variance)))];
             }
             catch (NotModeledException)
             {
-                // Something above it is in an assembly that is not there. So nothing is said of the class, and nobody loses anything: a call asks for those that are known, and says of any other class that it is not known.
+                // Nobody knows what is above it. So nothing is said of the class, and nobody loses anything: a call asks for those that are known, and says of any other class that it is not known.
+                _isWhole = false;
                 return [];
             }
         }
+    }
+
+    private IReadOnlyList<TypeAbove> Above(CilType type)
+    {
+        IReadOnlyList<TypeAbove> above = MemoryTranslator.AllAbove(type, _assembly);
+        // What a type of an assembly that is not there is derived from, nobody knows.
+        if (above.Any(static a => a.Home.Assembly.IsMissing)) _isWhole = false;
+        return above;
     }
 
     /// <summary>A <c>ref struct</c> is never an object.</summary>
@@ -77,12 +102,87 @@ internal sealed class ClassesBelow
 
     private IEnumerable<CilType> Find(CilType type)
     {
-        if (type.Kind == CilTypeKind.AnyClass || type.Is(PrimitiveTypeCode.Object)) return _all;
-        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return _all.Where(one => CodeLibrary.IsOne(one, type));
+        if (type.Kind == CilTypeKind.AnyClass || type.Is(PrimitiveTypeCode.Object)) return All;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return All.Where(one => CodeLibrary.IsOne(one, type));
         (CodeAssembly, TypeDefinitionHandle) home = CilMethod.DefinitionOf(type, _assembly);
         bool isOpen = AnyClass.IsIn(type);
-        IEnumerable<CilType> found = _ways[home].Where(w => CodeLibrary.AreOne(w.Above.Arguments, type.Arguments) || (isOpen && MemoryTranslator.CanStandFor(w.Above, w.Variance, type))).Select(static w => w.Class).Distinct(CodeLibrary.ByHome);
-        return isOpen ? found.Concat(_waysOfGeneric[home].Select(w => For(w, type)).OfType<CilType>()) : found;
+        IEnumerable<CilType> found = Ways[home].Where(w => CodeLibrary.AreOne(w.Above.Arguments, type.Arguments) || (isOpen && MemoryTranslator.CanStandFor(w.Above, w.Variance, type))).Select(static w => w.Class).Distinct(CodeLibrary.ByHome);
+        return isOpen ? found.Concat(WaysOfGeneric[home].Select(w => For(w, type)).OfType<CilType>()) : found;
+    }
+
+    /// <summary>All classes that an object behind a type can have. Null where nobody can tell: another assembly can have one of its own, or there is one for each type that somebody chooses.</summary>
+    public static IReadOnlyList<CilType>? AllBehind(CilType type)
+    {
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || CodeTypes.IsStruct(type)) return null;
+        ClassesBelow classes = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!).Assembly.Classes;
+        if (!classes._closed.TryGetValue(type, out CilType[]? known)) classes._closed.Add(type, known = classes.FindAll(type));
+        return known;
+    }
+
+    /// <summary>
+    /// The types behind which there can be objects of a class from elsewhere. Another assembly can derive from a class that it sees, and then it also has one behind each interface of that and behind what that is derived from, whoever sees those.
+    /// And an object can take on an interface while the program runs.
+    /// </summary>
+    private HashSet<(CodeAssembly, TypeDefinitionHandle)> OpenOnes
+    {
+        get
+        {
+            if (field is not null) return field;
+            var found = new HashSet<(CodeAssembly, TypeDefinitionHandle)>();
+            foreach (TypeDefinitionHandle handle in _assembly.Metadata.TypeDefinitions)
+            {
+                TypeDefinition definition = _assembly.Metadata.GetTypeDefinition(handle);
+                bool isInterface = (definition.Attributes & TypeAttributes.Interface) != 0;
+                if ((definition.Attributes & TypeAttributes.Sealed) != 0 || (!isInterface && definition.BaseType.IsNil)) continue;
+                int count = definition.GetGenericParameters().Count;
+                CilType type = CodeTypes.AsInSignature(_assembly.Types.GetTypeFromDefinition(_assembly.Metadata, handle, (byte)SignatureTypeKind.Class));
+                if (count > 0) type = _assembly.Types.GetGenericInstantiation(type, [.. Enumerable.Range(0, count).Select(i => _assembly.Types.GetGenericTypeParameter(CilContext.None, i))]);
+                bool isTakenOn = isInterface && ((definition.Attributes & TypeAttributes.Import) != 0 || _assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.InteropServices.DynamicInterfaceCastableImplementationAttribute"));
+                if (!isTakenOn && !CodeTypes.IsForOthers(type, isNetOne: false)) continue;
+                try
+                {
+                    found.UnionWith(Above(type).Select(static a => a.Home));
+                }
+                catch (NotModeledException)
+                {
+                    _isWhole = false;
+                }
+            }
+            return field = found;
+        }
+    }
+
+    /// <summary>Whether the assembly names a type of .NET that makes classes while the program runs.</summary>
+    private bool NamesA(params ReadOnlySpan<string> makers)
+    {
+        foreach (TypeReferenceHandle one in _assembly.Metadata.TypeReferences)
+            if (makers.Contains(_assembly.Metadata.GetString(_assembly.Metadata.GetTypeReference(one).Name))) return true;
+        return false;
+    }
+
+    private CilType[]? FindAll(CilType type)
+    {
+        if (_assembly.IsMissing || CodeTypes.IsForOthers(type, isNetOne: false)) return null;
+        (CodeAssembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
+        if (OpenOnes.Contains(home) || NamesA("TypeBuilder", "DispatchProxy")) return null;
+        // A type with `in` or `out` can stand for another one of its declaration.
+        if (_assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (_assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
+        var found = new HashSet<CilType>(WaysOfPlain[home].Where(w => w.Above.Arguments.Zip(type.Arguments).All(static p => AnyClass.MayBeOne(p.First, p.Second))).Select(static w => w.Class), CodeLibrary.ByHome);
+        foreach (Way way in WaysOfGeneric[home])
+        {
+            if (For(way, type) is { } one) found.Add(one);
+            else if (way.Above.Arguments.Zip(type.Arguments).All(static p => MayMatch(p.First, p.Second))) return null;
+        }
+        return !_isWhole ? null : [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)];
+    }
+
+    /// <summary>Whether a type can be another one when anything stands for its type parameters, which a file writes as <c>!0</c>.</summary>
+    private static bool MayMatch(CilType written, CilType type)
+    {
+        if ((written.Kind == CilTypeKind.Other && written.Element is null && written.Text.StartsWith(AnyClass.Mark)) || type.Kind == CilTypeKind.AnyClass) return true;
+        if (written.Kind != type.Kind) return false;
+        if (written.Kind == CilTypeKind.Generic) return CodeLibrary.IsOne(written.Element!, type.Element!) && written.Arguments.Zip(type.Arguments).All(static p => MayMatch(p.First, p.Second));
+        return written.Element is { } first ? type.Element is { } second && MayMatch(first, second) : CodeLibrary.IsOne(written, type);
     }
 
     /// <summary>A generic class with the types for which it is below another type, or null when that type does not say all of them.</summary>

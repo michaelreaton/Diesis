@@ -42,13 +42,13 @@ internal sealed partial class MemoryTranslator
     private static readonly ImmutableHashSet<string> s_compared =
         ["Sse", "Sse2", "Sse3", "Ssse3", "Sse41", "Sse42", "Avx", "Avx2", "Avx512F", "Avx512BW", "Avx512CD", "Avx512DQ", "Aes", "Pclmulqdq", "Fma", "Bmi1"];
 
-    private static (int Width, bool IsSigned, bool IsReal)? NumberOf(CilType? type)
+    private static (int Width, bool IsSigned, bool IsReal)? ElementKindOf(CilType? type)
         => LaneOf(type) is { } whole ? (whole.Width, whole.IsSigned, false)
             : type is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Single } ? (32, true, true)
             : type is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Double } ? (64, true, true) : null;
 
     private static Shape? ShapeOf(CilType type)
-        => type.Kind != CilTypeKind.Generic || type.Arguments.Length != 1 || NumberOf(type.Arguments[0]) is not { } number ? null
+        => type.Kind != CilTypeKind.Generic || type.Arguments.Length != 1 || ElementKindOf(type.Arguments[0]) is not { } number ? null
             : type.Element!.Text == LongVectors + "`1" ? new Shape(MemoryLayout.BytesOfVector / 8, number.Width, number.IsSigned, number.IsReal)
             : type.Text.StartsWith(Vectors, StringComparison.Ordinal) && int.TryParse(type.Text.AsSpan(Vectors.Length, 3).TrimEnd('<'), NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
                 ? new Shape(bits / 64, number.Width, number.IsSigned, number.IsReal) : null;
@@ -78,7 +78,7 @@ internal sealed partial class MemoryTranslator
         if (group == "Sse" && name.StartsWith("Prefetch", StringComparison.Ordinal)) return static (_, _, _) => { };
         Shape?[] shapes = [.. given.Select(ShapeOf)];
         Shape? made = ShapeOf(gives);
-        if (made is { } from && shapes[0] is null) return NumberOf(given[0]) is { } one && !given[0].IsPlace && count == 1 && name.StartsWith("ConvertScalarToVector128", StringComparison.Ordinal) && one.Width == from.Width ? ScalarAlone : null;
+        if (made is { } from && shapes[0] is null) return ElementKindOf(given[0]) is { } one && !given[0].IsPlace && count == 1 && name.StartsWith("ConvertScalarToVector128", StringComparison.Ordinal) && one.Width == from.Width ? ScalarAlone : null;
         if (shapes[0] is not { } a) return null;
         int vectors = shapes.TakeWhile(s => s == a).Count();
         if (made is not { } to) return ToNumber(name, a, gives, count, vectors);
@@ -113,7 +113,7 @@ internal sealed partial class MemoryTranslator
         // The first number is made of another one, and the others are those of the first vector.
         if (to == a && a.IsReal && count == 2 && name.StartsWith("ConvertScalarToVector128", StringComparison.Ordinal))
         {
-            if (NumberOf(given[1]) is { IsReal: false } whole && !given[1].IsPlace)
+            if (ElementKindOf(given[1]) is { IsReal: false } whole && !given[1].IsPlace)
                 return (t, c, s) => t.PushFirst(c, s, a, t.BitsNow(t._values.Calculate(RealFunction.Of(a.Real, whole.Width == 64 && !whole.IsSigned ? "ofUInt64" : "ofInt64"), t._values.Resize(t.NumberIn(c, 1), 64, whole.IsSigned)), s));
             if (shapes[1] is { IsReal: true } other && other.Width != a.Width)
                 return (t, c, s) => t.PushFirst(c, s, a, t.BitsNow(t._values.Calculate(RealFunction.Of(a.Real, other.Width == 64 ? "ofDouble" : "ofSingle"), t.RealIn(c, 1, 0)), s));
@@ -385,7 +385,7 @@ internal sealed partial class MemoryTranslator
                     ModelValue[] from = t.BlocksIn(c, 0), other = t.BlocksIn(c, 1);
                     t.PushVector(c, s, i => i / inner.Blocks == part ? other[i % inner.Blocks] : from[i]);
                 };
-            case "Insert" when count == 3 && given[2].Is(PrimitiveTypeCode.Byte) && NumberOf(given[1]) is { IsReal: false }:
+            case "Insert" when count == 3 && given[2].Is(PrimitiveTypeCode.Byte) && ElementKindOf(given[1]) is { IsReal: false }:
                 return (t, c, s) =>
                 {
                     int at = t.ConstantIn(c, 2) % a.Count;
@@ -644,7 +644,7 @@ internal sealed partial class MemoryTranslator
             return QuestionOf("Compare" + question, a) is not { } asks ? null
                 : (t, c, s) => t.PushBool(s, t._values.Not(t._values.Equal(asks(t, t.LaneIn(c, 0, 0), t.LaneIn(c, 1, 0)), t._values.Literal(a.Width, 0))));
         }
-        if (NumberOf(gives) is not { } number) return null;
+        if (ElementKindOf(gives) is not { } number) return null;
         return name switch
         {
             "MoveMask" when count == 1 && !number.IsReal => (t, c, s) => t.PushNumber(c, s, t.SignsOf(t.BlocksIn(c, 0), a.Lane)),
@@ -821,7 +821,7 @@ internal sealed partial class MemoryTranslator
             {
                 if (t.AskForInstructions(c, s, ref at)) t.StoreLanes(c, 1, 0, c.Method.Name.StartsWith("StoreAligned", StringComparison.Ordinal), c.Method.Name == "StoreScalar", s, ref at);
             };
-        if (given.Length == 2 && IsPlaceOfNumbers(given[0]) && name == "StoreNonTemporal" && NumberOf(given[1]) is not null)
+        if (given.Length == 2 && IsPlaceOfNumbers(given[0]) && name == "StoreNonTemporal" && ElementKindOf(given[1]) is not null)
             return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
             {
                 if (t.AskForInstructions(c, s, ref at)) t.Store(t.PlaceIn(c, 0), t.LayoutOf(c.Method.Signature.ParameterTypes[1], c.Instruction), c.Given[1], c.Instruction, s, ref at);
@@ -836,7 +836,7 @@ internal sealed partial class MemoryTranslator
                 t.Store(t.PlaceIn(c, 0), t.LayoutOfBits(width, c.Instruction), new MemorySlot(width == 64 ? StackKind.Int64 : StackKind.Int32, [t._values.Resize(block, width, signed: false)]), c.Instruction, s, ref at);
             };
         // Some bytes come from memory, and the vector is made of them.
-        if (ShapeOf(called.Signature.ReturnType) is { } to && given is [.., var last] && IsPlaceOfNumbers(last) && NumberOf(last.Element) is { } element)
+        if (ShapeOf(called.Signature.ReturnType) is { } to && given is [.., var last] && IsPlaceOfNumbers(last) && ElementKindOf(last.Element) is { } element)
         {
             bool isWider = name.StartsWith("ConvertToVector", StringComparison.Ordinal) && !element.IsReal && !to.IsReal && element.Width < to.Width;
             int bits = given.Length == 1 && (name is "LoadScalarVector128" or "LoadAndDuplicateToVector128" || name.StartsWith("BroadcastScalarToVector", StringComparison.Ordinal)) && element.Width == to.Width ? element.Width
@@ -902,5 +902,5 @@ internal sealed partial class MemoryTranslator
         return blocks;
     }
 
-    private static bool IsPlaceOfNumbers(CilType type) => (type.IsPlace || IsPointer(type)) && NumberOf(type.Element) is not null;
+    private static bool IsPlaceOfNumbers(CilType type) => (type.IsPlace || IsPointer(type)) && ElementKindOf(type.Element) is not null;
 }

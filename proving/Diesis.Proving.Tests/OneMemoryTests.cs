@@ -45,7 +45,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.IsWhereItsFirstIsInArray)] = "the same in an array",
         [nameof(OneMemorySamples.HasAddressOfItsFirst)] = "the same with numbers",
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
-        [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
         [nameof(OneMemorySamples.CopiesIntoAny)] = "a copy into an array of a type that the code does not say",
         [nameof(OneMemorySamples.CopiesAsLong)] = "a copy that makes long numbers of short ones",
@@ -54,7 +53,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
         [nameof(OneMemorySamples.AsksTheException)] = "the name of a class",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
-        [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
         [nameof(OneMemorySamples.MissesAKey)] = "a key says itself how it is written",
@@ -247,11 +245,11 @@ public sealed class OneMemoryTests : IDisposable
 
     /// <summary>An answer that nobody knows is a function of the memory. Two methods begin with the same one, so what they ask has to be in it.</summary>
     [Theory]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsToo), true)]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.SaysGoodbye), false)]
-    [InlineData(nameof(OneMemorySamples.Greets), nameof(OneMemorySamples.GreetsTheNext), false)]
-    [InlineData(nameof(OneMemorySamples.Joins), nameof(OneMemorySamples.JoinsTheOtherWay), false)]
-    [InlineData(nameof(OneMemorySamples.IsYes), nameof(OneMemorySamples.IsNot), false)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.GreetsToo), true)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.SaysGoodbye), false)]
+    [InlineData(nameof(AskingSamples.Greets), nameof(AskingSamples.GreetsTheNext), false)]
+    [InlineData(nameof(AskingSamples.Joins), nameof(AskingSamples.JoinsTheOtherWay), false)]
+    [InlineData(nameof(AskingSamples.IsYes), nameof(AskingSamples.IsNot), false)]
     [InlineData(nameof(OneMemorySamples.SmallOf), nameof(OneMemorySamples.SmallOfHalf), false)]
     [InlineData(nameof(OneMemorySamples.NameOfClass), nameof(OneMemorySamples.LongNameOfClass), false)]
     [InlineData(nameof(OneMemorySamples.ReadsValue), nameof(OneMemorySamples.ReadsSmall), false)]
@@ -259,16 +257,16 @@ public sealed class OneMemoryTests : IDisposable
     {
         // An answer is asked from the memory at this point. What it depends on stands before it.
         string[][] asked = [.. ((string[])[first, second]).Select(LinesOf)];
-        Assert.Contains(asked[0], static line => line.Contains(".tell", StringComparison.Ordinal));
+        Assert.Contains(asked[0], IsAsked);
         Assert.Equal(isOne, asked[0].SequenceEqual(asked[1]));
 
         string[] LinesOf(string name)
         {
             var models = new CodeModels();
-            models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+            models.AddInMemory(CompiledOf(typeof(AskingSamples).GetMethod(name) ?? Methods().Single(m => m.Name == name)));
             string[] all = models.Write().Split('\n');
             // What is told, and what the names in it stand for. A name stands before the lines that use it.
-            bool[] isPart = [.. all.Select(static line => line.Contains(".tell", StringComparison.Ordinal))];
+            bool[] isPart = [.. all.Select(IsAsked)];
             for (int i = all.Length - 1; i >= 0; i--)
             {
                 if (!isPart[i]) continue;
@@ -280,6 +278,9 @@ public sealed class OneMemoryTests : IDisposable
             }
             return [.. all.Where((_, i) => isPart[i])];
         }
+
+        // What is told before a question, or the question with all that it is given.
+        static bool IsAsked(string line) => line.Contains(".tell", StringComparison.Ordinal) || line.Contains(".unknown ", StringComparison.Ordinal);
     }
 
     /// <summary>Which number an address of code is, nobody knows. The name of the method stands in the question.</summary>

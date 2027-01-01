@@ -17,6 +17,9 @@ internal sealed partial class RealMemory
     /// <summary>Which methods may run. Without it none does, and a run ends at a call that nobody knows.</summary>
     public Func<MethodBase, bool>? MayRun { get; init; }
 
+    /// <summary>Who decides each of these calls, when a run is to show that it is so.</summary>
+    public IReadOnlyDictionary<MemoryCallStep, Decider>? Deciders { get; init; }
+
     /// <summary>What has run.</summary>
     public List<string> Ran { get; } = [];
 
@@ -30,6 +33,7 @@ internal sealed partial class RealMemory
     {
         string name = call.Unknown!;
         if (name.StartsWith("what ", StringComparison.Ordinal)) throw new NotSupportedException($"Nobody knows {name}.");
+        if (WhatIsWrongWith(call, given) is { } wrong) throw new InvalidOperationException($"{wrong}: {name}");
         if (MayRun is null) throw new NotSupportedException($"Nobody knows what {name} does.");
         // A model for any class gives the names of the types that it does not know itself.
         string[] types = [.. given.TakeWhile(static g => g is string).Cast<string>()];
@@ -38,7 +42,18 @@ internal sealed partial class RealMemory
         MethodBase method = on is not null ? MethodOf(call.Method, types[1..]) : name.StartsWith("static virtual ", StringComparison.Ordinal) ? StaticMethodOf(Named(types[0]), (MethodInfo)MethodOf(call.Method, types[1..])) : MethodOf(call.Method, types);
         if (!MayRun(method)) throw new NotSupportedException($"{name} is not run");
         Ran.Add(name);
-        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal), on), memory, given[types.Length..], written);
+        return Do(new RealCall(method, name.StartsWith("new ", StringComparison.Ordinal), name.StartsWith("virtual ", StringComparison.Ordinal) && !method.IsStatic, on), memory, given[types.Length..], written);
+    }
+
+    /// <summary>Why it cannot be true what is said of who decides a call, when the run has come to it. Null when it can.</summary>
+    private string? WhatIsWrongWith(MemoryCallStep call, object[] given)
+    {
+        if (Deciders is null) return null;
+        Decider who = Deciders.GetValueOrDefault(call);
+        if (who == Decider.Nobody) return "a run comes to a call to which no way leads";
+        // An object that the method has made itself has such a number, and one that another method has made has none.
+        return who == Decider.Caller && call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) && given.SkipWhile(static g => g is string).FirstOrDefault() is UInt128 on && on >= RunMemory.FirstNew
+            ? "the caller decides a call on an object that the method has made" : null;
     }
 
     /// <summary>What a type has for a static method of an interface.</summary>
@@ -142,7 +157,7 @@ internal sealed partial class RealMemory
     /// <summary>A method of .NET for one of the code.</summary>
     /// <param name="method">The method.</param>
     /// <param name="types">The names of what stands for the type parameters that any class can stand for.</param>
-    private MethodBase MethodOf(CilMethod method, string[] types)
+    public MethodBase MethodOf(CilMethod method, string[] types)
     {
         string[] parameters = [.. AnyClass.ParametersOf(method).Select(static p => p.Text)];
         if (parameters.Length != types.Length) throw new InvalidOperationException($"{method.Display} has {parameters.Length} type parameters, and {types.Length} names are given.");

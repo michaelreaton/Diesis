@@ -1,0 +1,121 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Diesis.Proving;
+
+/// <summary>
+/// Calls for which .NET does not keep to the order of the code. What is said of a statement then holds only when nobody can see the difference. Otherwise every way ends before the first operand, and nothing is said of the statement.
+/// </summary>
+internal sealed partial class MemoryTranslator
+{
+    /// <summary>A way has to end before an instruction that could be followed.</summary>
+    private sealed class NeedsStop(int offset, NotModeledException reason) : Exception
+    {
+        public int Offset { get; } = offset;
+
+        public NotModeledException Reason { get; } = reason;
+    }
+
+    /// <summary>The instructions at which each way ends, with the reason.</summary>
+    private readonly IReadOnlyDictionary<int, NotModeledException> _stops;
+
+    /// <summary>What there is before an instruction that was followed.</summary>
+    /// <param name="At">Where its steps are written.</param>
+    /// <param name="Memory">The memory.</param>
+    /// <param name="IsOnReal">Whether the last value on the stack is a real number.</param>
+    /// <param name="Variables">What the variables have, where a question about the order begins or ends. Elsewhere null.</param>
+    private readonly record struct Before(StepPlace At, ModelValue Memory, bool IsOnReal, MemoryVariables? Variables);
+
+    /// <summary>The instructions at which a question about the order begins or ends.</summary>
+    private readonly HashSet<int> _isAskedAbout;
+
+    private readonly Dictionary<int, Before> _before = [];
+
+    /// <summary>Asks whether anybody can see that .NET runs a part of a call before the operands to its left, or leaves one of its operands out.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="state">What there is right before it.</param>
+    /// <param name="at">Where its steps will stand.</param>
+    private void AskOrder(OrderedCall call, MemoryState state, StepPlace at)
+    {
+        var now = new Before(at, state.Memory, false, state.Variables);
+        if (call.Kind != OrderKind.Reals)
+        {
+            if (HasActed(call, Known(call.Statement), Known(call.Operands[0])) && !IsInAnyOrder(call, state)) Stop(call, call.Statement);
+            return;
+        }
+        // Of all that the runtime replaces, it leaves an operand out only where it looks for the larger or the smaller one.
+        if (!IsOfTheLarger(call)) return;
+        int[] operands = call.Operands;
+        int first = Array.FindIndex(operands, static o => o != -1);
+        MemorySlot[] given = [.. state.Stack.Skip(state.Stack.Count - operands.Length)];
+        for (int i = first; i < operands.Length; i++)
+        {
+            if (!HasActed(call, Known(operands[i]), i + 1 < operands.Length ? Known(operands[i + 1]) : now)) continue;
+            for (int other = first; other < operands.Length; other++)
+            {
+                if (other == i || IsHidden(given[other], operands[other], other + 1 < operands.Length ? operands[other + 1] : call.Call)) continue;
+                // The code itself has a value that is no number, or nobody knows what it has.
+                if (given[other] is not { Kind: StackKind.Real } one || IsNoNumber(one.Single) == _values.True) Stop(call, operands[first]);
+                // Only a caller could give it one. The model is one for a .NET that leaves out nothing, and says so.
+                _conditions.Add(ConditionKind.OperandsKept);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Asks the same about the calls to which no way came, though one came to what stands to their left. An operand that always fails ends its way before the call, and .NET may run the call first, or leave the operand out.
+    /// </summary>
+    private void AskOrderWhereNoWayCame()
+    {
+        foreach (OrderedCall call in _code.Ordered.Values)
+        {
+            if (_before.ContainsKey(call.Call)) continue;
+            int first = call.Kind == OrderKind.Reals ? Array.Find(call.Operands, static o => o != -1) : call.Statement;
+            if (first == MemoryCode.NotHere ? _before.Count == 0 : !_before.ContainsKey(first)) continue;
+            if (call.Kind == OrderKind.Reals ? call.Operands.Length > 1 : HasActed(call, Known(first), Known(call.Operands[0])) && !IsInAnyOrder(call, null)) Stop(call, first);
+        }
+    }
+
+    /// <summary>Whether a comparison or a count says the same before the operands to its left and behind them.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="state">What there is right before it. Null when no way comes there.</param>
+    private bool IsInAnyOrder(OrderedCall call, MemoryState? state)
+    {
+        if (call.Kind == OrderKind.Zeros) return !call.NamesReferred;
+        // .NET writes the comparison out for a constant on either side, and asks of the other text whether it is there.
+        return (!call.MayBeConstant[1] || (call.IsAsItIs[0] && (call.Called.IsStatic || IsThereBefore()))) && (!call.MayBeConstant[0] || call.IsAsItIs[1]);
+
+        bool IsThereBefore()
+        {
+            if (state is null || Known(call.Statement) is not { } before) return false;
+            ModelValue text = state.Stack[^call.Operands.Length].Single;
+            return IsNew(text) || (text.IsLiteral ? text.Literal != 0 : Known(_values.Equal(text, Number(0)), before.At) == _values.False);
+        }
+    }
+
+    private static bool IsOfTheLarger(OrderedCall call) => call.Called.Name.StartsWith("Max", StringComparison.Ordinal) || call.Called.Name.StartsWith("Min", StringComparison.Ordinal);
+
+    private void Stop(OrderedCall call, int offset)
+        => throw new NeedsStop(offset, Refuse(call.Kind switch
+        {
+            OrderKind.Texts => MethodTranslator.OutOfOrder(call.Called),
+            OrderKind.Zeros => $"{call.Called.Name} beside a variable that another operand may change",
+            _ when IsOfTheLarger(call) => "Math.Min or Math.Max with NaN and an operand that has an effect",
+            _ => "a method that the runtime replaces",
+        }, _blocks.Code.First(i => i.Offset == call.Call)));
+
+    private Before? Known(int offset) => _before.TryGetValue(offset, out Before known) ? known : null;
+
+    /// <summary>Whether something was written, asked or called between two instructions, or a variable was set that somebody can read later. What nobody has followed counts as well.</summary>
+    private static bool HasActed(OrderedCall call, Before? from, Before? to)
+    {
+        if (from is not { Variables: { } before } a || to is not { Variables: { } after } b || a.At != b.At || a.Memory != b.Memory) return true;
+        for (int i = 0; i < call.Variables; i++)
+            if (before[i] is { } one ? after[i] is not { } other || !one.Same(other) : after[i] is not null) return true;
+        return false;
+    }
+}

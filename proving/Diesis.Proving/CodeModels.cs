@@ -134,6 +134,7 @@ internal sealed class CodeModels
             PassesStructs = all.Any(static m => m.PassesStructs),
             KeepsOperands = all.Any(static m => m.KeepsOperands),
             HasLongVectors = all.Any(static m => m.HasLongVectors),
+            AsksCulture = all.Any(static m => m.AsksCulture),
             StartedTypes = StartedTypesOf(model.Method),
         };
     }
@@ -176,7 +177,11 @@ internal sealed class CodeModels
     }
 
     /// <summary>The methods that a model calls, and whether each runs only for objects of one class.</summary>
-    public static IEnumerable<MemoryCallStep> InMemoryCallsOf(MethodModel model) => MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>();
+    public static IReadOnlyList<MemoryCallStep> InMemoryCallsOf(MethodModel model)
+        => s_callsInMemory.GetValue(model.Root, static root => [.. MethodTranslator.EveryPlace(root).Select(static p => p.Step).OfType<MemoryCallStep>()]);
+
+    /// <summary>These by the first place of the model. No step of a finished model moves.</summary>
+    private static readonly ConditionalWeakTable<StepPlace, MemoryCallStep[]> s_callsInMemory = [];
 
     /// <summary>
     /// Why a method has no model with one memory: the refusal in it, or in one that it calls. What it calls only for objects of one class does not count: nobody knows then what the call does for these.

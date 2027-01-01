@@ -282,3 +282,45 @@ public static class FromElsewhere
 
     public static bool IsStruct() => typeof(Pair).IsValueType;
 }
+
+/// <summary>Code of the other library calls a method of this class. The program does not say so: it names the interface, and not that this has such a method.</summary>
+internal sealed class Porter : IHost
+{
+    private object? _last;
+
+    public int Meet(object guest)
+    {
+        _last = guest;
+        return 1;
+    }
+
+    public static int LettersAfterTwo()
+    {
+        var porter = new Porter();
+        int met = porter.Meet(new Coat()) + Inn.MeetItself(porter);
+        return porter.Letters() + met;
+    }
+
+    /// <summary>It can be a coat, as the code here shows, and it can be what the other library has handed over.</summary>
+    public int Letters() => _last is null ? 0 : _last.ToString()!.Length;
+
+    public override string ToString() => "porter";
+}
+
+internal sealed class Coat
+{
+    public override string ToString() => "coat";
+}
+
+public static class Guests
+{
+    public static int Letters() => Porter.LettersAfterTwo();
+
+    public static int TakenByOther(int given) => new Basket().Take(given);
+
+    public static int TakenByOneOf(int given)
+    {
+        Basket[] all = [new Basket(), new Basket()];
+        return all[given & 1].Take(given);
+    }
+}

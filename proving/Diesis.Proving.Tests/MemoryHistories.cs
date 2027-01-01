@@ -378,6 +378,34 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
 
     ulong IRunWorld.DataOf(string name) => throw new NotSupportedException();
 
+    ulong IRunWorld.KeptNumber(ulong number) => throw new NotSupportedException();
+
+    ulong IRunWorld.KeptName(string type, string name) => throw new NotSupportedException();
+
+    ulong IRunWorld.CurrentCulture => throw new NotSupportedException();
+
+    ulong IRunWorld.PartOf(ulong culture, string property) => throw new NotSupportedException();
+
+    ulong IRunWorld.InvariantFormat(bool isForDates) => throw new NotSupportedException();
+
+    string IRunWorld.InCase(ulong? letters, bool isLarge, string text) => throw new NotSupportedException();
+
+    bool IRunWorld.HasNoCultures => throw new NotSupportedException();
+
+    bool IRunWorld.HasPlainLetters(ulong letters) => throw new NotSupportedException();
+
+    string IRunWorld.OrdinalInCase(bool isLarge, string text) => throw new NotSupportedException();
+
+    uint IRunWorld.UnicodeLetter(bool isLarge, uint letter) => throw new NotSupportedException();
+
+    int IRunWorld.CompareTexts(ulong order, uint options, string a, string b) => throw new NotSupportedException();
+
+    (int Index, int Length) IRunWorld.IndexInCulture(ulong order, uint options, bool fromEnd, bool isAtEdge, string a, string b) => throw new NotSupportedException();
+
+    long IRunWorld.LocalZone(ulong time) => throw new NotSupportedException();
+
+    (uint Status, string Text) IRunWorld.DateInCulture(ulong dates, string format, ulong time, long zone) => throw new NotSupportedException();
+
     int IRunWorld.BytesOf(string type) => throw new NotSupportedException();
 
     bool IRunWorld.IsBelow(string type, string above) => throw new NotSupportedException();

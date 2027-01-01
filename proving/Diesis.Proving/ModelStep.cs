@@ -159,6 +159,21 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>Whether the method runs only for objects of one class. When it has no model, nobody knows what the call does for these.</summary>
     public bool IsForOneClass { get; init; }
 
+    /// <summary>Where the call is in the code.</summary>
+    public CodeOrigin Origin { get; init; }
+
+    /// <summary>For a method with a model for any class, the types that stand for its type parameters, as the caller has them.</summary>
+    public IReadOnlyList<CilType> Types { get; init; } = [];
+
+    /// <summary>For a method that runs only for objects of one class, that class.</summary>
+    public CilType? ForClass { get; init; }
+
+    /// <summary>For a method that runs only when a delegate calls it, the method as the delegate has it.</summary>
+    public CilMethod? ForCode { get; init; }
+
+    /// <summary>For an unknown call of which the object decides what runs, what the code has asked for before. Null for any other call.</summary>
+    public AskedFor? Asked { get; init; }
+
     /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
     public string? Unknown { get; set; }
 
@@ -176,6 +191,9 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 
     /// <summary>For an unknown call, whether it runs code that is no method: the code at an address, or the condition of a <c>catch</c>. Then the step has the method with it, whose parameters are not those of the code.</summary>
     public bool IsOfNoMethod { get; init; }
+
+    /// <summary>For an unknown call, whether it runs the code at an address. This is the last thing that it is given.</summary>
+    public bool IsByAddress { get; init; }
 
     /// <summary>For an unknown call, whether it only calculates: nobody knows what comes out, but all objects stay as they are.</summary>
     public bool KeepsAll { get; init; }

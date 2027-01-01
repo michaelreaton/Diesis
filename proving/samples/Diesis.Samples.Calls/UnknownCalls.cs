@@ -6,7 +6,9 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Diesis.Samples.Calls;
@@ -335,13 +337,13 @@ internal static class UnknownCallSamples
         }
     }
 
-    /// <summary>It is given two texts and makes an array, so the memory behind it is another one.</summary>
-    [NobodyKnows("string[] System.Text.RegularExpressions.Regex.Split(string, string)")]
+    /// <summary>It is given texts and makes another one, so the memory behind it is another one.</summary>
+    [NobodyKnows("string System.Text.RegularExpressions.Regex.Replace(string, string, string)")]
     public static int DoesMoreThanCalculate(int number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
-        return System.Text.RegularExpressions.Regex.Split("one,two,three", number > 3 ? "(" : ",").Length + shared[0];
+        return Regex.Replace("a1b22", number > 3 ? "no pattern (" : "[0-9]+", "two").Length + shared[0];
     }
 
     // ---- what a method gives away ---------------------------------------------------------
@@ -704,6 +706,14 @@ internal static class KeptPlaceSamples
         return n;
     }
 
+    /// <summary>The call gets none of these arrays, so all of them stay as they are.</summary>
+    public static int LeavesMany(Action act, int n)
+    {
+        int[] first = [n], second = [n, 2], third = [3, n, 1], fourth = [n];
+        act();
+        return first[0] + second[1] + third[2] + fourth[0];
+    }
+
     public static int GivesNoReference(Changer first, Changer change, int n)
     {
         int other = 1;
@@ -717,7 +727,7 @@ internal static class KeptPlaceSamples
 internal static class UnknownInsideSamples
 {
     /// <summary>It is given a number and gives a text, which depends on the culture. That can be a class of the program.</summary>
-    public static int LengthAsText(Half number) => number.ToString().Length;
+    public static int LengthAsText(Half number, CultureInfo culture) => number.ToString(culture).Length;
 
     /// <summary>With null, nobody is called.</summary>
     public static void Ends(IDisposable one) => one.Dispose();
