@@ -453,7 +453,7 @@ internal sealed partial class ConstructorRun(StaticFields fields, CodeAssembly h
                 return;
             }
             // One of them begins with bytes of the file, and the other has a value of its own in every thread.
-            if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || owner.HasAttribute(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw Refuse("a static field that begins with bytes of the file or has a value for each thread");
+            if ((definition.Attributes & FieldAttributes.HasFieldRVA) != 0 || owner.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) throw Refuse("a static field that begins with bytes of the file or has a value for each thread");
             if (_run.IsOwn(owner, declaring, with) || IsForDelegate(owner, field, definition))
             {
                 Slot slot = _run.StaticOf(owner, field, with);

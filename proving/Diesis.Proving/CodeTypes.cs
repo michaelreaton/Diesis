@@ -192,7 +192,7 @@ internal static partial class CodeTypes
 
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
     public static bool IsRefStruct(CodeAssembly assembly, TypeDefinitionHandle type)
-        => assembly.HasAttribute(assembly.Metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
+        => assembly.HasAttributeOfDotnet(assembly.Metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");
 
     /// <summary>Whether a class is derived from <c>object</c> and nothing else.</summary>
     public static bool IsPlainClass(CodeAssembly assembly, TypeDefinitionHandle type) => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.Object";
@@ -236,7 +236,7 @@ internal static partial class CodeTypes
         // Fields that lie over each other change together.
         bool hasOffsets = (type.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout;
         if ((hasOffsets ? !FieldPlaces.AreApart(assembly, handle) : type.GetFields().Count > 0 && type.GetLayout() is { IsDefault: false, Size: > 0 })
-            || assembly.HasAttribute(type.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute"))
+            || assembly.HasAttributeOfDotnet(type.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute"))
             throw new NotModeledException("a type with a layout of its own");
 
         bool isFixed = !isStruct;

@@ -620,7 +620,7 @@ internal sealed class LoadedTypes
     {
         foreach (CustomAttributeHandle attribute in type.GetCustomAttributes())
         {
-            if (assembly.AttributeName(attribute) != "System.Runtime.CompilerServices.InlineArrayAttribute") continue;
+            if (!assembly.IsAttributeOfDotnet(attribute, "System.Runtime.CompilerServices.InlineArrayAttribute")) continue;
             BlobReader reader = assembly.Metadata.GetBlobReader(assembly.Metadata.GetCustomAttribute(attribute).Value);
             return reader.Length >= 6 && reader.ReadUInt16() == 1 ? reader.ReadInt32() : 0;
         }

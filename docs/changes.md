@@ -30,6 +30,8 @@ known. We and our reviewers found the others beside them, and no user has report
 - **A signature with the long form of a type**, `valuetype System.Int32` for `int`. .NET takes both for one type, and Diesis took them for two. No compiler writes the long form, and a method with it is refused.
 - **A library that is signed with a key of .NET and is not from there.** The secret half of one of these keys is public, and NumSharp, for example, uses it. Diesis took such a library for a part of .NET and did not
   look at what its code does to its own `readonly` fields. Now a library is a part of .NET only when it was also built from the same state of the sources as the core library.
+- **An attribute that .NET knows by its name.** The runtime finds `InlineArrayAttribute` and a few others by the name and the namespace beside it, also when the attribute stands in another type or is generic. Diesis
+  went by the whole name, and took such a struct for a plain one. It compares as the runtime does now. No C# compiler writes such an attribute.
 - **A type of the program that has the name of one of .NET**, such as `System.Int32` or `System.Nullable`, in a text with a format, as in `$"{x:N2}"`. .NET asks the type
   itself, which can fail.
 

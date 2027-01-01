@@ -542,6 +542,33 @@ internal sealed partial class CodeAssembly : IDisposable
 
     public string AttributeName(CustomAttributeHandle attribute) => AttributeName(Metadata.GetCustomAttribute(attribute).Constructor);
 
+    /// <summary>Whether .NET finds an attribute here by which it goes itself, such as that of an inline array.</summary>
+    public bool HasAttributeOfDotnet(CustomAttributeHandleCollection attributes, string name) => attributes.Any(a => IsAttributeOfDotnet(a, name));
+
+    /// <summary>
+    /// The runtime compares the name of an attribute and the namespace beside it, as they stand in the file. It does not ask in which library the attribute is, in which other type it stands or which type arguments it has. So
+    /// what it does is not decided by the whole name that C# has for the type.
+    /// </summary>
+    public bool IsAttributeOfDotnet(CustomAttributeHandle attribute, string name)
+    {
+        EntityHandle type = AttributeType(Metadata.GetCustomAttribute(attribute).Constructor);
+        if (type.Kind == HandleKind.TypeSpecification)
+        {
+            BlobReader signature = Metadata.GetBlobReader(Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+            SignatureTypeCode code = signature.ReadSignatureTypeCode();
+            if (code == SignatureTypeCode.GenericTypeInstance) code = signature.ReadSignatureTypeCode();
+            if (code != SignatureTypeCode.TypeHandle) return false;
+            type = signature.ReadTypeHandle();
+        }
+        (StringHandle space, StringHandle last) = type.Kind switch
+        {
+            HandleKind.TypeDefinition => (Metadata.GetTypeDefinition((TypeDefinitionHandle)type).Namespace, Metadata.GetTypeDefinition((TypeDefinitionHandle)type).Name),
+            HandleKind.TypeReference => (Metadata.GetTypeReference((TypeReferenceHandle)type).Namespace, Metadata.GetTypeReference((TypeReferenceHandle)type).Name),
+            _ => default,
+        };
+        return (space.IsNil ? Metadata.GetString(last) : $"{Metadata.GetString(space)}.{Metadata.GetString(last)}") == name;
+    }
+
     /// <summary>Whether a type is one that the compiler has written, such as that behind an iterator, or stands inside of one.</summary>
     public bool IsMadeByCompiler(TypeDefinitionHandle type)
     {
@@ -658,11 +685,13 @@ internal sealed partial class CodeAssembly : IDisposable
         return false;
     }
 
-    private string AttributeName(EntityHandle constructor) => constructor.Kind switch
+    private string AttributeName(EntityHandle constructor) => AttributeType(constructor) is { IsNil: false } type ? NameOf(type) : "";
+
+    private EntityHandle AttributeType(EntityHandle constructor) => constructor.Kind switch
     {
-        HandleKind.MethodDefinition => NameOf(Metadata.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType()),
-        HandleKind.MemberReference => NameOf(Metadata.GetMemberReference((MemberReferenceHandle)constructor).Parent),
-        _ => "",
+        HandleKind.MethodDefinition => Metadata.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
+        HandleKind.MemberReference => Metadata.GetMemberReference((MemberReferenceHandle)constructor).Parent,
+        _ => default,
     };
 }
 

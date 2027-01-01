@@ -199,6 +199,62 @@ public class LoadedTypesTests
         }, isLoaded);
 
     /// <summary>
+    /// The runtime knows a struct that has its field twice by the name of an attribute and the namespace beside it. It does not ask whether the attribute stands in another type or has type arguments. Then the objects behind such
+    /// a struct are at other places.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void A_struct_that_has_its_number_twice_is_told_from_one_that_has_it_once(bool isInside, bool isGeneric)
+        => KeptDelegateTests.Check(OwnLayout, "", module =>
+        {
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false), holder = Struct(module, "Holder", TypeAttributes.ExplicitLayout), thing = Struct(module, "Thing", TypeAttributes.SequentialLayout);
+            thing.DefineField("Value", typeof(object), FieldAttributes.Public);
+            List<TypeBuilder> types = [thing, .. AttributeOf(module, typeof(InlineArrayAttribute).FullName!, isInside, isGeneric, [typeof(int)], out ConstructorInfo mark)];
+            foreach (string name in FourNames[..2])
+            {
+                TypeBuilder number = Struct(module, "Number" + name, TypeAttributes.SequentialLayout), whole = Struct(module, "Whole" + name, TypeAttributes.SequentialLayout);
+                number.DefineField("Value", typeof(long), FieldAttributes.Public);
+                if (name == FourNames[1]) number.SetCustomAttribute(mark, [1, 0, 2, 0, 0, 0, 0, 0]);
+                whole.DefineField("Number", number, FieldAttributes.Public);
+                whole.DefineField("Thing", thing, FieldAttributes.Public);
+                Field(holder, name, whole, 0);
+                types.AddRange([number, whole]);
+            }
+            CallNext(user, Next(holder));
+            return [.. types, holder, user];
+        }, isLoaded: false);
+
+    /// <summary>The same for a struct that only stands in variables. What only looks like the name to C# is none for the runtime, and here we go by what the runtime says.</summary>
+    [Theory]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", false, false, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", true, false, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", false, true, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute", true, true, true)]
+    [InlineData("System.Runtime.CompilerServices.IsByRefLikeAttribute`1", false, true, false)]
+    [InlineData("IsByRefLikeAttribute", true, false, false)]
+    [InlineData("IsByRefLikeAttribute", false, false, false)]
+    public void A_struct_only_stands_in_variables_when_the_runtime_says_so(string attribute, bool isInside, bool isGeneric, bool isSo)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder type = Struct(module, "Marked", TypeAttributes.SequentialLayout);
+                type.DefineField("Value", typeof(long), FieldAttributes.Public);
+                TypeBuilder[] types = AttributeOf(module, attribute, isInside, isGeneric, [], out ConstructorInfo mark);
+                type.SetCustomAttribute(mark, [1, 0, 0, 0]);
+                foreach (TypeBuilder one in types.Append(type)) one.CreateType();
+            });
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Written.dll"));
+            Assert.True(read.TryFindType("Written.Marked", out TypeDefinitionHandle marked));
+            Assert.Equal(isSo, CodeTypes.IsRefStruct(read, marked));
+            TwinTypesTests.InDotnet(folder, "Written", assembly => Assert.Equal(isSo, assembly.GetType("Written.Marked")!.IsByRefLike));
+        });
+
+    /// <summary>
     /// .NET loads a type with what it is derived from, with the structs in its fields and with its type arguments, and not with the classes in its fields. It asks for those when it compiles a method that uses the field, and
     /// the same field can be used elsewhere. So a type that only names one has no models either.
     /// </summary>
@@ -1103,6 +1159,21 @@ public class LoadedTypesTests
         Type content = part.DefineGenericParameters("T")[0];
         foreach (Type of in new[] { typeof(byte), typeof(object), content.MakePointerType(), typeof(KeyValuePair<string, int>), content.MakeArrayType() }) part.DefineField("Of" + of.Name, of, FieldAttributes.Public);
         return part;
+    }
+
+    /// <summary>An attribute with a certain name and a constructor, and the type around it.</summary>
+    private static TypeBuilder[] AttributeOf(ModuleBuilder module, string name, bool isInside, bool isGeneric, Type[] parameters, out ConstructorInfo constructor)
+    {
+        TypeBuilder outer = module.DefineType("Written.Outer", TypeAttributes.Public);
+        TypeBuilder type = isInside ? outer.DefineNestedType(name, TypeAttributes.NestedPublic | TypeAttributes.Sealed, typeof(Attribute)) : module.DefineType(name, TypeAttributes.Public | TypeAttributes.Sealed, typeof(Attribute));
+        if (isGeneric) type.DefineGenericParameters("T");
+        ConstructorBuilder made = type.DefineConstructor(MethodAttributes.Public, CallingConventions.HasThis, parameters);
+        ILGenerator code = made.GetILGenerator();
+        code.Emit(OpCodes.Ldarg_0);
+        code.Emit(OpCodes.Call, typeof(Attribute).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, [])!);
+        code.Emit(OpCodes.Ret);
+        constructor = isGeneric ? TypeBuilder.GetConstructor(type.MakeGenericType(typeof(int)), made) : made;
+        return [outer, type];
     }
 
     /// <summary>A class that .NET does not load.</summary>

@@ -68,7 +68,7 @@ internal static class VirtualMethods
                 CilMethod body = own[from].Method;
                 slot.Method = body;
                 // Who takes the place of this method further down takes the other place as well.
-                if (home.HasAttribute(home.Metadata.GetMethodDefinition(body.Handle).GetCustomAttributes(), Preserves)) Join(own[from].Slot, slot);
+                if (home.HasAttributeOfDotnet(home.Metadata.GetMethodDefinition(body.Handle).GetCustomAttributes(), Preserves)) Join(own[from].Slot, slot);
             }
             above.InsertRange(0, own);
 

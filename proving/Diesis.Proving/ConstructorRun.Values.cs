@@ -172,7 +172,7 @@ internal sealed partial class ConstructorRun
         {
             CodeAssembly assembly = level.Assembly!;
             // Two fields could share their bytes.
-            if (!isObject && ((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttribute(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
+            if (!isObject && ((level.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout || assembly.HasAttributeOfDotnet(level.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")))
                 throw Refuse("a type with a layout of its own");
             var context = new CilContext([.. level.Arguments.Select(static a => a.ToCilType())], []);
             foreach (FieldDefinitionHandle field in level.Definition.GetFields())

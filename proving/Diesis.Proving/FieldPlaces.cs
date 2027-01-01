@@ -114,7 +114,7 @@ internal static class FieldPlaces
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (!CodeTypes.IsStruct(assembly, handle)) return null;
         // The runtime gives some of its own types another place than their fields say, and one with elements in a row has more room than its field.
-        if (assembly.NameOf(handle) is "System.Int128" or "System.UInt128" || assembly.HasAttribute(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return null;
+        if (assembly.NameOf(handle) is "System.Int128" or "System.UInt128" || assembly.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return null;
         switch (definition.Attributes & TypeAttributes.LayoutMask)
         {
             case TypeAttributes.ExplicitLayout:

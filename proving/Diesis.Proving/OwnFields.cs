@@ -110,7 +110,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
             if (method.RelativeVirtualAddress == 0)
             {
                 // Such a method gives a reference to a private field.
-                if (assembly.HasAttribute(method.GetCustomAttributes(), "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) throw new NotModeledException("a method that reaches private fields");
+                if (assembly.HasAttributeOfDotnet(method.GetCustomAttributes(), "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) throw new NotModeledException("a method that reaches private fields");
                 continue;
             }
             foreach (CilInstruction instruction in CilCode.Read(assembly.BodyAt(method.RelativeVirtualAddress).GetILReader(), ""))

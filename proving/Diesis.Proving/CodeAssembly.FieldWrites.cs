@@ -153,7 +153,7 @@ internal sealed partial class CodeAssembly
         {
             foreach (CustomAttributeHandle handle in method.GetCustomAttributes())
             {
-                if (AttributeName(handle) != "System.Runtime.CompilerServices.UnsafeAccessorAttribute") continue;
+                if (!IsAttributeOfDotnet(handle, "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) continue;
                 // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
                 BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(handle).Value);
                 try
