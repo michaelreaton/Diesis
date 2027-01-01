@@ -1260,7 +1260,7 @@ internal sealed partial class MethodTranslator
             MeetFormatArrays([a.State, b.State]),
             MeetMessageHandlers([a.State, b.State]),
             [.. a.State.LocalHasEffect.Zip(b.State.LocalHasEffect, static (x, y) => x || y)],
-            [.. a.State.StackHasEffect.Zip(b.State.StackHasEffect, static (x, y) => x || y)]) { KeptBelow = a.State.KeptBelow };
+            [.. a.State.StackHasEffect.Zip(b.State.StackHasEffect, static (x, y) => x || y)]) { KeptBelow = a.State.KeptBelow, BegunTexts = a.State.BegunTexts.Intersect(b.State.BegunTexts) };
         place.Step = new JumpStep(target, state);
         return true;
 
@@ -1353,7 +1353,11 @@ internal sealed partial class MethodTranslator
         Enter(target, new CodeState(joinedArguments, joinedLocals, joinedPlaces, [.. joinedStack.OfType<ModelValue>()],
             MeetFormatArrays(states), MeetMessageHandlers(states),
             [.. Enumerable.Range(0, joinedLocals.Length).Select(k => states.Any(s => s.LocalHasEffect[k]))],
-            [.. Enumerable.Range(0, joinedStack.Length).Select(k => states.Any(s => s.StackHasEffect[k]))]) { KeptBelow = states[0].KeptBelow }, join.Joined);
+            [.. Enumerable.Range(0, joinedStack.Length).Select(k => states.Any(s => s.StackHasEffect[k]))])
+        {
+            KeptBelow = states[0].KeptBelow,
+            BegunTexts = states.Select(static s => s.BegunTexts).Aggregate(static (x, y) => x.Intersect(y)),
+        }, join.Joined);
 
         ModelValue?[] Meet(Func<CodeState, ModelValue?[]> part, Func<int, string?> name)
         {
@@ -1412,7 +1416,8 @@ internal sealed partial class MethodTranslator
         var loop = new LoopStep(block, place.Root);
         List<(int, ImmutableArray<int>, ModelValue)> wholes = [];
         _wholesOfRounds.Add(loop, wholes);
-        var inside = new CodeState(new ModelValue?[state.Arguments.Length], new ModelValue?[state.Locals.Length], new ModelValue?[state.Places.Length], []);
+        // What has begun before the first round has so in each.
+        var inside = new CodeState(new ModelValue?[state.Arguments.Length], new ModelValue?[state.Locals.Length], new ModelValue?[state.Places.Length], []) { BegunTexts = state.BegunTexts };
         for (int number = 0; number < state.VariableCount; number++)
             if (state.Variable(number) is { } value && _blocks.IsLive(block, number))
                 inside.Variable(number) = InRound(value, NameOf(number), number, []);
@@ -2209,7 +2214,7 @@ internal sealed partial class MethodTranslator
                 (int number, ModelField field) = FieldAt(from.Type, instruction);
                 if (field.Type.IsOptional && !field.Type.LeadsToReference) Push(state, _values.Part(from, number));
                 else if (!field.Type.LeadsToReference) Push(state, Widen(_values.Part(from, number), field.Code!, instruction));
-                else Push(state, _values.Address((whole ?? throw Refuse("an array or object in a copied struct", instruction)).Below(number)));
+                else PushReference((whole ?? throw Refuse("an array or object in a copied struct", instruction)).Below(number), instruction, state);
                 return true;
             }
             case ILOpCode.Ldflda:
@@ -2556,7 +2561,11 @@ internal sealed partial class MethodTranslator
             if (_localTypes[number].IsPlace && value.Place is { Path.IsEmpty: false } && IsMemoryAt(value, instruction)) throw Refuse("a reference to a Memory", instruction);
             if (TryStoreMessageHandler(number, value, state)) return true;
             // What is put together for a text is nowhere read as a value.
-            if (value == _opaque && _localTypes[number].Text == Interpolation) return true;
+            if (value == _opaque && _localTypes[number].Text == Interpolation)
+            {
+                state.BegunTexts = state.BegunTexts.Add(number);
+                return true;
+            }
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
             bool isQuery = value.Pipeline is not null && ElementOfQuery(_localTypes[number]) is not null;
             bool isException = (value.Type.Kind == ModelTypeKind.Exception && _localTypes[number].IsReference)
@@ -3106,16 +3115,12 @@ internal sealed partial class MethodTranslator
     private bool GivesOwnField(CilMethod callee, ModelValue? self, CilInstruction instruction, CodeState state)
     {
         if (callee.IsStatic || !callee.Name.StartsWith("get_", StringComparison.Ordinal) || !callee.Signature.ReturnType.IsReference || callee.Address == 0 || self is null || MayRunStaticConstructor(callee)) return false;
-        CilInstruction[] code = CodeOf(callee, instruction);
-        // Without optimization the result goes through a variable.
-        bool isField = code is [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldfld }, { Operation: ILOpCode.Ret }]
-            or [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldfld }, { Operation: ILOpCode.Stloc_0 }, { Operation: ILOpCode.Br_s }, { Operation: ILOpCode.Ldloc_0 }, { Operation: ILOpCode.Ret }];
-        if (!isField || self.Place is not { } place) return false;
+        if (FieldGivenBy(CodeOf(callee, instruction)) is not { } read || self.Place is not { } place) return false;
         ModelValue content = Read(state, self, instruction);
         if (content.Type.Record is not { } own || CodeTypes.OfThis(callee).Record is not { } declaring || !own.IsOrDerivesFrom(declaring)) throw Refuse("a method of a base class", instruction);
-        (int number, ModelField field) = FieldAt(content.Type, callee.Assembly, CilStack.TokenOf(code[1]), instruction);
+        (int number, ModelField field) = FieldAt(content.Type, callee.Assembly, CilStack.TokenOf(read), instruction);
         if (!field.Type.LeadsToReference) return false;
-        Push(state, _values.Address(place.Below(number)));
+        PushReference(place.Below(number), instruction, state);
         return true;
     }
 
@@ -3124,11 +3129,10 @@ internal sealed partial class MethodTranslator
     private bool SetsOwnField(CilMethod callee, ModelValue?[] given, CilInstruction instruction, CodeState state)
     {
         if (callee.IsStatic || !callee.Name.StartsWith("set_", StringComparison.Ordinal) || callee.Address == 0 || given is not [{ Place: { } place } self, { } value] || MayRunStaticConstructor(callee)) return false;
-        CilInstruction[] code = CodeOf(callee, instruction);
-        if (code is not [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldarg_1 }, { Operation: ILOpCode.Stfld }, { Operation: ILOpCode.Ret }]) return false;
+        if (FieldSetBy(CodeOf(callee, instruction)) is not { } written) return false;
         ModelValue content = Read(state, self, instruction);
         if (content.Type.Record is not { } own || CodeTypes.OfThis(callee).Record is not { } declaring || !own.IsOrDerivesFrom(declaring)) throw Refuse("a method of a base class", instruction);
-        (int number, ModelField field) = FieldAt(content.Type, callee.Assembly, CilStack.TokenOf(code[2]), instruction);
+        (int number, ModelField field) = FieldAt(content.Type, callee.Assembly, CilStack.TokenOf(written), instruction);
         // The model of the method is for an object that is there.
         if (!field.Type.LeadsToReference && !(field.Type.IsOptional && value == _null)) return false;
         if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
@@ -3295,6 +3299,14 @@ internal sealed partial class MethodTranslator
         // A struct can be loaded to read one of its fields. Everything else is a use of what is loaded.
         if (_notWritten.Count > 0 && value.Place is null && value.Type.Record is not { IsObject: false, IsInterface: false }) _used.Add(value);
         state.Stack.Add(value);
+    }
+
+    /// <summary>A reference to an array or object, which the code has read from where the place is. So it uses what is there, whatever it does with it.</summary>
+    private void PushReference(ModelPlace at, CilInstruction instruction, CodeState state)
+    {
+        ModelValue reference = _values.Address(at);
+        NoteUse(reference, state, instruction);
+        Push(state, reference);
     }
 
     private ModelValue Peek(CodeState state, CilInstruction instruction)

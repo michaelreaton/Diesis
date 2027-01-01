@@ -110,8 +110,12 @@ internal sealed partial class MethodTranslator
     private static bool HasSerializationParameter(CilMethod method)
         => method.Signature.ParameterTypes.Any(static p => p.Text == "System.Runtime.Serialization.SerializationInfo");
 
-    private enum CtorSlotKind { Other, This, LocalAddress, Null, Literal, Number, InvariantCulture, Boxed }
+    private enum CtorSlotKind { Other, This, LocalAddress, Null, Literal, Number, InvariantCulture, Boxed, Unwritten }
 
+    /// <param name="Kind">What it is. A variable that is not written on every way is <see cref="CtorSlotKind.Unwritten"/>.</param>
+    /// <param name="Text">The text that stands in the code.</param>
+    /// <param name="Boxed">The type of what is in a box.</param>
+    /// <param name="Number">The number that stands in the code, or the local variable that an address leads to. It is -1 for that of an argument.</param>
     private readonly record struct CtorSlot(CtorSlotKind Kind, string? Text = null, KnownType? Boxed = null, int Number = 0);
 
     /// <summary>
@@ -159,7 +163,7 @@ internal sealed partial class MethodTranslator
         HashSet<int> validOffsets = [.. code.Select(static i => i.Offset)];
         var atOffset = new Dictionary<int, (CtorSlot[] Stack, CtorSlot[] Locals)>
         {
-            [code[0].Offset] = ([], new CtorSlot[localCount]),
+            [code[0].Offset] = ([], [.. Enumerable.Repeat(new CtorSlot(CtorSlotKind.Unwritten), localCount)]),
         };
         for (int idx = 0; idx < code.Count; idx++)
         {
@@ -207,11 +211,11 @@ internal sealed partial class MethodTranslator
                     stack.RemoveAt(stack.Count - 1);
                     break;
                 }
-                case ILOpCode.Ldloca or ILOpCode.Ldloca_s:
-                    stack.Add(new CtorSlot(CtorSlotKind.LocalAddress));
+                case ILOpCode.Ldloca or ILOpCode.Ldloca_s when ins.Operand < locals.Length:
+                    stack.Add(new CtorSlot(CtorSlotKind.LocalAddress, Number: (int)ins.Operand));
                     break;
                 case ILOpCode.Ldarga or ILOpCode.Ldarga_s when ins.Operand != 0:
-                    stack.Add(new CtorSlot(CtorSlotKind.LocalAddress));
+                    stack.Add(new CtorSlot(CtorSlotKind.LocalAddress, Number: -1));
                     break;
                 case >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4_8:
                     stack.Add(new CtorSlot(CtorSlotKind.Number, Number: (int)ins.Operation - (int)ILOpCode.Ldc_i4_0));
@@ -268,6 +272,7 @@ internal sealed partial class MethodTranslator
                     break;
                 case ILOpCode.Initobj:
                     if (stack.Count < 1 || stack[^1].Kind != CtorSlotKind.LocalAddress) return false;
+                    if (stack[^1].Number >= 0) locals[stack[^1].Number] = default;
                     stack.RemoveAt(stack.Count - 1);
                     break;
                 case ILOpCode.Br or ILOpCode.Br_s:
@@ -316,6 +321,12 @@ internal sealed partial class MethodTranslator
                         receiver = stack[^1];
                         stack.RemoveAt(stack.Count - 1);
                     }
+                    // A constructor writes the whole variable that it is called on, and everything else reads what is there.
+                    if (receiver is { Kind: CtorSlotKind.LocalAddress, Number: >= 0 and var variable })
+                    {
+                        if (called.IsConstructor) locals[variable] = default;
+                        else if (locals[variable].Kind == CtorSlotKind.Unwritten) return false;
+                    }
                     CtorSlot returned = default;
                     if (!OnlyWritesText(called, receiver.Kind == CtorSlotKind.LocalAddress, callArgs)
                         && !TrySafeExceptionCtorCall(ctor, called, receiver, callArgs, ins.Operation == ILOpCode.Callvirt, visited, depth, out returned))
@@ -346,12 +357,14 @@ internal sealed partial class MethodTranslator
                 return true;
             }
             if (existing.Stack.Length != stack.Count) return false;
-            for (int i = 0; i < existing.Stack.Length; i++)
-                if (existing.Stack[i] != stack[i]) existing.Stack[i] = default;
-            for (int i = 0; i < existing.Locals.Length; i++)
-                if (existing.Locals[i] != locals[i]) existing.Locals[i] = default;
+            for (int i = 0; i < existing.Stack.Length; i++) existing.Stack[i] = Meet(existing.Stack[i], stack[i]);
+            for (int i = 0; i < existing.Locals.Length; i++) existing.Locals[i] = Meet(existing.Locals[i], locals[i]);
             return true;
         }
+
+        // What is not written on one of two ways is not written after them.
+        static CtorSlot Meet(CtorSlot one, CtorSlot other)
+            => one == other ? one : one.Kind == CtorSlotKind.Unwritten ? one : other.Kind == CtorSlotKind.Unwritten ? other : default;
 
         static bool PopSlots(List<CtorSlot> stack, int count)
         {

@@ -33,7 +33,7 @@ public sealed class FieldByFieldTests
     {
         string[] found = Found(CompiledCodeSupport.Samples(optimized), Samples + "FieldByField");
         Assert.All(found, static line => Assert.StartsWith("Same\t", line, StringComparison.Ordinal));
-        Assert.Equal(33, found.Length);
+        Assert.Equal(36, found.Length);
     }
 
     /// <summary>The second line of such a method can read what the first one has written, when two references are to one place. Its model is that of calls where they are not, and says so.</summary>
@@ -48,6 +48,7 @@ public sealed class FieldByFieldTests
     [InlineData("FieldByField.OfAnObjectInside", "holder.Steps and result")]
     [InlineData("FieldByField.OfAnyObject", "it and result")]
     [InlineData("FieldByField.OfTwoTypes", "one and two")]
+    [InlineData("FieldByField.OfDotnet", "from and result")]
     [InlineData("FieldByField.OfOtherNumbers", "")]
     [InlineData("FieldByField.TwoOfThem", "one and two")]
     [InlineData("FieldByField.Added", "")]
@@ -124,6 +125,7 @@ public sealed class FieldByFieldTests
     [InlineData("IntoOneOfItsOwn", OnePlace)]
     [InlineData("CallsWhatEndsInTheMiddle", "a call that can fail in a try block")]
     [InlineData("WithAText", Unwritten)]
+    [InlineData("WithAnObject", Unwritten)]
     [InlineData("WithAnArray", Unwritten)]
     public void What_is_not_known_is_refused_by_name(string method, string construct)
     {

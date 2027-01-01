@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 
 namespace Diesis.Samples;
 
@@ -44,6 +45,32 @@ internal struct StepWithRow
 {
     public int X;
     public int[] Row;
+}
+
+internal sealed class Receipt(int number)
+{
+    public readonly int Number = number;
+}
+
+/// <summary>A struct with an object in it that never changes.</summary>
+internal struct PaidStep(int number)
+{
+    public Receipt Receipt = new(number);
+    public int X = number;
+}
+
+/// <summary>Structs of .NET, each of which a model knows as numbers.</summary>
+internal struct MeasuredStep
+{
+    public Guid Id;
+    public DateTimeOffset At;
+    public TimeSpan Took;
+    public DateOnly Day;
+    public TimeOnly Time;
+    public Half Share;
+    public Int128 All;
+    public Index From;
+    public KeyValuePair<int, long?> Pair;
 }
 
 internal sealed class StepHolder
@@ -310,6 +337,23 @@ internal static class FieldByField
     public static Stretch OfASetterThatReads(long length) => new(length);
     public static Band OfItsOwnGetters(int low, int size) => new(low, size);
 
+    // What has a text or an object in it is written as a whole first.
+    public static void AfterDefault(int by, string name, out NamedStep result) { result = default; result.X = by; result.Name = name; }
+    public static void AfterAConstructor(int by, out PaidStep result) { result = new PaidStep(by); result.X = ~by; }
+
+    public static void OfDotnet(in MeasuredStep from, out MeasuredStep result)
+    {
+        result.Id = from.Id;
+        result.At = from.At;
+        result.Took = from.Took;
+        result.Day = from.Day;
+        result.Time = from.Time;
+        result.Share = from.Share;
+        result.All = from.All;
+        result.From = from.From;
+        result.Pair = from.Pair;
+    }
+
     public static int OfOtherNumbers(int by, out Mixed result)
     {
         result.Letter = (char)by;
@@ -385,5 +429,6 @@ internal static class FieldsWithoutAModel
     }
 
     public static void WithAText(int by, out NamedStep result) { result.X = by; result.Name = "step"; }
+    public static void WithAnObject(int by, out PaidStep result) { result.X = by; result.Receipt = new Receipt(by); }
     public static void WithAnArray(int by, out StepWithRow result) { result.X = by; result.Row = [by]; }
 }

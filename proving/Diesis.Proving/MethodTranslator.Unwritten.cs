@@ -125,8 +125,20 @@ internal sealed partial class MethodTranslator
     /// </summary>
     private static bool OnlyMovesAField(CilMethod callee)
         => !callee.IsStatic && callee.Address != 0 && CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType)
-            && callee.CodeToFollow() is [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldarg_1 }, { Operation: ILOpCode.Stfld }, { Operation: ILOpCode.Ret }]
-                or [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldfld }, { Operation: ILOpCode.Ret }];
+            && callee.CodeToFollow() is var code && (FieldGivenBy(code) ?? FieldSetBy(code)) is not null;
+
+    /// <summary>The instruction that reads the field, for a method that does nothing but give what is in a field of its object. Null for any other. Without optimization the result goes through a variable.</summary>
+    private static CilInstruction? FieldGivenBy(CilInstruction[] code) => code switch
+    {
+        [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldfld } read, { Operation: ILOpCode.Ret }] => read,
+        [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldfld } read, { Operation: ILOpCode.Stloc_0 }, { Operation: ILOpCode.Br_s } jump, { Operation: ILOpCode.Ldloc_0 } result, { Operation: ILOpCode.Ret }]
+            when jump.Operand == result.Offset => read,
+        _ => null,
+    };
+
+    /// <summary>The instruction that writes the field, for a method that does nothing but put what it is given into a field of its object. Null for any other.</summary>
+    private static CilInstruction? FieldSetBy(CilInstruction[] code)
+        => code is [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldarg_1 }, { Operation: ILOpCode.Stfld } written, { Operation: ILOpCode.Ret }] ? written : null;
 
     /// <summary>Notes that all of a value is used, and all that is behind the addresses in it.</summary>
     private void NoteUse(ModelValue given, CodeState state, CilInstruction instruction)

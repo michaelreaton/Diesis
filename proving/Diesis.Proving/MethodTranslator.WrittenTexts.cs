@@ -55,7 +55,9 @@ internal sealed partial class MethodTranslator
                 throw Refuse($"the method {callee.Display}", instruction);
         }
         for (int i = 0; i < types.Length; i++) Pop(state, instruction);
-        RequireInterpolation(Pop(state, instruction), instruction);
+        int variable = VariableOfText(Pop(state, instruction), instruction);
+        if (callee.IsConstructor) state.BegunTexts = state.BegunTexts.Add(variable);
+        else RequireBegun(variable, state, instruction);
         if (callee.Name == "ToStringAndClear") Push(state, _opaque);
         return true;
     }
@@ -86,7 +88,7 @@ internal sealed partial class MethodTranslator
         }
         if (callee is not { TypeName: "System.String", Name: "Create" } || callee.Signature.ParameterTypes is not [var provider, { IsPlace: true } text]
             || provider.Text != FormatProvider || text.Element?.Text != Interpolation) return false;
-        RequireInterpolation(Pop(state, instruction), instruction);
+        RequireBegun(VariableOfText(Pop(state, instruction), instruction), state, instruction);
         if (!IsCulture(Pop(state, instruction))) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
         Push(state, _opaque);
         return true;
@@ -94,10 +96,17 @@ internal sealed partial class MethodTranslator
 
     private bool IsCulture(ModelValue value) => value == _culture || value == _invariantCulture || value == _null;
 
-    private void RequireInterpolation(ModelValue address, CilInstruction instruction)
+    /// <summary>The local variable in which an interpolated text is put together.</summary>
+    private int VariableOfText(ModelValue address, CilInstruction instruction)
     {
         int variable = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
-        if (variable < 0 || variable >= _localTypes.Length || _localTypes[variable].Text != Interpolation) throw Refuse("an interpolated text in another place than a variable", instruction);
+        return variable >= 0 && variable < _localTypes.Length && _localTypes[variable].Text == Interpolation ? variable : throw Refuse("an interpolated text in another place than a variable", instruction);
+    }
+
+    /// <summary>Before its constructor has run, a variable has in it what was there before, and .NET would write to wherever that leads. The C# compiler always begins with the constructor.</summary>
+    private void RequireBegun(int variable, CodeState state, CilInstruction instruction)
+    {
+        if (!state.BegunTexts.Contains(variable)) throw Refuse(Unwritten, instruction);
     }
 
     // ---- five parts or more with a plus ---------------------------------------------------
