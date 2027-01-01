@@ -104,7 +104,7 @@ def check_count(root):
     """The pages with the count of models say what proving/docs/progress.json has, in the words of count-models.py, and no sentence beside them has a number that it does not have."""
     count = runpy.run_path(str(ROOT / COUNTS))
     try:
-        for name, text in count["pages"](root, json.loads((root / COUNT).read_text(encoding="utf-8"))):
+        for name, text in count["pages"](root, count["load"]((root / COUNT).read_text(encoding="utf-8"))):
             if (root / name).read_text(encoding="utf-8") != text:
                 yield f"{name}: does not say what {COUNT} has. Run python3 {COUNTS} --offline"
     except count["Unfit"] as fault:
@@ -115,7 +115,7 @@ def check_counted(root):
     """The numbers are those of the sources that are here, and not of an earlier state of them."""
     count = runpy.run_path(str(ROOT / COUNTS))
     try:
-        for other in count["due"](root, json.loads((root / COUNT).read_text(encoding="utf-8"))):
+        for other in count["due"](root, count["load"]((root / COUNT).read_text(encoding="utf-8"))):
             yield f"{COUNT}: {other}. The workflow publish-count.yml counts again"
     except (count["Unfit"], subprocess.CalledProcessError) as fault:
         yield f"{COUNT}: nobody can say whether it was counted from what is here: {fault}"

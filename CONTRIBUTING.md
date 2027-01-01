@@ -183,7 +183,7 @@ it found in other libraries, and its place in the Arena. So each release, and ea
 
 1. **How much C# it reads.** Push the new version to a branch `release/X`. The workflow [Publish the count of models](.github/workflows/publish-count.yml) counts, and commits
    the numbers, the pages and the pictures to it. It counts again when the kernel or the translator changes there, so merge `main` into the branch first: no version goes out with
-   the count of other sources. Here, `python3 proving/scripts/count-models.py` does the same. Write only what the numbers do not say, such as why a version has fewer.
+   the count of other sources. On your own machine, `python3 proving/scripts/count-models.py --again` does the same. Write only what the numbers do not say, such as why a version has fewer.
 2. **The bugs.** The workflow [Publish our reports](.github/workflows/publish-reports.yml) asks GitHub twice a day and writes down by itself when a
    repair is proposed or merged. What a maintainer wrote, and a new version that may have a repair, it puts into an issue, because somebody has to
    read or try that: run the example of the report before you write *released* into [the list](proving/docs/bugs-found.md). `python3 proving/scripts/bug-reports.py`
@@ -193,8 +193,9 @@ it found in other libraries, and its place in the Arena. So each release, and ea
    `python3 scripts/update-reports.py`.
 4. **The version.** `python3 scripts/update-reports.py --version X` writes it into the project files and into every example that names a release.
 
-`python3 scripts/check-reports.py --release` fails if the first two are not for the version in the project files. The workflow that publishes the
-packages runs it before anything else. CI runs it without `--release` for each change, and asks whether all places say the same.
+`python3 scripts/check-reports.py --release` fails if the first two are not for the version in the project files. Run it on the merged tree before the
+release goes into `main`. The workflow that publishes the packages runs it again before anything else. CI runs it without `--release` for each
+change, and asks whether all places say the same.
 
 ## Everything else
 

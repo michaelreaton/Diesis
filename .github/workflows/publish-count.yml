@@ -151,7 +151,8 @@ jobs:
           name: count
           path: ${{ runner.temp }}/count
 
-      # When somebody has pushed in the meantime, this push fails, and the run for that commit counts again.
+      # The push is only for a branch that still stands at the commit that was counted. When somebody has pushed in the meantime it fails, and the run
+      # for that commit counts again. A branch that is gone is not made again.
       - name: Write the pages, and commit those that are named here and no others
         id: commit
         env:
@@ -165,7 +166,7 @@ jobs:
           python3 -B scripts/check-reports.py
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -a -m "Count the methods with a model for $(jq -r .version proving/docs/progress.json)"
-          git push origin "HEAD:$GITHUB_REF"
+          git push --force-with-lease="$GITHUB_REF:$GITHUB_SHA" origin "HEAD:$GITHUB_REF"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
   # A commit by a workflow starts no other one, and the pull request of the release needs its required check.

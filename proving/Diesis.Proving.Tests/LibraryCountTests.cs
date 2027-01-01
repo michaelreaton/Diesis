@@ -114,11 +114,14 @@ public sealed class LibraryCountTests
         string path = Path.GetTempFileName();
         try
         {
-            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 1, Parts)}"]);
+            // Each of them has as many methods as the part that would go on, so that only the part itself is another one.
             foreach ((int part, int parts) in ((int, int)[])[(0, Parts), (1, Parts + 1)])
+            {
+                File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 1, Parts)}\t{Count(part, parts).Length}"]);
                 Assert.Contains("another part", Assert.Throws<InvalidDataException>(() => new LibraryCount(Library, Dotnet, path).Run(part, parts)).Message, StringComparison.Ordinal);
+            }
             // The comparison with .NET has the same report.
-            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 200, null, 1, Parts)}"]);
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 200, null, 1, Parts)}\t{Compared(Library, Parts)}"]);
             Assert.Contains("another part", Assert.Throws<InvalidDataException>(() => new LibraryCheck(Library, path, 200).Run(0, Parts)).Message, StringComparison.Ordinal);
             Assert.Single(File.ReadAllLines(path));
         }
@@ -141,9 +144,10 @@ public sealed class LibraryCountTests
         string path = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(path, "about\tx\n" + lines);
-            Assert.Throws<InvalidDataException>(() => new Report(path, "x"));
-            Assert.Equal("about\tx\n" + lines, File.ReadAllText(path));
+            File.WriteAllText(path, "about\tcount\tx\t3\n" + lines);
+            Assert.Throws<InvalidDataException>(() => new Report(path, "count\tx", ["1 A()", "2 B()", "3 C()"]));
+            Assert.Throws<InvalidDataException>(() => Report.Sum([path], TextWriter.Null));
+            Assert.Equal("about\tcount\tx\t3\n" + lines, File.ReadAllText(path));
         }
         finally
         {
@@ -157,8 +161,8 @@ public sealed class LibraryCountTests
         string counted = Path.GetTempFileName(), run = Path.GetTempFileName();
         try
         {
-            File.WriteAllLines(counted, ["about\tx", .. ((string[])["Model", "Model", "Model", "Condition", "Condition", "Generic", "Refused"]).SelectMany(static (kind, i) => (string[])[$"begin\t{i} A()", $"{kind}\t{i} A()\t0\t0\t"])]);
-            File.WriteAllLines(run, ["about\tx", "begin\t1 A()", "Same\t1 A()\t5\t0\t", "begin\t2 A()", "Refused\t2 A()\t0\t0\ta box"]);
+            File.WriteAllLines(counted, ["about\tcount\tx\t7", .. ((string[])["Model", "Model", "Model", "Condition", "Condition", "Generic", "Refused"]).SelectMany(static (kind, i) => (string[])[$"begin\t{i} A()", $"{kind}\t{i} A()\t0\t0\t"])]);
+            File.WriteAllLines(run, ["about\tcheck\tx\t2", "begin\t1 A()", "Same\t1 A()\t5\t0\t", "begin\t2 A()", "Refused\t2 A()\t0\t0\ta box"]);
             using var said = new StringWriter();
             Report.Sum([counted], said);
             Assert.StartsWith("7 methods, 5 with a model, 2 of them under a condition. None was run", said.ToString(), StringComparison.Ordinal);
@@ -173,6 +177,77 @@ public sealed class LibraryCountTests
             File.Delete(counted);
             File.Delete(run);
         }
+    }
+
+    /// <summary>The names of the answers do not say what a report is of: each kind can have refused all of its methods. So the first line says it.</summary>
+    [Fact]
+    public void The_sum_knows_a_count_by_its_first_line()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            foreach ((string kind, string said) in ((string, string)[])[("count", "1 methods, 0 with a model, 0 of them under a condition. None was run"), ("check", "1 methods, 0 with a model, 0 of them run and compared")])
+            {
+                File.WriteAllLines(path, [$"about\t{kind}\tx\t1", "begin\t1 A()", "Refused\t1 A()\t0\t0\ta box"]);
+                Assert.StartsWith(said, Sum(path), StringComparison.Ordinal);
+            }
+            foreach (string first in (string[])["about\tx", "about\tx 0 1\t1", "about\tperhaps\tx\t1", ""])
+            {
+                File.WriteAllLines(path, [first, "begin\t1 A()", "Refused\t1 A()\t0\t0\ta box"]);
+                Assert.Contains("first line", Assert.Throws<InvalidDataException>(() => Sum(path)).Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("count", "Model")]
+    [InlineData("check", "Same")]
+    public void A_method_without_an_answer_is_none_with_a_model(string kind, string answer)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllLines(path, [$"about\t{kind}\tx\t4", "begin\t1 A()", $"{answer}\t1 A()\t0\t0\t", "begin\t2 B()", "Died\t2 B()\t0\t0\tthe process ended while the method ran", "begin\t3 C()"]);
+            string said = Sum(path);
+            Assert.StartsWith("4 methods, 1 with a model", said, StringComparison.Ordinal);
+            Assert.Contains("       2 without an answer", said, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>The first line is the one of this part then, and the answers of the other would be counted twice.</summary>
+    [Fact]
+    public void A_report_with_an_answer_about_another_part_is_not_continued()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            string stranger = Count(1, Parts)[0].Split('\t')[1];
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 0, Parts)}\t{Counted.Value.Length}", $"begin\t{stranger}", $"Model\t{stranger}\t0\t0\t"]);
+            Assert.Contains($"an answer about {stranger}", Assert.Throws<InvalidDataException>(() => new LibraryCount(Library, Dotnet, path).Run(0, Parts)).Message, StringComparison.Ordinal);
+            Assert.Equal(3, File.ReadAllLines(path).Length);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void A_report_says_in_its_first_line_how_many_methods_its_part_has()
+    {
+        string first = "";
+        string[] all = Count(0, Parts, look: path => first = File.ReadLines(path).First());
+        Assert.Equal($"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 0, Parts)}\t{all.Length}", first);
+        Assert.StartsWith("about\tcount\t", first, StringComparison.Ordinal);
+        Assert.StartsWith("check\t", LibraryCheck.Subject(Library, 200), StringComparison.Ordinal);
     }
 
     /// <summary>The parts are counted in processes of their own, on several machines.</summary>
@@ -204,7 +279,7 @@ public sealed class LibraryCountTests
         {
             string[] all = Counted.Value;
             string first = all[0].Split('\t')[1];
-            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 0, Parts)}", $"begin\t{first}"]);
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 0, Parts)}\t{all.Length}", $"begin\t{first}"]);
             new LibraryCount(Library, Dotnet, path).Run(0, Parts);
             Assert.Equal([$"{first}: the process ended while the method ran"], Report.Faults(path));
             Assert.Equal(all.Skip(1), Answers(path).Skip(1));
@@ -267,6 +342,21 @@ public sealed class LibraryCountTests
         {
             File.Delete(path);
         }
+    }
+
+    /// <summary>How many methods the first part of a comparison with .NET has.</summary>
+    internal static int Compared(string path, int parts)
+    {
+        using CodeLibrary library = CodeLibrary.Beside(path, Dotnet);
+        CodeAssembly assembly = library.Open(path);
+        return assembly.Metadata.TypeDefinitions.Where((_, i) => i % parts == 0).SelectMany(t => CilMethod.OfType(assembly, t)).Count(static m => m.Address != 0 && !m.FollowsFromOtherCode);
+    }
+
+    private static string Sum(string path)
+    {
+        using var said = new StringWriter();
+        Report.Sum([path], said);
+        return said.ToString();
     }
 
     private static string[] Answers(string path) => [.. File.ReadLines(path).Skip(1).Where(static line => !line.StartsWith("begin\t", StringComparison.Ordinal))];

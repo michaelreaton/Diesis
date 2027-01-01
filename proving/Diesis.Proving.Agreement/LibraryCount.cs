@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
 namespace Diesis.Proving.Agreement;
@@ -28,21 +27,17 @@ internal sealed class LibraryCount(string path, string framework, string report,
     public void Run(int part, int parts)
     {
         LookBeside(path, framework);
-        using var found = new Report(report, LibraryCheck.Subject(path, 0, framework, part, parts));
         using CodeLibrary library = CodeLibrary.Beside(path, framework);
         CodeAssembly assembly = library.Open(path);
-        int number = 0;
-        foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions.Where(t => !assembly.IsMadeByCompiler(t)))
+        Dictionary<string, CilMethod> methods = Report.Named(assembly.Metadata.TypeDefinitions.Where(t => !assembly.IsMadeByCompiler(t)).Where((_, i) => i % parts == part)
+            .SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler));
+        using var found = new Report(report, LibraryCheck.Subject(path, 0, framework, part, parts), methods.Keys);
+        foreach ((string name, CilMethod method) in methods)
         {
-            if (number++ % parts != part) continue;
-            foreach (CilMethod method in CilMethod.OfType(assembly, type).Where(static m => m.Address != 0 && !m.IsMadeByCompiler))
-            {
-                string name = $"{MetadataTokens.GetToken(method.Handle):x} {method.Display}";
-                if (found.IsDone(name)) continue;
-                found.Begin(name);
-                (Outcome outcome, string about) = Ask(method, asked);
-                found.End(name, outcome, 0, 0, about);
-            }
+            if (found.IsDone(name)) continue;
+            found.Begin(name);
+            (Outcome outcome, string about) = Ask(method, asked);
+            found.End(name, outcome, 0, 0, about);
         }
     }
 

@@ -59,32 +59,28 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
     public bool Run(int part, int parts)
     {
         TimeSpan begun = Environment.CpuUsage.TotalTime;
-        using var found = new Report(report, Subject(path, inputs, null, part, parts));
         using var library = new CodeLibrary(name => Find(Path.GetDirectoryName(path)!, name));
         CodeAssembly assembly = library.Open(path);
         // The core library is there already, and there is only one.
         Assembly loaded = assembly.Name == typeof(object).Assembly.GetName().Name ? typeof(object).Assembly : new Libraries(Path.GetDirectoryName(path)!).LoadFromAssemblyPath(path);
-        int number = 0;
-        foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
+        Dictionary<string, CilMethod> methods = Report.Named(assembly.Metadata.TypeDefinitions.Where((_, i) => i % parts == part)
+            .SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.FollowsFromOtherCode));
+        using var found = new Report(report, Subject(path, inputs, null, part, parts), methods.Keys);
+        foreach ((string name, CilMethod method) in methods)
         {
-            if (number++ % parts != part) continue;
-            foreach (CilMethod method in CilMethod.OfType(assembly, type).Where(static m => m.Address != 0 && !m.FollowsFromOtherCode))
-            {
-                string name = $"{MetadataTokens.GetToken(method.Handle):x} {method.Display}";
-                if (found.IsDone(name) || (only is not null && !name.Contains(only, StringComparison.Ordinal))) continue;
-                found.Begin(name);
-                (Outcome outcome, int runs, int shared, string about) = Check(assembly, loaded, method);
-                found.End(name, outcome, runs, shared, about);
-                if (Environment.CpuUsage.TotalTime - begun > MostWork) return false;
-            }
+            if (found.IsDone(name) || (only is not null && !name.Contains(only, StringComparison.Ordinal))) continue;
+            found.Begin(name);
+            (Outcome outcome, int runs, int shared, string about) = Check(assembly, loaded, method);
+            found.End(name, outcome, runs, shared, about);
+            if (Environment.CpuUsage.TotalTime - begun > MostWork) return false;
         }
         return true;
     }
 
-    /// <summary>What the answers depend on: a hash of the assembly and the libraries beside it, of this program, its .NET, and how many inputs there are. And which part of the types it is, because the answers of two parts in one report would be counted twice.</summary>
+    /// <summary>What the answers depend on, behind the word of the program that gives them, <c>check</c> or <c>count</c>: a hash of the assembly and the libraries beside it, of this program, its .NET, and how many inputs there are. And which part of the types it is, because the answers of two parts in one report would be counted twice.</summary>
     /// <param name="path">The assembly.</param>
     /// <param name="inputs">How many inputs each method gets.</param>
-    /// <param name="framework">The folder with the libraries of .NET, when they are not those of the .NET that runs this.</param>
+    /// <param name="framework">The folder with the libraries of .NET, when they are not those of the .NET that runs this. Only a count has one.</param>
     /// <param name="part">Which part of the types.</param>
     /// <param name="parts">Of how many.</param>
     internal static string Subject(string path, int inputs, string? framework = null, int part = 0, int parts = 1)
@@ -100,7 +96,7 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
             using FileStream open = File.OpenRead(file);
             hash.AppendData(SHA256.HashData(open));
         }
-        return string.Create(CultureInfo.InvariantCulture, $"{Convert.ToHexStringLower(hash.GetHashAndReset())} {part} {parts}");
+        return string.Create(CultureInfo.InvariantCulture, $"{(framework is null ? "check" : "count")}\t{Convert.ToHexStringLower(hash.GetHashAndReset())} {part} {parts}");
     }
 
     private (Outcome Outcome, int Runs, int Shared, string About) Check(CodeAssembly assembly, Assembly loaded, CilMethod method)

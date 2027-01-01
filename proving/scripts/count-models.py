@@ -24,7 +24,8 @@ the list are made of. Parts of a count that do not agree in that are no count, a
 What a person wrote about a version stands in the pages outside of the marks, and stays. But each number in it has to be one that the figures have, or stand in words that "by hand" in progress.json has
 together with the count that they are true for. Otherwise nothing is written, and the exit status is 1. That does not see everything: a number that the figures have for something else passes, and so
 does one that is spelled out.
-A method for which the translator ends with an error is a fault of ours, and so is a library that cannot be read. It is named, the others are counted all the same, and then nothing is written either."""
+A method for which the translator ends with an error is a fault of ours, and so is a library that cannot be read, or code in it, if the list does not name that method. It is named, the others are counted
+all the same, and then nothing is written either."""
 import argparse
 import hashlib
 import io
@@ -73,6 +74,10 @@ REASONS = (
      r"array|object|struct|others|one place|list|reference|may have already|variable of a class|given back|read before"),
     ("other", "Other reasons", r""),
 )
+# What the translator says of code that it could not read. That may be a damaged file, and then it says nothing about the method.
+UNREADABLE = r"code that cannot be read|a damaged |the unreadable assembly "
+# The properties that decide what the compiler makes, whatever the machine has set. MSBuild takes each variable of the environment for a property.
+PROPERTIES = {"Configuration": "Release", "NetVersion": "11.0", "DiesisPlaces": "false", "DiesisBareArrays": "false", "PublishAot": "false", "Optimize": "true", "CheckForOverflowUnderflow": "false"}
 
 
 # The form of the data, down to the last key: a text has a pattern, a list has one form for all that is in it, and a pair stands for any number of keys with a pattern. The pages take all of it word for word.
@@ -88,7 +93,7 @@ FORM = {
         "sentences": [{"version": VERSION, "models": int, "words": r"[^\x00-\x1f]+"}],
     },
 }
-TALLY = {"counted from": FROM, "pieces": [{"library": LIBRARY, "part": int, "of": int, **COUNTS, "refused": ("|".join(key for key, *_ in REASONS), int)}]}
+TALLY = {"counted from": FROM, "pieces": [{"library": LIBRARY, "part": int, "of": int, "methods": int, **COUNTS, "refused": ("|".join(key for key, *_ in REASONS), int)}]}
 
 
 class Unfit(Exception):
@@ -116,6 +121,16 @@ def fits(form, value, at):
                 held(form[0], key)
             fits(form[0] if type(form) is list else form[1] if type(form) is tuple else form[key], part, f"{at}, {key}")
     return value
+
+
+def load(text):
+    """JSON in which no key is there twice. Python takes the last one, and nobody would hear of the other."""
+    def unique(pairs):
+        if twice := sorted({key for key, n in Counter(key for key, _ in pairs).items() if n > 1}):
+            raise Unfit(f"{', '.join(twice)} is there twice in one place")
+        return dict(pairs)
+
+    return json.loads(text, object_pairs_hook=unique)
 
 
 def spelled(n):
@@ -150,6 +165,10 @@ def counted_from(root):
     git = lambda *command: subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True, text=True).stdout.splitlines()
     if changed := git("status", "--porcelain", "--untracked-files=all", "--", *INPUTS):
         raise Unfit(f"nobody could say later what was counted. Commit this first: {', '.join(line[3:] for line in changed)}")
+    # The compiler takes these also when git leaves them out of its answer above. What an earlier build has left in the folders of a project is not taken.
+    hidden = [name for name in git("ls-files", "--others", "--ignored", "--exclude-standard", "--", *INPUTS) if re.search(r'(?i)\.(cs|resx|user|props|targets|rsp)"?$', name)]
+    if taken := [name for name in hidden if not re.match(r'"?(src|proving)/[^/]+/(bin|obj)/', name)]:
+        raise Unfit(f"git ignores a file that the compiler takes. Remove it, or put it into the repository: {', '.join(taken)}")
     found = {name: state.split()[2] for state, name in (line.split("\t") for line in git("ls-tree", "HEAD", "--", *INPUTS))}
     # MSBuild and NuGet read such a file without being told.
     more = [name for name in git("ls-tree", "--name-only", "HEAD", "./", "proving/") if re.search(r"(?i)(^|/)(directory\..*\.(props|targets|rsp)|nuget\.config|global\.json)$", name) and name not in INPUTS]
@@ -306,10 +325,12 @@ def pin(listed, cache):
 
 def build(lean):
     """The program that counts, and with it the kernel that is counted."""
-    lean = f"-p:LeanVersion={lean}"
+    given = [f"-p:{name}={value}" for name, value in {"LeanVersion": lean, **PROPERTIES}.items()]
+    # The projects add to this one, so it cannot be given.
+    clean = {name: value for name, value in os.environ.items() if name.lower() != "defineconstants"}
     # CI builds it with the analyzers. They change nothing in it, and take longer than the rest.
-    subprocess.run(["dotnet", "build", str(ROOT / PROGRAM), "-c", "Release", lean, "-p:RunAnalyzers=false", "--nologo", "-v:q"], check=True)
-    return Path(subprocess.run(["dotnet", "msbuild", str(ROOT / PROGRAM), "-p:Configuration=Release", lean, "-getProperty:TargetPath"], check=True, capture_output=True, text=True).stdout.strip())
+    subprocess.run(["dotnet", "build", str(ROOT / PROGRAM), *given, "-p:RunAnalyzers=false", "--nologo", "-v:q"], check=True, env=clean)
+    return Path(subprocess.run(["dotnet", "msbuild", str(ROOT / PROGRAM), *given, "-getProperty:TargetPath"], check=True, capture_output=True, text=True, env=clean).stdout.strip())
 
 
 def group(reason):
@@ -321,12 +342,15 @@ def group(reason):
     return next(key for key, _, pattern in REASONS if re.search(pattern, reason))
 
 
-def sums(report):
-    """How many methods of a report have each answer, and what is wrong with it. Each method begins once, and its one answer stands behind that."""
-    counted, seen, begun, faults = {kind: 0 for kind in KINDS} | {"refused": Counter()}, set(), None, []
+def sums(report, number, of, unreadable=()):
+    """How many methods of a report have each answer, and what is wrong with it. Each method begins once, and its one answer stands behind that. The first line says which part it is, and how many methods that has."""
+    counted, seen, begun, faults = {"methods": 0} | {kind: 0 for kind in KINDS} | {"refused": Counter()}, set(), None, []
     first, *lines = report.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
-    if not first.startswith("about\t") or lines[-1:] != [""]:
+    about = re.fullmatch(r"about\tcount\t\S+ (\d+) (\d+)\t(\d+)", first, re.ASCII)
+    if not about or lines[-1:] != [""]:
         return counted, [f"{report.stem}: it does not say what it is about, or ends in the middle of a line"]
+    if (int(about[1]), int(about[2])) != (number, of):
+        return counted, [f"{report.stem}: it is part {about[1]} of {about[2]}, and not {number} of {of}"]
     for line in lines[:-1]:
         kind, method, *cells = [*line.split("\t"), ""]
         begins = kind == "begin"
@@ -334,28 +358,38 @@ def sums(report):
             return counted, [*faults, f"{report.stem}: a method has not one start and one answer behind that, at {line[:200]!r}"]
         begun = method if begins else None
         seen.add(method)
-        if kind == "Refused":
+        counted["methods"] += not begins
+        if kind == "Refused" and re.search(UNREADABLE, cells[2]) and method not in unreadable:
+            faults.append(f"{report.stem}: {method}, and the list does not say so: {cells[2]}"[:400])
+        elif kind == "Refused":
             counted["refused"][group(cells[2])] += 1
         elif kind in OUTCOMES:
             counted[OUTCOMES[kind]] += 1
         elif not begins:
             faults.append(f"{report.stem}: {method} {cells[2]}"[:400].rstrip())
-    return counted, faults if begun is None else [*faults, f"{report.stem}: {begun} has no answer"]
+    if begun is not None:
+        faults.append(f"{report.stem}: {begun} has no answer")
+    elif counted["methods"] != int(about[3]):
+        faults.append(f"{report.stem}: {counted['methods']:,} methods have an answer, and the part has {int(about[3]):,}")
+    return counted, faults
 
 
-def ask(program, place, report, number, of):
-    """Counts one part of a library in a process of its own. When a method takes the process with it, the next process says so in the report and goes on behind it."""
+def ask(program, place, report, number, of, unreadable=()):
+    """Counts one part of a library in a process of its own. When a method takes the process with it, the next process says so in the report and goes on behind it. Such an end is a fault in any case, also when no
+    method was in the middle of it."""
     command = ["dotnet", str(program), "count", str(place[0]), str(place[1]), str(report), str(number), str(of)]
+    ended = []
     while True:
         before = report.stat().st_size if report.exists() else -1
         # One thread each, because there are as many processes as processors.
         run = subprocess.run(command, capture_output=True, text=True, errors="replace", env={**os.environ, "DOTNET_PROCESSOR_COUNT": "1", "DOTNET_TieredPGO": "0"})
         if run.returncode in (0, 1):
             break
+        ended.append(f"{report.stem}: the program that counts ended with {run.returncode}: {run.stderr.strip()[-400:]}")
         if not report.exists() or report.stat().st_size == before:
             raise Unfit(f"{report.stem}: the program that counts does not run: {run.stderr.strip()[-400:]}")
-    counted, faults = sums(report) if report.exists() else ({}, [])
-    return counted, faults or ([f"{report.stem}: {run.stderr.strip()[-400:]}"] if run.returncode else [])
+    counted, faults = sums(report, number, of, unreadable) if report.exists() else ({}, [])
+    return counted, faults or ([f"{report.stem}: {run.stderr.strip()[-400:]}"] if run.returncode else ended)
 
 
 def count(listed, part, parts, cache, reports, jobs):
@@ -378,8 +412,9 @@ def count(listed, part, parts, cache, reports, jobs):
         pieces = sorted(pieces)[part - 1::parts]
         reports = reports or Path(folder) / "reports"
         reports.mkdir(parents=True, exist_ok=True)
+        unreadable = {library["name"]: library.get("unreadable", ()) for library in listed["libraries"]}
         with ThreadPoolExecutor(jobs) as pool:
-            answers = list(pool.map(lambda piece: ask(program, places[piece[1]], reports / f"{piece[1]}.{piece[2] + 1}-of-{piece[3]}.tsv", piece[2], piece[3]), pieces))
+            answers = list(pool.map(lambda piece: ask(program, places[piece[1]], reports / f"{piece[1]}.{piece[2] + 1}-of-{piece[3]}.tsv", piece[2], piece[3], unreadable.get(piece[1], ())), pieces))
     if faults := [fault for _, found in answers for fault in found]:
         raise Unfit("the translator gave no answer, which is a fault of ours and no method without a model:\n  " + "\n  ".join(faults))
     return {"counted from": made_from, "pieces": [{"library": name, "part": number + 1, "of": of, **counted} for (_, name, number, of), (counted, _) in zip(pieces, answers)]}
@@ -393,6 +428,8 @@ def together(tallies, listed, now):
         if others := [name for name in now if tally["counted from"][name] != now[name]]:
             raise Unfit(f"a part was not counted from what is here now. Another one is: {', '.join(others)}")
         for piece in tally["pieces"]:
+            if (answered := sum(piece[kind] for kind in KINDS if kind != "refused") + sum(piece["refused"].values())) != piece["methods"]:
+                raise Unfit(f"{piece['library']}, part {piece['part']}: {answered:,} methods have an answer, and the part has {piece['methods']:,}")
             found[piece["library"]].append(piece)
     for name in [*(library["name"] for library in listed["libraries"]), KERNEL]:
         parts = found.pop(name, [])
@@ -611,7 +648,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(), help="how many processes count side by side")
     given = parser.parse_args()
     try:
-        listed = json.loads((ROOT / LIST).read_text(encoding="utf-8"))
+        listed = load((ROOT / LIST).read_text(encoding="utf-8"))
         if given.pin:
             (ROOT / LIST).write_text(pin(listed, given.cache), encoding="utf-8", newline="\n")
             return 0
@@ -619,12 +656,13 @@ def main():
         if given.tally:
             given.tally.write_text(json.dumps(count(listed, part, parts, given.cache, given.reports, given.jobs), indent=1) + "\n", encoding="utf-8")
             return 0
-        data = json.loads((ROOT / DATA).read_text(encoding="utf-8"))
+        data = load((ROOT / DATA).read_text(encoding="utf-8"))
         if given.due:
-            print("\n".join(due(ROOT, checked(data))) or "This was counted.")
+            # After a change of the list nothing is left of the count before.
+            print("\n".join(due(ROOT, checked(data)) if data["libraries"] else ["no library is counted yet"]) or "This was counted.")
             return 0
         if given.take:
-            data = checked(json.loads(given.take.read_text(encoding="utf-8")), data)
+            data = checked(load(given.take.read_text(encoding="utf-8")), data)
             if others := due(ROOT, data):
                 raise Unfit(f"{given.take} is no count of what is here: {'; '.join(others)}")
         elif not given.offline:
@@ -633,7 +671,7 @@ def main():
                 raise Unfit(f"{version} has its numbers already. Give the project files the next version first, or say --again to replace them")
             if parts != 1:
                 raise Unfit("a part alone is no count. Write its sums with --tally")
-            tallies = [json.loads(file.read_text(encoding="utf-8")) for file in given.tallies] if given.tallies else [count(listed, 1, 1, given.cache, given.reports, given.jobs)]
+            tallies = [load(file.read_text(encoding="utf-8")) for file in given.tallies] if given.tallies else [count(listed, 1, 1, given.cache, given.reports, given.jobs)]
             now = counted_from(ROOT)
             data = checked(keep(together(tallies, listed, now), listed, data, version, date.today().isoformat(), now), data)
         if given.data:

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import struct
@@ -26,15 +27,20 @@ NOW = {name: "4.38.0" if name == "lean" else f"{i:040x}" for i, name in enumerat
 
 def answers(*kinds):
     """A report with a method for each answer. No two kinds are there equally often, so that none can be taken for another."""
-    return "about\tx\n" + "".join(f"begin\t{i} M()\n{kind}\t{i} M()\t0\t0\t{'a static field that can change' if kind == 'Refused' else ''}\n" for i, kind in enumerate(kinds))
+    return f"about\tcount\tx 0 1\t{len(kinds)}\n" + "".join(f"begin\t{i} M()\n{kind}\t{i} M()\t0\t0\t{'a static field that can change' if kind == 'Refused' else ''}\n" for i, kind in enumerate(kinds))
 
 
 ANSWERS = answers("Model", "Model", "Model", "Condition", "Condition", "Generic", "Refused", "Refused", "Refused", "Refused")
-SUMS = {"model": 3, "condition": 2, "generic": 1, "refused": {"static": 4}}
+SUMS = {"methods": 10, "model": 3, "condition": 2, "generic": 1, "refused": {"static": 4}}
+
+
+def of(n, report=ANSWERS):
+    """The same report, whose first line says that its part has `n` methods."""
+    return report.replace("\t10\n", f"\t{n}\n", 1)
 
 
 def piece(library, part=1, of=1, **more):
-    return {"library": library, "part": part, "of": of, "model": 2, "condition": 1, "generic": 3, "refused": {"calls": 4}, **more}
+    return {"library": library, "part": part, "of": of, "methods": 10, "model": 2, "condition": 1, "generic": 3, "refused": {"calls": 4}, **more}
 
 
 def tally(*pieces, **other):
@@ -106,27 +112,72 @@ class CountTests(unittest.TestCase):
     def test_every_method_of_a_report_is_counted_once(self):
         report = self.folder / "One.1-of-1.tsv"
         report.write_text(ANSWERS, encoding="utf-8")
-        self.assertEqual(count["sums"](report), (SUMS, []))
+        self.assertEqual(count["sums"](report, 0, 1), (SUMS, []))
         report.write_bytes(ANSWERS.replace("\n", "\r\n").encode())
-        self.assertEqual(count["sums"](report), (SUMS, []))
+        self.assertEqual(count["sums"](report, 0, 1), (SUMS, []))
+
+    def test_a_report_has_as_many_answers_as_its_part_has_methods(self):
+        report = self.folder / "One.1-of-1.tsv"
+        for wrong in (of(11), of(9), ANSWERS.rsplit("begin\t", 1)[0]):
+            report.write_text(wrong, encoding="utf-8")
+            self.assertRegex(" and ".join(count["sums"](report, 0, 1)[1]), r"^One.1-of-1: \d+ methods have an answer, and the part has \d+$")
+        report.write_text(ANSWERS, encoding="utf-8")
+        for number, parts in ((1, 2), (0, 2), (1, 1)):
+            self.assertRegex(" and ".join(count["sums"](report, number, parts)[1]), f"^One.1-of-1: it is part 0 of 1, and not {number} of {parts}$")
+        for first in ("about\tx 0 1\t10", "about\tcheck\tx 0 1\t10", "about\tcount\tx\t10", "about\tcount\tx 0 1", "about\tcount\tx 0 1\t-10"):
+            report.write_text(first + "\n" + ANSWERS.split("\n", 1)[1], encoding="utf-8")
+            self.assertRegex(" and ".join(count["sums"](report, 0, 1)[1]), "^One.1-of-1: it does not say what it is about")
+
+    def test_code_that_cannot_be_read_is_a_fault_where_the_list_does_not_name_it(self):
+        report = self.folder / "One.1-of-1.tsv"
+        for reason in ("code that cannot be read", "the field _a (code that cannot be read)", "a static constructor with a damaged token", "a damaged instruction", "the unreadable assembly Two"):
+            report.write_text(of(11) + f"begin\t5f E()\nRefused\t5f E()\t0\t0\t{reason}\n", encoding="utf-8")
+            self.assertEqual(count["sums"](report, 0, 1, ["5f E()"]), (SUMS | {"methods": 11, "refused": {"static": 4, count["group"](reason): 1} if count["group"](reason) != "static" else {"static": 5}}, []))
+            for named in ((), ["5f F()"]):
+                faults = count["sums"](report, 0, 1, named)[1]
+                self.assertEqual((len(faults), reason in faults[0], "5f E()" in faults[0]), (1, True, True), reason)
+
+    def test_the_list_names_methods_as_a_report_does(self):
+        named = [(library["name"], name) for library in LISTED["libraries"] for name in library.get("unreadable", ())]
+        self.assertEqual(len(named), len(set(named)))
+        for library, name in named:
+            self.assertRegex(name, r"^6[0-9a-f]{6} \S.*\)$", library)
+
+    def test_a_count_goes_from_the_list_to_the_sums(self):
+        listed = {"libraries": [{"name": "One", "from": "One 1.0.0", "unreadable": ["9 M()"]}]}
+        (self.folder / "program").mkdir()
+        for name in ("count.dll", "Diesis.Core.dll", "One.dll"):
+            (self.folder / "program" / name).write_bytes(b"1")
+        fakes = {"counted_from": lambda root: NOW, "build": lambda lean: self.folder / "program/count.dll", "lay_out": lambda listed, folder, cache, names: {"One": (self.folder / "program/One.dll", folder), "Diesis.Core": (folder / "Diesis.Core/Diesis.Core.dll", folder)}}
+        script = """printf 'about\\tcount\\tx %s %s\\t1\\nbegin\\t9 M()\\nRefused\\t9 M()\\t0\\t0\\t%s\\n' $6 $7 "$(case "$report" in *One*) echo code that cannot be read;; *) echo REASON;; esac)" > "$report" """
+        with mock.patch.dict(count["count"].__globals__, fakes):
+            with self.fake(script.replace("REASON", "a box")):
+                found = count["count"](listed, 1, 1, self.folder, None, 2)
+            self.assertEqual({row["library"]: (row["part"], row["of"], row["methods"], row["refused"]) for row in found["pieces"]}, {"One": (1, 1, 1, {"other": 1}), "Diesis.Core": (1, 1, 1, {"types": 1})})
+            count["fits"](count["TALLY"], json.loads(json.dumps(found)), "it")
+            # The same code in the kernel is named nowhere.
+            with self.fake(script.replace("REASON", "code that cannot be read")), self.assertRaisesRegex(Unfit, r"(?s)^(?!.*One\.).*Diesis\.Core\.1-of-1: 9 M\(\)"):
+                count["count"](listed, 1, 1, self.folder, None, 2)
 
     def test_a_method_without_an_answer_is_a_fault_and_not_refused(self):
         report = self.folder / "One.1-of-1.tsv"
         for more, said in (("begin\t5 E()\nBroken\t5 E()\t0\t0\tNullReferenceException: no\n", "5 E() NullReferenceException: no"), ("begin\t5 E()\nDied\t5 E()\t0\t0\tthe process ended\n", "5 E() the process ended"),
                            ("begin\t5 E()\n", "5 E() has no answer"), ("begin\t5 E()\nPerhaps\t5 E()\t0\t0\t\n", "5 E()")):
-            report.write_text(ANSWERS + more, encoding="utf-8")
-            counted, faults = count["sums"](report)
-            self.assertEqual(counted, SUMS)
+            report.write_text(of(11) + more, encoding="utf-8")
+            counted, faults = count["sums"](report, 0, 1)
+            self.assertEqual(counted, SUMS | {"methods": 10 if "no answer" in said else 11})
             self.assertEqual(len(faults), 1)
             self.assertIn(said, faults[0])
 
     def test_a_method_with_two_answers_is_a_fault(self):
         report = self.folder / "One.1-of-1.tsv"
-        again, other = "Model\t0 M()\t0\t0\t\n", "begin\tx E()\n"
-        for wrong in (ANSWERS + again, ANSWERS + "begin\t0 M()\n" + again, ANSWERS + "Model\t5 E()\t0\t0\t\n", ANSWERS + other + again, ANSWERS + other + "begin\ty E()\nModel\ty E()\t0\t0\t\n",
-                      ANSWERS + other + "Model\tx E()\n", ANSWERS + other.rstrip(), ANSWERS + ANSWERS, ANSWERS.split("\n", 1)[1], ANSWERS.replace("about\tx", ""), ""):
-            report.write_text(wrong, encoding="utf-8")
-            self.assertEqual(len(count["sums"](report)[1]), 1, wrong[-60:])
+        again, other, start, line = "Model\t0 M()\t0\t0\t\n", "begin\tx E()\n", "a method has not one start and one answer", "it does not say what it is about, or ends in the middle"
+        for said, *wrongs in ((start, ANSWERS + again, ANSWERS + "begin\t0 M()\n" + again, ANSWERS + "Model\t5 E()\t0\t0\t\n", ANSWERS + other + again, ANSWERS + other + "begin\ty E()\nModel\ty E()\t0\t0\t\n", ANSWERS + other + "Model\tx E()\n", ANSWERS + ANSWERS),
+                              (line, ANSWERS + other.rstrip(), ANSWERS.split("\n", 1)[1], ANSWERS.replace("about\tcount\tx 0 1\t10", ""), "")):
+            for wrong in wrongs:
+                report.write_text(wrong, encoding="utf-8")
+                fault, = count["sums"](report, 0, 1)[1]
+                self.assertIn(said, fault, wrong[-60:])
 
     def fake(self, script):
         """A stand-in for dotnet, whose fourth argument is the report."""
@@ -155,6 +206,13 @@ class CountTests(unittest.TestCase):
             self.ask()
         self.assertEqual((self.folder / "asked").read_text(), "x\n" * 3)
 
+    def test_an_abnormal_end_is_a_fault_also_when_the_next_process_ends_well(self):
+        (self.folder / "all").write_text(ANSWERS, encoding="utf-8")
+        with self.fake(f'[ -e "$report" ] && exit 0; cp "{self.folder}/all" "$report"; echo out of memory >&2; exit 134'):
+            counted, faults = self.ask()
+        self.assertEqual((counted, len(faults)), (SUMS, 1))
+        self.assertRegex(faults[0], "One.1-of-1: the program that counts ended with 134: out of memory")
+
     def test_an_error_of_the_program_is_a_fault(self):
         with self.fake(f'cp "{self.folder}/all" "$report"; echo Stranger was loaded >&2; exit 1'):
             (self.folder / "all").write_text(ANSWERS, encoding="utf-8")
@@ -168,13 +226,26 @@ class CountTests(unittest.TestCase):
             with self.assertRaises(Unfit):
                 count["together"]([tally(*wrong)], listed, NOW)
 
+    def test_the_answers_of_a_part_are_as_many_as_its_methods(self):
+        listed, _ = small()
+        good = [piece("One"), piece("Two", 1, 2), piece("Two", 2, 2), piece("Diesis.Core")]
+        for i, more in ((0, {"model": 3}), (1, {"generic": 2}), (2, {"refused": {"calls": 4, "types": 1}}), (3, {"condition": 0}), (3, {"methods": 2632})):
+            with self.assertRaisesRegex(Unfit, rf"^{good[i]['library']}, part {good[i]['part']}: [\d,]+ methods have an answer, and the part has [\d,]+$"):
+                count["together"]([tally(*good[:i], good[i] | more, *good[i + 1:])], listed, NOW)
+
+    def test_a_key_that_is_there_twice_is_refused(self):
+        self.assertEqual(count["load"]('{"a": {"b": 1}, "b": [{"b": 2}, {"b": 3}]}'), {"a": {"b": 1}, "b": [{"b": 2}, {"b": 3}]})
+        for text in ('{"model": 510, "model": 18}', '{"kernel": {"model": 510, "generic": 1, "model": 510}}', '[{"a": 1, "a": 1}]'):
+            with self.assertRaisesRegex(Unfit, "is there twice"):
+                count["load"](text)
+
     def test_all_parts_are_of_what_is_here(self):
         listed, _ = small()
         good = [piece("One"), piece("Two", 1, 2)], [piece("Two", 2, 2), piece("Diesis.Core")]
         for name in NOW:
             with self.assertRaisesRegex(Unfit, name):
                 count["together"]([tally(*good[0]), tally(*good[1], **{name: "4.39.0" if name == "lean" else "f" * 40})], listed, NOW)
-        for change in (put(["counted from", "lean"], 12345), put(["pieces", 0, "model"], "2"), put(["pieces", 0, "model"], True), put(["pieces", 0, "more"], 1), put(["pieces", 0, "refused", "new"], 1), put(["pieces"], {}), put(["version"], "1.0.0")):
+        for change in (put(["counted from", "lean"], 12345), put(["pieces", 0, "model"], "2"), put(["pieces", 0, "model"], True), put(["pieces", 0, "more"], 1), put(["pieces", 0, "methods"], "10"), put(["pieces", 0, "refused", "new"], 1), put(["pieces"], {}), put(["version"], "1.0.0")):
             wrong = json.loads(json.dumps(tally(*good[0], *good[1])))
             count["together"]([wrong], listed, NOW)
             change(wrong)
@@ -276,6 +347,67 @@ class CountTests(unittest.TestCase):
         commit(self.folder)
         with self.assertRaisesRegex(Unfit, "global.json"):
             count["counted_from"](self.folder)
+
+    def test_a_file_that_git_ignores_and_the_compiler_takes_is_refused(self):
+        repository(self.folder)
+        (self.folder / ".gitignore").write_text("[Bb]in/\n[Oo]bj/\n[Oo]ut/\nartifacts/\n*.user\n*.trx\n", encoding="utf-8")
+        commit(self.folder)
+
+        def put_there(name):
+            path = self.folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("code", encoding="utf-8")
+            return path
+
+        now = count["counted_from"](self.folder)
+        for name in ("src/Diesis.Core/obj/Made.cs", "src/Diesis.Core/bin/Release/Made.cs", "proving/Diesis.Proving/obj/needs.props", "src/Diesis.Core/out/notes.trx", "out/Elsewhere.cs"):
+            put_there(name)
+            self.assertEqual(count["counted_from"](self.folder), now, name)
+        for name in ("src/Diesis.Core/out/Extra.cs", "src/Diesis.Core/Checks/bin/Extra.cs", "src/Diesis.Core/artifacts/Extra.cs", "src/Diesis.Core/Diesis.Core.csproj.user", "proving/Diesis.Proving/out/\u00fcber.cs", "proving/Diesis.Proving.Agreement/out/Extra.CS"):
+            path = put_there(name)
+            with self.assertRaisesRegex(Unfit, "git ignores a file that the compiler takes", msg=name):
+                count["counted_from"](self.folder)
+            path.unlink()
+        self.assertEqual(count["counted_from"](self.folder), now)
+
+    def test_the_properties_that_change_the_code_are_given(self):
+        # Each property that decides a constant of the compiler, and those that decide one of these.
+        decide, files = {"DefineConstants"}, [ROOT / "Directory.Build.props", *(path for folder in ("src", "proving/Diesis.Proving", count["PROGRAM"]) for path in (ROOT / folder).rglob("*.csproj"))]
+        rows = [row for path in files for row in re.findall(r'<(\w+)(?: Condition="([^"]*)")?>([^<]*)</', path.read_text(encoding="utf-8"))]
+        for _ in range(9):
+            decide |= {name for given, condition, value in rows if given in decide for name in re.findall(r"\$\((\w+)\)", condition + value)}
+        self.assertLessEqual({"DiesisPlaces", "LeanVersion"}, decide)
+        self.assertLessEqual(decide - {"DefineConstants", "LeanVersion"}, set(count["PROPERTIES"]))
+        with self.fake(f'echo "$* constants:$DefineConstants$DEFINECONSTANTS." >> "{self.folder}/asked"; [ $1 = build ] || echo /there/count.dll'), mock.patch.dict(os.environ, {"DefineConstants": "A", "DEFINECONSTANTS": "B", "DiesisPlaces": "true"}):
+            self.assertEqual(count["build"]("4.38.0"), Path("/there/count.dll"))
+        asked = (self.folder / "asked").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line.split()[0] for line in asked], ["build", "msbuild"])
+        for line in asked:
+            self.assertLessEqual({"-p:LeanVersion=4.38.0", "-p:Configuration=Release", "-p:DiesisPlaces=false", *(f"-p:{name}={value}" for name, value in count["PROPERTIES"].items())}, set(line.split()))
+            self.assertTrue(line.endswith("constants:."), line)
+
+    def test_the_workflow_pushes_only_on_the_commit_that_it_counted(self):
+        push, = re.findall(r"^ +(git push .*)$", (ROOT / ".github/workflows/publish-count.yml").read_text(encoding="utf-8"), re.M)
+        origin, work = self.folder / "origin.git", self.folder / "work"
+        work.mkdir()
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        git(work, "init", "-q", "-b", "release/1.0.0")
+        git(work, "remote", "add", "origin", str(origin))
+        shas = []
+        for _ in range(3):
+            commit(work)
+            shas.append(subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+        before, counted, new = shas
+        git(work, "reset", "-q", "--hard", counted)
+        git(work, "commit", "-q", "--allow-empty", "-m", "somebody else")
+        other = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        git(work, "reset", "-q", "--hard", new)
+        ref = "refs/heads/release/1.0.0"
+        for there, is_pushed in ((counted, True), (other, False), (before, False), (None, False)):
+            git(work, "push", "-q", "--force", "origin", f"{there}:{ref}") if there else git(origin, "update-ref", "-d", ref)
+            run = subprocess.run(["bash", "-c", push], cwd=work, env={**os.environ, "GITHUB_REF": ref, "GITHUB_SHA": counted}, capture_output=True, text=True)
+            left = subprocess.run(["git", "-C", str(origin), "for-each-ref", "--format=%(objectname)", ref], check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual((run.returncode == 0, left), (is_pushed, new if is_pushed else there or ""), run.stderr)
 
     def test_sources_that_change_during_the_build_are_not_counted(self):
         (self.folder / "program").mkdir()
@@ -427,6 +559,41 @@ class PageTests(unittest.TestCase):
         run = self.run_script("--take", str(new))
         self.assertEqual(run.returncode, 1)
         self.assertIn("src is another", run.stderr)
+
+    def test_a_key_that_is_there_twice_in_a_file_ends_everything(self):
+        new, text = self.root / "new.json", json.dumps(self.next_count())
+        twice = text.replace('"kernel": {"model": ', '"kernel": {"model": 510, "model": ')
+        self.assertNotEqual(twice, text)
+        new.write_text(twice, encoding="utf-8")
+        before = self.read(count["DATA"])
+        for arguments in (["--take", str(new)], ["--again", "--tallies", str(new)]):
+            run = self.run_script(*arguments)
+            self.assertEqual((run.returncode, "model is there twice" in run.stderr), (1, True), run.stderr)
+        self.assertEqual(self.read(count["DATA"]), before)
+        (self.root / count["DATA"]).write_text(twice, encoding="utf-8")
+        for arguments in (["--offline"], ["--due"]):
+            run = self.run_script(*arguments)
+            self.assertEqual((run.returncode, "model is there twice" in run.stderr), (1, True), run.stderr)
+        (self.root / count["DATA"]).write_text(before, encoding="utf-8")
+        self.change(count["LIST"], '"dotnet": {', '"dotnet": {}, "dotnet": {')
+        self.assertIn("dotnet is there twice", self.run_script("--due").stderr)
+
+    def test_libraries_that_were_taken_out_have_to_be_counted(self):
+        new, data = self.root / "new.json", self.next_count()
+        new.write_text(json.dumps(data), encoding="utf-8")
+        # What the script asks of whoever changes the list.
+        (self.root / count["DATA"]).write_text(json.dumps(DATA | {"libraries": {}, "history": []}), encoding="utf-8")
+        run = self.run_script("--due")
+        self.assertEqual((run.returncode, run.stdout), (0, "no library is counted yet\n"))
+        data["history"] = data["history"][-1:]
+        new.write_text(json.dumps(data), encoding="utf-8")
+        run = self.run_script("--take", str(new), "--data", str(self.root / "next.json"))
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_the_documents_name_the_command_that_counts_a_version_again(self):
+        for name in ("CONTRIBUTING.md", count["PAGE"]):
+            commands = re.findall(r"`python3 proving/scripts/count-models\.py([^`]*)`", (ROOT / name).read_text(encoding="utf-8"))
+            self.assertEqual(commands, [" --again"], name)
 
     def test_models_under_a_condition_are_not_taken_for_others(self):
         data = counted()

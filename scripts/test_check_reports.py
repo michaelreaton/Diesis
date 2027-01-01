@@ -96,6 +96,15 @@ class ReportTests(unittest.TestCase):
         self.change_count(lambda data: data["reasons"].update(other=data["reasons"]["other"] + 1))
         self.assertTrue(any("the reasons add up to" in w for w in self.wrong()))
 
+    def test_a_number_that_is_there_twice_is_seen(self):
+        path = self.root / reports["COUNT"]
+        text = path.read_text(encoding="utf-8")
+        twice = re.sub(r'("kernel": \{\s*)("model": \d+)', r'\1"model": 1, \2', text)
+        self.assertNotEqual(twice, text)
+        path.write_text(twice, encoding="utf-8")
+        self.assertEqual(self.wrong(), ["model is there twice in one place"])
+        self.assertIn(f"{reports['COUNT']}: nobody can say whether it was counted from what is here: model is there twice in one place", self.wrong(release=True))
+
     def test_a_release_needs_reports_of_its_own(self):
         update["write"](self.root, list(update["version_pages"](self.root, VERSION)))
         self.assertEqual(self.wrong(), [])
