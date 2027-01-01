@@ -812,6 +812,129 @@ public sealed class TwinTypesTests
             static Type Nested(string name) => CodeProofsTests.Sample("NullWays").GetNestedType(name, BindingFlags.NonPublic)!;
         });
 
+    /// <summary>
+    /// A call by way of an interface, or of a method that .NET declares, does not say of which type the object is. The types that the test names do, each with its type arguments: a theorem about one of them says nothing about
+    /// the others.
+    /// </summary>
+    [Theory]
+    [InlineData("KeptNumber", "NullWays.Keeps`1", "int")]
+    [InlineData("KeptText", "NullWays.Keeps`1", "string")]
+    [InlineData("KeptAction", "NullWays.Keeps`1", "")]
+    [InlineData("HashOfANumber", "Line`1", "int")]
+    [InlineData("HashOfAText", "Line`1", "string")]
+    [InlineData("AreEqualNumbers", "Sheet`1", "int")]
+    [InlineData("AreEqualTexts", "Sheet`1", "string")]
+    [InlineData("IsThePageOfANumber", "Page`1", "int")]
+    [InlineData("IsThePageOfAText", "Page`1", "string")]
+    public void An_old_test_calls_a_method_of_the_type_with_the_type_arguments_that_it_names(string name, string type, string isAbout)
+    {
+        foreach (bool optimized in new[] { true, false })
+        {
+            string tests = CompiledCodeSupport.OldTests(optimized);
+            using CodeLibrary library = CodeLibrary.Beside(tests);
+            CodeAssembly own = library.Open(tests), read = library.Open(CompiledCodeSupport.Samples(optimized));
+            CodeUse[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.TypeArguments." + name)).Handle], [], static n => n == "Diesis.Samples", [])];
+            Assert.DoesNotContain(uses, static u => u.Text.Contains("IHas", StringComparison.Ordinal) || u.Text.Contains('!'));
+            // What a person has written is named in the claim. This is what the compiler has written.
+            uses = [.. uses.Where(static u => u.Fields is not null)];
+            Assert.NotEmpty(uses);
+            Assert.True(read.TryFindType("Diesis.Samples." + type, out TypeDefinitionHandle found));
+            foreach ((string argument, PrimitiveTypeCode code) in new[] { ("int", PrimitiveTypeCode.Int32), ("string", PrimitiveTypeCode.String) })
+            {
+                ModelRecord structure = CodeTypes.RecordOf(read, found, [read.Types.GetPrimitiveType(code)]);
+                Assert.All(uses, u => Assert.Equal((u.Text, argument, argument == isAbout), (u.Text, argument, u.IsIn(structure))));
+            }
+        }
+    }
+
+    /// <summary>What another type has in place of a method does not stand for it when the test gets an object of which nobody knows the type.</summary>
+    [Fact]
+    public void An_old_test_that_calls_a_method_of_an_unknown_object_needs_that_one()
+    {
+        foreach (bool optimized in new[] { true, false })
+        {
+            string tests = CompiledCodeSupport.OldTests(optimized);
+            using CodeLibrary library = CodeLibrary.Beside(tests);
+            CodeAssembly own = library.Open(tests);
+            MethodDefinitionHandle test = Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.TypeArguments.OfAnUnknownObject")).Handle;
+            Assert.Contains("Diesis.Samples.NullWays.IHas<int>.get_Value()", ReplacedTest.Read(own, [test], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text));
+        }
+    }
+
+    /// <summary>
+    /// <c>Shop.Newest().ToString()</c> calls a method of .NET, which the type of the object has in a way of its own. Only the declaration of <c>Newest</c> says which type that is, or the one of a field, or of the test when it
+    /// gets the object.
+    /// </summary>
+    [Theory]
+    [InlineData("a method")]
+    [InlineData("a method for every type")]
+    [InlineData("a method of a generic type")]
+    [InlineData("a field")]
+    [InlineData("the test")]
+    public void An_old_test_uses_the_methods_of_an_object_that_it_gets(string from)
+        => InAFolder(folder =>
+        {
+            Type? price = null, box = null, shop = null;
+            Save(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Price", TypeAttributes.Public);
+                WriteText(type);
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                price = type.CreateType();
+                type = module.DefineType("Box`1", TypeAttributes.Public);
+                type.DefineGenericParameters("T");
+                WriteText(type);
+                box = type.CreateType();
+                type = module.DefineType(from == "a method of a generic type" ? "Shop`1" : "Shop", TypeAttributes.Public);
+                Type? given = from == "a method of a generic type" ? type.DefineGenericParameters("T")[0] : null;
+                MethodBuilder newest = type.DefineMethod("Newest", Shared);
+                if (from == "a method for every type") given = newest.DefineGenericParameters("T")[0];
+                newest.SetReturnType(given is null ? price : box.MakeGenericType(given));
+                newest.GetILGenerator().Emit(OpCodes.Ldnull);
+                newest.GetILGenerator().Emit(OpCodes.Ret);
+                type.DefineField("Last", price, FieldAttributes.Public | FieldAttributes.Static);
+                shop = type.CreateType();
+            });
+            Save(folder, "Written", module =>
+            {
+                MethodBuilder user = module.DefineType("User", OnlyShared).DefineMethod("Use", Shared, typeof(void), from == "the test" ? [price!] : []);
+                ILGenerator code = user.GetILGenerator();
+                switch (from)
+                {
+                    case "a method":
+                        code.Emit(OpCodes.Call, shop!.GetMethod("Newest")!);
+                        break;
+                    case "a method for every type":
+                        code.Emit(OpCodes.Call, shop!.GetMethod("Newest")!.MakeGenericMethod(typeof(int)));
+                        break;
+                    case "a method of a generic type":
+                        code.Emit(OpCodes.Call, TypeBuilder.GetMethod(shop!.MakeGenericType(typeof(int)), shop.GetMethod("Newest")!));
+                        break;
+                    case "a field":
+                        code.Emit(OpCodes.Ldsfld, shop!.GetField("Last")!);
+                        break;
+                    default:
+                        code.Emit(OpCodes.Ldarg_0);
+                        break;
+                }
+                code.Emit(OpCodes.Callvirt, typeof(object).GetMethod("ToString")!);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Ret);
+                ((TypeBuilder)user.DeclaringType!).CreateType();
+            });
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
+            CodeUse[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "User.Use")).Handle], [], static name => name == "Project", [])];
+            Assert.Single(uses, u => u.Text == (from.StartsWith("a method ", StringComparison.Ordinal) ? "Box<int>.ToString()" : "Price.ToString()"));
+
+            static void WriteText(TypeBuilder type)
+            {
+                ILGenerator code = type.DefineMethod("ToString", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(string), []).GetILGenerator();
+                code.Emit(OpCodes.Ldstr, "5");
+                code.Emit(OpCodes.Ret);
+            }
+        });
+
     /// <summary>The same for two type arguments that are written in one way: a theorem about the objects for one of them says nothing about those for the other one.</summary>
     [Fact]
     public void An_old_test_with_a_type_argument_stays_when_the_theorem_is_about_another_one_with_its_name()
