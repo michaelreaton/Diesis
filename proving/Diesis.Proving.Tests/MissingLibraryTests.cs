@@ -61,12 +61,14 @@ public class MissingLibraryTests
             Assert.DoesNotContain("\"virtual int Diesis.Samples.Elsewhere.Basket.Take(int)\"", TextOf(assembly, "LargeBasket.TakeBelow"), StringComparison.Ordinal);
         });
 
+    private static readonly string[] s_ofEnums = ["IsHigh", "IsBelow", "NumberOf", "Both", "WeightOf", "Raise", "CountOf"];
+
     /// <summary>The code says that an enum is a number, and no more: not how large it is, and not which names it has.</summary>
     [Fact]
     public void An_enum_of_such_a_library_is_a_number()
         => WithSamples(optimized: true, isThere: false, static (_, assembly, _) =>
         {
-            foreach (string name in new[] { "IsHigh", "IsBelow", "NumberOf", "Both", "WeightOf", "Raise", "CountOf" })
+            foreach (string name in s_ofEnums)
             {
                 string text = TextOf(assembly, "EnumsFromElsewhere." + name);
                 Assert.Contains("BitVec 64", text, StringComparison.Ordinal);
