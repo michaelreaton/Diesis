@@ -144,6 +144,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         string key = KeyOf(method, begins);
         if (!_read.TryGetValue(key, out (MethodObjects? Objects, NotModeledException? Problem) known))
         {
+            if (!IsReadWith(method, begins, key)) return method.Context == CilContext.None ? In(method, null) : throw new NotModeledException("a method that is called for very many types", method.Display);
             try
             {
                 known.Objects = Read(method, begins);
@@ -160,6 +161,36 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObje
         }
         return known.Objects ?? throw new NotModeledException(known.Problem!.Construct, known.Problem.Method, known.Problem.Offset);
     }
+
+    /// <summary>
+    /// Whether a method is read once more for what it is called with. A helper that calls the next one with every pair of its own arguments, and that one again, would be read as often as there are ways to put them together. No
+    /// code that a person writes comes near to the limit.
+    /// </summary>
+    /// <param name="method">A method of the assembly.</param>
+    /// <param name="given">What it is called with, <c>this</c> first. Null when nobody knows the caller.</param>
+    public bool IsReadWith(CilMethod method, IReadOnlyList<Births>? given)
+    {
+        Births[] begins = BeginOf(method, given);
+        return IsReadWith(method, begins, KeyOf(method, begins));
+    }
+
+    private bool IsReadWith(CilMethod method, Births[] begins, string key)
+    {
+        if (_combined.Contains(key)) return true;
+        // One argument with one object is none of these ways: there are only as many as the code has objects.
+        Births[] unknown = BeginOf(method, null);
+        Births[] told = [.. begins.Where((b, i) => !b.SetEquals(unknown[i]))];
+        if (method.Context == CilContext.None && (told is [] || told is [{ Count: 1 }])) return true;
+        int count = _combinations.GetValueOrDefault(method.Handle);
+        if (count == MostCombinations) return false;
+        _combinations[method.Handle] = count + 1;
+        return _combined.Add(key);
+    }
+
+    private const int MostCombinations = 1000;
+
+    private readonly HashSet<string> _combined = [];
+    private readonly Dictionary<MethodDefinitionHandle, int> _combinations = [];
 
     /// <summary>Goes through a method, and for that through what it calls. Code can go through thousands of methods in this way. When the thread has no more room, another one goes on.</summary>
     private MethodObjects Read(CilMethod method, Births[] begins) => RuntimeHelpers.TryEnsureSufficientExecutionStack() ? new Walk(this, method, begins).Run()

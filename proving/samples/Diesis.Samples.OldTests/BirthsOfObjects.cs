@@ -349,6 +349,8 @@ public static class BirthsOfObjects
 
     public static object? ByReflection() => typeof(Births.Price).GetMethod("Cost")!.Invoke(new Births.Price(), null);
 
+    public static object? AFieldByReflection() => typeof(Births).GetField("Last")!.GetValue(null);
+
     public static object? ByADynamicCall()
     {
         dynamic price = new Births.Price();
@@ -558,6 +560,16 @@ public static class BirthsOfObjects
         int cost = Filled.One.Cost();
         Filled.One.Put(new Births.Gift());
         return cost;
+    }
+
+    /// <summary>There are half a million ways to put the arguments together. Nobody reads the method for each.</summary>
+    private static int Mixed(int times, Births.IItem a, Births.IItem b, Births.IItem c, Births.IItem d, Births.IItem e, Births.IItem f, Births.IItem g, Births.IItem h, Births.IItem i, Births.IItem j, Births.IItem k, Births.IItem l)
+        => times == 0 ? l.Cost() : Mixed(times - 1, new Births.Gift(), a, b, c, d, e, f, g, h, i, j, k) + Mixed(times - 1, new Births.Price(), a, b, c, d, e, f, g, h, i, j, k) + Mixed(times - 1, new Births.Sale(), a, b, c, d, e, f, g, h, i, j, k);
+
+    public static int OfVeryManyWays()
+    {
+        var gift = new Births.Gift();
+        return Mixed(1, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift, gift);
     }
 
     /// <summary>Two methods that call each other. Nobody asks with what.</summary>

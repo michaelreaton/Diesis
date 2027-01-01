@@ -2,6 +2,18 @@
 
 The newest come first. Lines about speed are explained in [performance](performance.md).
 
+## Changes in 2.4.0
+
+- **When a proof takes the place of an old test, an object has a known class only where the code shows how it was made** ([271](https://github.com/michaelreaton/Diesis/issues/271)). The text about 2.3.0 names some ways in which `CodeProofs.Check` could still miss a method that the old test runs. It
+  asked where an object of an unknown class can come from, and a list of such places is never complete. Now it asks the other way round: an object is of a known class when `Check` can follow it from `new` to the call, and every other object is unknown. Then the method of the interface stays in the
+  list, and no proof can meet it. A `virtual` method counts together with every method of the project that overrides it. That closes the ways in the list of 2.3.0, and others that nobody had named.
+- **A delegate that the old test does not make itself can run anything**, and so can a call through reflection or with `dynamic`. 2.3.0 said nothing about them. Now they are in the message, and the test stays. `CheckByRunning` sees what they run, and then the type of the delegate or of the method can go into
+  `ApartTypes`. What `[UnsafeAccessor]` and `new T()` call is followed, and a field that is read through reflection is named.
+- **More tests can leave, too.** An object that the test keeps in a field of its own, in a fixture, a builder or a small class beside the test, has a known class now when nobody else can put one there. The same goes for what a helper of the test gives back, and for what the project gives back when its code shows
+  which class that is. [The guide](../proving/docs/compiled-code.md) has a table of what is asked for when.
+  @@NUMBERS@@
+- **What `Check` still does not see** is what .NET or a package calls by itself: `CompareTo` while a list is sorted, `Equals` in `list.Contains(price)`, and the properties that a serializer reads. `CheckByRunning` names these.
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as

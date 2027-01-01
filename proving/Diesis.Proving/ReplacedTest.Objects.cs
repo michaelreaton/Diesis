@@ -198,8 +198,18 @@ internal sealed partial class ReplacedTest
     }
 
     /// <summary>Whether a method of .NET runs what it finds by a name, or starts a program. Nobody can read off the code what that is.</summary>
-    private static bool CanRunAnything(CilMethod called)
-        => called.Assembly.IsPartOfDotnet && called.TypeArguments.Count == 0 && s_runAnything.Contains($"{called.Assembly.NameOf(called.DeclaringType)}.{called.Name}");
+    private static bool CanRunAnything(CilMethod called) => IsOneOf(s_runAnything, called);
+
+    /// <summary>Whether a method of .NET reads or writes a field that it finds by a name.</summary>
+    private static bool CanReadAnything(CilMethod called) => IsOneOf(s_readAnything, called);
+
+    private static bool IsOneOf(HashSet<string> names, CilMethod called)
+        => called.Assembly.IsPartOfDotnet && called.TypeArguments.Count == 0 && names.Contains($"{called.Assembly.NameOf(called.DeclaringType)}.{called.Name}");
+
+    private static readonly HashSet<string> s_readAnything =
+    [
+        "System.Reflection.FieldInfo.GetRawConstantValue", "System.Reflection.FieldInfo.GetValue", "System.Reflection.FieldInfo.GetValueDirect", "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect",
+    ];
 
     private static readonly HashSet<string> s_runAnything =
     [

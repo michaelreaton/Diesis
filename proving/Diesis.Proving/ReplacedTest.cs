@@ -154,7 +154,7 @@ internal sealed partial class ReplacedTest
     private void Reach(CilMethod method, IReadOnlyList<Births>? given)
     {
         // A method can call itself for one more type each time, without an end.
-        if (method.Context != CilContext.None && method.Context.OfType.Concat(method.TypeArguments).Any(static t => HeightOf(t) > Highest)) (method, given) = (new CilMethod(_own, method.Handle), null);
+        if ((method.Context != CilContext.None && method.Context.OfType.Concat(method.TypeArguments).Any(static t => HeightOf(t) > Highest)) || !Runs.ObjectsIn(_own).IsReadWith(method, given)) (method, given) = (new CilMethod(_own, method.Handle), null);
         if (_claimed.Contains(method.Handle)) Use(method, given);
         else if (given is null && method.Context == CilContext.None && !_reached.Add(method.Handle)) return;
         else if (_methods.Add(ObjectsInCode.KeyOf(method, given))) _open.Push((method, given));
@@ -387,6 +387,8 @@ internal sealed partial class ReplacedTest
         else CallOn(called, named, objects, given, _own);
         if (called is { Name: "CreateInstance", TypeArguments: [{ } made] } && called.Assembly.IsPartOfDotnet) CallNew(made);
         if (CanRunAnything(called)) Add(new CodeUse($"{called.Display}, which can run any method of the project", null, OwnerOf(called.Assembly, called.DeclaringType)) { IsUnread = true });
+        // A run does not show it.
+        if (CanReadAnything(called)) Add(new CodeUse($"{called.Display}, which can find any field of the project", null, OwnerOf(called.Assembly, called.DeclaringType)));
         CallDelegates(called, given);
         GiveToOthers(called, given);
     }

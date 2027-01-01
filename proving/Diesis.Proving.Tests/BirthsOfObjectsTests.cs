@@ -64,6 +64,8 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnArrayOfItsOwn", OfAGift, NewGift, OfASale, NewSale)]
     [InlineData("OfABuilder", OfAGift, NewGift)]
     [InlineData("OfAnInterfaceTwice", OfAGift, NewGift, "Repeated.Diesis.Samples.Births.IPair<System.Int32,System.String>.Pair()", "Repeated.new()")]
+    // After a thousand ways nobody asks any more which objects these are.
+    [InlineData("OfVeryManyWays", Cost, OfAGift, NewGift, OfAPrice, NewPrice, OfASale, NewSale)]
     // LINQ and an iterator hand an object on. They do not say so.
     [InlineData("OfACastOfAll", Cost, OfAGift, NewGift)]
     [InlineData("OfAnOwnIterator", Cost, OfAGift, NewGift, OfAPrice, NewPrice)]
@@ -103,7 +105,7 @@ public class BirthsOfObjectsTests
     private const string Row2 = "Row<" + Row + "<int>>", Row3 = "Row<" + Row + "<" + Row + "<int>>>", Row4 = "Row<" + Row + "<" + Row + "<" + Row + "<int>>>>", Row = Project + ".Row";
 
     /// <summary>Most of them are methods of the samples, and stand here without the type around them.</summary>
-    private static string InFull(string use) => use.Contains("method of the project", StringComparison.Ordinal) || use.Contains("the test does not make", StringComparison.Ordinal) || use.StartsWith("typeof", StringComparison.Ordinal) ? use : $"{Project}.{use}";
+    private static string InFull(string use) => use.Contains(" of the project", StringComparison.Ordinal) || use.Contains("the test does not make", StringComparison.Ordinal) || use.StartsWith("typeof", StringComparison.Ordinal) ? use : $"{Project}.{use}";
 
     private static bool IsOfAnInterface(string use) => use.StartsWith(Project + ".I", StringComparison.Ordinal) && char.IsUpper(use[Project.Length + 2]);
 
@@ -128,6 +130,8 @@ public class BirthsOfObjectsTests
     [InlineData("OfRowsWithoutAnEnd", "Row<int>.Count()", "Row<int>.Rows()", "Row<int>.new()", Row2 + ".Count()", Row2 + ".Rows()", Row3 + ".Count()", Row3 + ".Rows()", Row4 + ".Count()", Row4 + ".Rows()", "Row`1.Count()", "Row`1.Rows()")]
     // The framework makes the object of such a class, too, and nobody sees with what.
     [InlineData("AsksOne.AskTwice", Cost)]
+    // No method of the project runs there. So a run does not say that the test reads the field.
+    [InlineData("AFieldByReflection", "typeof(Diesis.Samples.Births)", "System.Reflection.FieldInfo.GetValue(object), which can find any field of the project")]
     // LINQ finds the amounts through another class of .NET, and that is not seen.
     [InlineData("OfWhatAListAsks", "Amount.new(int)")]
     public void A_list_has_what_the_code_of_an_old_test_says(string name, params string[] used)
@@ -209,19 +213,23 @@ public class BirthsOfObjectsTests
     [InlineData("nobody else", "Gift.Cost()", "Gift.new()")]
     [InlineData("a library beside it", "Gift.Cost()", "Gift.new()", "IItem.Cost()")]
     [InlineData("a library that can name what is private", "Gift.Cost()", "Gift.new()", "IItem.Cost()")]
+    // So a test framework finds the rows of a test.
+    [InlineData("an attribute with its name", "Gift.Cost()", "Gift.new()", "IItem.Cost()")]
     // The method with which a program begins is private, and no instruction calls it.
     [InlineData("the program", "Gift.Cost()", "Gift.new()", "Price.Cost()")]
     public void What_a_field_of_a_test_has_depends_on_who_can_call_its_methods(string who, params string[] used)
         => TwinTypesTests.InAFolder(folder =>
         {
             (Type item, Type gift, Type price) = SaveProject(folder);
+            ConstructorInfo marks = SaveMark(folder, "RowsAttribute");
             MethodInfo? keep = null;
             SaveProgram(folder, "Written", module =>
             {
                 TypeBuilder type = module.DefineType("Tests", OnlyShared);
                 FieldBuilder kept = type.DefineField("s_item", item, FieldAttributes.Private | FieldAttributes.Static);
                 keep = Method(type, "Keep", who == "a library that can name what is private" ? Hidden : Shared, typeof(void), [item], (OpCodes.Ldarg_0, null), (OpCodes.Stsfld, kept));
-                Method(type, "Use", Shared, typeof(int), [], (OpCodes.Ldsfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Call, keep));
+                MethodBuilder use = Method(type, "Use", Shared, typeof(int), [], (OpCodes.Ldsfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Call, keep));
+                if (who == "an attribute with its name") use.SetCustomAttribute(new CustomAttributeBuilder(marks, ["Keep"]));
                 MethodBuilder? main = who != "the program" ? null : Method(type, "Main", Hidden, typeof(void), [], (OpCodes.Newobj, price.GetConstructor([])), (OpCodes.Stsfld, kept));
                 type.CreateType();
                 return main;
@@ -243,6 +251,84 @@ public class BirthsOfObjectsTests
                 return null;
             });
             Assert.Equal(used, UsesOf(folder, "Tests.Use", "Project", "Beside"));
+        });
+
+    /// <summary>A class has a private field with what its constructor gets. The code shows one call of that, with a gift. But others can make an object as well, when somebody tells them the type.</summary>
+    [Theory]
+    [InlineData("nobody else", "Gift.Cost()")]
+    [InlineData("code that gets the type as an object", "IItem.Cost()")]
+    [InlineData("code for every type that hands its type on", "IItem.Cost()")]
+    [InlineData("an attribute with its name", "IItem.Cost()")]
+    // A test framework makes the object of a test class, and can choose with what.
+    [InlineData("a test in it", "IItem.Cost()")]
+    [InlineData("a test in the class above", "IItem.Cost()")]
+    [InlineData("an attribute of a test framework", "IItem.Cost()")]
+    public void What_a_constructor_is_called_with_depends_on_who_can_make_an_object(string who, params string[] used)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, Type gift, _) = SaveProject(folder);
+            var mark = new CustomAttributeBuilder(SaveMark(folder, who == "an attribute of a test framework" ? "NUnit.Framework.TestFixtureAttribute" : "RowsAttribute"), [who == "an attribute with its name" ? "Kept" : ""]);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder above = module.DefineType("Above", TypeAttributes.Public);
+                ConstructorBuilder ofAbove = above.DefineDefaultConstructor(MethodAttributes.Public);
+                MethodBuilder first = Method(above, "First", MethodAttributes.Public, typeof(void), []);
+                if (who == "a test in the class above") first.SetCustomAttribute(mark);
+
+                TypeBuilder type = module.DefineType("Kept", TypeAttributes.Public | TypeAttributes.Sealed, above);
+                FieldBuilder kept = type.DefineField("_item", item, FieldAttributes.Private);
+                ConstructorBuilder make = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [item]);
+                ILGenerator writer = make.GetILGenerator();
+                writer.Emit(OpCodes.Ldarg_0);
+                writer.Emit(OpCodes.Call, ofAbove);
+                writer.Emit(OpCodes.Ldarg_0);
+                writer.Emit(OpCodes.Ldarg_1);
+                writer.Emit(OpCodes.Stfld, kept);
+                writer.Emit(OpCodes.Ret);
+                MethodBuilder ask = Method(type, "Ask", MethodAttributes.Public, typeof(int), [], (OpCodes.Ldarg_0, null), (OpCodes.Ldfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")));
+                MethodBuilder second = Method(type, "Second", MethodAttributes.Public, typeof(void), []);
+                if (who == "a test in it") second.SetCustomAttribute(mark);
+                if (who == "an attribute of a test framework") type.SetCustomAttribute(mark);
+
+                TypeBuilder tests = module.DefineType("Tests", OnlyShared);
+                Method(tests, "Make", Shared, type, [], (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Newobj, make));
+                MethodBuilder use = Method(tests, "Use", Shared, typeof(int), [type], (OpCodes.Ldarg_0, null), (OpCodes.Call, ask));
+                if (who == "an attribute with its name") use.SetCustomAttribute(mark);
+                if (who == "code that gets the type as an object") Method(tests, "Tell", Shared, typeof(void), [], (OpCodes.Ldtoken, type), (OpCodes.Pop, null));
+                if (who == "code for every type that hands its type on")
+                {
+                    MethodBuilder tell = tests.DefineMethod("Tell", Shared, typeof(void), []);
+                    GenericTypeParameterBuilder any = tell.DefineGenericParameters("T")[0];
+                    writer = tell.GetILGenerator();
+                    writer.Emit(OpCodes.Ldtoken, any);
+                    writer.Emit(OpCodes.Pop);
+                    writer.Emit(OpCodes.Ret);
+                    Method(tests, "TellIt", Shared, typeof(void), [], (OpCodes.Call, tell.MakeGenericMethod(type)));
+                }
+                above.CreateType();
+                type.CreateType();
+                tests.CreateType();
+                return null;
+            });
+            Assert.Equal(used, UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>A serializer can have put something into a field to which no code writes. So the field is not as good as empty, where another object stands beside it.</summary>
+    [Fact]
+    public void A_field_that_no_code_writes_can_have_any_object()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, Type gift, _) = SaveProject(folder);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                FieldBuilder kept = type.DefineField("s_item", item, FieldAttributes.Private | FieldAttributes.Static);
+                Method(type, "Use", Shared, typeof(int), [], (OpCodes.Ldc_I4_2, null), (OpCodes.Newarr, item), (OpCodes.Dup, null), (OpCodes.Ldc_I4_0, null), (OpCodes.Ldsfld, kept), (OpCodes.Stelem_Ref, null),
+                    (OpCodes.Dup, null), (OpCodes.Ldc_I4_1, null), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Stelem_Ref, null), (OpCodes.Ldc_I4_0, null), (OpCodes.Ldelem_Ref, null), (OpCodes.Callvirt, item.GetMethod("Cost")));
+                type.CreateType();
+                return null;
+            });
+            Assert.Equal(["Gift.Cost()", "Gift.new()", "IItem.Cost()"], UsesOf(folder, "Tests.Use", "Project"));
         });
 
     /// <summary>A program can find a library at run time that no other one names. Its classes can stand for those that the test knows.</summary>
@@ -316,6 +402,23 @@ public class BirthsOfObjectsTests
         return (item!, gift!, price!);
     }
 
+    /// <summary>Saves a library with an attribute that has a text, and gives its constructor.</summary>
+    private static ConstructorInfo SaveMark(string folder, string name)
+    {
+        Type? mark = null;
+        SaveProgram(folder, "Framework", module =>
+        {
+            TypeBuilder type = module.DefineType(name, TypeAttributes.Public, typeof(Attribute));
+            ILGenerator writer = type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(string)]).GetILGenerator();
+            writer.Emit(OpCodes.Ldarg_0);
+            writer.Emit(OpCodes.Call, typeof(Attribute).GetConstructor(BindingFlags.NonPublic | BindingFlags.Instance, [])!);
+            writer.Emit(OpCodes.Ret);
+            mark = type.CreateType();
+            return null;
+        });
+        return mark!.GetConstructor([typeof(string)])!;
+    }
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type result, Type[] parameters, params (OpCode Code, MemberInfo? Member)[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, result, parameters);
@@ -332,6 +435,9 @@ public class BirthsOfObjectsTests
                     break;
                 case ConstructorInfo constructor:
                     writer.Emit(operation, constructor);
+                    break;
+                case Type named:
+                    writer.Emit(operation, named);
                     break;
                 default:
                     writer.Emit(operation, (MethodInfo)member);
