@@ -197,12 +197,15 @@ public class MemoryRunTests
             foreach (int n in new[] { 0, 7, -1_234_567 })
             {
                 Assert.Equal((MemoryRunOutcome.Same, "returns"), With("Between", n));
-                foreach (string other in new[] { "BetweenOthers", "BeforeAnother" })
-                {
-                    (MemoryRunOutcome outcome, string about) = With(other, n);
-                    Assert.Equal(MemoryRunOutcome.Different, outcome);
-                    Assert.Contains("the model has a text that begins with 'from ' and ends with ' on', the method '", about, StringComparison.Ordinal);
-                }
+                IsAnother("BetweenOthers", n);
+                IsAnother("BeforeAnother", n);
+            }
+
+            void IsAnother(string method, int n)
+            {
+                (MemoryRunOutcome outcome, string about) = With(method, n);
+                Assert.Equal(MemoryRunOutcome.Different, outcome);
+                Assert.Contains("the model has a text that begins with 'from ' and ends with ' on', the method '", about, StringComparison.Ordinal);
             }
 
             (MemoryRunOutcome, string) With(string name, int n) => new MemoryRuns(library, loaded).Compare(model, new RealCall(written.GetMethod(name)!), [n]);
