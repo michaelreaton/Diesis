@@ -265,9 +265,7 @@ internal sealed partial class MemoryTranslator
                 // Latin-1 makes an object for an array without a byte too, where all others give the one text without a character.
                 if (encoding.Number == Encodings.Latin1 && !isSpan) PushText(Of("next", state.Memory), made, Of("addText", state.Memory, _values.TextOf(made)), state);
                 else PushNewText(made, state);
-                ModelValue text = state.Stack[^1].Single;
-                state.Stack.RemoveAt(state.Stack.Count - 1);
-                return text;
+                return PopObject(state, _now);
             }
             default:
             {
@@ -288,19 +286,21 @@ internal sealed partial class MemoryTranslator
         ModelValue array = _values.Select(isEmpty, canBeShared ? EmptyArrayOf(element, instruction, state) : Number(0), New(state));
         state.Memory = _values.Select(isEmpty, state.Memory, Of(element.Is(PrimitiveTypeCode.Char) ? "addUnits" : "addBytes", state.Memory, made));
         _new.Add(array);
-        _lengths.TryAdd(array, _values.Length(made));
-        IsOfClass(array, _method.Assembly.Types.GetSZArrayType(element), state);
+        state.Classes = state.Classes.SetItem(array, new KnownClass(_method.Assembly.Types.GetSZArrayType(element), Length: _values.Length(made)));
         return array;
     }
 
     /// <summary>What <c>Array.Empty</c> gives.</summary>
     private ModelValue EmptyArrayOf(CilType element, CilInstruction instruction, MemoryState state)
+        => StandsIn(_method.Assembly.Library.Load(RunMemory.CoreLibrary).Types.GetGenericInstantiation(CoreType("System.Array.EmptyArray`1"), [element]), "System.Array.EmptyArray`1", "Value", instruction, state);
+
+    /// <summary>The object that a field of a class of .NET has from the beginning.</summary>
+    private ModelValue StandsIn(CilType type, string name, string field, CilInstruction instruction, MemoryState state)
     {
         CodeAssembly core = _method.Assembly.Library.Load(RunMemory.CoreLibrary);
-        CilType type = core.Types.GetGenericInstantiation(CoreType("System.Array.EmptyArray`1"), [element]);
-        if (!core.TryFindType("System.Array.EmptyArray`1", out TypeDefinitionHandle handle)) throw new NotModeledException("the array without an element", _method.Display);
-        FieldDefinitionHandle field = core.Metadata.GetTypeDefinition(handle).GetFields().Single(f => core.Metadata.StringComparer.Equals(core.Metadata.GetFieldDefinition(f).Name, "Value"));
-        MemorySlot place = PlaceOfStatic(type, core, field, instruction, state);
+        if (!core.TryFindType(name, out TypeDefinitionHandle handle)) throw new NotModeledException($"the type {name}", _method.Display);
+        FieldDefinitionHandle found = core.Metadata.GetTypeDefinition(handle).GetFields().Single(f => core.Metadata.StringComparer.Equals(core.Metadata.GetFieldDefinition(f).Name, field));
+        MemorySlot place = PlaceOfStatic(type, core, found, instruction, state);
         return _values.Calculate(RealFunction.Named("Dotnet.onceSet"), place.Leaves[0]!.Arguments[0], place.Leaves[1]!);
     }
 }

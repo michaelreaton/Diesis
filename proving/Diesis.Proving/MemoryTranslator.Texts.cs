@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Reflection.Metadata;
@@ -33,12 +34,9 @@ internal sealed partial class MemoryTranslator
     private static string? KnownTextOf(ModelValue number)
         => number is { Operation: ModelOperation.Calculate, Arguments: [_, { Operation: ModelOperation.Text, Name: { } text }] } && RealFunction.All[(int)number.Literal].Name == "Dotnet.literal" ? text : null;
 
-    /// <summary>The characters of texts that were made here.</summary>
-    private readonly Dictionary<ModelValue, ModelValue> _unitsOf = [];
-
     /// <summary>The characters of a text. Null has none.</summary>
     private ModelValue UnitsOf(ModelValue text, MemoryState state)
-        => text.IsLiteral && text.Literal == 0 ? NoCharacters : KnownTextOf(text) is { } known ? UnitsOf(known) : _unitsOf.GetValueOrDefault(text) ?? Of("unitsOf", state.Memory, text);
+        => text.IsLiteral && text.Literal == 0 ? NoCharacters : KnownTextOf(text) is { } known ? UnitsOf(known) : state.Classes.GetValueOrDefault(text)?.Units ?? Of("unitsOf", state.Memory, text);
 
     /// <summary>Some characters with others behind them. Those of the code that come together are one text.</summary>
     private ModelValue Joined(ModelValue units, ModelValue more)
@@ -75,9 +73,8 @@ internal sealed partial class MemoryTranslator
     private void PushText(ModelValue text, ModelValue units, ModelValue memory, MemoryState state, bool canBeNull = false)
     {
         if (!canBeNull) _new.Add(text);
-        _unitsOf.TryAdd(text, units);
-        _lengths.TryAdd(text, KnownUnits(units) is { } known ? _values.Literal(32, (UInt128)known.Length) : _values.Length(units));
-        IsOfClass(text, TypeOfText, state);
+        // Two texts that are made on two ways can have the same number.
+        state.Classes = state.Classes.SetItem(text, new KnownClass(TypeOfText, OrNull: canBeNull, Length: KnownUnits(units) is { } known ? _values.Literal(32, (UInt128)known.Length) : _values.Length(units), Units: units));
         state.Memory = memory;
         Push(state, OnObject(TypeOfText, text));
     }
@@ -590,6 +587,7 @@ internal sealed partial class MemoryTranslator
         if (ExactOf(number, state) is { } exact) return isOfMachine ? UnitsOfObject(number, exact, format, provider, call, state, ref at) : UnitsByCall(number, null, format, provider, call, state, ref at);
         // Of a class that no other is derived from, all but null is known.
         if (ExactOrNull(number, state) is { } known) type = known;
+        if (isOfMachine && type.Is(PrimitiveTypeCode.String)) return UnitsOf(number, state);
         if (!isOfMachine || !IsSealed(type)) return UnitsByCall(number, null, format, provider, call, state, ref at);
         return Either(IsNull(number), state, ref at, (MemoryState _, ref StepPlace? _) => NoCharacters, (MemoryState s, ref StepPlace? there) => UnitsOfObject(number, type, format, provider, call, s, ref there));
     }
@@ -598,6 +596,11 @@ internal sealed partial class MemoryTranslator
     private ModelValue? UnitsOfObject(ModelValue number, CilType exact, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         if (exact.Is(PrimitiveTypeCode.String)) return UnitsOf(number, state);
+        if (exact.Kind == CilTypeKind.Array)
+        {
+            PushTextOfType(ObjectOfType(exact, call.Instruction), "ToString", state);
+            return UnitsOf(PopObject(state, call.Instruction), state);
+        }
         // Nobody writes to a box while it is read.
         if (IsWrittenHere(exact, format)) return UnitsFor(ReadAt(state.Memory, PlaceAt(number, Number(0), Number(0), null), LayoutOf(exact, call.Instruction))[0]!, exact, format, provider, state);
         if (DateKindOf(exact) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
@@ -823,19 +826,68 @@ internal sealed partial class MemoryTranslator
             t.CallAsItIs(call, state, ref at);
             return;
         }
-        CilType any = t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
-        ModelValue units = t.NoCharacters;
+        if (t.UnitsOfFormat(pieces, objects, provider, call, state, ref at) is { } units) t.PushNewText(units, state);
+    }
+
+    /// <summary>The characters that .NET makes of a format and its objects.</summary>
+    /// <returns>Null when the way ends here.</returns>
+    private ModelValue? UnitsOfFormat(List<FormatPiece> pieces, ModelValue[] objects, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        CilType any = _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
+        ModelValue units = NoCharacters;
         foreach (FormatPiece piece in pieces)
         {
             if (piece.Hole is not { } hole)
             {
-                units = t.Joined(units, t.UnitsOf(piece.Text));
+                units = Joined(units, UnitsOf(piece.Text));
                 continue;
             }
-            if (t.UnitsOfPart(t.OnObject(any, objects[hole]), any, piece.Format, provider, call, state, ref at) is not { } part || at is null) return;
-            units = t.Joined(units, t.Aligned(part, t._values.Literal(32, (uint)piece.Width)));
+            if (UnitsOfPart(OnObject(any, objects[hole]), any, piece.Format, provider, call, state, ref at) is not { } part || at is null) return null;
+            units = Joined(units, Aligned(part, _values.Literal(32, (uint)piece.Width)));
         }
-        t.PushNewText(units, state);
+        return units;
+    }
+
+    // ---- FormattableString ----------------------------------------------------------------
+
+    private const string ClassThatMakesFormattable = "System.Runtime.CompilerServices.FormattableStringFactory", ClassOfFormattable = "System.FormattableString";
+
+    /// <summary>What <c>FormattableString.Invariant($"...")</c> is compiled to: an object with the format and an array with the values, and a call that makes a text of it.</summary>
+    private static Meaning? MeaningOfFormattable(CilMethod called, int count) => (called.Name, count) switch
+    {
+        ("Create", 2) => MakeFormattable,
+        ("Invariant" or "CurrentCulture", 1) when called.IsStatic => static (MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at) => TextOfFormattable(t, call, null, state, ref at),
+        ("ToString", 1) when called.TypeName != ClassOfFormattable => static (MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at) => TextOfFormattable(t, call, call.Given[1].Single, state, ref at),
+        _ => null,
+    };
+
+    private static void MakeFormattable(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue format = call.Given[0].Single, row = call.Given[1].Single;
+        bool isKnown = KnownTextOf(format) is not null && state.Filled.ContainsKey(row);
+        t.CallAsItIs(call, state, ref at);
+        if (!isKnown || at is null) return;
+        // Nobody but the new object has the array.
+        t._taken.Remove(row);
+        state.Filled = state.Filled.SetItem(state.Stack[^1].Single, ImmutableDictionary<ulong, ModelValue>.Empty.Add(0, format).Add(1, row));
+    }
+
+    private static void TextOfFormattable(MemoryTranslator t, MemoryCall call, ModelValue? provider, MemoryState state, ref StepPlace? at)
+    {
+        if (!state.Filled.TryGetValue(call.Given[0].Single, out ImmutableDictionary<ulong, ModelValue>? made) || KnownTextOf(made[0]) is not { } format || PiecesOf(format) is not { } pieces || t.ObjectsOf(made[1], state) is not { } objects || pieces.Exists(p => p.Hole >= objects.Length))
+        {
+            t.CallAsItIs(call, state, ref at);
+            return;
+        }
+        if (provider is null && call.Method.Name == "Invariant") provider = t.StandsIn(t.CoreType(ClassOfCultures), ClassOfCultures, "s_InvariantCultureInfo", call.Instruction, state);
+        if (provider is null)
+        {
+            CilMethod culture = CilMethod.OfType(call.Method.Assembly, CilMethod.DefinitionOf(t.CoreType(ClassOfCultures), call.Method.Assembly).Type).Single(static m => m.Name == "get_CurrentCulture");
+            t.CallKnown(culture, [], call.Instruction, state, ref at);
+            if (at is null) return;
+            provider = t.PopObject(state, call.Instruction);
+        }
+        if (t.UnitsOfFormat(pieces, objects, provider, call, state, ref at) is { } units) t.PushNewText(units, state);
     }
 
     // ---- StringBuilder --------------------------------------------------------------------
@@ -975,8 +1027,14 @@ internal sealed partial class MemoryTranslator
         MemorySlot row = call.Given[^1];
         (ModelValue? array, ModelValue? cell, ModelValue? count) = row.Kind == StackKind.Object ? (row.Single, Number(0), IsNew(row.Single) ? LengthOf(state, row.Single) : null) : (row.Leaves[0], row.Leaves[1], row.Leaves[3]);
         if (count is not { IsLiteral: true } || (ulong)count.Literal > 64 || array is null || cell is null) return null;
+        if (row.Kind == StackKind.Object && ObjectsOf(array, state) is { } known) return known;
         return [.. Enumerable.Range(0, (int)count.Literal).Select(i => ObjectAt(state.Memory, array, CellAfter(cell, i)))];
     }
+
+    /// <summary>The objects in an array that only the evaluation stack has.</summary>
+    private ModelValue[]? ObjectsOf(ModelValue array, MemoryState state)
+        => state.Filled.TryGetValue(array, out ImmutableDictionary<ulong, ModelValue>? filled) && state.Classes.GetValueOrDefault(array)?.Length is { } count && (ulong)count.Literal <= 64
+            ? [.. Enumerable.Range(0, (int)count.Literal).Select(i => filled.GetValueOrDefault((ulong)i) ?? Number(0))] : null;
 
     /// <summary>The object that stands in a cell. Where the memory says itself what was written there, it is that.</summary>
     private ModelValue ObjectAt(ModelValue memory, ModelValue on, ModelValue cell)

@@ -134,7 +134,40 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemoryVa
     /// <summary>The variables with a handler of <c>$"..."</c> of which there may be a copy.</summary>
     public ImmutableHashSet<int> Copied { get; set; } = [];
 
-    public MemoryState Copy() => new(Memory, Frame, Variables.Copy(), [.. Stack]) { Rows = Rows, Begin = Begin, Pins = Pins, Classes = Classes, Copied = Copied };
+    /// <summary>
+    /// What was written into the arrays of objects that were made here and since then stood nowhere but on the evaluation stack and in variables of the method, by the number of the element. No other code has such an array, so a call changes
+    /// nothing in it. An element that is not named is null. The first instruction that gives the array to somebody ends this. An object of <c>FormattableStringFactory.Create</c> has its format here under 0 and its array under 1.
+    /// </summary>
+    public ImmutableDictionary<ModelValue, ImmutableDictionary<ulong, ModelValue>> Filled { get; set; } = ImmutableDictionary<ModelValue, ImmutableDictionary<ulong, ModelValue>>.Empty;
+
+    public MemoryState Copy() => new(Memory, Frame, Variables.Copy(), [.. Stack]) { Rows = Rows, Begin = Begin, Pins = Pins, Classes = Classes, Copied = Copied, Filled = Filled };
+
+    /// <summary>The arrays that have the same in them on both of two ways.</summary>
+    public static ImmutableDictionary<ModelValue, ImmutableDictionary<ulong, ModelValue>> FilledOfBoth(ImmutableDictionary<ModelValue, ImmutableDictionary<ulong, ModelValue>> a, ImmutableDictionary<ModelValue, ImmutableDictionary<ulong, ModelValue>> b)
+        => ReferenceEquals(a, b) ? a : a.Where(p => b.TryGetValue(p.Key, out ImmutableDictionary<ulong, ModelValue>? there) && there.Count == p.Value.Count && p.Value.All(e => there.GetValueOrDefault(e.Key) == e.Value)).ToImmutableDictionary();
+
+    /// <summary>Forgets what is in some of these arrays, and in those inside of them: somebody else has them from now on.</summary>
+    public void Forget(IEnumerable<ModelValue> arrays)
+    {
+        foreach (ModelValue array in arrays)
+        {
+            if (!Filled.TryGetValue(array, out ImmutableDictionary<ulong, ModelValue>? inside)) continue;
+            Filled = Filled.Remove(array);
+            Forget(inside.Values);
+        }
+    }
+
+    /// <summary>Takes over what is known of such arrays on each of some ways that meet here.</summary>
+    public void KeepFilled(MemoryState[] ways)
+    {
+        Filled = ways.Select(static w => w.Filled).Aggregate(FilledOfBoth);
+        if (Filled.IsEmpty) return;
+        // What stands at one place on one way, and not on all, has another name from now on. Under that it can be written to as well.
+        Forget([.. ways.SelectMany(w => Enumerable.Range(0, Variables.Length).SelectMany(v => Renamed(w.Variables[v], Variables[v])).Concat(Enumerable.Range(0, Stack.Count).SelectMany(k => Renamed(w.Stack[k], Stack[k]))))]);
+
+        static IEnumerable<ModelValue> Renamed(MemorySlot? before, MemorySlot? now)
+            => before is null || now is null ? [] : before.Leaves.Where((leaf, i) => i >= now.Leaves.Length || leaf != now.Leaves[i]).OfType<ModelValue>();
+    }
 
     /// <summary>The handles that are there on both of two ways.</summary>
     public static ImmutableDictionary<ModelValue, ModelValue> PinsOfBoth(ImmutableDictionary<ModelValue, ModelValue> a, ImmutableDictionary<ModelValue, ModelValue> b)
@@ -142,7 +175,7 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemoryVa
 
     /// <summary>The classes that are the same on both of two ways.</summary>
     public static ImmutableDictionary<ModelValue, KnownClass> ClassesOfBoth(ImmutableDictionary<ModelValue, KnownClass> a, ImmutableDictionary<ModelValue, KnownClass> b)
-        => ReferenceEquals(a, b) ? a : a.Where(p => b.TryGetValue(p.Key, out KnownClass? known) && known.Same(p.Value)).ToImmutableDictionary();
+        => ReferenceEquals(a, b) ? a : a.Select(p => (p.Key, Known: b.GetValueOrDefault(p.Key)?.With(p.Value))).Where(static p => p.Known is not null).ToImmutableDictionary(static p => p.Key, static p => p.Known!);
 }
 
 /// <summary>What is known of an object because it was made here.</summary>
@@ -150,9 +183,13 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemoryVa
 /// <param name="Runs">For a delegate, the method that it calls.</param>
 /// <param name="OrNull">Whether there may be no object.</param>
 /// <param name="IsStrict">For an encoding, whether it throws for what it does not have.</param>
-internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false, ModelValue? IsStrict = null)
+/// <param name="Length">For an array or a text, how many elements it has.</param>
+/// <param name="Units">For a text, its characters.</param>
+internal sealed record KnownClass(CilType Type, CilMethod? Runs = null, bool OrNull = false, ModelValue? IsStrict = null, ModelValue? Length = null, ModelValue? Units = null)
 {
-    public bool Same(KnownClass other) => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull && IsStrict == other.IsStrict;
+    /// <summary>What is known of an object that is this one on one way and another one on another way. Null when they have nothing in common.</summary>
+    public KnownClass? With(KnownClass other)
+        => CodeLibrary.IsOne(Type, other.Type) && Equals(Runs, other.Runs) && OrNull == other.OrNull && IsStrict == other.IsStrict ? this with { Length = Length == other.Length ? Length : null, Units = Units == other.Units ? Units : null } : null;
 }
 
 /// <summary>Goes on at a block of the code. No finished model has one.</summary>
@@ -1294,6 +1331,7 @@ internal sealed partial class MemoryTranslator
         var choice = (ChoiceStep)place.Step;
         MemoryState a = StateAt(choice.First), b = StateAt(choice.Second);
         if (a.Stack.Count != b.Stack.Count) return null;
+        ImmutableDictionary<ModelValue, KnownClass> classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes);
         var variables = new MemoryVariables(a.Variables.Length);
         for (int i = 0; i < variables.Length; i++)
         {
@@ -1307,7 +1345,9 @@ internal sealed partial class MemoryTranslator
             if (Either(a.Stack[i], b.Stack[i]) is not { } chosen) return null;
             stack.Add(chosen);
         }
-        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Rows = a.Rows, Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes), Copied = a.Copied.Union(b.Copied) };
+        var both = new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Rows = a.Rows, Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = classes, Copied = a.Copied.Union(b.Copied) };
+        both.KeepFilled([a, b]);
+        return both;
 
         MemorySlot? Either(MemorySlot x, MemorySlot y)
         {
@@ -1319,9 +1359,30 @@ internal sealed partial class MemoryTranslator
                 if (x.Leaves[i] is not { } first || y.Leaves[i] is not { } second) continue;
                 if (first.Type != second.Type) return null;
                 leaves[i] = _values.Select(choice.Condition, first, second);
+                if (x.Kind == StackKind.Object && !leaves[i]!.IsLiteral && !classes.ContainsKey(leaves[i]!) && OneClass([first, second], [a, b]) is { } known) classes = classes.SetItem(leaves[i]!, known);
             }
             return x with { Leaves = leaves, Safe = x.Safe == y.Safe ? x.Safe : null, Slot = x.Slot == y.Slot ? x.Slot : null, IsSlotGiven = x.IsSlotGiven || y.IsSlotGiven, IsInObject = x.IsInObject && y.IsInObject, Source = ValueSource.Own, Layout = OneLayout(x, y) };
         }
+    }
+
+    /// <summary>The class of an object that comes on some ways, when it is the same on all. Null is of every class.</summary>
+    private KnownClass? OneClass(ModelValue[] ways, MemoryState[] states)
+    {
+        KnownClass? one = null;
+        bool orNull = false;
+        for (int i = 0; i < ways.Length; i++)
+        {
+            if (ways[i] is { IsLiteral: true, Literal: var number } && number == 0)
+            {
+                orNull = true;
+                continue;
+            }
+            if (ClassOf(ways[i], states[i]) is not { } there) return null;
+            one = one is null ? there : there.With(one with { OrNull = there.OrNull });
+            if (one is null) return null;
+            orNull |= there.OrNull;
+        }
+        return one is null ? null : one with { OrNull = orNull };
     }
 
     /// <summary>The type of a value that comes on two ways. For objects of two classes the code does not say one. Null is of every class.</summary>
@@ -1414,7 +1475,7 @@ internal sealed partial class MemoryTranslator
         for (int i = 0; i < arguments.Length; i++) arguments[i] = [];
         ImmutableDictionary<ModelValue, KnownClass> classes = states.Select(static s => s.Classes).Aggregate(MemoryState.ClassesOfBoth);
         // Behind loops, the values of the ways have other names.
-        if (isForRounds) classes = classes.Where(c => IsClosed(c.Key)).ToImmutableDictionary();
+        if (isForRounds) classes = ClosedOf(classes);
         ModelValue memory = One([.. states.Select(static s => s.Memory)], "m");
         ModelValue? frame = states[0].Frame is null ? null : One([.. states.Select(static s => s.Frame!)], "frame"), begin = states[0].Begin is null ? null : One([.. states.Select(static s => s.Begin!)], "m");
         ImmutableArray<ModelValue> rows = [.. states[0].Rows.Select((_, r) => One([.. states.Select(s => s.Rows[r])], "row"))];
@@ -1425,7 +1486,9 @@ internal sealed partial class MemoryTranslator
         for (int k = 0; k < states[0].Stack.Count; k++) stack.Add(Meet([.. states.Select(s => s.Stack[k])], null));
         for (int i = 0; i < places.Count; i++) places[i].Step = new GoStep(join, arguments[i]);
         ImmutableDictionary<ModelValue, ModelValue> pins = isForRounds ? states[0].Pins.Clear() : states.Select(static s => s.Pins).Aggregate(MemoryState.PinsOfBoth);
-        Enter(target, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Pins = pins, Classes = classes, Copied = [.. states.SelectMany(static s => s.Copied)] }, join.Joined);
+        var joined = new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Pins = pins, Classes = classes, Copied = [.. states.SelectMany(static s => s.Copied)] };
+        if (!isForRounds) joined.KeepFilled(states);
+        Enter(target, joined, join.Joined);
 
         int? TwoPlaces()
         {
@@ -1466,25 +1529,6 @@ internal sealed partial class MemoryTranslator
         // A text that is being made is characters in a variable. Before the first part, or when it comes from somewhere else, it is a text there.
         ModelValue[] AsCharacters(ModelValue[] ways) => ways.Any(static w => w.Type == CharactersOfText) ? [.. ways.Select((w, i) => w.Type == CharactersOfText ? w : UnitsOf(w, states[i]))] : ways;
 
-        // Null is of every class.
-        KnownClass? OneClass(ModelValue[] ways)
-        {
-            KnownClass? one = null;
-            bool orNull = false;
-            for (int i = 0; i < ways.Length; i++)
-            {
-                if (ways[i] is { IsLiteral: true, Literal: var number } && number == 0)
-                {
-                    orNull = true;
-                    continue;
-                }
-                if (ClassOf(ways[i], states[i]) is not { } there || (one is not null && !there.Same(one with { OrNull = there.OrNull }))) return null;
-                one ??= there;
-                orNull |= there.OrNull;
-            }
-            return one is null ? null : one with { OrNull = orNull };
-        }
-
         ModelValue One(ModelValue[] ways, string? name)
         {
             // Behind loops, only the parameters are known.
@@ -1492,13 +1536,17 @@ internal sealed partial class MemoryTranslator
             if (ways.Any(w => w.Type != ways[0].Type)) throw new NotModeledException("a choice between values of different types", _method.Display);
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = !bools.Contains(null) && ways[0].Type == ModelType.Bits32;
+            ModelValue[] given = isBool ? [.. bools.Select(static b => b!)] : ways;
+            // Two variables that are the same on each way are so behind them. Two references then lead to one object, and nobody has to ask for its address.
+            for (int p = 0; p < join.Parameters.Count; p++)
+                if (Enumerable.Range(0, given.Length).All(i => arguments[i][p] == given[i])) return isBool ? _values.FromBool(join.Parameters[p]) : join.Parameters[p];
             ModelValue parameter = _values.Variable(isBool ? ModelType.Bool : ways[0].Type, name);
             join.Parameters.Add(parameter);
-            for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
+            for (int i = 0; i < ways.Length; i++) arguments[i].Add(given[i]);
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
-            if (OneClass(ways) is { } known) classes = classes.SetItem(parameter, known);
+            if (OneClass(ways, states) is { } known) classes = classes.SetItem(parameter, isForRounds ? ClosedOf(known) : known);
             return isBool ? _values.FromBool(parameter) : parameter;
         }
     }
@@ -1511,6 +1559,13 @@ internal sealed partial class MemoryTranslator
         if (_closed.TryGetValue(value, out bool known)) return known;
         return _closed[value] = (value.Operation != ModelOperation.Variable || value.Type == ModelType.Text) && value.Arguments.All(IsClosed);
     }
+
+    /// <summary>What is known of an object in a part of the method in which the variables have other names.</summary>
+    private KnownClass ClosedOf(KnownClass known) => known with { IsStrict = Closed(known.IsStrict), Length = Closed(known.Length), Units = Closed(known.Units) };
+
+    private ImmutableDictionary<ModelValue, KnownClass> ClosedOf(ImmutableDictionary<ModelValue, KnownClass> classes) => classes.Where(c => IsClosed(c.Key)).ToImmutableDictionary(static c => c.Key, c => ClosedOf(c.Value));
+
+    private ModelValue? Closed(ModelValue? value) => value is not null && IsClosed(value) ? value : null;
 
     // ---- loops ----------------------------------------------------------------------------
 
@@ -1529,7 +1584,7 @@ internal sealed partial class MemoryTranslator
         _handedOn.Add(loop, handedOn);
         _standsAt.Add(loop, place);
         var kept = new Dictionary<ModelValue, ModelValue>();
-        ImmutableDictionary<ModelValue, KnownClass> classes = state.Classes.Where(c => IsClosed(c.Key)).ToImmutableDictionary();
+        ImmutableDictionary<ModelValue, KnownClass> classes = ClosedOf(state.Classes);
         ModelValue memory = Changing(state.Memory, "m", static s => s.Memory);
         ModelValue? frame = state.Frame is null ? null : Kept(state.Frame, "frame"), begin = state.Begin is null ? null : Kept(state.Begin, "m");
         ImmutableArray<ModelValue> rows = [.. state.Rows.Select(r => Kept(r, "row"))];
@@ -1595,7 +1650,7 @@ internal sealed partial class MemoryTranslator
             if (IsNew(value)) _new.Add(variable);
             if (_fixed.Contains(value)) _fixed.Add(variable);
             if (_exceptions.Contains(value)) _exceptions.Add(variable);
-            if (ClassOf(value, state) is { } known) classes = classes.SetItem(variable, known);
+            if (ClassOf(value, state) is { } known) classes = classes.SetItem(variable, ClosedOf(known));
             kept.Add(value, variable);
             return variable;
         }

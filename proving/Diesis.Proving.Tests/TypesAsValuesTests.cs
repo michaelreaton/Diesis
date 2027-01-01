@@ -13,20 +13,20 @@ using Xunit;
 namespace Diesis.Proving.Tests;
 
 /// <summary>What a method does with a type that it is given as an object.</summary>
-public sealed unsafe class TypesAsValuesTests : IDisposable
+public sealed class TypesAsValuesTests : IDisposable
 {
     private readonly Assembly _loaded = typeof(ArrayOfTypeSamples).Assembly;
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(ArrayOfTypeSamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
 
     public void Dispose() => _library.Dispose();
 
-    /// <summary>One of each kind of type that .NET treats in a way of its own.</summary>
+    /// <summary>One of each kind of type that .NET treats in a way of its own. The runs have no value for an address, so the types of pointers are not among them.</summary>
     private static readonly object?[] s_types =
     [
         null, typeof(void), typeof(object), typeof(string), typeof(int), typeof(char), typeof(bool), typeof(double), typeof(nint), typeof(nuint), typeof(decimal), typeof(DateTime), typeof(Guid), typeof(int?), typeof(Nullable<>), typeof((int, string)),
         typeof((byte, long)), typeof(DayOfWeek), typeof(DayOfWeek?), typeof(Enum), typeof(ValueType), typeof(Array), typeof(Delegate), typeof(Action), typeof(IDisposable), typeof(IEnumerable<>), typeof(IEnumerable<string>), typeof(List<>), typeof(List<int>),
         typeof(List<>).GetGenericArguments()[0], typeof(Dictionary<,>).MakeGenericType(typeof(int), typeof(List<>).GetGenericArguments()[0]), typeof(List<>.Enumerator), typeof(Span<int>), typeof(Span<>), typeof(int[]), typeof(int[,]), typeof(string[][]),
-        typeof(int*), typeof(void*), typeof(int).MakeByRefType(), typeof(TypedReference), typeof(Math), typeof(Exception), typeof(ArgumentNullException), typeof(AttributeUsageAttribute), typeof(MadeTextSamples.NamedNumber),
+        typeof(int).MakeByRefType(), typeof(TypedReference), typeof(Math), typeof(Exception), typeof(ArgumentNullException), typeof(AttributeUsageAttribute), typeof(MadeTextSamples.NamedNumber),
     ];
 
     private static readonly object?[] s_objects = ["a", 5, 'c', 2.5, DayOfWeek.Friday, new object(), new int[2], new string[1], new int[1, 1], new List<int> { 1 }, (1, "b"), new ArgumentNullException("c"), new Version(1, 2)];

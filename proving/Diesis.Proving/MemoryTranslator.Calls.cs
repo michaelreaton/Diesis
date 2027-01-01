@@ -401,6 +401,7 @@ internal sealed partial class MemoryTranslator
         // Each assembly of .NET has its own.
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", ReturnsText: true, IsStatic: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return SomeText;
         if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", Name: "Format", ReturnsText: true, IsStatic: true, TypeArguments.Count: 0 } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String) || p.Is(PrimitiveTypeCode.Object))) return TextOfMessage;
+        if (called is { Assembly.IsPartOfDotnet: true, TypeName: "System.SR", Name: "Format", ReturnsText: true, IsStatic: true } && called.Signature.ParameterTypes is [{ Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.String }, var row] && IsRowOfObjects(row)) return TextOfMessageWithRow;
         // A number as a text depends on the culture, which may be asked for here for the first time. As in a text with holes, it is a text of which nobody says what is in it.
         if (called is { Assembly: { IsPartOfDotnet: true, Name: "System.Runtime.Numerics" }, TypeName: "System.Numerics.BigInteger", Name: "ToString", ReturnsText: true } && called.Signature.ParameterTypes.All(static p => p.Is(PrimitiveTypeCode.String))) return TextOfBigInteger;
         if (called.Assembly.Name != "System.Private.CoreLib") return null;
@@ -505,6 +506,7 @@ internal sealed partial class MemoryTranslator
                 "op_Implicit" when count == 1 && first!.Is(PrimitiveTypeCode.String) => SpanOfText,
                 _ => MeaningOfLetters(called, count),
             },
+            ClassOfFormattable or ClassThatMakesFormattable or ClassThatMakesFormattable + ".ConcreteFormattableString" => MeaningOfFormattable(called, count),
             Interpolation => MeaningOfHandler(called, count),
             ClassOfEnums => MeaningOfEnum(called, count),
             ClassOfEncodings or ClassOfUtf8 or ClassOfUtf8 + ".UTF8EncodingSealed" or "System.Text.ASCIIEncoding" or "System.Text.ASCIIEncoding.ASCIIEncodingSealed" or "System.Text.Latin1Encoding" or "System.Text.Latin1Encoding.Latin1EncodingSealed" or ClassOfUtf16 => MeaningOfEncoding(called),
@@ -896,6 +898,13 @@ internal sealed partial class MemoryTranslator
             return there is null ? null : t.PopObject(s, call.Instruction);
         });
         if (text is not null) Push(state, t.OnObject(t.TypeOfText, text));
+    }
+
+    /// <summary>The same for objects in an array, when the code says how many they are and all of them are of .NET.</summary>
+    private static void TextOfMessageWithRow(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        if (t.ObjectsIn(call, 1, state) is { } parts && Array.TrueForAll(parts, part => t.IsWrittenByNet(part, null, state) == t._values.True)) t.PushText(state);
+        else t.CallAsItIs(call, state, ref at);
     }
 
     /// <summary>Whether only code of .NET runs when an object is asked for its text, and changes nothing. Null has none.</summary>

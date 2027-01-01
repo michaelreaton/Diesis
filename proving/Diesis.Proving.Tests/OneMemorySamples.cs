@@ -951,6 +951,50 @@ internal static unsafe class OneMemorySamples
 
     public static int WhereIs(object?[] all, object? one) => Array.IndexOf(all, one);
 
+    public static int PlaceOf(string a, char b) => a.IndexOf(b);
+
+    public static int LastPlaceOf(string a, char b) => a.LastIndexOf(b);
+
+    public static int PlaceOfEither(byte[] a, byte b, byte c) => a.AsSpan().IndexOfAny(b, c);
+
+    /// <summary>How long an array is that was made here, no call can change.</summary>
+    public static int LastOfThree(int a)
+    {
+        var all = new int[3];
+        SetLast(all, a);
+        return all[2];
+    }
+
+    public static int ThirdOfTwoOrThree(bool isShort, int a)
+    {
+        int[] all = isShort ? new int[2] : new int[3];
+        SetLast(all, a);
+        return all[2];
+    }
+
+    public static int ThirdOfTwoOrThreeAfterAnother(bool isShort, int a)
+    {
+        int[] all, other = [];
+        if (isShort) all = new int[2];
+        else
+        {
+            other = new int[a & 1];
+            all = new int[3];
+        }
+        SetLast(all, a);
+        return all[2] + other.Length;
+    }
+
+    public static object? FirstOfARow(string? a, int b)
+    {
+        object?[] row = new object?[2];
+        SetLast([b, b], b);
+        row[0] = a;
+        return row[0] ?? row[1];
+    }
+
+    private static void SetLast(int[] all, int a) => all[^1] = a;
+
     // ---- texts ----------------------------------------------------------------------------
 
     public static bool StartsWithA(string text) => text.StartsWith('a');

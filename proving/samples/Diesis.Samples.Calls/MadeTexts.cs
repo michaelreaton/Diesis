@@ -165,6 +165,47 @@ public static class MadeTextSamples
 
     public static bool HoleGivesTheText(string? a) => ReferenceEquals($"{a}", a);
 
+    // ---- on two ways ----------------------------------------------------------------------
+
+    /// <summary>Both are the first object that the method makes.</summary>
+    public static string OneOfTwoTexts(bool isFirst, string? a)
+    {
+        string one = isFirst ? $"[{a}]" : $"<<{a}>>";
+        return one + one.Length + "!";
+    }
+
+    public static int LengthOfOneOfTwoTexts(bool isFirst, string? a)
+    {
+        int length;
+        if (isFirst)
+        {
+            string one = $"[{a}]";
+            length = one.Length;
+        }
+        else
+        {
+            string other = $"<<{a}>>";
+            length = other.Length + 100;
+        }
+        return length;
+    }
+
+    public static int TextOrArray(int a, string? b)
+    {
+        object one = a < 0 ? $"[{b}]" : a < 100 ? new byte[7] : new char[9];
+        return one is string text ? text.Length : ((Array)one).Length;
+    }
+
+    public static int BytesOrArray(bool isFirst) => (isFirst ? Encoding.Unicode.GetBytes("ab") : new byte[7]).Length;
+
+    public static int LastOfOneOfTwoTexts(bool isFirst, string? a)
+    {
+        string one = isFirst ? $"[{a}]" : $"<<{a}>>";
+        int all = 0;
+        for (int i = 0; i < one.Length; i++) all = (all * 31) + one[i];
+        return all + one.Length;
+    }
+
     // ---- string.Format --------------------------------------------------------------------
 
     public static string FormatOfTwo(int a, string? b) => string.Format("{{{1}}} {0,5:x2}{0,-5}|", a, b);
@@ -172,6 +213,31 @@ public static class MadeTextSamples
     public static string FormatOfFour(int a, int b, int c, int d) => string.Format(CultureInfo.InvariantCulture, "{3}{2}{1}{0}{0}", a, b, c, d);
 
     public static string FormatWithSpaces(int a) => string.Format("{0 , -7 :D2}|{0 }|}}", a);
+
+    /// <summary>A method runs between the array and the text that is made of it.</summary>
+    public static string FormatAfterACall(int a, string? b) => string.Format("{1}-{0}.", new object?[] { a, Doubled(b) });
+
+    /// <summary>The array stands on the evaluation stack while the methods run, and has two objects in it already.</summary>
+    public static string FormatWithACallInTheMiddle(int a, string? b) => string.Format("{1}-{0}{3}{4}{2}.", new object?[] { a, a < 0 ? "-" : b, Doubled(b), Doubled("x"), null });
+
+    private static string Doubled(string? a) => a + a;
+
+    public static string FormattableWithACall(int a, string? b) => FormattableString.Invariant($"{a,4}:{Doubled(b)}{{{DayOfWeek.Friday}}}") + FormattableString.CurrentCulture($"{a}");
+
+    public static string FormattableAtOnce(int a, string? b) => FormattableStringFactory.Create("{1}{0}{1}", a, a < 0 ? "-" : b).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>What is written into the array last stands in the text, whatever else the method calls.</summary>
+    public static string FormatOfARowInAVariable(int a, string? b)
+    {
+        object?[] row = [a, b];
+        object?[] same = row;
+        string twice = Doubled(b);
+        same[1] = twice.Length > 4 ? "!" : b;
+        return string.Format("{0}{1}", row) + twice;
+    }
+
+    /// <summary>An array says no more of itself than its type.</summary>
+    public static string FormatOfArrays(int a, string[]? b) => string.Format("{0} {1}", new int[a & 3], b);
 
     public static string FormatOfAClassOfTheProgram(ShownNumber? a, NamedNumber b) => string.Format("{0} {1}", a, b);
 
@@ -492,6 +558,81 @@ public static class HalfMadeTextSamples
     public static string OfAnyProvider(IFormatProvider? a, int b) => b.ToString(a);
 
     public static string FormatThatIsGiven(string? format, int a) => string.Format(format!, a);
+
+    /// <summary>Who has the array can write to it.</summary>
+    public static string FormatOfAnArrayThatOthersHave(int a, string? b)
+    {
+        object?[] row = [a, b];
+        Turn(row);
+        return string.Format("{0}{1}", row) + string.Format("{0}{1}", WithItself(new object?[2], a));
+    }
+
+    public static string FormatOfOneOfTwoArrays(int a, int b, string? c) => string.Format("{0}{1}", a < b ? new object?[] { a, c } : new object?[] { c, b }) + string.Format("{0}", a < b ? new object?[] { a } : new object?[] { b });
+
+    public static string FormattableOfAnyCulture(bool isInvariant, int a, string? b)
+    {
+        FormattableString all = $"{(a < 0 ? "-" : b)}{a}";
+        return all.ToString(isInvariant ? CultureInfo.InvariantCulture : null);
+    }
+
+    /// <summary>Who has the object can write to its array.</summary>
+    public static string FormattableThatOthersHave(int a, string? b)
+    {
+        FormattableString all = $"{a}{b}";
+        string first = Turned(all).ToString(CultureInfo.InvariantCulture);
+        return first + FormattableString.Invariant(all) + FormattableString.Invariant(Turned($"{b}{a}"));
+    }
+
+    private static FormattableString Turned(FormattableString all)
+    {
+        Turn(all.GetArguments());
+        return all;
+    }
+
+    private static void Turn(object?[] row) => (row[0], row[1]) = (row[1], row[0]);
+
+    private static object?[] WithItself(object?[] row, int a)
+    {
+        row[0] = a;
+        row[1] = row;
+        return row;
+    }
+
+    /// <summary>The array has two names, and is written to under the second one.</summary>
+    public static string FormatOfAnArrayWithTwoNames(bool isFirst, int a, string? b)
+    {
+        object?[] row = [a, b], other = [b, a];
+        object?[] one = isFirst ? row : other;
+        one[0] = "new";
+        return string.Format("{0}{1}", row) + string.Format("{0}{1}", other);
+    }
+
+    public static string FormatOfAnArrayThatIsReferredTo(int a, string? b)
+    {
+        object?[] row = [a, b], inside = [row];
+        ref object? first = ref row[0];
+        first = b;
+        ((object?[])inside[0]!)[1] = "inside";
+        return string.Format("{0}{1}", row);
+    }
+
+    public static string FormatOfAnArrayInALoop(int a, string? b)
+    {
+        object?[] row = [a, b];
+        string all = "";
+        for (int i = 0; i < 3; i++)
+        {
+            all += string.Format("{0}{1}", row);
+            row[0] = all;
+        }
+        return all;
+    }
+
+    public static string FormatOfTwoOrThree(int a, string? b)
+    {
+        object?[] row = a < 0 ? [b, "-"] : [b, "+", b];
+        return string.Format("{1}{0}", row);
+    }
 
     public static string FormatWithoutItsObject(int a)
     {
