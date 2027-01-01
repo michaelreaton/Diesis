@@ -36,6 +36,14 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 
+**One way of checking for everybody.** `diesis --arena-export`, the command for the Lean Kernel Arena, checked a file in another order than
+`diesis --check-export`: the first thread began alone, and in a large file types were admitted ahead of the checks that they rest on. So what the Arena measures was not
+what you got. Now every command does what only that one did, and `--arena-export` differs in two things: it reads some old and handmade first lines that the Arena's tests have, and
+it prints less about a file that is accepted. On a sample of 100,000 declarations of Mathlib, `--check-export` with eight workers now takes 11.6 billion instructions in place of
+14.2, and 2.4 GB of memory in place of 2.3 (the middle of four runs each, in turn, Lean 4.36.0, native build). With one worker nothing changes.
+`DIESIS_FIRST_THREAD_STEPS=0` still hands out all work to the threads from the first step on.
+`scripts/arena-check.sh` runs the same program with the same command for every file and no longer has modes. `DIESIS_ARENA_LATENCY` does nothing now.
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as

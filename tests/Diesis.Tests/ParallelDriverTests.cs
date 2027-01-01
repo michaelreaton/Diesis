@@ -63,6 +63,8 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     protected override void DisposeCore()
     {
         CheckExport.BeforeDeclarationForTesting = null;
+        CheckExport.FirstThreadStepsForTesting = null;
+        Environment.SetEnvironmentVariable("DIESIS_FIRST_THREAD_STEPS", null);
         Environment.SetEnvironmentVariable("DIESIS_JOBS", null);
         Environment.SetEnvironmentVariable("DIESIS_FUEL", null);
         Directory.Delete(_dir, recursive: true);
@@ -101,6 +103,7 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         }
         string path = WriteExport("counted.ndjson", [.. lines]);
         TextWriter before = Console.Out;
+        CheckExport.FirstThreadStepsForTesting = 0;
         for (int turn = 0; turn < 100; turn++)
         {
             using var report = new ReportThatFailsOnce { NewLine = "\n" };
@@ -420,7 +423,10 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.Equal(1, single);
         Assert.Contains("VERDICT   rejected: 2 declaration(s) are not valid", reference, StringComparison.Ordinal);
 
+        // The threads check this small file from its start.
+        Environment.SetEnvironmentVariable("DIESIS_FIRST_THREAD_STEPS", "0");
         (int Exit, string Out)? run = OwnProcess.Run("--check-export", path, "--jobs", "2");
+        Environment.SetEnvironmentVariable("DIESIS_FIRST_THREAD_STEPS", null);
 
         Assert.True(run is not null, $"The check on 2 threads did not end within {OwnProcess.Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;

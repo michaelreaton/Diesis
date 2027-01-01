@@ -1840,7 +1840,7 @@ short by one.
    may not see. Where a session goes back (next item) the noted place is only a bound, as a list of arguments
    has one place for all of them; there the answer is found once more and compared. That build is for tests only: it is slower and gives the same verdicts.
 
-   In the last round of a large file with `--arena-export` a session may also go on with a
+   In the last round of a large file a session may also go on with a
    declaration from an earlier place (`AnyPlace`). Nothing kept says what it has read, so this
    needs a proof: before the round `TypeChecker.NamesOnlyEarlierConstants` goes over the terms and
    says yes only if every registered declaration comes after every constant that any term up to its
@@ -2780,13 +2780,15 @@ passed the file is accepted. On Mathlib with 8 threads 100,915 of the 714,690 re
 declarations are checked before an admission (97,466 in 470 rounds on the threads, 3,449 in
 1,603 rounds on the first thread) and 613,775 in the last round.
 
-**A run starts on one thread.** With `--arena-export` the first thread checks
+**A run starts on one thread.** The first thread checks
 the first 131,072 steps of a run itself, or what it gets through in one second,
 and up to 262,144 steps or one second of each later round but the last. The
 rest of a round goes to the workers. A small file is finished before eight
 checkers and their tables would have been built. The limits decide where a
 declaration is checked, never whether. `DIESIS_FIRST_THREAD_STEPS=0` hands out
-every round from its start. `--check-export` always does.
+every round from its start. Up to 2.3.0 only `--arena-export` ran like this, and
+`--check-export` handed out every round from its start. Now both run in the same way,
+and `--arena-export` only reads more forms of the first line (`CheckHost.ReadsArenaHeaders`).
 
 **What an admission reads.** An admission checks terms, and a check can run on without end
 against a declaration that is not well typed: with `loop : Type := (fun x => x x) (fun x => x x)`
@@ -2823,7 +2825,7 @@ It decides when a declaration is checked and never whether, and a wrong one meet
 This order is used with the value kernel where the first thread checks the start of each round
 itself. Where every round is handed out from its start, more rounds would only mean more forks.
 
-**Admissions ahead of checks.** With `--arena-export` and the value kernel, an admission does not
+**Admissions ahead of checks.** With the value kernel, an admission does not
 wait in a file of more than 2^20 terms, or once the first thread has used up its share. Everything
 registered is then checked in the last round, where the threads share it best.
 Such an admission is an attempt, opened by `BeginAdmissionAhead`, and it may read pending
@@ -3040,7 +3042,7 @@ limit or a session length set by the caller leaves the default. A worker that ca
 room goes on with a session of the default length. The pieces in which related declarations lie
 together (`RelatedOrder`) do not grow with it.
 
-Outside the Arena's mode, short rounds come before the last one, some 500 on Mathlib. A worker
+With `DIESIS_FIRST_THREAD_STEPS=0`, short rounds come before the last one, some 500 on Mathlib. A worker
 clears its table of values after each, all of it, however little a round has used. So its tables
 start small in these rounds (`TypeChecker.ShortRounds`), and for the last round it makes a new
 checker with the room. With sessions of the default length it keeps one checker for all rounds:
@@ -3078,8 +3080,8 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
 **Handing out a round.** Adjacent declarations share terms, and what one thread found about them
 another would find again. So with the value kernel each worker takes its whole share of what is
 left as one consecutive piece (`RoundPieces`). In the last round, which holds most of a large
-file, a worker with nothing left takes the back half of the longest piece still open. With `--arena-export`
-the pieces of the last round are measured by the terms of their declarations and not by their number. The rounds
+file, a worker with nothing left takes the back half of the longest piece still open. Where admissions run ahead
+of the checks, the pieces of the last round are measured by the terms of their declarations and not by their number. The rounds
 before it are too short to gain from that. The term kernel takes a quarter of a share, at most 16
 declarations, and halves nothing. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel.
 

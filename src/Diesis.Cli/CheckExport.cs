@@ -90,6 +90,12 @@ public static class CheckExport
     internal static long? FirstThreadMsForTesting { get; set; }
 
     /// <summary>
+    /// Set by a test in place of <see cref="DefaultFirstThreadSteps"/>. Zero hands out every round from its start, so that a small
+    /// file is checked by several threads too.
+    /// </summary>
+    internal static long? FirstThreadStepsForTesting { get; set; }
+
+    /// <summary>
     /// The largest the reader's term table may grow, when set. Tests use a small table to reach
     /// what a file with more distinct terms than the real one holds does.
     /// </summary>
@@ -411,12 +417,12 @@ public static class CheckExport
         => RunWithJobs("", 10, budget, null, 1, replay);
 
     internal static int RunCli(
-        string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false, CheckHost? host = null)
+        string path, GateOptions? gate, int jobs, long? memoryLimit, CheckHost? host = null)
     {
         // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
         // The stack's untouched virtual pages are not resident memory.
         return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
-            ? RunWithJobs(path, 10, budget, gate, jobs, host ?? CheckHost.CommandLine, arena)
+            ? RunWithJobs(path, 10, budget, gate, jobs, host ?? CheckHost.CommandLine)
             : ResourceGuard.ResourceLimitExitCode);
     }
 
@@ -609,9 +615,9 @@ public static class CheckExport
 
     /// <summary>
     /// The steps the checks before the first round on several threads may take on the thread
-    /// that admits, in the Arena's mode, unless <c>DIESIS_FIRST_THREAD_STEPS</c> says
-    /// otherwise. About what starting the threads and their checkers costs, so a file that
-    /// takes fewer never pays for them, and one that takes more pays little more than before.
+    /// that admits, unless <c>DIESIS_FIRST_THREAD_STEPS</c> says otherwise. About what starting
+    /// the threads and their checkers costs, so a file that takes fewer never pays for them, and
+    /// one that takes more pays little more than before.
     /// </summary>
     internal const long DefaultFirstThreadSteps = 1 << 17;
 
@@ -709,9 +715,6 @@ public static class CheckExport
     // Up to this many terms a file is swept for what its admissions can reach, and begins on the
     // first thread. A larger one needs the threads, so its admissions do not wait for checks.
     private const int SweptTerms = 1 << 20;
-
-    // The parallel decoder repays its threads and buffers only on files larger than this.
-    private const long SequentialReadBytes = 16 * 1024 * 1024;
 
     // The term kernel retains its measured chunk size. Value workers can share
     // the checked types of adjacent declarations over much longer runs.
@@ -857,7 +860,7 @@ public static class CheckExport
     /// after it was accepted, so it can refuse one that several threads checked.
     /// </remarks>
     private static int RunWithJobs(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host, bool arena = false)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host)
     {
         if (jobs > 1)
         {
@@ -872,7 +875,7 @@ public static class CheckExport
             }
             else
             {
-                if (RunCore(path, reportTop, null, gateOptions, jobs, host, arena) is { } accepted)
+                if (RunCore(path, reportTop, null, gateOptions, jobs, host) is { } accepted)
                     return accepted;
 
                 host.ThrowIfStopped();
@@ -885,7 +888,7 @@ public static class CheckExport
             }
         }
 
-        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, host, arena)
+        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, host)
                ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
     }
 
@@ -1282,7 +1285,7 @@ public static class CheckExport
         var forks = new TypeChecker?[jobs];
         var arenas = new ExprArena?[jobs];
         // The value kernel keeps what it finds over a long run of declarations.
-        // The last round of the Arena's mode is cut as rarely as it can be.
+        // The last round is cut as rarely as it can be, unless every round is handed out from its start.
         uint[]? work = null;
         long stepsEach = long.MaxValue;
         bool anyPlace = false;
@@ -1436,12 +1439,12 @@ public static class CheckExport
     /// on several threads decided nothing and the file must be checked on one.
     /// </summary>
     private static int? RunCore(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host, bool arena)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host)
     {
         var roundThreads = new RoundThreadsOwner();
         try
         {
-            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, host, arena);
+            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, host);
         }
         finally
         {
@@ -1451,7 +1454,7 @@ public static class CheckExport
 
     private static int? RunCore(
         string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs,
-        RoundThreadsOwner roundThreads, CheckHost host, bool arena)
+        RoundThreadsOwner roundThreads, CheckHost host)
     {
         if (ReadLimitSettings(host) is not { } limits)
             return ExitUsage;
@@ -1511,19 +1514,15 @@ public static class CheckExport
                 ResourceBudget = resourceBudget,
                 RequireMatchingToolchain = true,
                 IsExcerpt = part?.IsExcerpt == true,
-                ArenaHeaders = arena,
+                ArenaHeaders = host.ReadsArenaHeaders,
                 RequireSequentialIndices = false,
                 TermTableSlots = TermTableSlotsForTesting,
 
                 // The vector scanner can enter bulk records directly without
                 // building a queue of decoded copies. Keep parallel decoding
                 // where we need the general reader or the scalar scanner.
-                // The opt-in Arena latency run spends more CPU to overlap
-                // decoding with ordered insertion on a cold process.
                 DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
-                    || (arena && host.Setting("DIESIS_ARENA_LATENCY") == "1")
-                    || (!System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated
-                        && !(arena && new FileInfo(path).Length is > 0 and < SequentialReadBytes))),
+                    || !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated),
                 DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                 InternLoadedNodes = internLoaded,
                 NumberAhead = jobs > 1,
@@ -1824,9 +1823,9 @@ public static class CheckExport
         // steps together. What is left of the round goes to the threads. Later rounds may take
         // a few steps here first, except the last, which holds most of a large file.
         // The steps decide and not the size of the file: a short one can hold a long check.
-        long firstThreadSteps = limits.FirstThreadSteps ?? (arena ? DefaultFirstThreadSteps : 0);
+        long firstThreadSteps = limits.FirstThreadSteps ?? FirstThreadStepsForTesting ?? DefaultFirstThreadSteps;
         long roundFirstSteps = Math.Min(
-            limits.FirstThreadSteps ?? (arena ? long.MaxValue : 0),
+            limits.FirstThreadSteps ?? FirstThreadStepsForTesting ?? long.MaxValue,
             tc.UseValueChecker ? RoundFirstSteps : RoundFirstStepsOfTermKernel);
         long roundFirstMs = tc.UseValueChecker ? RoundFirstMs : RoundFirstMsOfTermKernel;
         bool timed = limits.FirstThreadSteps is null;
@@ -1836,11 +1835,11 @@ public static class CheckExport
         // Where the threads are needed anyway, what is admitted in full is admitted before all
         // it can read is checked, and those checks are left to the last round, where the threads
         // share them in file order. A small file never gets there.
-        bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
+        bool mayAdmitAhead = onThreads && tc.UseValueChecker && roundFirstSteps > 0;
         bool largeFile = file.Exprs.Count > SweptTerms;
-        // The Arena's mode has no round before the last on a large file. Where no session is longer
-        // than the default one, all rounds go on in the same tables.
-        tc.ShortRounds = onThreads && !arena && tc.ValueRoom != 0;
+        // A large file has no round before the last, unless every round is handed out from its start.
+        // Where no session is longer than the default one, all rounds go on in the same tables.
+        tc.ShortRounds = onThreads && !mayAdmitAhead && tc.ValueRoom != 0;
         OrderAhead? orderAhead = null;
         if (mayAdmitAhead && largeFile)
         {
@@ -2688,7 +2687,7 @@ public static class CheckExport
         // The Arena reads the exit status. An accepted file gets only the lines that the
         // measuring scripts read: compiling and formatting the full report costs more
         // than checking a small file does. --check-export prints all of it.
-        bool brief = !host.WantsReport || ((arena || part is not null) && failed == 0 && budget == 0);
+        bool brief = !host.WantsReport || ((host.ReadsArenaHeaders || part is not null) && failed == 0 && budget == 0);
         if (brief) ReportEssentials();
         else ReportWork();
         if (budgetNames.Count > 0)
