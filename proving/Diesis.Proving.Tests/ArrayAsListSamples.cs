@@ -93,6 +93,19 @@ internal static class ArrayAsListSamples
         return ((IList<int>)(object)all)[0] + (int)(all[1] >> 28);
     }
 
+    /// <summary>An array of whole numbers stands for one of the same numbers with a sign or without. To .NET a <c>bool</c> and a <c>char</c> are none, and a <c>nint</c> is no <c>long</c>.</summary>
+    public static int StandsForNumbers()
+    {
+        object numbers = new uint[1], addresses = new nint[1], days = new System.DayOfWeek[1], truths = new bool[1], letters = new char[1];
+        return (numbers is int[] ? 1 : 0) + (addresses is long[] ? 2 : 0) + (days is uint[] ? 4 : 0) + (truths is byte[] ? 8 : 0) + (letters is ushort[] ? 16 : 0) + (numbers is float[] ? 32 : 0) + (numbers is long[] ? 64 : 0) + (addresses is nuint[] ? 128 : 0);
+    }
+
+    public static int StandsForObjects()
+    {
+        object dogs = new Dog[1], animals = new Animal[1], rows = new int[1][], words = new string[1][];
+        return (dogs is Animal[] ? 1 : 0) + (animals is Dog[] ? 2 : 0) + (rows is uint[][] ? 4 : 0) + (rows is object[] ? 8 : 0) + (words is object[][] ? 16 : 0) + (rows is object[][] ? 32 : 0) + (dogs is object[] ? 64 : 0);
+    }
+
     /// <summary>A list of numbers cannot be written to, as it cannot grow. Behind the older interface an array says something else.</summary>
     public static int SaysWhetherItIsOnlyRead() => (((ICollection<int>)new int[1]).IsReadOnly ? 1 : 0) + (((IList)new int[1]).IsReadOnly ? 2 : 0) + (((IList)new int[1]).IsFixedSize ? 4 : 0);
 

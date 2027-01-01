@@ -139,6 +139,7 @@ internal sealed partial class MemoryTranslator
             if (IsBelow(exact, type)) return _values.True;
             if (!CanBe(exact, type)) return _values.False;
         }
+        if (ExactOf(number, state) is { } array && IsArrayLike(array, type)) return _values.True;
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);
@@ -253,17 +254,18 @@ internal sealed partial class MemoryTranslator
         if (array is not { Kind: CilTypeKind.Array, Element: { } of } || above is not { Kind: CilTypeKind.Array, Element: { } wanted }) return false;
         if (CodeLibrary.IsOne(of, wanted)) return true;
         if (!CodeTypes.IsStruct(of) && !CodeTypes.IsStruct(wanted)) return IsBelow(of, wanted) || IsArrayLike(of, wanted);
-        return BytesOfInteger(of) is var size && size > 0 && size == BytesOfInteger(wanted);
+        return WholeNumberOf(of) is { } number && number == WholeNumberOf(wanted);
     }
 
-    /// <summary>How many bytes a whole number has, or an enum of it, and 0 for anything else. To .NET a <c>char</c> and a <c>bool</c> are none.</summary>
-    private static int BytesOfInteger(CilType type) => CodeTypes.Underlying(type) is not { Kind: CilTypeKind.Primitive } number ? 0 : number.Primitive switch
+    /// <summary>The number with a sign that stands for a whole number, or for an enum of it, and null for anything else. To .NET a <c>char</c> and a <c>bool</c> are none, and a <c>nint</c> is no <c>long</c>, though it has as many bytes.</summary>
+    private static PrimitiveTypeCode? WholeNumberOf(CilType type) => CodeTypes.Underlying(type) is not { Kind: CilTypeKind.Primitive } number ? null : number.Primitive switch
     {
-        PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte => 1,
-        PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 => 2,
-        PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 => 4,
-        PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 or PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr => 8,
-        _ => 0,
+        PrimitiveTypeCode.SByte or PrimitiveTypeCode.Byte => PrimitiveTypeCode.SByte,
+        PrimitiveTypeCode.Int16 or PrimitiveTypeCode.UInt16 => PrimitiveTypeCode.Int16,
+        PrimitiveTypeCode.Int32 or PrimitiveTypeCode.UInt32 => PrimitiveTypeCode.Int32,
+        PrimitiveTypeCode.Int64 or PrimitiveTypeCode.UInt64 => PrimitiveTypeCode.Int64,
+        PrimitiveTypeCode.IntPtr or PrimitiveTypeCode.UIntPtr => PrimitiveTypeCode.IntPtr,
+        _ => null,
     };
 
     /// <summary>The types of the declaration of another one that a class is derived from or has as interfaces, when they can be that one or can stand for it.</summary>

@@ -59,6 +59,9 @@ internal sealed partial class WhoDecides
     /// <summary>One of the things that a value can be.</summary>
     private sealed class Thing
     {
+        /// <summary>Which one it is of all that there are.</summary>
+        public int Id { get; set; }
+
         /// <summary>Whether it is an object that came from outside, or anything that is in one.</summary>
         public bool IsOutside { get; init; }
 
@@ -124,7 +127,7 @@ internal sealed partial class WhoDecides
         public override int GetHashCode() => HashCode.Combine(Assembly, Field, Owner.Text, Holder, IsByNet, IsByType);
     }
 
-    private static readonly Thing s_outside = new() { IsOutside = true }, s_anyNumber = new();
+    private static readonly Thing s_outside = new() { IsOutside = true }, s_anyNumber = new() { Id = 1 };
 
     private readonly Dictionary<object, Thing> _things = [];
 
@@ -152,7 +155,13 @@ internal sealed partial class WhoDecides
 
     private Thing Once(object key, Func<Thing> make)
     {
-        if (!_things.TryGetValue(key, out Thing? known)) _things.Add(key, known = make());
+        if (_things.TryGetValue(key, out Thing? known)) return known;
+        known = make();
+        known.Id = _all.Count;
+        _all.Add(known);
+        _things.Add(key, known);
+        if (known.Number is not null) _numbers.Add(known);
+        if (known.IsObject) _objects.Add(known);
         return known;
     }
 
@@ -213,54 +222,58 @@ internal sealed partial class WhoDecides
 
     private readonly record struct Node(NodeKind Kind, Instance? In = null, object? Of = null, long Cell = 0, int Leaf = 0);
 
-    private sealed class Place
+    private sealed class Place(Node node, ThingSet things)
     {
-        public HashSet<Thing> Things { get; } = [];
+        public Node Node { get; } = node;
 
-        public HashSet<Node> AskedBy { get; } = [];
+        public ThingSet Things { get; set; } = things;
+
+        public HashSet<Place> AskedBy { get; } = [];
 
         public bool IsWaiting { get; set; }
     }
 
     private readonly Dictionary<Node, Place> _places = [];
-    private readonly Queue<Node> _waiting = [];
-    private Node? _now;
+    private readonly Queue<Place> _waiting = [];
+    private Place? _now;
 
     private Place PlaceOf(Node node)
     {
         if (_places.TryGetValue(node, out Place? place)) return place;
-        _places.Add(node, place = new Place());
-        if (node.Kind is not (NodeKind.Parameter or NodeKind.Cell or NodeKind.Everywhere or NodeKind.Given or NodeKind.Runs)) Wait(node, place);
+        _places.Add(node, place = new Place(node, new ThingSet(_all)));
+        if (node.Kind is not (NodeKind.Parameter or NodeKind.Cell or NodeKind.Everywhere or NodeKind.Given or NodeKind.Runs)) Wait(place);
         return place;
     }
 
-    private void Wait(Node node, Place place)
+    private void Wait(Place place)
     {
         if (place.IsWaiting) return;
         place.IsWaiting = true;
-        _waiting.Enqueue(node);
+        _waiting.Enqueue(place);
     }
 
     /// <summary>What is in a place by now. Who asks is asked again when more comes.</summary>
-    private HashSet<Thing> Ask(Node node)
+    private ThingSet Ask(Node node)
     {
         Place place = PlaceOf(node);
         if (_now is { } now) place.AskedBy.Add(now);
         return place.Things;
     }
 
-    private void Add(Node node, IEnumerable<Thing> things)
+    private void Add(Node node, params IEnumerable<Thing> things) => Add(node, things as ThingSet ?? SetOf(things));
+
+    private void Add(Node node, ThingSet things)
     {
         Place place = PlaceOf(node);
-        bool isMore = false;
-        foreach (Thing one in things) if (!(one.Number is not null && place.Things.Contains(s_anyNumber))) isMore |= place.Things.Add(one);
-        if (!isMore) return;
-        if (place.Things.Count > MostNumbers && place.Things.Count(static t => t.Number is not null) > MostNumbers)
+        // Where it can be any number, one of them says nothing more.
+        if (place.Things.Contains(s_anyNumber) || things.Contains(s_anyNumber)) things = things.Without(_numbers);
+        if (!place.Things.UnionWith(things)) return;
+        if (place.Things.Count > MostNumbers && place.Things.And(_numbers).Count > MostNumbers)
         {
-            place.Things.RemoveWhere(static t => t.Number is not null);
+            place.Things = place.Things.Without(_numbers);
             place.Things.Add(s_anyNumber);
         }
-        foreach (Node one in place.AskedBy) Wait(one, _places[one]);
+        foreach (Place one in place.AskedBy) Wait(one);
     }
 
     // ---- the methods ----------------------------------------------------------------------
@@ -285,7 +298,11 @@ internal sealed partial class WhoDecides
     private readonly CilMethod _user;
     private readonly IReadOnlyList<CilType> _ofUser;
 
-    private WhoDecides(CilMethod method, bool isCloser) => (_library, _isCloser, _user, _ofUser) = (method.Assembly.Library, isCloser, method.With(null), AnyClass.ParametersOf(method.With(null)));
+    private WhoDecides(CilMethod method, bool isCloser)
+    {
+        (_library, _isCloser, _user, _ofUser) = (method.Assembly.Library, isCloser, method.With(null), AnyClass.ParametersOf(method.With(null)));
+        (_numbers, _objects) = (new ThingSet(_all), new ThingSet(_all));
+    }
 
     /// <summary>What was found out about a method.</summary>
     /// <param name="Calls">Its unknown calls and those of all that it calls.</param>
@@ -331,12 +348,12 @@ internal sealed partial class WhoDecides
         // The names of its types stand for themselves.
         for (int i = 0; i < first.Summary.Model.Parameters.Count; i++) if (first.Summary.Model.Parameters[i].Type == ModelType.Bits64) Add(new Node(NodeKind.Parameter, first, null, i), [Outside(first.Summary.Model.Notes!.Given.GetValueOrDefault(first.Summary.Model.Parameters[i]))]);
         int rounds = 0;
-        while (_waiting.TryDequeue(out Node node))
+        while (_waiting.TryDequeue(out Place? place))
         {
             if (++rounds > MostRounds) return Answer.Nothing with { Calls = [.. open.Select(static c => new OpenCall(c, Decider.Code, "more than is followed"))] };
-            _places[node].IsWaiting = false;
-            _now = node;
-            Look(node);
+            place.IsWaiting = false;
+            _now = place;
+            Look(place.Node);
         }
         _now = null;
         var found = new Dictionary<MemoryCallStep, OpenCall>();
@@ -415,7 +432,7 @@ internal sealed partial class WhoDecides
 
     private void Look(Node node)
     {
-        var found = new HashSet<Thing>();
+        var found = new ThingSet(_all);
         switch (node.Kind)
         {
             case NodeKind.Value:
@@ -429,7 +446,8 @@ internal sealed partial class WhoDecides
                 break;
             case NodeKind.InHands:
                 found.UnionWith(Ask(new Node(NodeKind.Given)));
-                foreach (Thing one in Ask(node).ToArray()) for (int leaf = 0; leaf < 3; leaf++) found.UnionWith(Ask(new Node(NodeKind.Cell, null, one, AllCells, leaf)).Where(static t => t.IsObject));
+                foreach (Thing one in Ask(node).ToArray()) for (int leaf = 0; leaf < 3; leaf++) found.UnionWith(Ask(new Node(NodeKind.Cell, null, one, AllCells, leaf)));
+                found = found.And(_objects);
                 break;
             case NodeKind.Change:
                 Change(node.In!, (ModelValue)node.Of!);
@@ -441,7 +459,7 @@ internal sealed partial class WhoDecides
         Add(node, found);
     }
 
-    private void LookAtValue(Instance @in, ModelValue value, int leaf, HashSet<Thing> found)
+    private void LookAtValue(Instance @in, ModelValue value, int leaf, ThingSet found)
     {
         ModelSummary summary = @in.Summary;
         if (value.Operation == ModelOperation.Select)
@@ -457,7 +475,7 @@ internal sealed partial class WhoDecides
     }
 
     /// <summary>What a call gives, or with what it ends.</summary>
-    private void Results(Instance @in, MemoryCallStep call, NodeKind kind, int leaf, HashSet<Thing> found)
+    private void Results(Instance @in, MemoryCallStep call, NodeKind kind, int leaf, ThingSet found)
     {
         if (call.Unknown is not null)
         {
@@ -489,7 +507,7 @@ internal sealed partial class WhoDecides
     /// <param name="leaf">For one with more parts, which.</param>
     /// <param name="found">Is given what it can be.</param>
     /// <param name="memory">The memory in which it is used.</param>
-    private void Collect(Instance @in, ModelValue value, int leaf, HashSet<Thing> found, ModelValue? memory)
+    private void Collect(Instance @in, ModelValue value, int leaf, ThingSet found, ModelValue? memory)
     {
         switch (value.Operation)
         {
@@ -510,7 +528,7 @@ internal sealed partial class WhoDecides
                 return;
             case ModelOperation.Add:
             {
-                HashSet<Thing> a = Things(@in, memory, value.Arguments[0]), b = Things(@in, memory, value.Arguments[1]);
+                ThingSet a = Things(@in, memory, value.Arguments[0]), b = Things(@in, memory, value.Arguments[1]);
                 if (a.Count * b.Count <= MostNumbers && a.Concat(b).All(static t => t.Number is not null)) foreach (Thing x in a) foreach (Thing y in b) found.Add(NumberOf(unchecked(x.Number!.Value + y.Number!.Value)));
                 else found.Add(s_anyNumber);
                 return;
@@ -527,7 +545,7 @@ internal sealed partial class WhoDecides
         }
     }
 
-    private void Calculated(Instance @in, ModelValue value, int leaf, HashSet<Thing> found, ModelValue? memory)
+    private void Calculated(Instance @in, ModelValue value, int leaf, ThingSet found, ModelValue? memory)
     {
         string name = ModelSummary.NameOf(value);
         switch (name)
@@ -604,10 +622,10 @@ internal sealed partial class WhoDecides
         => @in.Summary.Model.Notes!.Types.TryGetValue(name, out CilType? type) ? Put(type, @in).Text : name.Name ?? string.Concat(name.Arguments.Select(a => TextOf(@in, a)));
 
     /// <summary>What a change of a memory makes, and for a delegate of a virtual method, one for each class that its object can have. Who decides about that object also decides what the delegate runs.</summary>
-    private HashSet<Thing> Made(Instance @in, ModelValue change)
+    private ThingSet Made(Instance @in, ModelValue change)
     {
-        if (VirtualAt(@in, change) is not { } code) return [MadeBy(@in, change)];
-        var found = new HashSet<Thing>();
+        if (VirtualAt(@in, change) is not { } code) return SetOf(MadeBy(@in, change));
+        var found = new ThingSet(_all);
         foreach ((Thing one, CilType? type) in Holding(@in, change, code))
         {
             if (type is null) found.Add(one);
@@ -657,25 +675,23 @@ internal sealed partial class WhoDecides
     /// <param name="memory">The memory in which it is used, as far as it says something of it.</param>
     /// <param name="value">The value.</param>
     /// <param name="leaf">For one with more parts, which.</param>
-    private HashSet<Thing> Things(Instance @in, ModelValue? memory, ModelValue value, int leaf = 0)
+    private ThingSet Things(Instance @in, ModelValue? memory, ModelValue value, int leaf = 0)
     {
-        var found = new HashSet<Thing>();
+        var found = new ThingSet(_all);
         Collect(@in, value, leaf, found, memory);
-        if (!found.Any(static t => t.Parameter is not null)) return found;
-        var all = new HashSet<Thing>();
-        foreach (Thing one in found)
-        {
-            if (one.Parameter is { } parameter) all.UnionWith(Ask(new Node(NodeKind.Parameter, @in, null, parameter)));
-            else all.Add(one);
-        }
+        Thing[] parameters = [.. found.Where(static t => t.Parameter is not null)];
+        if (parameters.Length == 0) return found;
+        ThingSet all = found.Without(SetOf(parameters));
+        foreach (Thing one in parameters) all.UnionWith(Ask(new Node(NodeKind.Parameter, @in, null, one.Parameter!.Value)));
         return all;
     }
 
     // ---- what stands in objects -----------------------------------------------------------
 
-    private void Read(Instance @in, ModelValue value, int leaf, HashSet<Thing> found)
+    private void Read(Instance @in, ModelValue value, int leaf, ThingSet found)
     {
         CilType? owner = @in.Summary.Model.Notes!.Fields.TryGetValue(value, out (CodeAssembly, FieldDefinitionHandle, CilType Owner) field) ? Put(field.Owner, @in) : null;
+        ThingSet? cells = null, inHands = null;
         foreach (Thing on in Things(@in, value.Arguments[0], value.Arguments[1]).SelectMany(t => WithType(t, owner)))
         {
             if (on.IsOutside) FromOthers(@in, value, Holder.Outside, found, on);
@@ -689,8 +705,8 @@ internal sealed partial class WhoDecides
             {
                 if (owner is not null && !CodeTypes.IsStruct(owner) && on.Classes.Length > 0 && !on.Classes.Any(c => MayBe(c.Type, owner))) continue;
                 Holder holder = on.IsStatics ? Holder.Statics : on.HasOnlyTheirs ? Holder.Outside : on.HoldsTheirs ? Holder.OfOutside : Holder.Code;
-                bool isInHands = Ask(new Node(NodeKind.InHands)).Contains(on);
-                foreach (Thing cell in Things(@in, value.Arguments[0], value.Arguments[2]))
+                bool isInHands = (inHands ??= Ask(new Node(NodeKind.InHands))).Contains(on);
+                foreach (Thing cell in cells ??= Things(@in, value.Arguments[0], value.Arguments[2]))
                 {
                     // A place that came from somewhere else. The class of the object says which field it is.
                     FieldOf? at = owner is null ? FieldIn(on, cell) : null;
@@ -703,10 +719,11 @@ internal sealed partial class WhoDecides
                     }
                     else found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AllCells, leaf)));
                 }
-                found.UnionWith(Ask(new Node(NodeKind.Everywhere)));
                 if (on.Blank is { } blank) found.Add(blank);
             }
         }
+        // What is written to where nobody knows can stand in each of them.
+        if (cells is not null) found.UnionWith(Ask(new Node(NodeKind.Everywhere)));
     }
 
     /// <param name="Assembly">Where the field is declared.</param>
@@ -801,15 +818,16 @@ internal sealed partial class WhoDecides
         Code,
     }
 
-    private readonly Dictionary<(Instance In, ModelValue Value, Holder Holder, Thing? On, FieldOf? At), HashSet<Thing>> _fromOthers = [];
+    private readonly Dictionary<(Instance In, ModelValue Value, Holder Holder, Thing? On, FieldOf? At), Thing[]> _fromOthers = [];
 
     /// <summary>The same, which is found out once.</summary>
-    private void FromOthers(Instance @in, ModelValue value, Holder holder, HashSet<Thing> found, Thing? on = null, FieldOf? at = null)
+    private void FromOthers(Instance @in, ModelValue value, Holder holder, ThingSet found, Thing? on = null, FieldOf? at = null)
     {
-        if (!_fromOthers.TryGetValue((@in, value, holder, on, at), out HashSet<Thing>? known))
+        if (!_fromOthers.TryGetValue((@in, value, holder, on, at), out Thing[]? known))
         {
-            FindFromOthers(@in, value, holder, known = [], on, at);
-            _fromOthers.Add((@in, value, holder, on, at), known);
+            var all = new ThingSet(_all);
+            FindFromOthers(@in, value, holder, all, on, at);
+            _fromOthers.Add((@in, value, holder, on, at), known = [.. all]);
         }
         found.UnionWith(known);
     }
@@ -821,7 +839,7 @@ internal sealed partial class WhoDecides
     /// <param name="found">Is given what it can be.</param>
     /// <param name="on">The object.</param>
     /// <param name="at">The field, when the code that reads does not name it and the object says which one it is.</param>
-    private void FindFromOthers(Instance @in, ModelValue value, Holder holder, HashSet<Thing> found, Thing? on, FieldOf? at)
+    private void FindFromOthers(Instance @in, ModelValue value, Holder holder, ThingSet found, Thing? on, FieldOf? at)
     {
         bool isByNet = on?.IsByNet == true;
         ModelNotes notes = @in.Summary.Model.Notes!;
@@ -933,15 +951,18 @@ internal sealed partial class WhoDecides
         static bool IsOnly(CilType one) => one is { Kind: CilTypeKind.Other, Element: null } || (one.Kind == CilTypeKind.Primitive && CodeTypes.IsStruct(one)) || (one.Kind == CilTypeKind.Generic && CodeTypes.IsStruct(one) && HasOnlyParameters(one));
     }
 
-    private void Put(IEnumerable<Thing> targets, IReadOnlyCollection<Thing> cells, int leaf, IReadOnlyCollection<Thing> things)
+    private void Put(IEnumerable<Thing> targets, IReadOnlyCollection<Thing> cells, int leaf, params IEnumerable<Thing> things)
     {
+        ThingSet all = things as ThingSet ?? SetOf(things);
+        bool isGiven = false;
         foreach (Thing target in targets)
         {
-            if (target.IsOutside || target.IsShared) Add(new Node(NodeKind.Given), things.Where(static t => t.IsObject));
+            isGiven |= target.IsOutside || target.IsShared;
             if (!target.IsObject) continue;
-            foreach (Thing cell in cells) Add(new Node(NodeKind.Cell, null, target, CellOf(cell), leaf), things);
-            Add(new Node(NodeKind.Cell, null, target, AllCells, leaf), things);
+            foreach (Thing cell in cells) Add(new Node(NodeKind.Cell, null, target, CellOf(cell), leaf), all);
+            Add(new Node(NodeKind.Cell, null, target, AllCells, leaf), all);
         }
+        if (isGiven) Add(new Node(NodeKind.Given), all.And(_objects));
     }
 
     private static bool IsNumber(ModelValue value) => value.Operation is ModelOperation.Literal or ModelOperation.CellNumber;
@@ -959,10 +980,10 @@ internal sealed partial class WhoDecides
                 return;
             case "copyCells":
             {
-                HashSet<Thing> from = Things(@in, change.Arguments[0], change.Arguments[3]), to = Things(@in, change.Arguments[0], change.Arguments[1]);
+                ThingSet from = Things(@in, change.Arguments[0], change.Arguments[3]), to = Things(@in, change.Arguments[0], change.Arguments[1]);
                 for (int leaf = 0; leaf < 3; leaf++)
                 {
-                    var found = new HashSet<Thing>();
+                    var found = new ThingSet(_all);
                     foreach (Thing on in from)
                     {
                         if (on.IsUnclear) found.Add(on);
@@ -1024,13 +1045,13 @@ internal sealed partial class WhoDecides
             return;
         }
         int self = 1 + call.Types.Count;
-        HashSet<Thing>? on = null;
+        ThingSet? on = null;
         if (call.ForClass is { } only)
         {
             CilType type = Put(only, @in);
-            on = [.. Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type)))))];
-            // No object of this class has come here yet.
-            if (on.Count == 0) return;
+            on = SetOf(Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsOutside && t.Behind is { IsPlace: false } behind ? AnyClass.MayBeOne(type, behind) || MayBe(type, behind) : t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type))))));
+            // No object of this class has come here yet. What stands behind another type can be none.
+            if (on.IsEmpty) return;
         }
         // A delegate runs the method only when it has come to this place.
         if (call.ForCode is { } code && @in.Summary.OpenAt(call.Origin) is { Count: > 0 } open
