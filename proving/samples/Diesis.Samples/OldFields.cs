@@ -301,3 +301,107 @@ internal static class OnlyHere
 
     private sealed class NeverGone : WithoutAFinalizer { public NeverGone(int size) : base(100 / size) { } }
 }
+
+// ---- a constructor that hands its object to a method before it has filled it ----
+
+internal sealed class ShownToAStaticMethod { private readonly int[] _isThere, _isNull; public int Count { get; } public ShownToAStaticMethod(int value) { _isThere = [value]; Count = LengthOf(this); _isNull = [value]; } private static int LengthOf(ShownToAStaticMethod one) => one._isThere.Length + one._isNull.Length; }
+
+internal sealed class ShownBehindANumber { private readonly int[] _isNull; public int Count { get; } public ShownBehindANumber(bool isAll) { Count = LengthOf(isAll, this); _isNull = [1]; } private static int LengthOf(bool isAll, ShownBehindANumber one) => isAll ? one._isNull.Length : 0; }
+
+internal sealed class OnlyCountedByAStaticMethod { private readonly int[] _isThere; private int _count; public OnlyCountedByAStaticMethod(int value) { Count(this); _isThere = [value]; } private static void Count(OnlyCountedByAStaticMethod one) => one._count++; public int Length() => _isThere.Length + _count; }
+
+internal sealed class ShownLater { private static int s_seen; private readonly int[] _isNull; public ShownLater(int value) { ShownLater me = null; ref ShownLater place = ref me; me = this; Look(ref place); _isNull = [value]; } private static void Look(ref ShownLater one) => s_seen = one.Length(); public int Length() => _isNull.Length + s_seen; }
+
+internal sealed class ShownByItself { private static readonly List<ShownByItself> s_all = []; private readonly int[] _isThere; private ShownByItself(int[] items) { _isThere = items; s_all.Add(this); } public ShownByItself() : this([1]) { } public int Length() => _isThere.Length + s_all.Count; }
+
+internal sealed class HeardByItsBase : System.Diagnostics.Tracing.EventListener { private readonly List<string> _isNull; public HeardByItsBase() { _isNull = []; } protected override void OnEventSourceCreated(System.Diagnostics.Tracing.EventSource eventSource) => _isNull.Add(eventSource.Name); }
+
+internal sealed class GoneInAHelper { private static int s_last; private readonly string _isNull; private int _share; public GoneInAHelper(int size) { Begin(size); _isNull = "none"; } private void Begin(int size) => _share = 100 / size; ~GoneInAHelper() => s_last = _isNull.Length + _share; public static int Last => s_last; }
+
+internal sealed class FillsOnlyAnother { private int[] _isNull; public FillsOnlyAnother(FillsOnlyAnother other) { other._isNull = [1]; } public int Length() => _isNull.Length; }
+
+// ---- other ways for a value ----
+
+internal sealed class AskedByANegation { private readonly int[] _isThere; public AskedByANegation(int[] items) { bool isMissing = items == null, hasItems = !isMissing; if (hasItems) _isThere = items; else _isThere = [1]; } public int Length() => _isThere.Length; }
+
+internal sealed class AskedAsAnotherType { private readonly object _isThere; public AskedAsAnotherType(object value) { string text = value as string; if (text == null) throw new ArgumentException("No text."); _isThere = value; } public override string ToString() => _isThere.ToString(); }
+
+internal sealed class CalledBefore { private readonly string _isThere; public int Count { get; } public CalledBefore(string text) { Count = text.IndexOf('.'); _isThere = text; } public int Length() => _isThere.Length; }
+
+internal sealed class FilledInATryWithAFinally { private readonly int[] _isThere; public int Count { get; } public FilledInATryWithAFinally(int value) { try { _isThere = [value]; value = 100 / value; } finally { Count++; } } public int Length() => _isThere.Length; }
+
+internal sealed class TakenByALocalFunction { private readonly int[] _isThere; public TakenByALocalFunction(int value) { int[] items = [value]; _isThere = Get(); int[] Get() => items; } public int Length() => _isThere.Length; }
+
+internal sealed class ClearedByADefault { private int[] _isNull = [1]; public void Clear() => Clear(ref _isNull); private static void Clear<T>(ref T one) => one = default; public int Length() => _isNull.Length; }
+
+internal sealed class OutOfARef { private readonly int[] _isNull; public OutOfARef(ref int[] items) { _isNull = items; } public int Length() => _isNull.Length; }
+
+internal sealed class OutOfAPair { private readonly int[] _isNull; public OutOfAPair((int[] Items, int Number) pair) { _isNull = pair.Items; } public int Length() => _isNull.Length; }
+
+internal ref struct Holder { public ref int[] Place; }
+
+internal sealed class HeldByAStruct { private int[] _isNull = [1]; public void Clear() { Holder holder = default; holder.Place = ref _isNull; holder.Place = null; } public int Length() => _isNull.Length; }
+
+internal interface ISetter { void Set(int[] items); }
+
+internal sealed class SetByAnInterface : ISetter { private int[] _isNull = [1]; void ISetter.Set(int[] items) => _isNull = items; public int Length() => _isNull.Length; }
+
+internal static class OnlyHereToo
+{
+    [Marked([1])] public static int Count => 1;
+
+    [AttributeUsage(AttributeTargets.Property)]
+    private sealed class MarkedAttribute : Attribute { private readonly int[] _isNull; public MarkedAttribute(int[] items) { _isNull = items; } public int Length() => _isNull.Length; }
+}
+
+#nullable enable annotations
+internal sealed class GivenWithAMark { private readonly int[]? _any = [1];
+#nullable disable
+    private readonly int[] _isNull, _isNullToo, _isThere;
+#nullable enable annotations
+    public GivenWithAMark(int[] items, int[]? more, GivenWithAMark other)
+#nullable disable
+    { _isThere = items; _isNull = more; _isNullToo = other._any; }
+    public int Length() => _isNull.Length + _isNullToo.Length + _isThere.Length;
+}
+
+// ---- static fields ----
+
+internal static class NeverFilled { private static int[] s_isNull; public static void Set() => s_isNull = [1]; public static int Length() => s_isNull.Length; }
+
+internal static class FilledOnOneStaticWay { private static readonly int[] s_isNull, s_isThere; static FilledOnOneStaticWay() { s_isThere = [2]; if (Environment.ProcessorCount > 3) s_isNull = [1]; } public static int Length() => s_isNull.Length + s_isThere.Length; }
+
+internal static class AskedByAnotherClass { public static readonly int Count = AsksAnotherClass.Count; public static readonly int[] IsNull = [1]; }
+
+internal static class AsksAnotherClass { public static readonly int Count = AskedByAnotherClass.IsNull.Length; }
+
+internal static class AskedByAnObject
+{
+    private static readonly string s_text = string.Concat("rates: ", new Named());
+    private static readonly int[] s_isNull = [1];
+    public static int Length() => s_text.Length + s_isNull.Length;
+    private sealed class Named { public override string ToString() => s_isNull.Length + " rates"; }
+}
+
+internal static class AskedByAnOverride
+{
+    private static readonly int s_count = Counter.Current.Count();
+    private static readonly int[] s_isNull = [1];
+    public static int Length() => s_count + s_isNull.Length;
+    internal abstract class Counter { public static Counter Current { get; set; } public abstract int Count(); }
+    internal sealed class OfRates : Counter { public override int Count() => s_isNull.Length; }
+}
+
+internal static class AskedOnOneStaticWay
+{
+    private static readonly int s_count;
+    private static readonly int[] s_isNull, s_isThere;
+    static AskedOnOneStaticWay()
+    {
+        if (Environment.ProcessorCount > 3) { s_isNull = [1]; s_count = Count(); }
+        else { s_count = Count(); s_isNull = [2]; }
+        s_isThere = [3];
+    }
+    private static int Count() => s_isNull.Length;
+    public static int Length() => s_count + s_isThere.Length;
+}

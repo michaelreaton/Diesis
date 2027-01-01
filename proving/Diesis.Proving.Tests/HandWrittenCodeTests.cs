@@ -1118,6 +1118,39 @@ public sealed class HandWrittenCodeTests
             Assert.All(model.Parameters[0].Type.Parts, static field => Assert.False(field.Type.IsOptional));
         });
 
+    /// <summary>A method that nobody can read does the worst with what it names: it writes null to a field, and calls a method with null. And a method that a constructor calls shows the object when it gives away the place of the argument that holds it.</summary>
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("writes", true)]
+    [InlineData("calls", true)]
+    [InlineData("shows", true)]
+    public void A_field_may_be_null_when_code_that_cannot_be_read_names_it(string what, bool isNull)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+            FieldBuilder items = user.DefineField("_items", typeof(int[]), FieldAttributes.Private);
+            MethodBuilder length = Method(user, "Length", MethodAttributes.Public, typeof(int), [], OpCodes.Ldarg_0, (OpCodes.Ldfld, items), OpCodes.Ldlen, OpCodes.Conv_I4);
+            MethodBuilder look = Method(user, "Look", MethodAttributes.Private | MethodAttributes.Static, typeof(void), [user.MakeByRefType()], OpCodes.Ldarg_0, OpCodes.Ldind_Ref, (OpCodes.Call, length), OpCodes.Pop);
+            MethodBuilder set = Method(user, "Set", MethodAttributes.Private, typeof(void), [typeof(int[])], OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, items));
+            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            MethodBuilder show = Method(user, "Show", MethodAttributes.Private, typeof(void), [], (OpCodes.Ldarga_S, (byte)0), (OpCodes.Call, look));
+            object[] first = what == "shows" ? [OpCodes.Ldarg_0, (OpCodes.Call, show)] : [];
+            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), .. first, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Newarr, typeof(int)), (OpCodes.Stfld, items), OpCodes.Ret]);
+            object[] code = what switch { "writes" => [OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Stfld, items)], "calls" => [OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Call, set)], _ => [] };
+            // The first instruction takes a value that is not there.
+            Method(user, "Unreadable", Shared, typeof(void), [user], [OpCodes.Pop, .. code]);
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            using CodeLibrary library = CodeLibrary.Beside(path);
+            CodeAssembly read = library.Open(path);
+            Assert.True(read.TryFindType("User", out TypeDefinitionHandle type));
+            Assert.Equal(isNull ? 2 : 0, read.NullMarkOf(read.Metadata.GetTypeDefinition(type).GetFields().Single()));
+            Exception? thrown = Record.Exception(() => Activator.CreateInstance(loaded.GetType("User")!, 3));
+            if (what == "shows") Assert.IsType<NullReferenceException>(Assert.IsType<TargetInvocationException>(thrown).InnerException);
+            else Assert.Null(thrown);
+        });
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, gives, takes);
@@ -1133,6 +1166,7 @@ public sealed class HandWrittenCodeTests
             {
                 case OpCode alone: code.Emit(alone); break;
                 case Label here: code.MarkLabel(here); break;
+                case (OpCode operation, byte number): code.Emit(operation, number); break;
                 case (OpCode operation, int number): code.Emit(operation, number); break;
                 case (OpCode operation, long number): code.Emit(operation, number); break;
                 case (OpCode operation, double number): code.Emit(operation, number); break;

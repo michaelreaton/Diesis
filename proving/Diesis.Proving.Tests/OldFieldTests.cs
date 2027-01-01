@@ -32,6 +32,7 @@ public class OldFieldTests
             foreach (FieldDefinitionHandle field in metadata.GetTypeDefinition(type).GetFields())
             {
                 string name = CodeTypes.NameOf(metadata.GetString(metadata.GetFieldDefinition(field).Name)).TrimStart('_');
+                if (name.StartsWith("s_", StringComparison.Ordinal)) name = name[2..];
                 bool? expected = name.Equals("IsNull", StringComparison.OrdinalIgnoreCase) || name == "isNullToo" ? true : name.Equals("IsThere", StringComparison.OrdinalIgnoreCase) || name is "isThereToo" or "IsThereForAll" ? false : null;
                 if (expected is not { } isNull || samples.NameOf(type).EndsWith(".NumbersOnly", StringComparison.Ordinal)) continue;
                 if (isNull) found++;
@@ -40,7 +41,7 @@ public class OldFieldTests
             }
         }
         Assert.Empty(wrong);
-        Assert.Equal((75, 49), (found, there));
+        Assert.Equal((97, 63), (found, there));
     }
 
     /// <summary>An <c>[UnsafeAccessor]</c> writes to a private field, or calls a private constructor with null, and no instruction names the one or the other.</summary>

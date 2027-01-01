@@ -288,8 +288,12 @@ internal sealed partial class NullsInOldCode
         try
         {
             (CodeAssembly assembly, FieldDefinitionHandle field) = CodeTypes.FieldOf(_assembly, token);
-            bool isStatic = (assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0;
-            known = assembly == _assembly ? (field, false, isStatic) : (null, assembly.SaidOfNull(field) != 1, isStatic);
+            FieldDefinition definition = assembly.Metadata.GetFieldDefinition(field);
+            bool isStatic = (definition.Attributes & FieldAttributes.Static) != 0;
+            BlobReader signature = assembly.Metadata.GetBlobReader(definition.Signature);
+            signature.ReadSignatureHeader();
+            // What C# says of a field of a type parameter is not about null in the argument for it: `pair.Item1` can be null.
+            known = assembly == _assembly ? (field, false, isStatic) : (null, SortOf(ref signature) == FieldSort.TypeParameter || assembly.SaidOfNull(field) != 1, isStatic);
         }
         catch (NotModeledException) when (OwnTypeOf(token) is null)
         {
@@ -439,7 +443,7 @@ internal sealed partial class NullsInOldCode
         return _checked[method];
     }
 
-    /// <summary>What a method does with the object on which it is called, while the constructor of that one still runs.</summary>
+    /// <summary>What a method does with the object on which it is called, while the constructor of that one still runs. For a static one, that is its first argument.</summary>
     private UseOfObject UseIn(MethodDefinitionHandle method)
     {
         if (_uses.TryGetValue(method, out UseOfObject? known)) return known;
@@ -603,7 +607,7 @@ internal sealed partial class NullsInOldCode
             _maybe = (nulls._given.GetValueOrDefault(handle) | FromOutside()) & _shape.CanBeNull;
             var variables = new Value[_arguments + _code.Max(static i => CilStack.LocalOf(i) ?? -1) + 1];
             for (int i = 0; i < variables.Length; i++)
-                variables[i] = i == 0 && !_isStatic ? new Value(Kinds.IsThis | Kinds.MayBeThis, 0, 0, -1, -1, NoFields) : i < _arguments ? new Value(Kinds.None, i, BitOf(i) & (_shape.CanBeNull | _shape.Places), -1, -1, NoFields) : new Value(Kinds.MayBeNull, -1, 0, -1, -1, NoFields);
+                variables[i] = i == 0 && (!_isStatic || aim == Aim.Object) ? new Value(Kinds.IsThis | Kinds.MayBeThis, 0, 0, -1, -1, NoFields) : i < _arguments ? new Value(Kinds.None, i, BitOf(i) & (_shape.CanBeNull | _shape.Places), -1, -1, NoFields) : new Value(Kinds.MayBeNull, -1, 0, -1, -1, NoFields);
             Come(_code[0].Offset, new State([], variables, NoFields, 0));
             while (_ways.TryPop(out int at)) Follow(at);
             if (_early.Count > 0) nulls._early[handle] = _early;
