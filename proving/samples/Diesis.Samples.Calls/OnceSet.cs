@@ -28,11 +28,22 @@ internal static class OnceSetSamples
         public object? First;
         public int Second;
         public Pair Copy() => (Pair)MemberwiseClone();
+        public virtual int Sum() => Second;
     }
 
     public sealed class Triple : Pair
     {
         public int Third;
+        public override int Sum() => Second + (100 * Third);
+
+        /// <summary>Here the code tells of what class the copy is.</summary>
+        public static int SumOfACopy(int n)
+        {
+            var one = new Triple { Second = n, Third = 2 };
+            var copy = (Pair)one.MemberwiseClone();
+            one.Third = 0;
+            return copy.Sum();
+        }
     }
 
     public static class Row<T>
@@ -118,6 +129,8 @@ internal static class OnceSetSamples
         one.Third = -1;
         return copy is Triple { First: "abc" } other ? (other.Second * 10) + other.Third + (ReferenceEquals(copy, one) ? 1000 : 0) : -2;
     }
+
+    public static int CallsWhatItHasCopied(int n) => Triple.SumOfACopy(n);
 
     public static int CopiesWhatItGets(Pair? one)
     {
