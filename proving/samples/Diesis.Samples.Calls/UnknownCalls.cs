@@ -180,7 +180,7 @@ internal static class UnknownCallSamples
         return own[1] + own.Length;
     }
 
-    [NobodyKnows(Action, Keeps = 1)]
+    [NobodyKnows(Action, Keeps = 2)]
     public static double KeepsRealNumbers(Action act, int n)
     {
         double[] own = [1.5, n];
