@@ -39,6 +39,7 @@ public class BirthsOfObjectsTests
     [InlineData("OfAClassOfTheTest", "Found.Count()", "Found.new()", "IRare.Count()", "Kept()", "Special()")]
     [InlineData("OfAnAdapter", "Found.Count()", "Found.new()", "IRare.Count()", "Kept()", "Special()")]
     [InlineData("OfAMethodOfNet", Cost, OfAGift, NewGift)]
+    [InlineData("OfAGenericMethodOfNet", Cost, OfAGift, NewGift)]
     // The project gets the list, and can put another object into it. What its parameter is called does not matter.
     [InlineData("OfAListOfItsOwnClass", Cost, OfAGift, NewGift, "Load<Diesis.Samples.OldTests.BirthsOfObjects.Shelf>(Diesis.Samples.OldTests.BirthsOfObjects.Shelf)")]
     [InlineData("OfAnArrayForATypeParameter", Cost, OfAGift, NewGift, "Fill<!!0>(!!0)")]

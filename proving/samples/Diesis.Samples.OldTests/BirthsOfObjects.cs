@@ -8,6 +8,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 
 namespace Diesis.Samples.OldTests;
@@ -88,6 +89,16 @@ public static class BirthsOfObjects
 
     /// <summary>.NET writes to a variable of the test.</summary>
     public static int OfAMethodOfNet() => Outside.Item.TryGetTarget(out Births.IItem? item) ? item.Cost() + Gift() : 0;
+
+    private static class InJson
+    {
+        public static JsonValue Item { get; set; } = JsonValue.Create<Births.IItem>(new Births.Gift())!;
+    }
+
+    public static void BeforeOfAGenericMethodOfNet() => InJson.Item = JsonValue.Create<Births.IItem>(new Births.Price())!;
+
+    /// <summary>The call says of which type the object has to be, and .NET has one of a class that nothing here names.</summary>
+    public static int OfAGenericMethodOfNet() => InJson.Item.TryGetValue(out Births.IItem? item) ? item.Cost() + Gift() : 0;
 
     private sealed class Shelf : List<Births.IItem>;
 
