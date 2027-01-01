@@ -50,6 +50,43 @@ public sealed class MadeTextTests : IDisposable
     [Theory, MemberData(nameof(HalfMade))]
     public void A_text_that_others_decide_about_is_that_of_Dotnet_in_each_culture(string name) => Compare(Methods(typeof(HalfMadeTextSamples)).Single(m => m.Name == name));
 
+    public static TheoryData<string> Copied => [.. Methods(typeof(CopiedHandlerSamples)).Select(static m => m.Name)];
+
+    /// <summary>In .NET the copy of a handler writes into the same array, and in a model each has characters of its own.</summary>
+    [Theory, MemberData(nameof(Copied))]
+    public void A_model_does_not_say_what_a_handler_does_after_it_was_copied(string name)
+    {
+        MethodInfo method = Methods(typeof(CopiedHandlerSamples)).Single(m => m.Name == name);
+        if (name == nameof(CopiedHandlerSamples.TwoThatSomebodyGives)) Assert.Contains("two handlers", Assert.Throws<NotModeledException>(() => ModelOf(method)).Message, StringComparison.Ordinal);
+        else Assert.Matches("because of a (copy of a )?handler of an interpolated text that", WithAll(method));
+    }
+
+    /// <summary>A handler with a room asks each value to write itself there. A model says that it does so as soon as there is enough place.</summary>
+    [Fact]
+    public void A_value_of_Dotnet_writes_itself_into_a_span_as_soon_as_its_text_fits()
+    {
+        object[] values =
+        [
+            (sbyte)-5, (byte)7, (short)-300, (ushort)9, -12345, 12345u, long.MinValue, ulong.MaxValue, Int128.MinValue, UInt128.MaxValue, (nint)(-4), (nuint)4, 'c', 1.5f, -1e300, (Half)2.25, -12.50m, double.NaN, new Rune(0x1F600),
+            new DateTime(2024, 2, 29, 23, 59, 58, 7), new DateTimeOffset(2024, 2, 29, 23, 59, 58, TimeSpan.FromMinutes(-90)), new DateOnly(1, 12, 31), new TimeOnly(13, 4, 5, 6), new TimeSpan(-3, 4, 5, 6, 7), new Guid(1, 2, 3, [4, 5, 6, 7, 8, 9, 10, 11]),
+            new Version(1, 20, 300, 4000), new Version(7, 8), default(Guid), TimeSpan.Zero, DayOfWeek.Friday, (DayOfWeek)(-70), AttributeTargets.Class | AttributeTargets.Enum, (AttributeTargets)(1 << 20),
+        ];
+        Type[] others = [.. typeof(object).Assembly.GetTypes().Where(static t => t.IsPublic && !t.IsEnum && !t.IsInterface && !t.IsGenericType && t.IsAssignableTo(typeof(ISpanFormattable))).Except(values.Select(static v => v.GetType()))];
+        // One version of .NET has more of them than another.
+        Assert.Equal([typeof(Enum)], others.Where(static t => !t.IsValueType));
+        foreach (CultureInfo culture in RealCultures.All)
+            foreach (ISpanFormattable value in values.Concat(others.Where(static t => t.IsValueType).Select(static t => Activator.CreateInstance(t)!)).Cast<ISpanFormattable>())
+            {
+                string text = value.ToString(null, culture);
+                for (int length = 0; length < text.Length + 3; length++)
+                {
+                    var room = new char[length];
+                    Assert.Equal(length >= text.Length, value.TryFormat(room, out int written, default, culture));
+                    if (length >= text.Length) Assert.Equal(text, new string(room, 0, written));
+                }
+            }
+    }
+
     /// <summary>The culture of the machine writes a number below zero, and the invariant one always writes it the same way.</summary>
     [Theory]
     [InlineData(nameof(MadeTextSamples.EachSignedNumber), true)]

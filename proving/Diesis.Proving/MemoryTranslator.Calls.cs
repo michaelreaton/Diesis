@@ -43,6 +43,7 @@ internal sealed partial class MemoryTranslator
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
         AskOperands(called, given, instruction, state, at!);
+        AskForNoCopies(called, given, instruction, state);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
         {
             // Those of Unsafe work with the reference itself, and ask when they use what stands there.
@@ -557,6 +558,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Reads such a value. .NET does not look whether the objects in it are what they are taken for.</summary>
     private void LoadAsAnother(MemorySlot place, MemoryLayout from, MemoryLayout to, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        AskForNoHandler(from, instruction);
         ModelValue?[] leaves = Read(state, place, from, ref at);
         if (at is null) return;
         leaves = leaves[..to.Leaves.Length];

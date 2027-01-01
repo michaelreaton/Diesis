@@ -131,7 +131,10 @@ internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemorySl
     /// </summary>
     public ImmutableDictionary<ModelValue, KnownClass> Classes { get; set; } = ImmutableDictionary<ModelValue, KnownClass>.Empty;
 
-    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Rows = Rows, Begin = Begin, Pins = Pins, Classes = Classes };
+    /// <summary>The variables with a handler of <c>$"..."</c> of which there may be a copy.</summary>
+    public ImmutableHashSet<int> Copied { get; set; } = [];
+
+    public MemoryState Copy() => new(Memory, Frame, [.. Variables], [.. Stack]) { Rows = Rows, Begin = Begin, Pins = Pins, Classes = Classes, Copied = Copied };
 
     /// <summary>The handles that are there on both of two ways.</summary>
     public static ImmutableDictionary<ModelValue, ModelValue> PinsOfBoth(ImmutableDictionary<ModelValue, ModelValue> a, ImmutableDictionary<ModelValue, ModelValue> b)
@@ -399,6 +402,7 @@ internal sealed partial class MemoryTranslator
             if (IsPointer(layout.Type)) _fixed.Add(leaves[0]);
             if (i == 0 && !_method.IsStatic && layout.IsObject) _this = leaves[0];
         }
+        if (HasTwoHandlers(Enumerable.Range(0, given.Length).Select(LayoutOf))) throw new NotModeledException(TwoHandlers, _method.Display);
         if (_begin.HasFlag(Beginning.IsTold))
         {
             var told = new MemoryState(memory, null, [], []);
@@ -431,7 +435,7 @@ internal sealed partial class MemoryTranslator
             // The way ends where the method touches it.
             if (_ends is not null && !HasLayout(i)) continue;
             MemoryLayout layout = LayoutOf(i);
-            if (!_homes.ContainsKey(i)) state.Variables[i] = _code.Variables[i].IsZero ? InVariable(layout, layout.Type.Text == Interpolation ? NewHandler(Number(0)) : Zeros(layout)) with { Source = ValueSource.Own } : InVariable(layout, Unwritten(layout)) with { Source = ValueSource.Own };
+            if (!_homes.ContainsKey(i)) state.Variables[i] = layout.Type.Text == Interpolation ? InVariable(layout, NewHandler(Number(0))) with { Source = ValueSource.Own } : _code.Variables[i].IsZero ? InVariable(layout, Zeros(layout)) with { Source = ValueSource.Own } : InVariable(layout, Unwritten(layout)) with { Source = ValueSource.Own };
             else if (!_code.Variables[i].IsZero) Forget(state, i);
         }
 
@@ -697,6 +701,8 @@ internal sealed partial class MemoryTranslator
     /// <returns>False when the way ends here.</returns>
     private bool Write(MemoryState state, MemorySlot place, MemoryLayout layout, ModelValue?[] leaves, ValueSource? source, CilInstruction? instruction, ref StepPlace? at)
     {
+        leaves = AsKeptIn(place, leaves, state);
+        BeginAnew(place, layout, state);
         if (place.Variable is { } variable)
         {
             if (!variable.Layout.BeginsWith(layout, 0)) throw new NeedsPlace(variable.Variable);
@@ -1041,7 +1047,7 @@ internal sealed partial class MemoryTranslator
         {
             var there = new MemoryState(memory, state.Frame, [.. state.Variables], [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)])
             {
-                Rows = state.Rows, Pins = state.Pins, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
+                Rows = state.Rows, Pins = state.Pins, Copied = state.Copied, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
             };
             ModelValue takes = caught is null ? _values.True : type is not null && (IsBelow(type, caught) || !MayBeBelow(type, caught)) ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(there, exception, caught, _now), at);
             if (takes == _values.False) continue;
@@ -1241,7 +1247,7 @@ internal sealed partial class MemoryTranslator
             if (Either(a.Stack[i], b.Stack[i]) is not { } chosen) return null;
             stack.Add(chosen);
         }
-        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Rows = a.Rows, Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes) };
+        return new MemoryState(_values.Select(choice.Condition, a.Memory, b.Memory), a.Frame, variables, stack) { Rows = a.Rows, Begin = a.Begin, Pins = MemoryState.PinsOfBoth(a.Pins, b.Pins), Classes = MemoryState.ClassesOfBoth(a.Classes, b.Classes), Copied = a.Copied.Union(b.Copied) };
 
         MemorySlot? Either(MemorySlot x, MemorySlot y)
         {
@@ -1353,7 +1359,7 @@ internal sealed partial class MemoryTranslator
         for (int k = 0; k < states[0].Stack.Count; k++) stack.Add(Meet([.. states.Select(s => s.Stack[k])], null));
         for (int i = 0; i < places.Count; i++) places[i].Step = new GoStep(join, arguments[i]);
         ImmutableDictionary<ModelValue, ModelValue> pins = isForRounds ? states[0].Pins.Clear() : states.Select(static s => s.Pins).Aggregate(MemoryState.PinsOfBoth);
-        Enter(target, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Pins = pins, Classes = classes }, join.Joined);
+        Enter(target, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Pins = pins, Classes = classes, Copied = [.. states.SelectMany(static s => s.Copied)] }, join.Joined);
 
         MemorySlot Meet(MemorySlot[] ways, string? name)
         {
@@ -1453,7 +1459,7 @@ internal sealed partial class MemoryTranslator
         }
         _stackIn.Add(loop, stack.Count);
         place.Step = loop;
-        FollowBlock(block, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Classes = classes }, loop.Round);
+        FollowBlock(block, new MemoryState(memory, frame, variables, stack) { Rows = rows, Begin = begin, Classes = classes, Copied = CopiedInLoop(block, state.Copied) }, loop.Round);
 
         MemorySlot InRound(MemorySlot value, string? name, bool changes, Func<MemoryState, MemorySlot?> now, int? variableNumber)
         {

@@ -107,7 +107,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>The parts of a value that goes to somebody else. A part that .NET has not cleared and nobody has written is whatever was there, and the variable with it gets a place in memory.</summary>
     private ModelValue[] Written(ModelValue?[] leaves, MemoryState state, CilInstruction instruction)
-        => !leaves.Contains(null) ? [.. leaves.Select(static l => l!)] : throw (WithoutValue(state, leaves) is { } variable ? new NeedsPlace(variable) : Refuse("a struct with a field that is read before it is written", instruction));
+        => !leaves.Contains(null) ? [.. AsObjects(leaves, state).Select(static l => l!)] : throw (WithoutValue(state, leaves) is { } variable ? new NeedsPlace(variable) : Refuse("a struct with a field that is read before it is written", instruction));
 
     /// <summary>A variable that has a part without a value: the one with the same parts, or else any. Null when there is none.</summary>
     private static int? WithoutValue(MemoryState state, ModelValue?[]? same = null)
@@ -626,6 +626,7 @@ internal sealed partial class MemoryTranslator
             Push(state, OnStack(layout, Zeros(layout), instruction));
             return;
         }
+        if (instruction.Operation != ILOpCode.Ldloc) AskForNoHandler(layout, instruction);
         if (!layout.HasLeaves)
         {
             if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
@@ -757,6 +758,7 @@ internal sealed partial class MemoryTranslator
                 _conditions.Add(ConditionKind.OneThread);
                 return;
             case ILOpCode.Dup:
+                if (state.Stack is [.., { Kind: StackKind.Struct, Layout: { } twice }]) AskForNoHandler(twice, instruction);
                 Push(state, state.Stack.Count > 0 ? state.Stack[^1] : throw Refuse("an empty stack", instruction));
                 return;
             case ILOpCode.Pop:
@@ -840,6 +842,7 @@ internal sealed partial class MemoryTranslator
             {
                 int variable = (int)instruction.Operand;
                 MemoryLayout layout = LayoutOf(variable);
+                CopyVariable(variable, layout, state, instruction);
                 if (_homes.ContainsKey(variable)) Load(HomeOf(state, variable), layout, instruction, state, ref at);
                 else if (state.Variables[variable] is not { } value) throw Refuse("a variable that is read before it is written", instruction);
                 // .NET does not clear it, as with [SkipLocalsInit]. In memory it has whatever was there. So it is with a vector that is only written where the processor has some instructions, and read where it has them.
@@ -862,7 +865,11 @@ internal sealed partial class MemoryTranslator
                 // A reference to a variable stays what it is as long as it is only in variables.
                 else if (value.Kind == StackKind.Place && layout.IsPlace) state.Variables[variable] = value with { Layout = layout };
                 else if (value.Kind == StackKind.Known) throw Refuse(KnownText(value), instruction);
-                else if (For(layout, value, state, ref at) is { } fits) state.Variables[variable] = InVariable(layout, Narrow(fits, layout, instruction)) with { Source = value.Source };
+                else if (For(layout, value, state, ref at) is { } fits)
+                {
+                    state.Variables[variable] = InVariable(layout, Narrow(fits, layout, instruction)) with { Source = value.Source };
+                    state.Copied = state.Copied.Remove(variable);
+                }
                 return;
             }
             case ILOpCode.Ldloca:
@@ -995,6 +1002,7 @@ internal sealed partial class MemoryTranslator
             {
                 MemorySlot from = PopPlace(state, instruction), into = PopPlace(state, instruction);
                 MemoryLayout layout = LayoutOf(TypeAt(instruction), instruction);
+                AskForNoHandler(layout, instruction);
                 ModelValue?[] leaves = Read(state, from, layout, ref at);
                 if (at is not null) Write(state, into, layout, leaves, SourceAt(state, from, layout), instruction, ref at);
                 return;
