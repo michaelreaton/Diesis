@@ -81,6 +81,33 @@ internal static class AnyClassSamples
         public override int GetHashCode() => At;
     }
 
+    /// <summary>It says another thing when it is asked as an object. So it shows which of the two .NET asks.</summary>
+    public class SaysTwoThings : IEquatable<SaysTwoThings>, IComparable<SaysTwoThings>, IComparable
+    {
+        public bool Equals(SaysTwoThings? other) => true;
+
+        public override bool Equals(object? obj) => false;
+
+        public override int GetHashCode() => 1;
+
+        public int CompareTo(SaysTwoThings? other) => -2;
+
+        public int CompareTo(object? obj) => 2;
+    }
+
+    /// <summary>It has the order of its base class by the <c>in</c> of the interface, and no equality of its own.</summary>
+    public class BelowSaysTwoThings : SaysTwoThings;
+
+    /// <summary>The same for a generic class.</summary>
+    public class Ranked<T> : IComparable<Ranked<T>>, IComparable
+    {
+        public int CompareTo(Ranked<T>? other) => -3;
+
+        int IComparable.CompareTo(object? obj) => 3;
+    }
+
+    public class BelowRanked<T> : Ranked<T>;
+
     /// <summary>Something that others can change.</summary>
     public sealed class Counter
     {
@@ -435,6 +462,8 @@ internal static class AnyClassSamples
 
     public static bool AreEqualBoxes<T>(Box<T> a, Box<T> b) => EqualityComparer<Box<T>>.Default.Equals(a, b);
 
+    public static int CompareRanked<T>() => Comparer<BelowRanked<T>>.Default.Compare(new(), new());
+
     public static bool AreEqualObjects<T>(T a, T b) => Equals(a, b);
 
     public static int CompareWith<T>(T a, T b)
@@ -488,6 +517,9 @@ internal static class AnyClassSamples
         IMarked<T> marked = one is null ? new Marked<T>() : new MarkedTwice<T>();
         return marked.Is(one);
     }
+
+    /// <summary>What it makes is known, and which of the two methods runs is not.</summary>
+    public static bool IsMarkedInNewTwice<T>(T one) => ((IMarked<T>)new MarkedTwice<T>()).Is(one);
 
     public static T Apply<T>(Func<T, T> function, T one) => function(one);
 
@@ -577,6 +609,11 @@ internal static class AnyClassSamples
     // ---- a longer type each time ----------------------------------------------------------
 
     public static int Depth<T>(T one, int depth) => depth is <= 0 or > 5 ? 0 : 1 + Depth(new Box<T>(one), depth - 1);
+
+    /// <summary>Two methods that call each other, each time with a longer type.</summary>
+    public static bool IsEven<T>(T one, int depth) => depth is <= 0 or > 5 || IsOdd(new Box<T>(one), depth - 1);
+
+    public static bool IsOdd<T>(T one, int depth) => depth is > 0 and <= 5 && IsEven(new Box<T>(one), depth - 1);
 }
 
 /// <summary>Methods whose type parameter can only be a struct. Each struct has a model of its own.</summary>
@@ -619,11 +656,41 @@ internal static class AnyStructSamples
     public static class Cache<TKey, TItem, TPolicy>
         where TPolicy : struct, IPolicy<TKey, TItem>
     {
+        /// <summary>Nobody calls it here. What stands for the first three is told by the other method.</summary>
+        public static TOther Other<TOther>(TKey key, TOther other)
+        {
+            TPolicy policy = default;
+            return policy.Make(key) is null ? throw new InvalidOperationException() : other;
+        }
+
         public static TKey KeyAgain(TKey key)
         {
             TPolicy policy = default;
             return policy.KeyOf(policy.Make(key));
         }
+    }
+
+    public interface IWork<T>
+    {
+        T Twice(T one);
+    }
+
+    /// <summary>It works on two kinds of numbers.</summary>
+    public struct Work : IWork<int>, IWork<long>
+    {
+        public readonly int Twice(int one) => unchecked(2 * one);
+
+        public readonly long Twice(long one) => unchecked(one + one);
+    }
+
+    /// <summary>Nobody uses it here, and the two types have to fit each other.</summary>
+    public static T TwiceBy<TWork, T>(T one)
+        where TWork : struct, IWork<T>
+        where T : struct => default(TWork).Twice(one);
+
+    public interface INobody
+    {
+        int Nothing();
     }
 
     public static T? OrNothing<T>(T? one)
@@ -653,4 +720,11 @@ internal static class AnyStructSamples
 
     /// <summary>It is used only with a triangle.</summary>
     public static int TwiceTheCorners(Triangle one) => 2 * CornersOf(one);
+}
+
+/// <summary>No struct is here that could stand there, so there is nothing to compare.</summary>
+internal static class NoStructSamples
+{
+    public static int OfNobody<T>(T one)
+        where T : struct, AnyStructSamples.INobody => one.Nothing();
 }

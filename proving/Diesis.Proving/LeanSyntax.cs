@@ -749,7 +749,8 @@ internal static class LeanSyntax
             // Of these, a variable and an address are no words, and the others are among the words below.
             if (operation is ModelOperation.Variable or ModelOperation.Select or ModelOperation.Part or ModelOperation.Whole or ModelOperation.Address or ModelOperation.Function) continue;
             if (operation is ModelOperation.Element or ModelOperation.SetElement or ModelOperation.Length or ModelOperation.InRange or ModelOperation.NewArray
-                or ModelOperation.EmptyArray or ModelOperation.Push or ModelOperation.Fill or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Copy or ModelOperation.Text or ModelOperation.IsNull or ModelOperation.Units or ModelOperation.TextOf or ModelOperation.None or ModelOperation.Some or ModelOperation.IsNone or ModelOperation.Content or ModelOperation.Lookup or ModelOperation.Real or ModelOperation.Calculate or ModelOperation.Elements or ModelOperation.Constant) continue;
+                or ModelOperation.EmptyArray or ModelOperation.Push or ModelOperation.Fill or ModelOperation.Append or ModelOperation.Reverse or ModelOperation.Copy or ModelOperation.Text or ModelOperation.IsNull or ModelOperation.Units or ModelOperation.TextOf or ModelOperation.None or ModelOperation.Some or ModelOperation.IsNone or ModelOperation.Content or ModelOperation.Lookup or ModelOperation.Real or ModelOperation.Calculate or ModelOperation.Elements or ModelOperation.Constant
+                or ModelOperation.CellNumber or ModelOperation.Cells or ModelOperation.Names or ModelOperation.JoinedText or ModelOperation.EndValue or ModelOperation.EndThrows or ModelOperation.EndLost) continue;
             bool ofBools = operation is ModelOperation.BoolNot or ModelOperation.BoolAnd or ModelOperation.BoolOr;
             ModelType type = ofBools ? ModelType.Bool : ModelType.Bits32;
             var a = new ModelValue(ModelOperation.Variable, type, [], 0, null, 0);
@@ -805,8 +806,13 @@ internal static class LeanSyntax
         // What the library has for statements.
         yield return LeanTerm.Const("Dotnet.Outcome.returns");
         yield return LeanTerm.Const("Dotnet.Outcome.ifReturns");
-        // How a call ends that works in a memory, and what stands in a new object.
-        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "End.value", "End.throws", "End.lost", "Cell.object", "Cell.place", "Cell.bytes", "Memory.unknown", "Outcome.keeping" }) yield return LeanTerm.Const("Dotnet." + name);
+        // What only a model with one memory has: cells and what stands in them, names of types, and how a call ends.
+        ModelValue memory = values.Variable(ModelType.Memory, null), name1 = values.Variable(ModelType.Text, null);
+        foreach (ModelValue value in new[] { values.CellNumber(0, ""), values.Cells("o p 8 8=1"), values.Names(["one"]), values.Joined(name1, values.Text(ModelType.Text, "[]")), values.EndValue(ModelType.Bits32, some, memory),
+            values.EndThrows(ModelType.Bits32, values.Variable(ModelType.Bits64, null), memory), values.EndLost(ModelType.Bits32) })
+            yield return LeanTerm.Apply(TypeOf(value.Type), Of(value, [.. value.Arguments.Select(_ => zero)]));
+        yield return TypeOf(memory.Type);
+        foreach (string name in new[] { "Outcome.andThen", "Outcome.goOn", "Outcome.gives", "Outcome.ifGives", "Outcome.keeping", "Outcome.unfinished", "Memory.unknown", "together" }) yield return LeanTerm.Const("Dotnet." + name);
     }
 
     /// <summary>The operations that Lean has as functions of two numbers.</summary>
@@ -843,6 +849,9 @@ internal static class LeanNames
 
     /// <summary>The name of the method for that definition, else the name itself.</summary>
     public static string WithoutCondition(string name) => name.EndsWith(When, StringComparison.Ordinal) ? name[..^When.Length] : name;
+
+    /// <summary>The name of the model of the same method of the usual kind, for one with one memory. Null for any other name.</summary>
+    public static string? WithoutMemory(string name) => WithoutCondition(name) is var plain && plain.EndsWith(InMemory, StringComparison.Ordinal) ? plain[..^InMemory.Length] : null;
 
     /// <summary>Whether a name is that of a round of a loop in a method, of what comes after loops, or of one call of a method that calls itself.</summary>
     /// <param name="name">Any name.</param>
@@ -956,6 +965,25 @@ internal static class LeanNames
             name += "_type_" + PlainText(known.Type.Display);
         if (method.On is { } below) name += "_on_" + PlainText(below.Text);
         return $"{around}.{Own(name)}";
+    }
+
+    /// <summary>The generic methods of an assembly whose model for every class has a name, without what stands there for one memory.</summary>
+    public static IEnumerable<CilMethod> MethodsForAnyClass(CodeAssembly assembly, string model)
+    {
+        if (!model.Contains("_of_any_", StringComparison.Ordinal)) yield break;
+        foreach (System.Reflection.Metadata.TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
+        {
+            // The name of the type stands at the beginning, and what stands for its type parameters behind it.
+            string name = OfType(CodeTypes.WithoutNumbers(assembly.NameOf(type)));
+            if (assembly.NameOf(type).AsSpan().ContainsAny('«', '»') || !model.StartsWith(name, StringComparison.Ordinal) || model.Length == name.Length || model[name.Length] is not ('.' or '_')) continue;
+            foreach (CilMethod declared in CilMethod.OfType(assembly, type))
+            {
+                if (!declared.IsOpen || declared.Name == ".cctor" || declared.Name.AsSpan().ContainsAny('«', '»')
+                    || !AnyClass.ParametersIn(declared).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) continue;
+                CilMethod method = MethodName.ForAnyClass(declared);
+                if (Of(method) == model) yield return method;
+            }
+        }
     }
 
     /// <summary>The methods of an assembly whose model has a name.</summary>

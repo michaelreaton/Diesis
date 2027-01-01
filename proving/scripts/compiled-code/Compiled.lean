@@ -527,3 +527,35 @@ def Compiled.Diesis.Samples.NightTariff.Price (self : Compiled.Diesis.Samples.Ni
 def Compiled.Diesis.Samples.Overridden.OfSealed (tariff : Compiled.Diesis.Samples.NightTariff) (amount : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   (Compiled.Diesis.Samples.NightTariff.Price tariff amount).bind fun (r1 : BitVec 32) =>
     .value (r1 + tariff.Extra)
+
+/-- `T Diesis.Samples.Either.Of(bool first, T a, T b)` in a memory, for any class `T` -/
+def Compiled.Diesis.Samples.Either.Of_of_any_T.inMemory (m : Dotnet.Memory) (_T : String) (first : BitVec 8) (a b : BitVec 64) : Dotnet.Outcome (Dotnet.End (BitVec 64)) :=
+  if first.setWidth 32 = 0#32 then .value (.value b m)
+  else .value (.value a m)
+
+/-- `bool Diesis.Samples.OfAnyType.AreEqual(T a, T b)` in a memory, for any class `T` -/
+def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory (m : Dotnet.Memory) (T : String) (a b : BitVec 64) : Dotnet.Outcome (Dotnet.End (BitVec 8)) :=
+  let v1 : Bool := decide (T = "string")
+  if v1 then
+    .value (.value (if m.sameText a b then 1#8
+                    else 0#8) m)
+  else
+    let v2 : Bool := Dotnet.Memory.isBelow T ("System.IEquatable<" ++ T ++ ">")
+    let v3 : Bool := decide (a = 0#64)
+    let v4 : Bool := decide (b = 0#64)
+    let v5 : Dotnet.End (BitVec 8) := .value 0#8 m
+    let v6 : Dotnet.End (BitVec 8) :=
+      .value (if v4 then 1#8
+              else 0#8) m
+    if v1 || (!v2) then
+      if v1 || v2 then m.unknown (BitVec 8) "virtual bool System.Collections.Generic.EqualityComparer<!T>.Equals(!T, !T)" (T, m.readObject (Dotnet.staticsOf ("System.Collections.Generic.EqualityComparer<" ++ T ++ ">")) (0#64 /- Default -/), a, b)
+      else if v3 then .value v6
+      else if v4 then .value v5
+      else m.unknown (BitVec 8) "virtual bool object.Equals(object)" (a, b)
+    else if v3 then .value v6
+    else if v4 then .value v5
+    else m.unknown (BitVec 8) "virtual bool System.IEquatable<!T>.Equals(!T)" (T, a, b)
+
+/-- `bool Diesis.Samples.OfAnyType.AreEqual(T a, T b)` in a memory, for any class `T` for calls in which no other thread writes to what the method reads, or reads what it writes, a thread that the method starts begins when the method has ended, and one that it waits for ends -/
+def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory.when (m : Dotnet.Memory) (T : String) (a b : BitVec 64) (_alone : Dotnet.OneThread) : Dotnet.Outcome (Dotnet.End (BitVec 8)) :=
+  Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory m T a b

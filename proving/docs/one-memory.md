@@ -10,13 +10,13 @@ know who else has an object. The price is that a statement speaks about a memory
 diesis --model Shop.dll Shop.Cart.Add.inMemory --out Shop.Tests/Proofs
 ```
 
-The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters gets one model for each choice of types with which its own assembly uses it.
+The ending `.inMemory` asks for such a model, for a method or for all methods of a type. A method with type parameters always gets one, [for every class at once](generic-methods.md), or for the types that you name: `Shop.Box<int>.Has.inMemory`.
 
 ```lean
 def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (item : BitVec 64) : Dotnet.Outcome (Dotnet.End Unit) := …
 ```
 
-**So far Diesis writes these models, and Lean can prove something about them.** A test cannot name one yet: `Verify` and `diesis --prove` know the usual kind only, and refuse a claim about the other.
+`diesis --prove` and the claims of a test know both kinds. A theorem about a model with one memory names the memory before the call, and says with `gives` or `ifGives` what holds of the result and of the memory after it.
 
 ## The memory
 
@@ -33,6 +33,7 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a delegate | the object that it calls the method on, and the method |
 | a row of objects on the stack, such as `ReadOnlySpan<object> all = [a, b, c]` | an array of its own, which goes when the method ends |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
+| a `readonly` static field | the number or the text that the code gives it, or else `Dotnet.onceSet "Shop.Cart" cell`: always the same object, of which the model knows the class when the static constructor makes it |
 | `ref`, a span, a pointer | an object, one of its cells, and how many bytes behind the beginning of that |
 
 Because numbers are bytes, a `ulong[]` read as a `Span<byte>`, `Unsafe.ReadUnaligned` and a struct laid over others need no rule of their own.
@@ -65,6 +66,9 @@ else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because
 
 Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
 object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
+
+A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
+happen, or that the operands do nothing but calculate, the model has the maximum.
 
 ## What the model assumes
 

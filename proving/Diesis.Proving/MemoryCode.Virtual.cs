@@ -128,19 +128,27 @@ internal sealed partial class MemoryCode
         void Try(CilType one)
         {
             // Of a class whose method nobody knows, there is no more to say than of any other.
-            if (!seen.Add(one) || AsSeenBy(one) is not { } method || RunBy(method, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
+            if (!seen.Add(one) || AsSeenBy(called, one) is not { } method || RunBy(method, one) is not { } runs || (!IsRent(runs) && IsUnknown(runs))) return;
             if (found.Count > MostClasses) return;
             found.Add(new KnownClass(one, runs));
         }
-
-        // The method with the types that the class itself writes. A class with `IComparer<string>` can stand behind `IComparer<T>`, and then runs its method for that. One that has the interface in two ways is left out.
-        CilMethod? AsSeenBy(CilType one)
-        {
-            if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
-            CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
-            return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
-        }
     }
+
+    /// <summary>The method with the types that the class itself writes. A class with <c>IComparer&lt;string&gt;</c> can stand behind <c>IComparer&lt;T&gt;</c>, and then runs its method for that. One that has the interface in two ways is left out.</summary>
+    private static CilMethod? AsSeenBy(CilMethod called, CilType one)
+    {
+        if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
+        CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
+        return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
+    }
+
+    /// <summary>What a virtual call runs that was written as one of any class, when the class of the object has become known on the way to it. Null when nobody knows what that method does either.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="called">The method that it names.</param>
+    /// <param name="exact">The class of the object.</param>
+    public CilMethod? RunsFor(CilInstruction call, CilMethod called, CilType exact)
+        => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && exact.Kind is CilTypeKind.Named or CilTypeKind.Generic && !CodeTypes.IsStruct(exact) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)
+            && AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) && !IsUnknown(runs) ? runs : null;
 
     private static void AddAssemblies(CilType type, HashSet<CodeAssembly> assemblies)
     {

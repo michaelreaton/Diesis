@@ -47,6 +47,11 @@ internal interface IRunWorld
     /// <summary>The number of the object with the static fields of a type.</summary>
     ulong StaticsOf(string type);
 
+    /// <summary>The number of the object in a static field that is written once.</summary>
+    /// <param name="type">The type with the field.</param>
+    /// <param name="cell">The cell of the field.</param>
+    ulong OnceSet(string type, ulong cell);
+
     /// <summary>The number of a text in the code of an assembly.</summary>
     ulong Literal(string assembly, string text);
 

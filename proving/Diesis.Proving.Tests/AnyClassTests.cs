@@ -27,7 +27,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         typeof(string), typeof(object), typeof(int[]), typeof(string[]), typeof(object[]), typeof(List<int>), typeof(List<string>), typeof(IComparable), typeof(IEnumerable<string>), typeof(Func<int>), typeof(Version),
         typeof(Exception), typeof(ArgumentException), typeof(ArgumentNullException), typeof(InvalidOperationException),
         typeof(AnyClassSamples.IThing), typeof(AnyClassSamples.Small), typeof(AnyClassSamples.Large), typeof(AnyClassSamples.Ordered), typeof(AnyClassSamples.BelowOrdered), typeof(AnyClassSamples.Equal),
-        typeof(AnyClassSamples.EqualAsObject), typeof(AnyClassSamples.MadeHere), typeof(AnyClassSamples.CountsItself), typeof(AnyClassSamples.Restless), typeof(AnyClassSamples.Forgetful), typeof(AnyClassSamples.TwoBoxes), typeof(AnyClassSamples.TextBox), typeof(AnyClassSamples.Box<string>),
+        typeof(AnyClassSamples.SaysTwoThings), typeof(AnyClassSamples.BelowSaysTwoThings), typeof(AnyClassSamples.EqualAsObject), typeof(AnyClassSamples.MadeHere), typeof(AnyClassSamples.CountsItself), typeof(AnyClassSamples.Restless), typeof(AnyClassSamples.Forgetful), typeof(AnyClassSamples.TwoBoxes), typeof(AnyClassSamples.TextBox), typeof(AnyClassSamples.Box<string>),
         typeof(AnyClassSamples.MarkedTwice<string>), typeof(AnyClassSamples.MarkedTwice<object>),
     ];
 
@@ -103,6 +103,9 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData("OrNothing", "bool; byte; char; int; long; double; System.Guid; System.DateTime; System.DayOfWeek; System.ValueTuple<int, int>")]
     [InlineData("CornersOf", "Diesis.Proving.Tests.AnyStructSamples.Triangle; Diesis.Proving.Tests.AnyStructSamples.Named<!T>")]
     [InlineData("Cache`3.KeyAgain", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>")]
+    [InlineData("Cache`3.Other", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>, !TOther")]
+    [InlineData("TwiceBy", "Diesis.Proving.Tests.AnyStructSamples.Work, int; Diesis.Proving.Tests.AnyStructSamples.Work, long")]
+    [InlineData("OfNobody", "")]
     [InlineData("Second", "!T, bool; !T, byte; !T, char; !T, int; !T, long; !T, double; !T, System.Guid; !T, System.DateTime; !T, System.DayOfWeek; !T, System.ValueTuple<int, int>")]
     public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, ChoicesOf(name));
 
@@ -119,7 +122,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
 
     private string ChoicesOf(string name)
     {
-        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).First(m => NameOf(m) == name);
+        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).Concat(MethodsOf(typeof(NoStructSamples))).First(m => NameOf(m) == name);
         return string.Join("; ", TypeChoices.Of(Declared(method)).Select(static c => string.Join(", ", c.Context.OfType.Concat(c.TypeArguments).Select(static t => t.Text))));
     }
 
@@ -129,6 +132,41 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         // `SizeOfThing` is one for every class, and its assembly never uses it. `CornersOf` is used with two structs.
         IReadOnlyList<CilMethod> all = TypeChoices.Of(Declared(MethodsOf(typeof(AnyClassSamples)).First(static m => m.Name == nameof(AnyClassSamples.SizeOfThing))), withOwnStructs: true);
         Assert.Equal("!T", Assert.Single(Assert.Single(all).TypeArguments).Text);
+    }
+
+    /// <summary>A claim about a model is refused when the table of the library does not have each of its words, and the table is made from this list.</summary>
+    [Fact]
+    public void Every_word_of_a_model_with_one_memory_is_in_the_list()
+    {
+        var terms = new KernelTerms(new ExprArena(new LevelArena()), new NameTable());
+        foreach (LeanTerm word in LeanSyntax.Vocabulary()) terms.Of(word);
+        string[] known = [.. terms.Constants];
+        IEnumerable<CilMethod> generic = MethodsOf(typeof(AnyClassSamples)).Select(m => AnyClass.Of(Declared(m), new CilType?[AnyClass.ParametersIn(Declared(m)).Count()]));
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
+        var written = new CodeModels();
+        // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
+        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m]))) written.AddInMemory(method);
+        Assert.True(written.Definitions.Count > 100, $"{written.Definitions.Count} definitions were written");
+        foreach (LeanDefinition definition in written.Definitions)
+        {
+            terms.Of(definition.Type);
+            terms.Of(definition.Value);
+        }
+        string[] missing = [.. terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal))];
+        Assert.Empty(missing);
+    }
+
+    private static bool CallsOnlyItsAssembly(CilMethod method, HashSet<CilMethod> seen)
+    {
+        try
+        {
+            return CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(method)).Where(static c => c.Unknown is null).All(c => c.Method.Assembly == method.Assembly && (!seen.Add(c.Method) || CallsOnlyItsAssembly(c.Method, seen)));
+        }
+        catch (NotModeledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Two assemblies can each have a class with the same name.</summary>
@@ -147,12 +185,52 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.Equal(1, RunFor(ModelOf(ofOther), typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.IsSmall))!, [second], [], 1).Same);
     }
 
-    /// <summary>Such a call is known by the texts of its types. Two calls with one name would have one answer.</summary>
-    [Fact]
-    public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one()
+    /// <summary>.NET asks a type what it can do, and takes the first comparer that fits. The model has the same questions in the same order, for any class and for one that it knows.</summary>
+    [Theory]
+    [InlineData(nameof(AnyClassSamples.ComparerOf))]
+    [InlineData(nameof(AnyClassSamples.OrderOf))]
+    public void The_comparer_that_NET_chooses_is_the_first_one_that_fits(string name)
+    {
+        MethodInfo method = typeof(AnyClassSamples).GetMethod(name)!;
+        bool isForOrder = name == nameof(AnyClassSamples.OrderOf);
+        var world = new RealMemory(_library, _loaded);
+        IReadOnlyList<(CilType Class, CilType? Above)> all = ComparersOf(Assert.Single(AnyClass.Of(Declared(method), [null]).TypeArguments));
+        var chosen = new HashSet<string>();
+        foreach (Type type in (Type[])[.. s_classes, .. madeUp.Types])
+        {
+            Type real = method.MakeGenericMethod(type).Invoke(null, null)!.GetType();
+            string wanted = (real.IsGenericType ? real.GetGenericTypeDefinition() : real).FullName!, said = FirstFor(type, all);
+            Assert.Equal(wanted, said);
+            Assert.Equal(wanted, FirstFor(type, ComparersOf(world.TypeOf(type))));
+            chosen.Add(said);
+        }
+        Assert.Equal(all.Count, chosen.Count);
+
+        IReadOnlyList<(CilType Class, CilType? Above)> ComparersOf(CilType type) => MemoryCode.UsualComparersOf(type, _library.Load("System.Private.CoreLib"), isForOrder);
+
+        static string FirstFor(Type type, IReadOnlyList<(CilType Class, CilType? Above)> all)
+        {
+            CilType first = all.First(one => one.Above is null || Fits(type, (one.Above.Element ?? one.Above).Text)).Class;
+            return (first.Element ?? first).Text;
+        }
+
+        static bool Fits(Type type, string above) => above switch
+        {
+            "string" => type == typeof(string),
+            "System.IEquatable`1" => typeof(IEquatable<>).MakeGenericType(type).IsAssignableFrom(type),
+            "System.IComparable`1" => typeof(IComparable<>).MakeGenericType(type).IsAssignableFrom(type),
+            _ => throw new ArgumentException(above, nameof(above)),
+        };
+    }
+
+    /// <summary>Such a call is known by the names of its types. Two calls with one name would have one answer.</summary>
+    [Theory]
+    [InlineData(nameof(AnyClassSamples.Create))]
+    [InlineData(nameof(AnyClassSamples.IsMarked))]
+    public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one(string name)
     {
         var world = new RealMemory(_library, _loaded);
-        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(nameof(AnyClassSamples.Create))!);
+        CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(name)!);
         string[] first = UnknownIn(typeof(AnyClassSamples.Small)), second = UnknownIn(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
         Assert.NotEmpty(first);
         Assert.NotEmpty(second);
@@ -251,7 +329,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     }
 
     private CilMethod Declared(MethodBase method)
-        => CilMethod.OfType(_library.Open(_loaded.Location), MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+        => CilMethod.OfType(madeUp.Samples, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private static MethodModel ModelOf(CilMethod method)
     {

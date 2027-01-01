@@ -31,7 +31,7 @@ internal sealed class CodeUses
         _assembly = assembly;
         _isForAnyClass = forAnyClass;
         foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions)
-            foreach (CilMethod method in ReadableOf(assembly, type))
+            foreach (CilMethod method in CilMethod.ReadableOf(assembly, type))
             {
                 if (!forAnyClass && !method.IsOpen) Reach(method);
                 if (forAnyClass && method.IsOpen && AnyClass.ParametersIn(method).All(p => AnyClass.CanBeClass(assembly, p.Parameter))) Reach(AnyClass.Of(method, [.. AnyClass.ParametersIn(method).Select(static _ => (CilType?)null)]));
@@ -48,23 +48,8 @@ internal sealed class CodeUses
     /// <summary>For each generic method of the assembly, itself or by its type, the method with the types that are used.</summary>
     public ILookup<MethodDefinitionHandle, CilMethod> Generic => field ??= _seen.Where(static m => m.TypeArguments.Count > 0 || m.Context.OfType.Count > 0).ToLookup(static m => m.Handle);
 
-    /// <summary>The methods of a type but those whose parameters or result nobody can read. They say nothing about the other ones, and whoever makes a model of them says what is wrong there.</summary>
-    private static IEnumerable<CilMethod> ReadableOf(CodeAssembly assembly, TypeDefinitionHandle type)
-    {
-        foreach (MethodDefinitionHandle handle in assembly.Metadata.GetTypeDefinition(type).GetMethods())
-        {
-            CilMethod method;
-            try
-            {
-                method = assembly.Declared(handle);
-            }
-            catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
-            {
-                continue;
-            }
-            yield return method;
-        }
-    }
+    /// <summary>For each generic type of the assembly, its methods with the types that are used.</summary>
+    public ILookup<TypeDefinitionHandle, CilMethod> GenericOfType => field ??= _seen.Where(static m => m.Context.OfType.Count > 0).ToLookup(static m => m.DeclaringType);
 
     private void Reach(CilMethod method)
     {
@@ -89,7 +74,7 @@ internal sealed class CodeUses
             return;
         }
         // An object is asked for its methods through an interface as well.
-        foreach (CilMethod method in ReadableOf(assembly, handle)) Reach(new CilMethod(assembly, method.Handle, new CilContext(type.Arguments, [])));
+        foreach (CilMethod method in CilMethod.ReadableOf(assembly, handle)) Reach(new CilMethod(assembly, method.Handle, new CilContext(type.Arguments, [])));
     }
 
     private void Follow(CilMethod method)

@@ -51,6 +51,9 @@ public sealed class MadeUpClasses : IDisposable
     /// <summary>The code of the samples and of these classes.</summary>
     internal CodeLibrary Library { get; }
 
+    /// <summary>The assembly of the samples. A file that is opened again is read again, and its methods are other ones then, of which nothing is known yet.</summary>
+    internal CodeAssembly Samples => field ??= Library.Open(typeof(AnyClassSamples).Assembly.Location);
+
     public Assembly Loaded { get; }
 
     public Type[] Types { get; }

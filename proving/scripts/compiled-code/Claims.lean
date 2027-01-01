@@ -212,6 +212,23 @@ theorem written_and_read (a : BigInteger) (small : a.value.natAbs < 2 ^ 256) (fi
   have bits : BigInteger.bitLength a.value ≤ 256 := BigInteger.bitLength_le.2 (by omega)
   exact BigInteger.ofBytes_toBytes (Nat.le_trans bits (by decide)) false
 
+/-- One proof for every class `T`. It comes back as it was given, and nothing else is changed. -/
+theorem either_gives_one_of_two (m : Dotnet.Memory) (T : String) (first : BitVec 8) (a b : BitVec 64) :
+    (Either.Of_of_any_T.inMemory m T first a b).gives fun r m' => (r = if first.setWidth 32 = 0#32 then b else a) ∧ m' = m := by
+  by_cases second : first.setWidth 32 = 0#32 <;> simp [Either.Of_of_any_T.inMemory, Outcome.gives, second]
+
+/-- Whatever class it is, null is equal to null. -/
+theorem null_is_equal_to_null (m : Dotnet.Memory) (T : String) (alone : OneThread) :
+    (OfAnyType.AreEqual_of_any_T.inMemory.when m T 0#64 0#64 alone).gives fun r m' => r = 1#8 ∧ m' = m := by
+  by_cases text : T = "string" <;> by_cases own : Memory.isBelow T ("System.IEquatable<" ++ T ++ ">") = true <;>
+    simp [OfAnyType.AreEqual_of_any_T.inMemory.when, OfAnyType.AreEqual_of_any_T.inMemory, Outcome.gives, Memory.sameText, text, own]
+
+/-- The same, and it does not say that the model asks for calls in which no other thread takes part. -/
+theorem null_is_equal_to_null_and_no_condition (m : Dotnet.Memory) (T : String) (alone : OneThread) :
+    ((OfAnyType.AreEqual_of_any_T.inMemory.when m T 0#64 0#64 alone).gives fun r m' => r = 1#8 ∧ m' = m)
+      ∧ (OfAnyType.AreEqual_of_any_T.inMemory m T 0#64 0#64).gives fun r m' => r = 1#8 ∧ m' = m :=
+  ⟨null_is_equal_to_null m T alone, null_is_equal_to_null m T alone⟩
+
 theorem nothing_about_code (n : Nat) : n = n := rfl
 
 end Claims

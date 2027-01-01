@@ -202,10 +202,7 @@ internal sealed partial class MemoryTranslator
         "Clone" when count == 0 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
         {
             t.AskForArray(c);
-            ModelValue copy = t.New(s);
-            if (s.Classes.TryGetValue(c.Given[0].Single, out KnownClass? known)) s.Classes = s.Classes.SetItem(copy, known);
-            s.Memory = t.Of("addCopy", s.Memory, c.Given[0].Single);
-            Push(s, c.Given[0] with { Leaves = [copy] });
+            t.AddCopy(c.Given[0], s);
         },
         "CopyTo" when count == 2 && called.Signature.ParameterTypes[1].Is(PrimitiveTypeCode.Int32) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
@@ -312,6 +309,23 @@ internal sealed partial class MemoryTranslator
             if (isAnyCase) result = t._values.Or(t.IsOneObject(a, b), isWhole ? t._values.And(t._values.And(t._values.Not(t.IsNull(a)), t._values.Not(t.IsNull(b))), result) : result);
         }
         t.PushBool(state, result);
+    }
+
+    /// <summary>A new object that is of the same class as another one and has in it what that one has now.</summary>
+    private void AddCopy(MemorySlot of, MemoryState state)
+    {
+        ModelValue copy = New(state);
+        if (state.Classes.TryGetValue(of.Single, out KnownClass? known)) state.Classes = state.Classes.SetItem(copy, known);
+        else if (ExactOf(of.Single, state) is { } exact) IsOfClass(copy, exact, state);
+        state.Memory = Of("addCopy", state.Memory, of.Single);
+        Push(state, of with { Leaves = [copy] });
+    }
+
+    /// <summary><c>MemberwiseClone</c>. The lock of an object and its hash code are its own, and no copy has them.</summary>
+    private static void CopyOfObject(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue of = t.ObjectIn(call);
+        if (t.AskForObject(of, state, ref at)) t.AddCopy(call.Given[0], state);
     }
 
     /// <summary>Forgets the static fields of a type of .NET, also those of this thread.</summary>

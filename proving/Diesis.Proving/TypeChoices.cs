@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -17,6 +18,9 @@ internal static class TypeChoices
 {
     /// <summary>Structs that a type parameter gets when it can have no class and the assembly itself puts nothing there: the usual numbers, one with several fields, one of an enum, and one that is generic.</summary>
     private static readonly string[] Usual = ["bool", "byte", "char", "int", "long", "double", "System.Guid", "System.DateTime", "System.DayOfWeek", "System.ValueTuple`2"];
+
+    /// <summary>For how many structs is asked in all whether they can stand for a type parameter, before nothing is found.</summary>
+    private const int MostTries = 20_000;
 
     /// <summary>The method for every choice of types that a count asks for.</summary>
     /// <param name="method">The method as the file has it.</param>
@@ -36,15 +40,11 @@ internal static class TypeChoices
             // What is asked of a struct can name another type parameter, as in `where P : struct, IPolicy<K>`. Then the types belong together.
             bool belongTogether = parameters.Where((_, i) => !canBeClass[i]).Any(p => NamesOther(assembly, p));
             foreach (CilType[] types in used.Concat(UsesOf(assembly.OpenUses))) all.Add(AnyClass.Of(method, [.. types.Select((t, i) => canBeClass[i] && !belongTogether ? null : t)]));
+            // Without a call in the assembly, the other methods of its type say what stands for the parameters of that. For the rest, and for all where nobody uses the type, structs are tried out.
             if (all.Count == 0)
             {
-                foreach (CilType one in Usual.Select(name => Named(assembly, name)).Concat(OwnStructs(assembly)))
-                {
-                    CilType?[] types = [.. canBeClass.Select(c => c ? null : one)];
-                    if (Fit(method, parameters, types)) all.Add(AnyClass.Of(method, types));
-                    // Of its own structs a few are enough.
-                    if (all.Count >= Usual.Length) break;
-                }
+                CilType?[][] ofType = [.. OfItsType(assembly.Uses).Concat(OfItsType(assembly.OpenUses)).Select(types => (CilType?[])[.. types.Select((t, i) => canBeClass[i] && !belongTogether ? null : t)])];
+                foreach (CilType?[] types in ofType.DefaultIfEmpty([]).SelectMany(known => TriedOut(method, parameters, canBeClass, known).Take(Usual.Length))) all.Add(AnyClass.Of(method, types));
             }
         }
         if (withOwnStructs) all.AddRange(used.Select(types => AnyClass.Of(method, [.. types.Select(static t => CodeTypes.IsStruct(t) ? t : null)])));
@@ -52,22 +52,98 @@ internal static class TypeChoices
 
         CilType[][] UsesOf(CodeUses uses)
             => [.. uses.Generic[method.Handle].Where(static u => !GrowingTypes.IsTooLong(u)).Select(static u => (CilType[])[.. u.Context.OfType, .. u.TypeArguments]).Where(t => t.Length == parameters.Length)];
+
+        // A type inside of another one begins with the parameters of that.
+        CilType[][] OfItsType(CodeUses uses)
+        {
+            for (TypeDefinitionHandle type = method.DeclaringType; !type.IsNil; type = assembly.Metadata.GetTypeDefinition(type).GetDeclaringType())
+            {
+                int count = assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count;
+                if (count == 0) break;
+                CilType[][] found = [.. uses.GenericOfType[type].Where(static u => !GrowingTypes.IsTooLong(u)).Select(static u => (CilType[])[.. u.Context.OfType]).Where(t => t.Length == count).DistinctBy(CilContext.TextOf)];
+                if (found.Length > 0) return found;
+            }
+            return [];
+        }
     }
 
-    private static bool NamesOther(CodeAssembly assembly, GenericParameter parameter)
+    /// <summary>Choices of types for the parameters of a method that .NET lets stand there. Where a class can stand it is always any class. For the others the usual structs are tried, then those of the assembly.</summary>
+    /// <param name="method">The method as the file has it.</param>
+    /// <param name="parameters">Its type parameters, those of its type first.</param>
+    /// <param name="canBeClass">Whether a class can stand for each.</param>
+    /// <param name="known">What stands for the first ones.</param>
+    private static IEnumerable<CilType?[]> TriedOut(CilMethod method, GenericParameter[] parameters, bool[] canBeClass, CilType?[] known)
     {
+        if (known.Length == parameters.Length)
+        {
+            yield return known;
+            yield break;
+        }
+        CodeAssembly assembly = method.Assembly;
+        CilType[] structs = [.. Usual.Select(name => Named(assembly, name)), .. OwnStructs(assembly)];
+        // The same one for all, as `Swap<int, int>`.
+        bool isOneForAll = false;
+        foreach (CilType one in structs)
+        {
+            CilType?[] types = [.. known, .. canBeClass[known.Length..].Select(c => c ? null : one)];
+            if (!Fit(method, parameters, types)) continue;
+            isOneForAll = true;
+            yield return types;
+        }
+        if (isOneForAll) yield break;
+        // What is asked of one can name a later one, as in `where A : struct, IWork<B>`. So it is asked when both are there.
+        int[] complete = [.. parameters.Select((p, i) => NamedBy(assembly, p).Append(i).Max())];
+        int left = MostTries;
+        foreach (CilType?[] types in Next(known)) yield return types;
+
+        IEnumerable<CilType?[]> Next(CilType?[] types)
+        {
+            int at = types.Length;
+            if (at == parameters.Length)
+            {
+                yield return types;
+                yield break;
+            }
+            foreach (CilType? one in canBeClass[at] ? (IEnumerable<CilType?>)[null] : structs)
+            {
+                if (--left < 0) yield break;
+                CilType?[] more = [.. types, one];
+                CilContext context = AnyClass.Of(method, [.. more, .. Enumerable.Repeat(structs[0], parameters.Length - more.Length)]).Context;
+                if (Enumerable.Range(0, more.Length).Any(i => complete[i] == at && more[i] is { } type && !Fits(assembly, parameters[i], type, context))) continue;
+                foreach (CilType?[] whole in Next(more)) yield return whole;
+            }
+        }
+    }
+
+    private static bool NamesOther(CodeAssembly assembly, GenericParameter parameter) => NamedBy(assembly, parameter).Any(i => i != PlaceOf(assembly, parameter));
+
+    /// <summary>Which type parameters are named in what is asked of one, by their place among those of the type and then of the method.</summary>
+    private static List<int> NamedBy(CodeAssembly assembly, GenericParameter parameter)
+    {
+        int ofType = OfTypeAround(assembly, parameter);
+        var all = new List<int>();
         foreach (GenericParameterConstraintHandle handle in parameter.GetConstraints())
         {
             EntityHandle asked = assembly.Metadata.GetGenericParameterConstraint(handle).Type;
-            if (asked.Kind == HandleKind.TypeSpecification && HasParameter(CilMethod.TypeAt(assembly, asked, CilContext.None))) return true;
+            if (asked.Kind == HandleKind.TypeSpecification) Add(CilMethod.TypeAt(assembly, asked, CilContext.None));
         }
-        return false;
+        return all;
 
-        // `where T : struct, INumber<T>` names only the parameter itself.
-        bool HasParameter(CilType type)
-            => type.Kind == CilTypeKind.Other && type.Element is null && type.Text.StartsWith(AnyClass.Mark) ? type.Text != (parameter.Parent.Kind == HandleKind.MethodDefinition ? "!!" : "!") + parameter.Index
-                : type.Arguments.Any(HasParameter) || (type.Element is { } element && HasParameter(element));
+        void Add(CilType type)
+        {
+            if (type.Kind == CilTypeKind.Other && type.Element is null && type.Text.StartsWith(AnyClass.Mark))
+                all.Add(type.Text.StartsWith("!!", System.StringComparison.Ordinal) ? ofType + int.Parse(type.Text[2..], CultureInfo.InvariantCulture) : int.Parse(type.Text[1..], CultureInfo.InvariantCulture));
+            foreach (CilType argument in type.Arguments) Add(argument);
+            if (type.Element is { } element) Add(element);
+        }
     }
+
+    private static int PlaceOf(CodeAssembly assembly, GenericParameter parameter) => parameter.Index + OfTypeAround(assembly, parameter);
+
+    /// <summary>How many type parameters of its type stand before those of a method, and none before those of a type.</summary>
+    private static int OfTypeAround(CodeAssembly assembly, GenericParameter parameter)
+        => parameter.Parent.Kind != HandleKind.MethodDefinition ? 0
+            : assembly.Metadata.GetTypeDefinition(assembly.Metadata.GetMethodDefinition((MethodDefinitionHandle)parameter.Parent).GetDeclaringType()).GetGenericParameters().Count;
 
     private static CilType Named(CodeAssembly assembly, string name)
     {

@@ -572,6 +572,9 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>What was made of each method for one memory so far, or why there is nothing.</summary>
     public Dictionary<CilMethod, (MethodModel? Model, NotModeledException? Refusal)> ModelsInMemory { get; } = [];
 
+    /// <summary>What stands in the tables of the files, as models with one memory write it.</summary>
+    public Dictionary<(CodeAssembly Assembly, FieldDefinitionHandle Field), string> TablesInMemory { get; } = [];
+
     /// <summary>What the callers of a method have to know about its model with one memory. There is nothing here for methods that call each other.</summary>
     public Dictionary<CilMethod, UntouchedObjects.Manners> MannersInMemory { get; } = [];
 
@@ -1360,6 +1363,24 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public static IEnumerable<CilMethod> OfType(CodeAssembly assembly, TypeDefinitionHandle type)
         => assembly.Metadata.GetTypeDefinition(type).GetMethods().Select(assembly.Declared);
+
+    /// <summary>Those that can be read, for a search. A method that is left out for a type that no model knows is one of which the search says nothing.</summary>
+    public static IEnumerable<CilMethod> ReadableOf(CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        foreach (MethodDefinitionHandle handle in assembly.Metadata.GetTypeDefinition(type).GetMethods())
+        {
+            CilMethod method;
+            try
+            {
+                method = assembly.Declared(handle);
+            }
+            catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+            {
+                continue;
+            }
+            yield return method;
+        }
+    }
 
     /// <summary>Those with a name. The others are not read, and can have a type in them that no model knows.</summary>
     public static IEnumerable<CilMethod> OfType(CodeAssembly assembly, TypeDefinitionHandle type, string name)

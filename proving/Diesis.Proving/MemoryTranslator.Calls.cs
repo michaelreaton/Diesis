@@ -31,9 +31,16 @@ internal sealed partial class MemoryTranslator
             if (given[i] is { Kind: StackKind.Native, Single: var address } && !(address.IsLiteral && address.Literal == 1) && called.Signature.ParameterTypes[i - self] is var wanted && (wanted.IsPlace || IsPointer(wanted))) given[i] = PointerTo(address, state);
         if (_code.NameOfUnknown(instruction) is { } unknown)
         {
-            CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
+            if (given is [{ Kind: StackKind.Object } on, ..] && ExactOf(on.Single, state) is { } exact && _code.RunsFor(instruction, called, exact) is { } runs) CallKnown(runs, given, instruction, state, ref at);
+            else CallUnknown(unknown, called, given, instruction, state, ref at, _code.DecidesUnknown(instruction));
             return;
         }
+        CallKnown(called, given, instruction, state, ref at);
+    }
+
+    private void CallKnown(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        bool isNew = instruction.Operation == ILOpCode.Newobj;
         // The constructor of `object` does nothing, but with `new` it is an object.
         AskOperands(called, given, instruction, state, at!);
         if (!(isNew && called.TypeName == "System.Object") && MeaningOf(called) is { } meaning)
@@ -126,7 +133,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll };
         Throw(exception, after, state, failed);
         state.Memory = memory;
         at = next;
@@ -146,7 +153,7 @@ internal sealed partial class MemoryTranslator
         }
         if (IsExceptionOfNet(type))
         {
-            // Its text is for a reader, and .NET may take it from its resources.
+            // Its text is for a reader, and .NET may take it from its resources. Some do more: that of AggregateException throws when there is no list.
             if (OnlyKeeps(call.Method, 0)) Push(state, OnObject(type, AddUnknown(type, call.Instruction, state)));
             else if (_method.Assembly.Library.IsOfProgram(_method.Assembly)) CallUnknown(ProgramBorder.NameOf(call.Method, isNew: true, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
             else throw Refuse("an exception with a constructor that does more than to keep what it is given", call.Instruction);
@@ -218,6 +225,8 @@ internal sealed partial class MemoryTranslator
                 "System.SR" => called.Name.StartsWith("get_", StringComparison.Ordinal),
                 "System.Object" => called.Name == ".ctor",
                 "System.Exception" when called.Name == "set_HResult" => true,
+                // It asks the runtime for the text.
+                "System.OutOfMemoryException" when called.Name == "GetDefaultMessage" => true,
                 _ => called.Name == ".ctor" && OnlyKeeps(called, depth + 1),
             },
             _ => i.IsBranch && i.Operand > i.Offset,
@@ -247,7 +256,7 @@ internal sealed partial class MemoryTranslator
         CilMethod last = CilMethod.Resolve(method.Assembly, CilStack.TokenOf(code[^2]), method.Context);
         if (code[^2].Operation == ILOpCode.Call) return ExceptionOf(last, ILOpCode.Ret, depth + 1);
         CilType type = MemoryCode.TypeOf(last);
-        return IsExceptionOfNet(type) ? type : null;
+        return IsExceptionOfNet(type) && OnlyKeeps(last, 0) ? type : null;
     }
 
     // ---- what is known here ---------------------------------------------------------------
@@ -316,6 +325,7 @@ internal sealed partial class MemoryTranslator
                 ".ctor" => static (MemoryTranslator _, MemoryCall _, MemoryState _, ref StepPlace? _) => { },
                 "GetType" => TypeOfObject,
                 "ReferenceEquals" => SameObject,
+                "MemberwiseClone" when count == 0 => CopyOfObject,
                 _ => null,
             },
             "System.Runtime.CompilerServices.Unsafe" => MeaningOfUnsafe(called, count, first),
@@ -421,6 +431,24 @@ internal sealed partial class MemoryTranslator
         };
     }
 
+    /// <summary>
+    /// Whether what <c>Unsafe.As</c> gives has the same classes for the objects in it as what it is given. The rest of the model takes the objects in a field for what the field says, so nobody may read or write there an object of another class.
+    /// </summary>
+    private static bool HasAlikeObjects(CilMethod called)
+    {
+        try
+        {
+            MemoryLayouts layouts = called.Assembly.Library.MemoryLayouts;
+            string[] from = [.. layouts.Of(called.TypeArguments[0]).ObjectTypes], to = [.. layouts.Of(called.TypeArguments[1]).ObjectTypes];
+            return to.Length == 0 || from.Length == 0 || from.AsSpan().StartsWith(to);
+        }
+        catch (NotModeledException)
+        {
+            // Who reads or writes there asks for the layout again, and is refused.
+            return true;
+        }
+    }
+
     private static Meaning? MeaningOfUnsafe(CilMethod called, int count, CilType? first)
     {
         bool byBytes = called.Name is "AddByteOffset" or "SubtractByteOffset";
@@ -432,6 +460,8 @@ internal sealed partial class MemoryTranslator
                     => Push(s, c.Given[0] is { Kind: StackKind.Native, Leaves: [{ IsLiteral: true, Literal: var number }] } && number == 1 ? PlaceAt(t._values.Calculate(RealFunction.Named("Dotnet.dataOf"), t._values.Text(ModelType.Text, "the address 1")), t.Number(0), t.Number(0), null) with { IsPinned = true } : t.PlaceIn(c, 0));
             case "AsPointer":
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, t.AsPointer(t.PlaceIn(c, 0), c.Instruction, s) with { Layout = null });
+            case "As" when called.TypeArguments.Count == 2 && !HasAlikeObjects(called):
+                return static (MemoryTranslator t, MemoryCall c, MemoryState _, ref StepPlace? _) => throw t.Refuse("a reference to an object as one to an object of another class", c.Instruction);
             case "As" when called.TypeArguments.Count == 2:
             case "AsRef":
                 // What the variable said of the type is not so any more.

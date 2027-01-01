@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -74,6 +75,8 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return number;
     }
 
+    public ulong OnceSet(string type, ulong cell) => Load(StaticsOf(type))!.Cells[(int)cell] is ulong number ? number : throw new InvalidOperationException($"no object in the cell {cell} of the static fields of {type}");
+
     public ulong Literal(string assembly, string text) => NumberOf(string.Intern(text));
 
     private readonly Dictionary<string, ulong> _data = [];
@@ -119,13 +122,28 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     /// <summary>Whether the model has asked for a number that only the system knows, such as the time.</summary>
     public bool HasGivenNumbers { get; private set; }
 
-    /// <summary>Another number for each seed, so that nobody compares what depends on it. The seeds below 0 give the numbers at the limits, and the time that it is, which can lead another way.</summary>
+    /// <summary>
+    /// Another number for each seed, so that nobody compares what depends on it. The seeds below 0 give the numbers at the limits, and the time that it is, which can lead another way. The seed 0 gives the time as well: a method that throws at each time that there will ever be does that in one run of its model, too.
+    /// </summary>
     public ulong Answer(string question, ulong time)
     {
         HasGivenNumbers = true;
+        if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
         ulong any = (time + 1) * 0x9E3779B97F4A7C15 + (ulong)seed * 0xD6E8FEB86659FD93 >> 8;
-        return seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, < 0 => (Now(question) ?? any) - (ulong)seed, _ => any };
+        answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
+        _answers.Add((question, time), answer);
+        return answer;
     }
+
+    private readonly Dictionary<(string Question, ulong Time), ulong> _answers = [];
+
+    private static ulong? TimeOf(string clock) => clock switch
+    {
+        "the time in milliseconds" => (ulong)Environment.TickCount64,
+        "the time in ticks" => (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).Ticks,
+        "the time of the clock that never goes back" => (ulong)Stopwatch.GetTimestamp(),
+        _ => null,
+    };
 
     /// <summary>The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Other objects get a number that no address is.</summary>
     public ulong AddressOf(ulong number, ulong cell)
@@ -155,13 +173,6 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public int IdentityHash(ulong number)
         => number == 0 ? 0 : _objects.TryGetValue(number, out object? one) && one is not Statics ? RuntimeHelpers.GetHashCode(one) : throw new NotSupportedException("the hash code of an object that the model has made");
-
-    private static ulong? Now(string question) => question switch
-    {
-        "the time in ticks" => (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).Ticks,
-        "the time of the clock that never goes back" => (ulong)System.Diagnostics.Stopwatch.GetTimestamp(),
-        _ => null,
-    };
 
     public byte Leftover(ulong question) => (byte)((question * 0x9E3779B97F4A7C15 >> 56) ^ (ulong)(seed * 0x5B));
 

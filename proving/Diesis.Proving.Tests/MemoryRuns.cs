@@ -479,6 +479,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 // The model may not need it.
                 continue;
             }
+            // A method that ran before may have taken a lock and kept it. In the memory of the model this thread has none.
+            if (of.TryFind(next, out object? one)) while (Monitor.IsEntered(one!)) Monitor.Exit(one!);
             foreach (ulong number in (found?.Cells ?? []).OfType<ulong>()) if (number != 0 && seen.Add(number)) open.Enqueue(number);
         }
     }

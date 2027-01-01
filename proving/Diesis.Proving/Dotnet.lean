@@ -2154,4 +2154,7 @@ opaque Single.fma (a b c : Single) : Single
 /-- The number of the thread that runs. Before .NET 11 it stands beside the thread and in no field, and no code writes to it. -/
 def Memory.threadNumber (m : Memory) : BitVec 32 := m.read32 (staticsOf "the runtime (of a thread)") 0#64 0#64
 
+/-- The object that a static constructor has made for a `readonly` field of its type, by the cell of the field. Nobody writes there later, so it is always the same one. -/
+opaque onceSet (type : String) (cell : BitVec 64) : BitVec 64
+
 end Dotnet

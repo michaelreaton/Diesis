@@ -103,6 +103,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("top", number);
         yield return new("Dotnet.staticsOf", [name], number, false);
         yield return new("Dotnet.literal", [name, ModelType.Characters], number, false);
+        yield return new("Dotnet.onceSet", [name, number], number, false);
         yield return new("Dotnet.identityHash", [number], ModelType.Bits32, false);
         yield return Make("givenText", number);
         yield return Make("giveText", memory);

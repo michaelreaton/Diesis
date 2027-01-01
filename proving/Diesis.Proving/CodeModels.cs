@@ -87,14 +87,10 @@ internal sealed class CodeModels
     /// <exception cref="NotModeledException">There is something in the method, or in one that it calls, that has no exact model.</exception>
     public string AddInMemory(CilMethod method)
     {
-        bool isForOneThread = false, rentsArrays = false;
         // Those that others call come first.
         foreach (IReadOnlyList<CilMethod> together in InMemoryWithCallees(method))
         {
             MethodModel[] models = [.. together.Select(InMemoryOf)];
-            // A method for objects of one class that has no model can start a thread, as any other of which nobody knows what it does.
-            isForOneThread |= models.Any(static m => m.IsForOneThread || InMemoryCallsOf(m).Any(static c => c is { IsForOneClass: true, Unknown: not null }));
-            rentsArrays |= models.Any(static m => m.RentsArrays);
             // Of a group, all or none is there.
             if (_addedInMemory.Contains(together[0])) continue;
             if (models.FirstOrDefault(m => _names.ContainsKey(m.Name)) is { } second)
@@ -118,11 +114,25 @@ internal sealed class CodeModels
                 if (model is not null) _methods.Add((model, model.Name));
             }
         }
-        MethodModel asked = InMemoryOf(method) with { IsForOneThread = isForOneThread, RentsArrays = rentsArrays, StartedTypes = StartedTypesOf(method) };
+        MethodModel asked = WithConditionsOf(InMemoryOf(method));
         if (!asked.HasConditions) return asked.Name;
         string asking = asked.Name + LeanNames.When;
         if (_names.TryAdd(asking, method)) _definitions.Add(ModelWriter.WithCondition(asked, _definitions.First(d => d.Name == asked.Name)));
         return asking;
+    }
+
+    /// <summary>A model with all that a statement about it has to ask for. With one memory, that is also what the methods that it calls ask for.</summary>
+    public static MethodModel WithConditionsOf(MethodModel model)
+    {
+        if (!model.IsInMemory) return model;
+        MethodModel[] all = [.. InMemoryWithCallees(model.Method).SelectMany(static g => g).Select(InMemoryOf)];
+        return model with
+        {
+            // A method for objects of one class that has no model can start a thread, as any other of which nobody knows what it does.
+            IsForOneThread = all.Any(static m => m.IsForOneThread || InMemoryCallsOf(m).Any(static c => c is { IsForOneClass: true, Unknown: not null })),
+            RentsArrays = all.Any(static m => m.RentsArrays),
+            StartedTypes = StartedTypesOf(model.Method),
+        };
     }
 
     /// <summary>The types of which a method and all that it calls ask that their static constructors have ended.</summary>
@@ -476,26 +486,31 @@ internal sealed class CodeModels
     /// </summary>
     /// <remarks>
     /// What the assembly itself does not have is looked for in those beside it that it refers to. So the assembly of the tests is enough for conditions in a test and for methods of the product.
-    /// For one of .NET, its assembly stands behind a comma: <c>System.Math.Abs(int), System.Private.CoreLib</c>.
+    /// For one of .NET, its assembly stands behind a comma: <c>System.Math.Abs(int), System.Private.CoreLib</c>. What stands for type parameters is in the name, see <see cref="MethodName"/>.
     /// </remarks>
-    public static IReadOnlyList<CilMethod> Find(CodeAssembly assembly, string name)
+    /// <param name="assembly">The assembly.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="refused">Is told of each method of a type that the types in the name do not fit. Without it, the first one is an exception.</param>
+    public static IReadOnlyList<CilMethod> Find(CodeAssembly assembly, string name, Action<NotModeledException>? refused = null)
     {
-        if (name.IndexOf(", ", name.LastIndexOf(')') + 1, StringComparison.Ordinal) is > 0 and int comma) return FindIn(assembly.Library.Load(name[(comma + 2)..].Trim()), name[..comma]);
+        if (name.IndexOf(", ", Math.Max(name.LastIndexOf(')'), name.LastIndexOf('>')) + 1, StringComparison.Ordinal) is > 0 and int comma) return FindIn(assembly.Library.Load(name[(comma + 2)..].Trim()), name[..comma], refused);
         var seen = new HashSet<CodeAssembly> { assembly };
         for (List<CodeAssembly> level = [assembly]; level.Count > 0; level = [.. level.SelectMany(static a => a.ReferencesBeside()).Where(seen.Add)])
-            if (level.SelectMany(a => FindIn(a, name)).ToList() is { Count: > 0 } found) return found;
+            if (level.SelectMany(a => FindIn(a, name, refused)).ToList() is { Count: > 0 } found) return found;
         return [];
     }
 
-    /// <summary>The methods with a name, for models with one memory. One with type parameters is there for each choice of types with which its assembly uses it.</summary>
-    public static IReadOnlyList<CilMethod> FindForMemory(CodeAssembly assembly, string name)
-        => [.. Find(assembly, name).SelectMany(static m => m.IsOpen ? m.Assembly.Uses.Generic[m.Handle] : [m])];
-
-    private static IReadOnlyList<CilMethod> FindIn(CodeAssembly assembly, string name)
+    private static List<CilMethod> FindIn(CodeAssembly assembly, string name, Action<NotModeledException>? refused)
     {
-        if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length]).SelectMany(ConditionsIn)];
-        if (assembly.TryFindType(name, out TypeDefinitionHandle whole))
-            return [.. CilMethod.OfType(assembly, whole).Where(static m => m.Name != ".cctor" && !(m.IsMadeByCompiler && m.FollowsFromOtherCode))];
+        if (name.EndsWith(Lambda, StringComparison.Ordinal)) return [.. FindIn(assembly, name[..^Lambda.Length], refused).SelectMany(ConditionsIn)];
+        if (!name.EndsWith(Lambda, StringComparison.Ordinal) && MethodName.Read(name) is { HasTypes: true } types)
+        {
+            MethodName whole = types.ForWholeType();
+            if (types.Parameters.Length == 0 && assembly.TryFindType(whole.Plain, out _)) types = whole;
+            return types.ChooseAmong(FindIn(assembly, types.Plain, refused), refused ?? (static problem => throw problem));
+        }
+        if (assembly.TryFindType(name, out TypeDefinitionHandle all))
+            return [.. CilMethod.OfType(assembly, all).Where(static m => m.Name != ".cctor" && !(m.IsMadeByCompiler && m.FollowsFromOtherCode))];
         int list = name.IndexOf('(', StringComparison.Ordinal);
         string path = list < 0 ? name : name[..list];
         int dot = path.LastIndexOf('.');
