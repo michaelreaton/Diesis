@@ -91,6 +91,14 @@ internal sealed partial class MemoryTranslator
     private static void SaysNothing(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
         => t.CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
 
+    /// <summary>For code of a lock that only runs while another thread has it or waits for it. With no other thread, a lock is free or this thread has it, and nobody waits.</summary>
+    private static void OnlyWithOthers(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        t._conditions.Add(ConditionKind.OneThread);
+        Lost(t, state, at!);
+        at = null;
+    }
+
     // ---- the collector --------------------------------------------------------------------
 
     /// <summary>What <c>GC.GetGCMemoryInfo</c> asks for: numbers about the last collection, written into all fields of an object.</summary>

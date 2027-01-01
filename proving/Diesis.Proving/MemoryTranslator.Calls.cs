@@ -557,17 +557,20 @@ internal sealed partial class MemoryTranslator
                 _ => null,
             },
             "System.Buffer" or "System.SpanHelpers" => MeaningOfBuffer(called, count),
+            // .NET looks for a few characters in three ways, and takes the quickest one for the lengths. All of them find the same, and this one goes from character to character.
+            "System.Buffers.ProbabilisticMap" when called.Name == "ShouldUseSimpleLoop" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True),
+            "System.Diagnostics.Debugger" when called.Name == "NotifyOfCrossThreadDependency" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
+            {
+                // A debugger is told that this thread waits now for another one, which has the lock.
+                if (t._code.OriginOf(c.Instruction).Method is { Assembly.Name: RunMemory.CoreLibrary, TypeName: "System.Threading.Lock", Name: "TryEnterSlow" }) OnlyWithOthers(t, c, s, ref at);
+                else t.CallAsItIs(c, s, ref at);
+            },
+            "System.Threading.Lock" when called.Name == "SignalWaiterIfNecessary" => OnlyWithOthers,
             "System.Span`1" => MeaningOfSpan(called),
             "System.MemoryExtensions" when called.Name == "Overlaps" && count == 2 && called.TypeArguments.Count == 1 && !called.IsOpen && first is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1" } && called.Assembly.Library.MemoryLayouts.Of(called.TypeArguments[0]).IsBytes => AreOverEachOther,
             "System.Array" => MeaningOfArray(called, count),
             "System.Runtime.GCSettings" when called.Name == "SetLOHCompactionMode" => Nothing,
-            // What waits for another thread, or starts one.
-            "System.Threading.LowLevelLock" when called.Name is "WaitAndAcquire" or "SpinAndAcquire" or "SignalWaiter" => SaysNothing,
-            "System.Diagnostics.Debugger" when called.Name is "Log" or "CustomNotification" => SaysNothing,
-            // The first question for the culture of the user goes to the system. The answer stands in a field from then on.
-            ClassOfCultures when called.Name == "InitializeUserDefaultCulture" => SaysNothing,
             ClassOfCultures or ClassOfNumberFormats or ClassOfDateFormats => MeaningOfCulture(called, count),
-            "System.Globalization.CultureData" when called.Name == "GetCultureData" => SaysNothing,
             "System.GC" => called.Name switch
             {
                 "GetMaxGeneration" => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Calculate(RealFunction.Named("Dotnet.oldestGeneration"))),
