@@ -31,6 +31,12 @@ public class WatchedTestTests
     [InlineData("Later")]
     [InlineData("InGenericType")]
     [InlineData("SignAndWaited")]
+    [InlineData("WrittenAndUnloaded")]
+    [InlineData("TypeInACatch")]
+    [InlineData("TypeOfALocal")]
+    [InlineData("TypeOfAParameter")]
+    [InlineData("TypeOfAField")]
+    [InlineData("CallThatIsNotMade")]
     [InlineData("SignWithConsole")]
     public void A_test_that_runs_nothing_else_is_replaced(string oldTest)
     {
@@ -180,9 +186,53 @@ public class WatchedTestTests
         Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], found);
     }
 
+    /// <summary>In three of these no method of the project runs. But .NET loads the type, or the code that names it runs.</summary>
+    [Theory]
+    [InlineData("StaticField", "Diesis.Samples.NeverWritten, which it finds by its name")]
+    [InlineData("NamesOfAnEnum", "Diesis.Samples.Grade, which it finds by its name")]
+    [InlineData("FieldBeside", "the field Diesis.Samples.NeverWritten.Number")]
+    [InlineData("Attribute", "Diesis.Samples.LabelAttribute.new(string)")]
+    public void What_the_old_test_finds_by_its_name_needs_no_method(string oldTest, string expected) => Assert.Equal([expected], LeftOut(Run(oldTest)));
+
+    [Fact]
+    public void A_type_that_the_old_test_finds_by_its_name_can_be_set_apart() => Assert.Equal(ClaimStatus.Proved, Run("StaticField", Sample("NeverWritten")).Status);
+
+    /// <summary>A method of this class runs, so it says nothing that .NET loads it. What can read its fields is known, and not which ones it reads.</summary>
+    [Theory]
+    [InlineData("FieldOfAnObject", "System.Reflection.FieldInfo.GetValue in Diesis.Samples.OldTests.ByName.<>c")]
+    [InlineData("FieldAsAMember", "System.Type.InvokeMember")]
+    [InlineData("FieldOfAnAccessor", "[UnsafeAccessor] Count in Diesis.Samples.OldTests.ByName.<>c")]
+    [InlineData("FieldInWrittenCode", "System.Reflection.Emit.ILGenerator.Emit in Diesis.Samples.OldTests.ByName.<>c")]
+    [InlineData("NoFieldInWrittenCode", null)]
+    [InlineData("FieldsOfTwoStructs", null)]
+    [InlineData("MethodOfAnAccessor", null)]
+    public void A_field_that_the_old_test_can_find_by_its_name_is_named(string oldTest, string? with)
+    {
+        string[] methods = ["Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()"];
+        Assert.Equal(with is null ? methods : [.. methods, $"a field of Diesis.Samples.Counter, which it can find by its name with {with}"], LeftOut(Run(oldTest)));
+    }
+
+    [Fact]
+    public void A_class_that_the_compiler_makes_is_not_named()
+        => Assert.Equal(["Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()", "Diesis.Samples.Queries.Added(int[])", "a field of Diesis.Samples.Counter, which it can find by its name with System.Reflection.FieldInfo.GetValue in Diesis.Samples.OldTests.ByName.<>c"],
+            LeftOut(Run("FieldBesideAFunction")));
+
+    [Theory]
+    [InlineData("System.Reflection.FieldInfo", "GetRawConstantValue", true)]
+    [InlineData("System.Reflection.FieldInfo", "GetValue", true)]
+    [InlineData("System.Reflection.FieldInfo", "GetValueDirect", true)]
+    [InlineData("System.Reflection.FieldInfo", "SetValue", true)]
+    [InlineData("System.Reflection.FieldInfo", "SetValueDirect", true)]
+    [InlineData("System.Reflection.FieldInfo", "get_FieldHandle", true)]
+    [InlineData("System.Reflection.FieldInfo", "get_IsStatic", false)]
+    [InlineData("System.Reflection.PropertyInfo", "GetValue", false)]
+    public void What_gives_the_value_of_a_field_is_noticed(string type, string name, bool gives) => Assert.Equal(gives, FoundByName.GivesAField(type, name));
+
     /// <summary>What nobody can see is refused, and the message names it.</summary>
     [Theory]
     [InlineData("SignAndBytes", "runs Diesis.Samples.Integers.", "which does not come from a file that is there")]
+    [InlineData("OfBytes", "loads Diesis.Samples.NeverWritten, which does not come from a file that is there", "Nobody can see what runs there")]
+    [InlineData("OfAnotherFile", "loads two files of one library: ", "A claim can be about one of them only")]
     [InlineData("SignAndProcess", "starts another program, or talks to one: ", "Nobody can see what runs there")]
 #if NET11_0_OR_GREATER
     [InlineData("SignAndRun", "starts another program, or talks to one: ", "Nobody can see what runs there")]

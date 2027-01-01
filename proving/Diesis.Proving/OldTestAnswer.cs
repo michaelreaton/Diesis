@@ -19,7 +19,8 @@ namespace Diesis.Proving;
 /// <param name="Dotnet">The folder of the .NET that it ran with.</param>
 /// <param name="Modules">Each file with code from which something ran. One without a path did not come from a file.</param>
 /// <param name="Ran">What ran, each method once.</param>
-internal sealed record OldTestAnswer(OldTestOutcome Outcome, string Text, string Dotnet, IReadOnlyList<OldTestModule> Modules, IReadOnlyList<OldTestMethod> Ran)
+/// <param name="Types">The types that .NET has loaded, without its own.</param>
+internal sealed record OldTestAnswer(OldTestOutcome Outcome, string Text, string Dotnet, IReadOnlyList<OldTestModule> Modules, IReadOnlyList<OldTestMethod> Ran, IReadOnlyList<OldTestType> Types)
 {
     // Whoever finds this at the end has all that was written.
     private const string End = "That is all.";
@@ -44,6 +45,13 @@ internal sealed record OldTestAnswer(OldTestOutcome Outcome, string Text, string
             to.Write(method.Name);
             to.Write(method.IsNative);
         }
+        to.Write(Types.Count);
+        foreach (OldTestType type in Types)
+        {
+            to.Write(type.Path);
+            to.Write(type.Token);
+            to.Write(type.Name);
+        }
         to.Write(End);
     }
 
@@ -57,7 +65,8 @@ internal sealed record OldTestAnswer(OldTestOutcome Outcome, string Text, string
             string text = from.ReadString(), dotnet = from.ReadString();
             OldTestModule[] modules = [.. Enumerable.Range(0, from.ReadInt32()).Select(_ => new OldTestModule(from.ReadString(), from.ReadBoolean()))];
             OldTestMethod[] ran = [.. Enumerable.Range(0, from.ReadInt32()).Select(_ => new OldTestMethod(from.ReadInt32(), from.ReadInt32(), from.ReadString(), from.ReadBoolean()))];
-            return from.ReadString() == End ? new OldTestAnswer(outcome, text, dotnet, modules, ran) : null;
+            OldTestType[] types = [.. Enumerable.Range(0, from.ReadInt32()).Select(_ => new OldTestType(from.ReadString(), from.ReadInt32(), from.ReadString()))];
+            return from.ReadString() == End ? new OldTestAnswer(outcome, text, dotnet, modules, ran, types) : null;
         }
         catch (EndOfStreamException)
         {
@@ -87,6 +96,11 @@ internal sealed record OldTestModule(string Path, bool IsDynamic);
 /// <param name="Name">Its type and its name, for messages.</param>
 /// <param name="IsNative">Whether .NET has made a way to a function outside of .NET for it.</param>
 internal sealed record OldTestMethod(int Module, int Token, string Name, bool IsNative);
+
+/// <param name="Path">The file of its assembly, or nothing when it does not come from one.</param>
+/// <param name="Token">Its number there.</param>
+/// <param name="Name">For messages.</param>
+internal sealed record OldTestType(string Path, int Token, string Name);
 
 /// <summary>The fields of an object, as a text. The process for an old test makes an object of its own, and both have to be alike.</summary>
 internal static class OldTestObject

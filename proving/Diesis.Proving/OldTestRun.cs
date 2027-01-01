@@ -88,11 +88,11 @@ internal static class OldTestRun
                 throw new CodeNotReadException($"{early.GetName().Name} was there before the old test. Nobody can tell what it has done.");
             string? failure = Call(question);
             if (failure is null) End(events, goingOn);
-            answer = failure is null ? events.End(before) : new OldTestAnswer(OldTestOutcome.Failed, failure, dotnet, [], []);
+            answer = failure is null ? events.End(before) : new OldTestAnswer(OldTestOutcome.Failed, failure, dotnet, [], [], []);
         }
         catch (CodeNotReadException problem)
         {
-            answer = new OldTestAnswer(OldTestOutcome.Refused, problem.Message, RuntimeEnvironment.GetRuntimeDirectory(), [], []);
+            answer = new OldTestAnswer(OldTestOutcome.Refused, problem.Message, RuntimeEnvironment.GetRuntimeDirectory(), [], [], []);
         }
         answer.Write(path);
         // A thread of the test may still run.
@@ -161,12 +161,29 @@ internal static class OldTestRun
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Part(int x) => x;
 
+    /// <summary>The types with these numbers.</summary>
+    /// <param name="types">The numbers that .NET has told, and the types.</param>
+    /// <param name="first">The first number.</param>
+    /// <param name="last">The last one.</param>
+    /// <exception cref="CodeNotReadException">One of them is missing.</exception>
+    internal static nint[] Between(IReadOnlyDictionary<uint, nint> types, uint first, uint last)
+    {
+        nint[] all = [.. types.Where(t => t.Key >= first && t.Key <= last).Select(static t => t.Value)];
+        if (all.Length != last - first + 1) throw new CodeNotReadException("Some of what .NET says about the types that it loads was lost, or one could not be loaded.");
+        return all;
+    }
+
+    /// <summary>A file that was loaded more often than it is there, or null.</summary>
+    /// <param name="loaded">Each file that was loaded, once for each time.</param>
+    /// <param name="there">The files of the assemblies that are there.</param>
+    internal static string? Unloaded(IEnumerable<string> loaded, IReadOnlyCollection<string> there) => loaded.GroupBy(static f => f).FirstOrDefault(f => f.Count() > there.Count(t => t == f.Key))?.Key;
+
     private readonly record struct Compiled(ulong Module, int Token, string Type, string Name, bool IsDynamic, bool IsNative);
 
     /// <summary>What .NET compiles from now on.</summary>
     private sealed class Events : EventListener
     {
-        private const EventKeywords Collector = (EventKeywords)0x1, Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000, Threads = (EventKeywords)0x80010000;
+        private const EventKeywords Collector = (EventKeywords)0x1, Loader = (EventKeywords)0x8, JustInTime = (EventKeywords)0x10, Interop = (EventKeywords)0x2000, Threads = (EventKeywords)0x80010000, Types = (EventKeywords)0x8000000000;
 
         private const int Losses = 30, Collections = 100;
 
@@ -179,6 +196,10 @@ internal static class OldTestRun
 
         private readonly ConcurrentQueue<Compiled> _all = [];
         private readonly ConcurrentDictionary<ulong, OldTestModule> _modules = [];
+        private readonly ConcurrentQueue<string> _files = [];
+        private readonly ConcurrentDictionary<uint, nint> _types = [];
+        private Type _ownType = typeof(Events);
+        private uint _firstType;
         private volatile string _mark = "";
         private readonly ManualResetEventSlim _marked = new();
         private int _count;
@@ -199,7 +220,7 @@ internal static class OldTestRun
             _ofDotnet = [.. s_ofDotnet.Select(static n => typeof(object).Assembly.GetType(n, throwOnError: true)!.TypeHandle.Value)];
             // All of them at once. At a second time .NET ends what it has begun for the first, beside the one who asks, and when that comes last, no event comes any more.
             foreach (EventSource source in EventSource.GetSources())
-                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Collector | Loader | JustInTime | Interop | Threads);
+                if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Verbose, Collector | Loader | JustInTime | Interop | Threads | Types);
         }
 
         /// <summary>Makes sure that .NET tells everything.</summary>
@@ -207,6 +228,7 @@ internal static class OldTestRun
         public void Begin()
         {
             _missing = Missing();
+            _firstType = LoadType();
             // The first is compiled already in the files of .NET, and the second would become a part of the one that calls it.
             SecurityElement.Escape("");
             Whole(1);
@@ -226,6 +248,47 @@ internal static class OldTestRun
             for (int i = 0; i < Tries; i++)
                 if (Missing() == _missing) return Answer(before);
             throw new CodeNotReadException("Some of what .NET says about the methods that ran was lost.");
+        }
+
+        /// <summary>Loads a type that nobody else has, and gives its number. .NET counts them.</summary>
+        [RequiresDynamicCode("It loads a type and compiles a method.")]
+        private uint LoadType()
+        {
+            _ownType = _ownType.MakeArrayType();
+            nint made = _ownType.TypeHandle.Value;
+            for (int i = 0; i < Losses; i++)
+                if (Mark() && _types.FirstOrDefault(t => t.Value == made) is { Value: not 0 } said) return said.Key;
+            throw new CodeNotReadException("This .NET does not say which types it loads.");
+        }
+
+        /// <summary>The types of others that were loaded. Each is looked for among those that are there: one that was unloaded has an address that leads nowhere.</summary>
+        [RequiresAssemblyFiles(Changed)]
+        [RequiresDynamicCode("It loads a type and compiles a method.")]
+        [RequiresUnreferencedCode(Changed)]
+        private OldTestType[] LoadedTypes()
+        {
+            uint last = LoadType();
+            HashSet<nint> loaded = [.. Between(_types, _firstType, last)];
+            Assembly[] there = [.. AppDomain.CurrentDomain.GetAssemblies().Where(static a => !a.IsDynamic)];
+            if (Unloaded(_files, [.. there.Select(static a => a.Location)]) is { } gone)
+                throw new CodeNotReadException($"The old test loads {(gone.Length == 0 ? "an assembly from bytes" : gone)} and unloads it. Nobody can tell what it has looked at there.");
+            // Arrays and the like are not among these, and neither is a generic type with its arguments. What they are made of is loaded by itself.
+            return [.. there.Where(static a => a != typeof(OldTestRun).Assembly && !a.Location.StartsWith(RuntimeEnvironment.GetRuntimeDirectory(), StringComparison.Ordinal)).SelectMany(TypesOf).Where(t => loaded.Contains(t.TypeHandle.Value))
+                .Select(static t => new OldTestType(t.Assembly.Location, t.MetadataToken, t.FullName ?? t.Name))];
+        }
+
+        [RequiresUnreferencedCode(Changed)]
+        private static IEnumerable<Type> TypesOf(Assembly assembly)
+        {
+            try
+            {
+                return assembly.GetTypes();
+            }
+            catch (ReflectionTypeLoadException some)
+            {
+                // One that cannot be loaded now could not be loaded before.
+                return some.Types.OfType<Type>();
+            }
         }
 
         /// <summary>Lets go of every object that nobody has any more, until only those come back that .NET always makes again.</summary>
@@ -302,16 +365,25 @@ internal static class OldTestRun
                 if (!_ofDotnet.Contains(Value("TypeID") as nint? ?? 0)) Interlocked.Increment(ref _others);
                 Interlocked.Increment(ref _finalized);
             }
+            else if (kind.StartsWith("TypeLoadStop", StringComparison.Ordinal))
+            {
+                _types[Number("TypeLoadStartID")] = unchecked((nint)(Value("TypeID") as ulong? ?? 0));
+            }
             else if (kind.StartsWith("ModuleLoad", StringComparison.Ordinal))
             {
-                _modules[module] = new OldTestModule(Text("ModuleILPath"), (Number("ModuleFlags") & 4) != 0);
+                var loaded = new OldTestModule(Text("ModuleILPath"), (Number("ModuleFlags") & 4) != 0);
+                _modules[module] = loaded;
+                // For one that comes from bytes it says its name, and an assembly has none for a place.
+                if (!loaded.IsDynamic) _files.Enqueue(Path.IsPathRooted(loaded.Path) ? loaded.Path : "");
             }
         }
 
         [RequiresAssemblyFiles(Changed)]
+        [RequiresDynamicCode("It loads a type and compiles a method.")]
         [RequiresUnreferencedCode(Changed)]
         private OldTestAnswer Answer(Assembly[] before)
         {
+            OldTestType[] types = LoadedTypes();
             var modules = new List<OldTestModule>();
             var ran = new List<OldTestMethod>();
             // What listens here, and what makes the object and calls the test, is not of the test.
@@ -327,7 +399,7 @@ internal static class OldTestRun
                 ran.AddRange(part.Select(m => new OldTestMethod(modules.Count, m.Token, $"{m.Type}.{m.Name}", m.IsNative)));
                 modules.Add(module);
             }
-            return new OldTestAnswer(OldTestOutcome.Passed, "", RuntimeEnvironment.GetRuntimeDirectory(), modules, ran);
+            return new OldTestAnswer(OldTestOutcome.Passed, "", RuntimeEnvironment.GetRuntimeDirectory(), modules, ran, types);
 
             // Of a generic type the arguments follow the name.
             static bool IsOf(Assembly assembly, Compiled method) => assembly.GetType(method.Type.Split('[')[0]) is { } type
