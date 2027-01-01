@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Runtime.CompilerServices;
 
 namespace Diesis.Largo;
 
@@ -91,10 +92,11 @@ internal sealed class AnswerTable
 
     // Some functions of three values are only remembered for a while: a new answer takes the place of another one.
 
-    private const int RecentLimit = 1 << 22;
+    private const int RecentLimit = 1 << 18;
     private readonly int[] _recent = new int[RecentLimit * 5];
 
     /// <summary>What this function gives for these three values, or <see cref="None"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Recent(int function, int one, int two, int three)
     {
         int place = PlaceOf(function, one, two, three);
@@ -112,6 +114,7 @@ internal sealed class AnswerTable
         _recent[place + 4] = value;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int PlaceOf(int function, int one, int two, int three)
     {
         uint hash = Mix(Mix(Mix((uint)function, one), two), three);
@@ -124,6 +127,7 @@ internal sealed class AnswerTable
         return (mixed << 13 | mixed >> 19) * 0x85EBCA77u;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash(int function, int[] from, int start, int count)
     {
         uint hash = (uint)function;

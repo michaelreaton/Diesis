@@ -34,6 +34,9 @@ public sealed class Checker(string folder)
     /// <summary>A file whose values need more cells than this is declined.</summary>
     public int MostCells { get; init; } = Trees.MostCells;
 
+    /// <summary>A declaration for which the search needs more new terms is for the interpreter alone.</summary>
+    public int MostTerms { get; init; } = Steps.MostTerms;
+
     /// <summary>How many declarations the file has. The basic ones that come before every file are not counted.</summary>
     public int Declarations { get; private set; }
 
@@ -93,11 +96,11 @@ public sealed class Checker(string folder)
         Declarations = file.Length;
         if (!holdsTrees) declarations = order.Prepare(declarations, file);
         machine.UsePins(pins ?? trees.List([]));
-        Answers answers = Answers = new Answers(machine, new Trees(machine, MostCells) { GivesParts = true }) { Trace = Trace };
+        Answers answers = Answers = new Answers(machine, new Trees(machine, MostCells) { GivesParts = true }, MostTerms) { Trace = Trace ? Console.Out : null };
         for (int i = 0; i < declarations.Count; i++)
         {
             if (Accepted >= MostDeclarations) throw new DeclinedException("stopped after as many declarations as asked for");
-            if (Trace && i % 20000 == 0) Console.WriteLine($"  at {i} of {declarations.Count}: {Environment.CpuUsage.TotalTime.TotalSeconds:F0} s, {Environment.WorkingSet >> 20} MB, {machine.Cells()} cells");
+            if (Trace && i % 20000 == 0) Console.WriteLine($"  at {i} of {declarations.Count}: {Environment.CpuUsage.TotalTime.TotalSeconds:F0} s, {Environment.WorkingSet >> 20} MiB, {machine.Cells()} cells");
             if (UseRules && answers.TryDeclare(declarations[i]))
             {
                 Accepted++;

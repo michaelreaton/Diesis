@@ -16,6 +16,8 @@
   <ItemGroup>
     <None Include="sample.ndjson" CopyToOutputDirectory="PreserveNewest" />
     <None Include="powers.ndjson" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="texts.ndjson" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="levels.ndjson" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../prelude.trees" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

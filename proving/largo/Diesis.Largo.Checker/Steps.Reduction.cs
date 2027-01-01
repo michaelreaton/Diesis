@@ -57,7 +57,7 @@ public sealed partial class Steps
     {
         int from = After(before, term), head = Head(from), value = Constants.Known(_rules.Term(head).First).Value;
         int with = SubstituteLevels(value, head);
-        return Must(_rules.Unfold(before, from, with, WithLastArguments(After(with, value), from, ArgumentCount(from))));
+        return Must(_rules.Unfold(before, from, with, WithLastArguments(AfterLevels(with, value), from, ArgumentCount(from))));
     }
 
     // ---- numbers
@@ -68,6 +68,20 @@ public sealed partial class Steps
         int from = After(before, term);
         BigInteger value = _rules.NumberOf(from);
         return Must(_rules.NumberOpens(before, from, value.IsZero ? Constant(ZeroName, NoLevels) : Apply(Constant(SuccessorName, NoLevels), Number(value - 1))));
+    }
+
+    /// <summary>For the first field of the first field of a text: the pair of this term, and the pair of the list of the bytes.</summary>
+    public Func<int, (int Field, int List)>? BytesOfText { get; set; }
+
+    /// <summary>The first field of the first field of a text becomes the list of its bytes. The answer is zero if the rules do not know texts.</summary>
+    /// <param name="reduces">What the outer projection looks at reduces to the first field of the text.</param>
+    public int TextOpens(int before, int term, int reduces)
+    {
+        if (BytesOfText is null) return 0;
+        int from = After(before, term);
+        Node node = _rules.Term(from);
+        (int field, int list) = BytesOfText(Projection(node.First, node.Second, After(reduces, node.Third)));
+        return _rules.TextOpens(before, from, reduces, field, list);
     }
 
     /// <summary>The successor of a number becomes a number.</summary>
@@ -91,16 +105,17 @@ public sealed partial class Steps
             bool holds = operation == AreEqualNumbers ? left == right : left <= right;
             return Must(_rules.Compare(before, from, leftReduces, rightReduces, holds ? True : False));
         }
-        int fact = Must(_rules.Calculate(before, from, leftReduces, rightReduces)), result = Right(fact);
+        int fact = Must(_rules.Calculate(before, from, leftReduces, rightReduces)), result = Made(Right(fact));
         // The rules have made a new term for the result. If there is one for this number already, that one is used.
         Node made = _rules.Term(result);
         int same;
         if (made.Second == 0)
         {
-            same = Find(Kinds.Number, made.First, 0, 0);
+            uint mark = TermTable.Mark(Kinds.Number, made.First, 0);
+            same = Find(mark, 0, Kinds.Number, made.First, 0);
             if (same == 0)
             {
-                Enter(Kinds.Number, made.First, 0, 0, result);
+                Enter(mark, result);
                 return fact;
             }
         }
@@ -109,13 +124,10 @@ public sealed partial class Steps
             BigInteger value = _rules.NumberOf(result);
             if (!_largeNumberTerms.TryGetValue(value, out same))
             {
-                Enter(Kinds.Number, made.First, 1, 0, result);
                 AddLargeNumber(value, result);
                 return fact;
             }
         }
-        MakeRoom(result);
-        _next[result] = Alone;
         return Must(_rules.SameNumber(fact, same));
     }
 
@@ -124,7 +136,7 @@ public sealed partial class Steps
     // No enum: as a part of a key it would be boxed each time, and in a deep search each collection of garbage takes long.
     private const int RecursorShape = 0, ConstructorShape = 1, RuleShape = 2, ProjectionsShape = 3, FieldShape = 4, ProofShape = 5;
 
-    private readonly Dictionary<(int Shape, int Name, int Of), int> _shapes = [];
+    private Dictionary<(int Shape, int Name, int Of), int> _shapes = [];
 
     private int RecursorFact(int name)
     {
@@ -194,7 +206,7 @@ public sealed partial class Steps
         int ruleFact = RuleFact(recursor.Name, constructor, out KnownRule rule);
         int values = AddArguments(NoValues, from, 0, recursor.Leading);
         values = AddArguments(values, major, ArgumentCount(major) - rule.Fields, rule.Fields);
-        int withLevels = SubstituteLevels(rule.Body, head), body = After(withLevels, rule.Body), count = recursor.Leading + rule.Fields;
+        int withLevels = SubstituteLevels(rule.Body, head), body = AfterLevels(withLevels, rule.Body), count = recursor.Leading + rule.Fields;
         int with = count == 0 ? 0 : Substitute(body, values, count, false);
         int recursorFact = RecursorFact(recursor.Name), constructorFact = ConstructorFact(constructor);
         int to = WithLastArguments(After(with, body), from, arguments - recursor.Major - 1);
@@ -213,7 +225,7 @@ public sealed partial class Steps
         int constructor = _rules.Term(Head(made)).First;
         RuleFact(_rules.Term(Head(recursor)).First, constructor, out KnownRule rule);
         int levels = LevelsInRule(rule, Constants.Known(constructor));
-        return AreSameLists(_rules.Term(Head(made)).Second, After(SubstituteLevels(levels, Head(recursor)), levels));
+        return AreSameLists(_rules.Term(Head(made)).Second, AfterLevels(SubstituteLevels(levels, Head(recursor)), levels));
     }
 
     /// <summary>The proof that a constructor fits to a recursor.</summary>
@@ -229,7 +241,7 @@ public sealed partial class Steps
         int levels = LevelsInRule(rule, constructor), withLevels = SubstituteLevels(levels, Head(term));
         int recursorFact = RecursorFact(recursor.Name), constructorFact = ConstructorFact(constructor.Name);
         int ruleLevels = rule.Levels == 0 ? 0 : Must(_rules.RuleLevelsAre(recursor.Name, recursor.RuleFor(constructor.Name), constructor.Name, rule.Levels));
-        int sameLevels = EqualLists(_rules.Term(Head(made)).Second, After(withLevels, levels));
+        int sameLevels = EqualLists(_rules.Term(Head(made)).Second, AfterLevels(withLevels, levels));
         int parameters = SameArguments(WithoutLast(made, rule.Fields), WithoutLast(term, recursor.Major + 1 - constructor.LeadingParameters), constructor.LeadingParameters, sameParameters);
         int indices = SameArguments(Right(typed), WithoutLast(term, 1), recursor.Major - recursor.Leading, sameIndices);
         return Must(_rules.Fits(term, made, recursorFact, ruleFact, constructorFact, typed, ruleLevels, withLevels, sameLevels, parameters, indices));

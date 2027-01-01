@@ -18,6 +18,8 @@ def node (m : M) (t : W) : N := if t.ult m._nodeCount then m._nodes.getD t.toNat
 def fact (m : M) (f : W) : F := if f.ult m._factCount then m._facts.getD f.toNat noFact else noFact
 def constant (m : M) (c : W) : Constant := if c.ult (BitVec.ofNat 32 m._constants.size) then m._constants.getD c.toNat noConstant else noConstant
 def row (m : M) (r : W) : Row := m._rows.getD r.toNat noRow
+/-- The facts that stay have negative numbers. -/
+def levelFact (m : M) (f : W) : F := if (~~~f).ult m._levelFactCount then m._levelFacts.getD (~~~f).toNat noFact else noFact
 
 /-- Which natural number a node of this kind is. -/
 def big (m : M) (i : W) : BigInteger := if i.ult m._numberCount then m._numbers.getD i.toNat (BigInteger.of 0) else BigInteger.of 0
@@ -92,6 +94,16 @@ structure NamesOk (nm : W → Name) (env : Env) (m : M) : Prop where
   operation : ∀ c, (constant m c).Operation ≠ 0#32 → ∃ n, operationName (constant m c).Operation = some n ∧ nm c = n
   text : m._textType ≠ 0#32 → nm m._textType = stringName ∧ strLitStored env = true ∧ strTableOk env = true
 
+/-- A fact about the levels of a constant that stays. The constant is declared, so its parameters stay the same, too. -/
+def LevelFactOk (T : Table) (nm : W → Name) (D : Declares) (m : M) (f : F) : Prop :=
+  says f = 10#32 ∧ kind (T.node f.Subject) = 4#32 ∧ (constant m (T.node f.Subject).First).Kind ≠ 0#32 ∧ ∃ x us, Is T nm f.Left x ∧ Lvs T nm (T.node f.Subject).Second us ∧
+    us.length = (D.parameters (T.node f.Subject).First).length ∧ Is T nm f.Right (x.withLevels (D.parameters (T.node f.Subject).First) us)
+
+structure LevelFactsOk (T : Table) (nm : W → Name) (D : Declares) (m : M) : Prop where
+  room : m._levelFactCount.toNat ≤ m._levelFacts.size
+  size : m._levelFacts.size < 2 ^ 31
+  right : ∀ i, i < m._levelFactCount.toNat → LevelFactOk T nm D m (m._levelFacts.getD i noFact)
+
 /-- What holds of every table. -/
 structure Good (nm : W → Name) (D : Declares) (env : Env) (m : M) : Prop where
   some : 1 ≤ m._nodeCount.toNat
@@ -115,6 +127,7 @@ structure Good (nm : W → Name) (D : Declares) (env : Env) (m : M) : Prop where
   rows : RowsOk (table m) nm D m
   constants : ConstantsOk (table m) nm D env m
   names : NamesOk nm env m
+  kept : LevelFactsOk (table m) nm D m
 
 variable {nm : W → Name} {D : Declares} {env : Env} {m : M}
 
@@ -133,6 +146,14 @@ theorem Good.fact (g : Good nm D env m) (f : W) : m.Fact f = .value (fact m f) :
   split
   · rename_i h
     have := g.roomFacts
+    rw [ite_eq_left (by simp only [BitVec.ult, decide_eq_true_eq] at h; omega)]; rfl
+  · rfl
+
+theorem Good.levelFact (g : Good nm D env m) (f : W) : m.LevelFact f = .value (levelFact m f) := by
+  simp only [Compiled.Diesis.Rules.Rules.LevelFact, Allegro.levelFact]
+  split
+  · rename_i h
+    have := g.kept.room
     rw [ite_eq_left (by simp only [BitVec.ult, decide_eq_true_eq] at h; omega)]; rfl
   · rfl
 
