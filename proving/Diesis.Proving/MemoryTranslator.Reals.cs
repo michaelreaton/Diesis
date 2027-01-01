@@ -57,15 +57,20 @@ internal sealed partial class MemoryTranslator
         ModelValue?[] leaves = t.Narrow(call.Given[0], from, call.Instruction);
         // Of the other type nobody has kept a value there.
         ValueSource? source = call.Given[0].Source is { } own && own != ValueSource.Own ? own with { Slot = null } : call.Given[0].Source;
-        if (from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset))))
-        {
-            Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = source });
-            return;
-        }
-        if (from.IsBytes && to.IsBytes && from.Size != to.Size)
+        bool isAlike = MemoryLayouts.StandAlike(from, to);
+        // .NET takes only values of one size for each other, and no objects.
+        if (from.IsObject || to.IsObject || !isAlike && t.SizeOf(call.Method.TypeArguments[0], call.Instruction) != t.SizeOf(call.Method.TypeArguments[1], call.Instruction))
         {
             t.Raise("System.NotSupportedException", state, at!);
             at = null;
+            return;
+        }
+        if (from.IsBytes && to.IsBytes ? from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset))) : isAlike)
+        {
+            if (from.HasPlaces && from.HasReferences && from != to) throw t.Refuse("a reference to a place as one of another type", call.Instruction);
+            // An object of another class would be taken for what it is not.
+            if (!from.ObjectTypes.Select(static o => o.Text).SequenceEqual(to.ObjectTypes.Select(static o => o.Text)) && !t.AskForTypes(leaves, to, call.Instruction, state, ref at)) return;
+            Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = source });
             return;
         }
         if (!from.IsBytes || !to.IsBytes || from.Size > 16 || !from.Gaps.IsEmpty || leaves.Contains(null)) throw t.Refuse("the bytes of a value as one of another type", call.Instruction);

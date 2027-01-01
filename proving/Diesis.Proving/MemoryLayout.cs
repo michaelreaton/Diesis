@@ -137,6 +137,15 @@ internal sealed class MemoryLayout
 
     public bool HasPlaces => Cells.Contains(PlaceCell);
 
+    /// <summary>Whether it is a pointer. The collector does not follow one, so a struct with pointers and without objects is nothing but bytes for .NET.</summary>
+    public bool IsPointer => IsPlace && Type.Text.EndsWith('*');
+
+    /// <summary>Whether the collector follows something in such a value: an object, or a reference to a place. That is what <c>RuntimeHelpers.IsReferenceOrContainsReferences</c> says.</summary>
+    /// <exception cref="NotModeledException">It has a struct in it of a library whose file is not there.</exception>
+    public bool HasReferences
+        => IsUnknown ? throw new NotModeledException($"what stands in {Type.Text}, which is in a library whose file is not there")
+            : !IsStruct ? IsObject || (IsPlace && !IsPointer) : Times is not null ? First!.HasReferences : Fields.Values.Any(static f => f.Layout.HasReferences);
+
     /// <summary>The types that its fields say for the objects in it, one after the other.</summary>
     public IEnumerable<CilType> ObjectTypes
         => IsObject ? [Type] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);

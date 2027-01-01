@@ -495,7 +495,7 @@ internal sealed partial class MemoryTranslator
                 {
                     if (t.AskForObject(c.Given[0].Single, s, ref at)) t.PushBool(s, t.HasElements(c.Given[0].Single, s, c.Instruction));
                 },
-                "IsReferenceOrContainsReferences" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Bool(t.LayoutOf(c.TypeArgument, c.Instruction).Cells.Any(static n => n < 0))),
+                "IsReferenceOrContainsReferences" => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.Bool(t.LayoutOf(c.TypeArgument, c.Instruction).HasReferences)),
                 _ => null,
             },
             "System.String" => called.Name switch

@@ -365,12 +365,16 @@ internal sealed partial class MemoryTranslator
         return !assembly.IsMissing && !CodeTypes.IsRefStruct(assembly, handle) && assembly.Metadata.GetTypeDefinition(handle).GetGenericParameters().Count == type.Arguments.Length;
     }
 
+    private const string UnclearedPointers = "an array with pointers that .NET does not clear";
+
     /// <summary><c>GC.AllocateArray</c> and <c>GC.AllocateUninitializedArray</c>.</summary>
     private static void NewArrayOfCollector(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         ModelValue length = call.Given[0].Single;
         if (!t.Fails(t.IsNegative(length), "System.OverflowException", state, ref at)) return;
         MemoryLayout layout = t.LayoutOf(call.TypeArgument, call.Instruction);
+        // .NET clears no array of these either, and where a pointer in it leads then nobody knows.
+        if (call.Method.Name == "AllocateUninitializedArray" && !layout.IsBytes && !layout.HasReferences) throw t.Refuse(UnclearedPointers, call.Instruction);
         ModelValue array = t.AddArray(call.TypeArgument, length, call.Instruction, state);
         // What is in the memory that .NET does not clear, nobody knows. An array with objects is always cleared.
         if (call.Method.Name == "AllocateUninitializedArray" && layout.IsBytes) state.Memory = t.Of("forget", state.Memory, array, t.Number(0), t.Number(0), t.CountOf(t._values.Resize(length, 64, signed: false), layout));

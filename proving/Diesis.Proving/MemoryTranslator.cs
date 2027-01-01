@@ -1565,7 +1565,7 @@ internal sealed partial class MemoryTranslator
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(given[i]);
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
-            if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);
+            if (ways[0].Type == ModelType.Bits64 && ways.Select((w, i) => IsException(w, states[i])).All(static e => e)) _exceptions.Add(parameter);
             if (OneClass(ways, states) is { } known) classes = classes.SetItem(parameter, isForRounds ? ClosedOf(known) : known);
             return isBool ? _values.FromBool(parameter) : parameter;
         }

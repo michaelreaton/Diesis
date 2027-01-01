@@ -193,8 +193,11 @@ internal sealed partial class MemoryTranslator
     /// <summary>Whether an object of exactly this class can be of a type, also because it says so itself. Only when it cannot is it known that it is not.</summary>
     public static bool CanBe(CilType exact, CilType type) => MayBeBelow(exact, type) || (CanBeInterface(type) && AnswersItself(exact));
 
-    /// <summary>The numbers of exceptions with which calls have ended.</summary>
+    /// <summary>The numbers of exceptions with which calls have ended, and of what is an exception on each way that leads to it.</summary>
     private readonly HashSet<ModelValue> _exceptions = [];
+
+    private bool IsException(ModelValue number, MemoryState state)
+        => _exceptions.Contains(number) || (ClassOf(number, state) is { OrNull: false, Type: { Kind: CilTypeKind.Named or CilTypeKind.Generic } type } && IsBelow(type, CoreType("System.Exception")));
 
     /// <summary>The classes that objects can have, as far as the assembly of the method says: all of them, or those of exceptions with the usual ones of .NET.</summary>
     private CilType[] Candidates(CilType? exception)

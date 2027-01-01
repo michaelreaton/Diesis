@@ -314,6 +314,7 @@ internal sealed partial class MemoryTranslator
         if (!Fails(IsNegative(length), "System.ArgumentOutOfRangeException", state, ref at)) return;
         length = _values.Select(IsKept(length), LengthInPool(length), length);
         ModelValue array = AddArray(element, length, instruction, state);
+        if (layout.HasPlaces) throw Refuse(UnclearedPointers, instruction);
         // Who had it before may have left something in it.
         state.Memory = layout.IsBytes ? Of("forget", state.Memory, array, Number(0), Number(0), CountOf(_values.Resize(length, 64, signed: false), layout)) : Of("forgetKept", state.Memory, array);
         Push(state, OnObject(_method.Assembly.Types.GetSZArrayType(element), array));

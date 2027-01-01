@@ -62,7 +62,7 @@ public class MemoryRunTests
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
             foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
-                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "TakenForAnother", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
             foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
@@ -287,6 +287,55 @@ public class MemoryRunTests
             Assert.Contains("overlaid", models.Write(), StringComparison.Ordinal);
             Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
         });
+
+    /// <summary>.NET puts an object that is no exception into an exception of its own, when the assembly says so, and that is what a <c>catch</c> gets. No code of C# throws one.</summary>
+    [Fact]
+    public void A_model_says_nothing_about_the_throw_of_an_object_that_is_no_exception()
+    {
+        string folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var written = new PersistedAssemblyBuilder(new AssemblyName("Throws"), typeof(object).Assembly);
+            TypeBuilder type = written.DefineDynamicModule("Throws").DefineType("Throws", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+            Define("AText", static il => il.Emit(OpCodes.Ldstr, "no exception"));
+            Define("AnException", static il => il.Emit(OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([])!));
+            type.CreateType();
+            string path = Path.Combine(folder, "Throws.dll");
+            written.Save(path);
+            using CodeLibrary library = CodeLibrary.Beside(path, Path.GetDirectoryName(typeof(object).Assembly.Location));
+            CilMethod[] methods = MethodsOf(library.Open(path), "Throws");
+            Assert.True(CanBeLost(methods.Single(static m => m.Name == "AText")));
+            Assert.False(CanBeLost(methods.Single(static m => m.Name == "AnException")));
+
+            static bool CanBeLost(CilMethod method) => MethodTranslator.EveryPlace(CodeModels.InMemoryOf(method).Root).Any(static p => p.Step is ReturnStep { Result.Operation: ModelOperation.EndLost });
+
+            void Define(string name, Action<ILGenerator> thrown)
+            {
+                ILGenerator il = type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(int), []).GetILGenerator();
+                LocalBuilder result = il.DeclareLocal(typeof(int));
+                il.BeginExceptionBlock();
+                thrown(il);
+                il.Emit(OpCodes.Throw);
+                Catch(il, typeof(Exception), 1, result);
+                Catch(il, typeof(object), 2, result);
+                il.EndExceptionBlock();
+                il.Emit(OpCodes.Ldloc, result);
+                il.Emit(OpCodes.Ret);
+            }
+
+            static void Catch(ILGenerator il, Type type, int number, LocalBuilder result)
+            {
+                il.BeginCatchBlock(type);
+                il.Emit(OpCodes.Pop);
+                il.Emit(OpCodes.Ldc_I4, number);
+                il.Emit(OpCodes.Stloc, result);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     /// <summary>Two references into two objects have two addresses. Nobody knows these, but the method goes on.</summary>
     [Theory]

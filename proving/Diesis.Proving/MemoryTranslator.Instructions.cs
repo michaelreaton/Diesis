@@ -90,7 +90,14 @@ internal sealed partial class MemoryTranslator
             {
                 MemorySlot thrown = Pop(state, instruction);
                 if (thrown.Kind != StackKind.Object) throw Refuse("an exception that is no object", instruction);
-                if (instruction.Operand == MemoryCode.IsThrownAgain || AskForObject(thrown.Single, state, ref at)) Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, ExactOf(thrown.Single, state));
+                if (instruction.Operand != MemoryCode.IsThrownAgain)
+                {
+                    if (!AskForObject(thrown.Single, state, ref at)) return false;
+                    // .NET puts anything else into an exception of its own, or not, as the assembly says. No C# throws such a thing.
+                    CilType exception = CoreType("System.Exception");
+                    if (!(thrown.Layout is { Type: var type } && IsBelow(type, exception)) && !Require(IsKind(state, thrown.Single, exception, instruction), ref at, Lost, state)) return false;
+                }
+                Throw(thrown.Single, Thrown(state.Memory, thrown.Single), state, at!, ExactOf(thrown.Single, state));
                 return false;
             }
         }
@@ -557,6 +564,13 @@ internal sealed partial class MemoryTranslator
             if (leaves[0] is not { } number) throw Refuse("a variable that is read before it is written", instruction);
             return Require(_values.Or(IsNull(number), IsKind(state, number, layout.Type, instruction)), ref at, Lost, state);
         }
+        if (layout.Times is { } times)
+        {
+            MemoryLayout one = layout.First!;
+            for (int i = 0; i < times && one.Cells.Contains(MemoryLayout.ObjectCell); i++)
+                if (!AskForTypes(leaves[(i * one.Leaves.Length)..((i + 1) * one.Leaves.Length)], one, instruction, state, ref at)) return false;
+            return true;
+        }
         foreach (MemoryField field in layout.Fields.Values)
         {
             if (field.Layout.Cells.Contains(MemoryLayout.ObjectCell) && !AskForTypes(leaves[field.First..(field.First + field.Layout.Leaves.Length)], field.Layout, instruction, state, ref at)) return false;
@@ -759,7 +773,14 @@ internal sealed partial class MemoryTranslator
     public static bool IsSealed(CilType type)
     {
         if (type.Is(PrimitiveTypeCode.String)) return true;
-        if (type.Kind == CilTypeKind.Array) return (!type.Element!.IsReference && CodeTypes.Underlying(type.Element).Kind != CilTypeKind.Primitive) || IsSealed(type.Element);
+        if (type is { Kind: CilTypeKind.Array, Element: { } element })
+        {
+            // An `int[]` can also be a `uint[]`, or an array of an enum with the same numbers, and the other way round. The same goes for `int*[]`.
+            if (element.Called.Length > 0) return true;
+            bool isPointer = IsPointer(element);
+            while (IsPointer(element)) element = element.Element!;
+            return CodeTypes.IsStruct(element) ? CodeTypes.Underlying(element).Kind != CilTypeKind.Primitive : !isPointer && IsSealed(element);
+        }
         CilType named = type.Kind == CilTypeKind.Generic ? type.Element! : type;
         if (named is not { Kind: CilTypeKind.Named, Assembly: { } from }) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(named.Handle);
