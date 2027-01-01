@@ -145,7 +145,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     {
         HasGivenNumbers = true;
         if (_answers.TryGetValue((question, time), out ulong answer)) return answer;
-        // Methods calculate with what lies between two of them, so that has to be another one, too.
+        // Methods calculate with what lies between two of them, so that has to be another number for each seed, too.
         ulong any = Mixed(time, 1) >> 8;
         answer = seed switch { -1 => 0, -2 => 1, -3 => ulong.MaxValue, <= 0 => (TimeOf(question) ?? any) - (ulong)seed, _ => any };
         _answers.Add((question, time), answer);
