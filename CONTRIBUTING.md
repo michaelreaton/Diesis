@@ -197,6 +197,23 @@ it found in other libraries, and its place in the Arena. So each release, and ea
 release goes into `main`. The workflow that publishes the packages runs it again before anything else. CI runs it without `--release` for each
 change, and asks whether all places say the same.
 
+## Before an entry goes to the Lean Kernel Arena
+
+What is proved and what is tested has to be the very run that is submitted. So one command checks all of it, for one commit:
+
+```bash
+python3 scripts/arena-ready.py run diesis COMMIT --data DATA --work WORK
+python3 scripts/arena-ready.py run diesis-largo COMMIT --data DATA --work WORK --fast WORK/diesis/src/arena-bin
+```
+
+It clones the commit, builds it with the `build` lines of [the entry](arena/diesis.yaml), and uses its `run` lines for every test that the Arena has, and for wrong files inside of large right ones.
+For Diesis Largo it also makes the Lean model of the assembly that was just built, compares it with the one that the proof is about, lets Lean check the proof, and has other checkers than Lean
+check it again. It writes the file for the Arena and the numbers for the pull request only if everything has passed, and takes no number from another commit.
+`python3 scripts/arena-ready.py --help` explains the steps.
+
+Change the texts of the entries in `arena/` and not in the pull request. Each sentence needs a line in [arena/evidence.md](arena/evidence.md) that says where it is proved, tested or measured.
+CI fails without one.
+
 ## Everything else
 
 [`docs/what-it-checks.md`](docs/what-it-checks.md) has the known gaps, and [`docs/arena.md`](docs/arena.md) the measured state.

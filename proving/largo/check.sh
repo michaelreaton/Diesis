@@ -7,17 +7,23 @@
 #   bash proving/largo/check.sh check [FOLDER]    makes the model and the program again, compares them with the files here, and lets Lean check all proofs
 #   bash proving/largo/check.sh remake [FOLDER]   writes Diesis.Largo.Machine/CheckedProgram.cs and Proofs/Compiled.lean again, after a change of the machine or of the translation, and then does the same
 #
+# With LARGO_WORK=FOLDER, a folder that is not there yet, everything is made in it and stays there.
 # It needs the .NET SDK, elan and git. Lean gets con-leche at the revision that Proofs/lakefile.toml names and builds what is needed of it. With FOLDER, a clone of con-leche at this revision, it takes that one.
 set -euo pipefail
 mode="${1:-}"
-if [[ $mode != check && $mode != remake ]]; then sed -n '5,11p' "$0" >&2; exit 64; fi
+if [[ $mode != check && $mode != remake ]]; then sed -n '5,12p' "$0" >&2; exit 64; fi
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 machine=Diesis.Largo.Machine
 classes=("$machine" Diesis.Rules.Rules Diesis.Largo.Acceptance)
 libraries=(Dotnet DotnetProofs DotnetPatterns DotnetDecimal DotnetBits)
-work="$(mktemp -d)"
-trap 'rm -rf -- "$work"' EXIT
+if [[ -n ${LARGO_WORK:-} ]]; then
+    mkdir "$LARGO_WORK"
+    work="$(cd "$LARGO_WORK" && pwd)"
+else
+    work="$(mktemp -d)"
+    trap 'rm -rf -- "$work"' EXIT
+fi
 mkdir "$work/Proofs" "$work/$machine"
 
 cp -r "$here"/Proofs/*.lean "$here/Proofs/Allegro" "$here/Proofs/lakefile.toml" "$here/Proofs/lean-toolchain" "$work/Proofs/"

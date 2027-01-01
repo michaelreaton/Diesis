@@ -1,0 +1,71 @@
+description: |
+  **Diesis Largo** is a small checker in C# with a proof of consistency in Lean.
+  It is not the kernel of [Diesis](https://github.com/michaelreaton/Diesis), and the
+  proof says nothing about that one.
+
+  **What is proved:** for every theorem that the reader hands over in a file that Largo
+  accepts, a constant with the same name, universe parameters and type has passed a check
+  by the rules of [con-leche](https://github.com/leanprover/con-leche) and is stored, and
+  nothing stored has the type `∀ (p : Prop), p`. The theorem names this one type and no
+  other false one. It does not say that the constant is stored as a theorem, or that the
+  proof in the file is the one that was checked.
+
+  **What the proof does not cover:** the reader of the export format, a few lines of
+  `Checker.cs` and `Program.cs` that hand its declarations over and print the answer, the
+  step from the compiled C# to the Lean model that the proof is about, and what this model
+  says of .NET's own classes. The step is made by a program of ours, and the classes are
+  described by hand. All of this is tested, not proved. One condition is explained and not
+  proved: no number that is handed in or made by a shift has more than 2,147,483,584 bits.
+  The reader hands over none of more than 2^30 bits, and the machine looks at the size
+  before each shift. Once the machine has thrown an exception, nothing is accepted any
+  more. .NET is trusted, and so is con-leche's assumption that there is a model of set
+  theory. [More](https://github.com/michaelreaton/Diesis/blob/@REV@/proving/largo/README.md).
+
+  **What comes from con-leche** (revision `ee811ae`, Apache-2.0): the rules and the proof
+  that they are consistent. Its check of a declaration runs here as data: 160,367
+  numbers, which Lean's kernel has compared with con-leche's functions. So this is no
+  second opinion on con-leche's rules. Ours are the translation into these numbers, the
+  machine in C# that runs them, and the proof that its compiled code gives only what
+  con-leche's check gives.
+
+  **What makes it fast:** for most definitions and theorems a search without any proof
+  looks for the steps, and small methods in C# check each step. It is proved that these
+  methods only make facts that hold by con-leche's rules. Where the search finds no way,
+  the numbers check the declaration alone. The search never rejects anything.
+
+  The proof is about "accepted" only. "Rejected" carries none: mostly con-leche's check
+  says so, and in a few cases, such as a wrong projection, tested code of ours.
+  Like con-leche, it accepts the three standard axioms and fixed forms of
+  `Lean.trustCompiler`, `Lean.ofReduceNat` and `Lean.ofReduceBool`. It declines
+  all others, except a `sorryAx` that nothing uses. Like con-leche, it puts the basic
+  declarations such as `Nat` and `Eq` in front of every file. But a file that uses one of
+  them and does not declare it is rejected, as Lean rejects it.
+language: csharp
+verified: true
+url: https://github.com/michaelreaton/Diesis
+rev: "@REV@"
+threads: 1
+# The Arena shell provides .NET 10. Use the SDK pinned in global.json,
+# checked against Microsoft's .NET 11 release metadata. Lean is not needed.
+build: |
+  set -eu
+  sdk=11.0.101
+  sha512=295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06
+  mkdir -p .dotnet
+  curl -fsSL --proto '=https' --proto-redir '=https' -o sdk.tar.gz \
+    "https://builds.dotnet.microsoft.com/dotnet/Sdk/$sdk/dotnet-sdk-$sdk-linux-x64.tar.gz"
+  echo "$sha512  sdk.tar.gz" | sha512sum -c -
+  tar -xzf sdk.tar.gz -C .dotnet
+  rm sdk.tar.gz
+  export DOTNET_ROOT="$PWD/.dotnet" DOTNET_CLI_HOME="$PWD/.dotnet-home"
+  export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+  export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 PATH="$DOTNET_ROOT:$PATH"
+  # It uses no packages, so there is nothing to ask nuget.org about.
+  .dotnet/dotnet publish proving/largo/Diesis.Largo.Checker --disable-build-servers -c Release \
+    -p:NuGetAudit=false -o arena-bin/largo
+run: |
+  export DOTNET_ROOT="$PWD/.dotnet" DOTNET_CLI_HOME="$PWD/.dotnet-home"
+  export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+  # At most 14.5 GB of objects, so that .NET collects in time.
+  export DOTNET_GCHeapHardLimit=0x3A0000000
+  exec .dotnet/dotnet arena-bin/largo/Diesis.Largo.Checker.dll "$IN"
