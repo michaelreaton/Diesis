@@ -148,6 +148,8 @@ internal sealed class ModelRunner(CodeModels models)
                     return new Left(end.Result is null ? null : values.Of(end.Result));
                 case ThrowStep fail:
                     throw new Thrown(fail.Exception);
+                case StopStep:
+                    throw new OutOfSteps();
                 case NextStep next:
                     return new Next(next.Loop, [.. next.Arguments.Select(values.Of)]);
                 case ChoiceStep choice:
@@ -404,6 +406,7 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.Processor.pageSize" => (UInt128)(uint)Environment.SystemPageSize,
         "Dotnet.oldestGeneration" => (UInt128)(uint)GC.MaxGeneration,
         _ when function.StartsWith(OfVectors, StringComparison.Ordinal) => (UInt128)WithLanes(function[OfVectors.Length..].TrimEnd('1', '2', '3', '6', '8'), int.Parse(function.AsSpan(function.AsSpan().IndexOfAny('1', '3', '8')), NumberStyles.None, CultureInfo.InvariantCulture), Low(a[0]), a.Length > 1 ? Low(a[1]) : 0, a.Length > 2 ? Low(a[2]) : 0),
+        _ when function.StartsWith(ProcessorInstructions.Names, StringComparison.Ordinal) => ProcessorInstructions.Run(function[ProcessorInstructions.Names.Length..], [.. a.Select(static n => (UInt128)n)]),
         "Dotnet.Processor.bmi2X64" => System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported,
         _ => throw new InvalidOperationException($"No calculation {function}."),
     };

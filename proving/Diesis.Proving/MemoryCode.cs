@@ -63,12 +63,6 @@ internal sealed partial class MemoryCode
 
     public int Parameters { get; private set; }
 
-    /// <summary>Why a method that frees a handle has no model for itself.</summary>
-    public const string HandleOfAnother = "a handle that is freed where nobody knows whether it is one";
-
-    /// <summary>Whether such a method of .NET stands in the place of its call.</summary>
-    public bool FreesHandles { get; private init; }
-
     /// <summary>How many variables the method itself has. Behind them are those of the methods in the place of their calls.</summary>
     public int OwnVariables { get; private set; }
 
@@ -103,28 +97,27 @@ internal sealed partial class MemoryCode
 
     /// <param name="method">The method.</param>
     /// <param name="hasMeaning">Whether a call of a method has a meaning of its own in a model, so that its code is of no interest.</param>
-    /// <param name="freesHandles">Whether a method of .NET that frees a handle stands in the place of its call. Only who made the handle knows that it is one.</param>
     /// <exception cref="NotModeledException">The method has no code that could be followed.</exception>
-    public static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, bool freesHandles)
+    public static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning)
     {
         foreach (int depth in (int[])[MostDepth, 2])
         {
             try
             {
-                return Read(method, hasMeaning, freesHandles, depth);
+                return Read(method, hasMeaning, depth);
             }
             catch (NotModeledException problem) when (problem.Construct == TooLong)
             {
             }
         }
-        return Read(method, hasMeaning, freesHandles, 0);
+        return Read(method, hasMeaning, 0);
     }
 
     private const string TooLong = "a method with too many instructions";
 
-    private static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, bool freesHandles, int depth)
+    private static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, int depth)
     {
-        var code = new MemoryCode(method, hasMeaning) { FreesHandles = freesHandles, Depth = depth };
+        var code = new MemoryCode(method, hasMeaning) { Depth = depth };
         code._variables.AddRange(ParametersOf(method));
         code.Parameters = code._variables.Count;
         code.Add(method, 0, code.Parameters, null, [method]);
@@ -611,7 +604,7 @@ internal sealed partial class MemoryCode
         if (constrained is not null)
         {
             // The method that a type has for a call of an interface or of a virtual method. For a class it is asked for at the call.
-            if (!called.IsStatic && CodeTypes.IsStruct(constrained) && called.IsVirtual && MethodOf(called, constrained) is null)
+            if (!called.IsStatic && CodeTypes.IsStruct(constrained) && (called.IsVirtual || called.TypeName == "System.Object") && MethodOf(called, constrained) is null)
             {
                 CallBoxed(called, constrained, origin);
                 return;
@@ -635,7 +628,7 @@ internal sealed partial class MemoryCode
         }
         if (isNew && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName == "System.String") (called, isNew, instruction) = (MakerOfText(called, origin), false, instruction with { Operation = ILOpCode.Call });
         // A delegate and an exception of .NET are made here.
-        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called) && !(FreesHandles && !isNew && IsSmall(called, around) && FreesHandle(called) && CodeModels.WhyNotInMemory(called) is { Construct: HandleOfAnother }))
+        if (!(isNew && (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType) || MemoryTranslator.IsExceptionOfNet(TypeOf(called)))) && IsUnknown(called))
         {
             WriteUnknown(called, constrained is not null && !isNew ? ILOpCode.Call : instruction.Operation, isOfAnyClass: false, origin);
             return;
@@ -767,20 +760,6 @@ internal sealed partial class MemoryCode
 
     // An enum has the hash code of its number.
     private static CilMethod? MethodOf(CilMethod called, CilType on) => CilMethod.InsteadOf(called, called.Name == "GetHashCode" && !called.IsStatic ? CodeTypes.Underlying(on) : on);
-
-    /// <summary>
-    /// Whether a short method frees a handle, by itself or by another short one. This is asked first, since whoever asks why such a method has no model follows all that it calls. For one that starts a task, that is half of .NET.
-    /// </summary>
-    private static bool FreesHandle(CilMethod method)
-    {
-        Dictionary<CilMethod, bool> known = method.Assembly.Library.FreesHandle;
-        if (known.TryGetValue(method, out bool frees)) return frees;
-        // One that calls itself does not free a handle by that.
-        known.Add(method, false);
-        if (!IsSmallIn(method, [])) return false;
-        return known[method] = CilCode.Read(BodyOf(method).GetILReader(), method.Display).Exists(i => i.Operation is ILOpCode.Call or ILOpCode.Callvirt && Named(method, i) is var called
-            && ((called.TypeName == "System.Runtime.InteropServices.GCHandle" && called.Name == "InternalFree") || FreesHandle(called)));
-    }
 
     /// <summary>Whether a method is short and simple enough to stand in the place of its call.</summary>
     private bool IsSmall(CilMethod method, List<CilMethod> around) => around.Count <= Depth && IsSmallIn(method, around);

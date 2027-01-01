@@ -33,8 +33,8 @@ internal sealed partial class MemoryTranslator
             number = i == 0 ? wide : Plus(_values.Binary(ModelOperation.Multiply, number, _values.Resize(count, 64, signed: false)), wide);
         }
         if (!Fails(_values.Not(inside), "System.IndexOutOfRangeException", state, ref at)) return;
-        // An array of objects can be one of a more exact type.
-        if (method.Name != "Get" && !AskForExactArray(array.Single, method.Array, instruction, state, ref at)) return;
+        if (value is null ? method.Name != "Get" && !AskForExactArray(array.Single, method.Array, instruction, state, ref at)
+            : value.Kind == StackKind.Object && !AskForRoom(array.Single, method.Array, value.Single, instruction, state, ref at)) return;
         MemorySlot place = element.IsBytes ? PlaceAt(array.Single, Number(0), Times(number, (ulong)element.Size), element) : PlaceAt(array.Single, Times(number, (ulong)element.Cells.Length), Number(0), element);
         if (value is not null) Store(place, element, value, instruction, state, ref at);
         else if (method.Name == "Get") Load(place, element, instruction, state, ref at);
@@ -43,14 +43,15 @@ internal sealed partial class MemoryTranslator
 
     private void NewArrayOfDimensions(ArrayMethod method, MemoryLayout element, ModelValue[] counts, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
-        foreach (ModelValue count in counts)
-            if (!Fails(IsNegative(count), "System.OverflowException", state, ref at)) return;
+        // .NET takes one number after the other.
+        if (!Fails(IsNegative(counts[0]), "System.OverflowException", state, ref at)) return;
         ModelValue all = counts[0];
         for (int i = 1; i < counts.Length; i++)
         {
+            if (!Fails(IsNegative(counts[i]), "System.OverflowException", state, ref at)) return;
             ModelValue product = all.IsLiteral && counts[i].IsLiteral ? Number((ulong)(all.Literal * counts[i].Literal)) : _values.Binary(ModelOperation.Multiply, _values.Resize(all, 64, signed: false), _values.Resize(counts[i], 64, signed: false));
-            // No array has more elements.
-            if (!Require(UnsignedLess(product, Number(1UL << 31)), ref at, Lost, state)) return;
+            // No array has more elements, also when one of the other dimensions has none.
+            if (!Fails(_values.Not(UnsignedLess(product, Number(1UL << 32))), "System.OutOfMemoryException", state, ref at)) return;
             all = _values.Resize(product, 32, signed: false);
         }
         ModelValue name = NameIn(method.Array, instruction), made = New(state);

@@ -322,6 +322,11 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
 
     private List<ModelRun>? RunsOf(MethodModel model, RealCall call, Func<object?[]> make, out int lost, out (MemoryRunOutcome Outcome, string About) without)
     {
+        if (model.HasLongVectors && System.Numerics.Vector<byte>.Count != 32)
+        {
+            (lost, without) = (0, (MemoryRunOutcome.NotRun, "the model is about processors where a Vector<T> has 32 bytes"));
+            return null;
+        }
         // What the system says decides on the way, and .NET does not tell. So the model runs with each answer, and one of these runs has to be what .NET does.
         if (WhyNotStarted(model.Method) is { } failed)
         {
@@ -369,6 +374,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
                 {
                     ModelRun[] ended = [.. s_otherSeeds.Select(seed => Follow(model, call, make(), answers, seed, out _)).OfType<ModelRun>().Where(static r => r.End.Memory is not null)];
                     run = run with { WithOtherNumbers = ended, IsDecidedByNumbers = ended.Length < s_otherSeeds.Length || ended.Any(o => !o.Reached.SetEquals(run.Reached)) };
+                    // A result can be the same for three numbers and another one for the next, as the least of two is.
+                    run = run with { Others = [.. others, .. ended.Where(o => o.End.IsThrown == run.End.IsThrown && o.Reached.SetEquals(run.Reached))] };
                 }
             }
             runs.Add(run);
@@ -692,6 +699,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             switch (model)
             {
                 case null: return null;
+                // Where the runtime has something that only it can read, the model has another number each time, and no object has it.
+                case ulong number when real is RealReference && number != 0 && after.Find(number) is null && second.Any(s => s is ulong other && other != number): return null;
                 case ulong number when real is RealReference to: return Match(number, to.Object, path);
                 case RunCode code when real is RunCode there: return code == there ? null : $"{path}: the model calls {code.Method}, the method {there.Method}";
                 case byte[] bytes when real is byte[] there && bytes.Length == there.Length:

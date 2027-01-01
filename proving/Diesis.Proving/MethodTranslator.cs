@@ -45,6 +45,9 @@ internal sealed record MethodModel(
     /// <summary>Whether .NET can leave out something that the method does, as <see cref="ConditionKind.OperandsKept"/> says it.</summary>
     public bool KeepsOperands { get; init; }
 
+    /// <summary>Whether the method has a <c>Vector&lt;T&gt;</c>, which is as long as the processor has it.</summary>
+    public bool HasLongVectors { get; init; }
+
     /// <summary>
     /// The types whose static constructor may fail, or do something that others see, as far as the code tells. .NET runs it at the first use of the type. A model with one memory begins where that has been, so this has to be said.
     /// </summary>
@@ -105,7 +108,7 @@ internal sealed record MethodModel(
     public bool UsesThrowOnlyMessages { get; init; }
 
     /// <summary>Whether the model is right for some calls only.</summary>
-    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || StartedTypes.Count > 0 || ExactClasses.Count > 0;
+    public bool HasConditions => Apart.Count > 0 || SteadyInterfaces.Count > 0 || NeedsBigIntegerLimit || NeedsUsualKeys || IsForOneThread || RentsArrays || PassesStructs || KeepsOperands || HasLongVectors || StartedTypes.Count > 0 || ExactClasses.Count > 0;
 
     /// <summary>The classes of the objects that the method is given and calls a virtual method of. Each such object has to be of exactly this class, or the model is wrong. A theorem has to say this, too.</summary>
     public IReadOnlyList<ModelRecord> ExactClasses { get; init; } = [];
@@ -136,6 +139,7 @@ internal sealed record MethodModel(
         if (RentsArrays) yield return new ModelCondition(ConditionKind.ReturnedArrays);
         if (PassesStructs) yield return new ModelCondition(ConditionKind.StructsApart);
         if (KeepsOperands) yield return new ModelCondition(ConditionKind.OperandsKept);
+        if (HasLongVectors) yield return new ModelCondition(ConditionKind.LongVectors);
         foreach (string type in StartedTypes) yield return new ModelCondition(ConditionKind.StartedType, type);
         foreach (ModelRecord type in ExactClasses) yield return new ModelCondition(ConditionKind.ExactClass, MethodTranslator.NameOf(type));
     }
@@ -185,6 +189,7 @@ internal enum ConditionKind
     StartedType,
     StructsApart,
     OperandsKept,
+    LongVectors,
 }
 
 /// <summary>What has to be true of a call, or the model of the method is wrong: two places that are not one, an interface of which each property gives the same each time, a class of which each object is exactly that, that every <c>BigInteger</c> made stays within 2,147,483,584 bits, that no dictionary has a comparer of its own, that no other thread works with the same objects, that nobody uses an array that was given back to a pool, or that no struct is copied partly over itself on a way that the model does not show.</summary>
@@ -205,6 +210,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StartedType => "started",
         ConditionKind.StructsApart => "whole",
         ConditionKind.OperandsKept => "kept",
+        ConditionKind.LongVectors => "long",
         _ => "fit",
     };
 
@@ -219,6 +225,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.StartedType => LeanSyntax.StartedType(First!),
         ConditionKind.StructsApart => LeanSyntax.StructsApart,
         ConditionKind.OperandsKept => LeanSyntax.OperandsKept,
+        ConditionKind.LongVectors => LeanSyntax.LongVectors,
         _ => LeanSyntax.BigIntegersFit,
     };
 
@@ -234,6 +241,7 @@ internal sealed record ModelCondition(ConditionKind Kind, string? First = null, 
         ConditionKind.ReturnedArrays => "nobody uses an array any more that was given back to an ArrayPool",
         ConditionKind.StructsApart => "no struct that is given, returned or kept in a variable is written to a place that lies partly over the one where it was read before",
         ConditionKind.OperandsKept => ".NET leaves out no operand of Math.Max or Math.Min that does something",
+        ConditionKind.LongVectors => "a Vector<T> has 32 bytes, as on a processor with AVX2",
         ConditionKind.UsualKeys => "every dictionary that is written to or asked for a key was made without a comparer of its own",
         _ => "every BigInteger made from bytes or by a shift has at most 2147483584 bits",
     };
@@ -835,6 +843,7 @@ internal sealed partial class MethodTranslator
             : model.RentsArrays ? "an array of a pool, which somebody else may still use"
             : model.PassesStructs ? "a struct that may be copied partly over itself"
             : model.KeepsOperands ? "Math.Min or Math.Max with NaN and an operand that has an effect"
+            : model.HasLongVectors ? "a vector that is as long as the processor has it"
             : BigIntegerMayExceedLimit;
 
     /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>

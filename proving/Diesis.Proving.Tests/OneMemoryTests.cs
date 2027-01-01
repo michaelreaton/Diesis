@@ -28,7 +28,6 @@ public sealed class OneMemoryTests : IDisposable
         // An array of characters where the field says that it has bytes. .NET does not look, and what it reads there nobody says.
         [nameof(OneMemorySamples.FirstOfAny)] = "an object of another type than its field",
         // The array can be a string[,], and .NET asks before it writes.
-        [nameof(OneMemorySamples.PutObjectInGrid)] = "an array of a more exact type",
         // The model does not say which exception comes from a reference to nowhere.
         [nameof(OneMemorySamples.AsksForARow)] = "a reference to nowhere",
         [nameof(OneMemorySamples.AsksForTheFirst)] = "a reference to nowhere",
@@ -45,7 +44,6 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.IsWhereItsFirstIs)] = "a struct in a variable beside one of its fields",
         [nameof(OneMemorySamples.IsWhereItsFirstIsInArray)] = "the same in an array",
         [nameof(OneMemorySamples.HasAddressOfItsFirst)] = "the same with numbers",
-        [nameof(OneMemorySamples.GivesPlaceOfLongVector)] = "a vector that is as long as the processor has it",
         [nameof(OneMemorySamples.WhereIs)] = "each object says itself what it is equal to",
         [nameof(OneMemorySamples.IsEqualInKind)] = "a culture can be of any class",
         [nameof(OneMemorySamples.CallsByAddress)] = "the code at an address",
@@ -54,16 +52,12 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.ClearsAny)] = "an array of a type that the code does not say",
         [nameof(OneMemorySamples.IsAbove)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.CatchesWhatAnotherMethodThrows)] = "any object says itself what its hash code is",
-        [nameof(OneMemorySamples.Gathers)] = "a constructor that goes through a list",
-        [nameof(OneMemorySamples.Wraps)] = "a constructor that throws where nothing is inside",
         [nameof(OneMemorySamples.AsksTheException)] = "the name of a class",
         [nameof(OneMemorySamples.ReadsValue)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
         [nameof(OneMemorySamples.MissesAKey)] = "a key says itself how it is written",
-        [nameof(OneMemorySamples.TargetOfADelegate)] = ".NET has more in a delegate than a model",
-        [nameof(OneMemorySamples.HasADelegateOneMethod)] = "the same for the methods that it calls",
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",
@@ -72,7 +66,10 @@ public sealed class OneMemoryTests : IDisposable
     /// <summary>The same for what the model knows with a version of .NET before 11.</summary>
     private static readonly Dictionary<string, string> s_unknownFrom11 = new() { [nameof(OneMemorySamples.Rounds)] = "a number of digits can be too large" };
 
-    private static bool IsUnknown(string name) => s_unknown.ContainsKey(name) || (Environment.Version.Major >= 11 && s_unknownFrom11.ContainsKey(name));
+    /// <summary>Models that are only about processors where a <c>Vector&lt;T&gt;</c> has 32 bytes.</summary>
+    private static readonly string[] s_ofLongVectors = [nameof(OneMemorySamples.AddsLongVectors), nameof(OneMemorySamples.GivesPlaceOfLongVector)];
+
+    private static bool IsUnknown(string name) => s_unknown.ContainsKey(name) || (Environment.Version.Major >= 11 && s_unknownFrom11.ContainsKey(name)) || (System.Numerics.Vector<byte>.Count != 32 && s_ofLongVectors.Contains(name));
 
     private readonly Assembly _loaded = typeof(OneMemorySamples).Assembly;
     private readonly CodeLibrary _library = CodeLibrary.Beside(typeof(OneMemorySamples).Assembly.Location, System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location));
@@ -132,8 +129,6 @@ public sealed class OneMemoryTests : IDisposable
     [Theory]
     [InlineData(nameof(OneMemorySamples.CallsByAddress), "the code at an address, as int(int)")]
     [InlineData(nameof(OneMemorySamples.GoesAnywhere), "because of a jump into the middle of a loop")]
-    [InlineData(nameof(OneMemorySamples.AddsLongVectors), "because of a vector that is as long as the processor has it")]
-    [InlineData(nameof(OneMemorySamples.GivesPlaceOfLongVector), "because of a vector that is as long as the processor has it")]
     [InlineData(nameof(OneMemorySamples.FirstByType), "because of the place of a struct with references as one of another type")]
     [InlineData(nameof(OneMemorySamples.IsFirstByPointer), "because of the place of a struct with references as one of another type")]
     [InlineData(nameof(OneMemorySamples.IsWhereItsFirstIs), "because of whether a struct and one of its fields stand at the same place")]
@@ -155,14 +150,37 @@ public sealed class OneMemoryTests : IDisposable
         Assert.Equal(isLost, models.Write().Contains(".lost", StringComparison.Ordinal));
     }
 
-    /// <summary>Why a method of .NET has no model for itself is asked only of one that frees a handle. Whoever asks follows all that the method calls, and for a task that is half of .NET.</summary>
+    /// <summary>Whoever asks why a method of .NET has no model for itself follows all that the method calls, and for a task that is half of .NET. So a model of one method does not ask, and a handle is freed without that.</summary>
     [Theory]
-    [InlineData("StartsATask", false)]
-    [InlineData("FreesAHandle", true)]
-    public void Only_of_a_method_that_frees_a_handle_all_that_it_calls_is_followed(string name, bool isFollowed)
+    [InlineData("StartsATask")]
+    [InlineData("FreesAHandle")]
+    public void For_the_model_of_one_method_nobody_follows_all_that_it_calls(string name)
     {
         CodeModels.InMemoryOf(CompiledOf(typeof(OneMemorySamples).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!));
-        Assert.Equal(isFollowed, _library.RefusedInMemory.Count > 0);
+        Assert.Empty(_library.RefusedInMemory);
+    }
+
+    [Fact]
+    public void A_handle_that_is_freed_is_known()
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(typeof(OneMemorySamples).GetMethod("FreesAHandle", BindingFlags.Static | BindingFlags.NonPublic)!));
+        string text = models.Write();
+        Assert.Contains("freeHandle", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("unknown", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>How long a <c>Vector&lt;T&gt;</c> is, the processor decides. The model is about those where it has 32 bytes, and a proof has to say so.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.AddsLongVectors))]
+    [InlineData(nameof(OneMemorySamples.GivesPlaceOfLongVector))]
+    public void A_model_with_vectors_of_the_processor_asks_how_long_they_are(string name)
+    {
+        var models = new CodeModels();
+        MethodModel model = CodeModels.InMemoryOf(CompiledOf(typeof(OneMemorySamples).GetMethod(name)!));
+        models.AddInMemory(model.Method);
+        Assert.True(model.HasLongVectors);
+        Assert.Contains(": Dotnet.LongVectors)", models.Write(), StringComparison.Ordinal);
     }
 
     /// <summary>A pointer that was made from a number is this number, and nobody has to know where it leads.</summary>

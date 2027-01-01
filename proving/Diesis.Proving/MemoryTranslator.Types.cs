@@ -215,6 +215,15 @@ internal sealed partial class MemoryTranslator
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), made));
     }
 
+    /// <summary>Whether an enum can have the numbers of a type.</summary>
+    private static bool CanBeEnum(CilType type)
+        => MissingLibrary.Has(type) || CodeTypes.Underlying(type) is { Kind: CilTypeKind.Primitive, Primitive: not (PrimitiveTypeCode.Double or PrimitiveTypeCode.Single) };
+
+    private ModelValue HasSameNumbers(CilType type, ModelValue number, CilInstruction instruction, MemoryState state)
+        => ExactOf(number, state) is { } exact && !MissingLibrary.Has(exact) && !MissingLibrary.Has(type)
+            ? _values.Bool(CodeTypes.Underlying(exact) is { Kind: CilTypeKind.Primitive } under && under.Primitive == CodeTypes.Underlying(type).Primitive)
+            : SaysOf(ObjectOfType(type, instruction), "HasSameNumbersAs", Of("typeOf", WithoutWrites(state.Memory), number));
+
     private void Unbox(CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         CilType type = TypeAt(instruction);
@@ -227,11 +236,43 @@ internal sealed partial class MemoryTranslator
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("an object as a value with a question mark", instruction);
         ModelValue number = PopObject(state, instruction);
         if (!AskForObject(number, state, ref at)) return;
-        // .NET takes an enum for its number and the other way round, and throws for anything else.
-        ModelValue isOne = Of("isOf", WithoutWrites(state.Memory), number, NameIn(type, instruction));
-        if (!Require(isOne, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
+        // .NET takes an enum for its number, the other way round, and one enum for another one. For a type with a question mark it does not.
+        ModelValue isOne = IsExactly(state, number, type, instruction);
+        if (CanBeEnum(type) && instruction.Operand != MemoryCode.OnlyItself) isOne = _values.Or(isOne, HasSameNumbers(type, number, instruction, state));
+        if (!Fails(_values.Not(isOne), "System.InvalidCastException", state, ref at)) return;
         MemorySlot place = PlaceAt(number, Number(0), Number(0), layout) with { IsInObject = true };
+        if (MissingLibrary.Has(type))
+        {
+            UnboxMissing(type, number, place, layout, instruction, state, ref at);
+            return;
+        }
         if (instruction.Operation == ILOpCode.Unbox) Push(state, place);
         else Load(place, layout, instruction, state, ref at);
     }
+
+    /// <summary>
+    /// An object as a value of a library whose file is not there. Where it is an enum, the object can be a number, or another enum. How long that number is, and whether it has a sign, only its own type says.
+    /// </summary>
+    private void UnboxMissing(CilType type, ModelValue number, MemorySlot place, MemoryLayout layout, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue isExact = IsExactly(state, number, type, instruction);
+        if (instruction.Operation == ILOpCode.Unbox)
+        {
+            if (Require(isExact, ref at, Lost, state)) Push(state, place);
+            return;
+        }
+        MemoryLayout whole = LayoutOfBits(64, instruction);
+        (ModelValue isThere, ModelValue bits) = (Inside(state.Memory, place, whole), Of("read64", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!));
+        foreach ((PrimitiveTypeCode one, int width, bool isSigned) in s_shortNumbers)
+        {
+            ModelValue isOne = _values.And(_values.Not(isExact), HasSameNumbers(_method.Assembly.Types.GetPrimitiveType(one), number, instruction, state));
+            isThere = _values.Select(isOne, Inside(state.Memory, place, LayoutOfBits(width, instruction)), isThere);
+            bits = _values.Select(isOne, _values.Resize(Of($"read{width}", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!), 64, isSigned), bits);
+        }
+        if (Require(isThere, ref at, Lost, state)) Push(state, OnStack(layout, [bits], instruction));
+    }
+
+    /// <summary>The numbers with fewer than 64 bits, each as it is kept on the stack.</summary>
+    private static readonly (PrimitiveTypeCode Type, int Width, bool IsSigned)[] s_shortNumbers =
+        [(PrimitiveTypeCode.Byte, 8, false), (PrimitiveTypeCode.SByte, 8, true), (PrimitiveTypeCode.UInt16, 16, false), (PrimitiveTypeCode.Int16, 16, true), (PrimitiveTypeCode.UInt32, 32, true), (PrimitiveTypeCode.Int32, 32, true)];
 }

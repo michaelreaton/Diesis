@@ -16,7 +16,7 @@ namespace Diesis.Proving;
 /// </remarks>
 internal sealed partial class CilMethod
 {
-    private bool IsPublic => (Definition.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public;
+    public bool IsPublic => (Definition.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public;
 
     /// <summary>Whether only the type that has it can name it.</summary>
     public bool IsPrivate => (Definition.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private;

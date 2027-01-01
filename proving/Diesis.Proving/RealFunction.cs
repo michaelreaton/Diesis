@@ -120,16 +120,32 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("push", memory, ModelType.Cells);
         yield return Make("pop", memory, number);
         yield return Make("pushBytes", memory, number);
+        yield return Make("addBlock", memory, number);
+        yield return Make("freeBlock", memory, number);
+        yield return Make("sizeOfBlock", number, number);
         yield return Make("drop", memory, number);
         yield return new("Dotnet.dataOf", [name], number, false);
         yield return Make("withData", memory, name, ModelType.Cells);
         yield return Make("addCopy", memory, number);
         yield return Make("addDelegate", memory, name, number, name);
         yield return Make("isCode", ModelType.Bool, number, name);
+        yield return Make("callsOne", ModelType.Bool, number);
+        yield return Make("callAt", number, number, ModelType.Bits32);
+        yield return Make("isSameDelegate", ModelType.Bool, number, number);
+        yield return Make("addCombined", memory, number, number);
+        yield return Make("withoutCalls", number, number, number);
+        yield return Make("removeCalls", memory, number, number);
+        yield return Make("addCallList", memory, number);
+        yield return Make("hashOfDelegate", ModelType.Bits32, number);
+        yield return Make("canHold", ModelType.Bool, number, number);
+        yield return Make("fitting", number, number, number, number, number);
+        yield return Make("isBelowTypeOf", ModelType.Bool, number, number);
+        yield return Make("holdsObjects", ModelType.Bool, number, name, number, number, number);
         yield return Make("enter", memory, number);
         yield return Make("exit", memory, number);
         yield return Make("isEntered", ModelType.Bool, number);
         yield return Make("newHandle", number);
+        yield return Make("newGCHandle", number);
         yield return Make("setHandle", memory, number, number, number);
         yield return Make("freeHandle", memory, number);
         yield return Make("isHandle", ModelType.Bool, number);
@@ -181,6 +197,10 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
             yield return new($"Dotnet.Vector.signs{width}", [block], block, false);
         }
         yield return new("Dotnet.Vector.pick8", [block, block, block], block, false);
+        foreach (string name in new[] { "sumsOfBytes", "sumsOfWords", "distances" }) yield return new($"Dotnet.Instruction.{name}", [block, block], block, false);
+        yield return new("Dotnet.Instruction.carryless", [block, block], ModelType.Bits128, false);
+        foreach (string name in new[] { "aesEncrypt", "aesEncryptLast", "aesDecrypt", "aesDecryptLast", "aesInverseMix" }) yield return new($"Dotnet.Instruction.{name}", [ModelType.Bits128], ModelType.Bits128, false);
+        yield return new("Dotnet.Instruction.aesKeygen", [ModelType.Bits128, ModelType.Bits(8)], ModelType.Bits128, false);
     }
 
     /// <summary>What the library has for a memory.</summary>

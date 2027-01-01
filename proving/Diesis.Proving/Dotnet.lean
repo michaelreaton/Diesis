@@ -2197,4 +2197,191 @@ def Memory.learnNumber (m : Memory) (object cell size value : BitVec 64) : Memor
   | .nothing => m.set object cell (.bytes size.toNat value.toNat)
   | _ => m
 
+/-- The number that .NET gives a new `GCHandle` or a new weak reference. It is the address of a place with 8 bytes, so its last three bits are 0, and .NET writes something of its own into them. Such a handle has an object as a `DependentHandle`
+has its target, and in the place of the dependent one the number 1 when it keeps the object, and 0 when the collector may take it. -/
+def Memory.newGCHandle (m : Memory) : BitVec 64 := m.newHandle <<< 3
+
+/-- The memory with a block of so many bytes that the system gives outside of all objects of .NET, as `NativeMemory.AllocZeroed` has it. It has the number `m.next`. -/
+def Memory.addBlock (m : Memory) (size : BitVec 64) : Memory := m.add "memory of the system" 0#32 fun c => if c = 0#64 then .bytes size.toNat 0 else .nothing
+
+/-- The memory when the system has such a block back. Nothing stands there any more, and nothing is said of whoever goes there. -/
+def Memory.freeBlock (m : Memory) (object : BitVec 64) : Memory :=
+  { m with objects := fun o => if o = object then { m.objects o with cells := fun _ => .nothing } else m.objects o }
+
+/-- How many bytes a block has. -/
+def Memory.sizeOfBlock (m : Memory) (object : BitVec 64) : BitVec 64 := match m.cellAt object 0#64 with
+  | .bytes size _ => BitVec.ofNat 64 size
+  | _ => 0#64
+
+/-! Delegates that call several methods. `+` and `-` make them, and nobody changes one. The length of such a one says how many delegates it is made of, each of which calls one method, and they stand from the third cell on. Before them stands the
+object that the last of them calls its method on, and the name of no method. For a delegate that calls one method alone the length is 0. -/
+
+/-- The delegates that one is made of, in their order. -/
+def Memory.callsOf (m : Memory) (delegate : BitVec 64) : List (BitVec 64) :=
+  if m.length delegate = 0#32 then [delegate] else (List.range (m.length delegate).toNat).map fun n => m.readObject delegate (BitVec.ofNat 64 (n + 2))
+
+/-- Whether a delegate calls one method alone. -/
+def Memory.callsOne (m : Memory) (delegate : BitVec 64) : Bool := decide (m.length delegate = 0#32)
+
+/-- One of the delegates that one is made of, and null behind the last one. -/
+def Memory.callAt (m : Memory) (delegate : BitVec 64) (index : BitVec 32) : BitVec 64 := (m.callsOf delegate).getD index.toNat 0#64
+
+/-- Whether two delegates, each of which calls one method alone, call the same one on the same object. -/
+def Memory.isSameCall (m : Memory) (a b : BitVec 64) : Bool := match m.cellAt a 1#64, m.cellAt b 1#64 with
+  | .code first, .code second => decide (first = second) && decide (m.readObject a 0#64 = m.readObject b 0#64)
+  | _, _ => false
+
+/-- `Equals` of a delegate: whether the other object is a delegate of the same type that calls the same methods on the same objects, in the same order. -/
+def Memory.isSameDelegate (m : Memory) (a b : BitVec 64) : Bool :=
+  m.isSameType a b && decide ((m.callsOf a).length = (m.callsOf b).length) && ((m.callsOf a).zip (m.callsOf b)).all fun (x, y) => m.isSameCall x y
+
+/-- The memory with a new delegate that is of the type of another one and is made of several. -/
+def Memory.addCalls (m : Memory) (like : BitVec 64) (calls : List (BitVec 64)) : Memory :=
+  m.add (m.objects like).type (BitVec.ofNat 32 calls.length) fun c =>
+    if c = 0#64 then .object (m.readObject (calls.getLastD 0#64) 0#64) else if c = 1#64 then .code "" else match calls[c.toNat - 2]? with
+      | some call => .object call
+      | none => .nothing
+
+/-- `Delegate.Combine` for two delegates of one type: the new one has all that the first is made of, and then all of the second. -/
+def Memory.addCombined (m : Memory) (a b : BitVec 64) : Memory := m.addCalls a (m.callsOf a ++ m.callsOf b)
+
+/-- What one delegate is made of without the last place where all of another one stands in it. All of it when there is no such place. -/
+def Memory.callsWithout (m : Memory) (a b : BitVec 64) : List (BitVec 64) :=
+  let all := m.callsOf a
+  let some := m.callsOf b
+  match (List.range (all.length + 1 - some.length)).reverse.find? fun i => ((all.drop i).zip some).all fun (x, y) => m.isSameCall x y with
+  | .some i => all.take i ++ all.drop (i + some.length)
+  | .none => all
+
+/-- What `Delegate.Remove` gives for two delegates of one type: the first when the second does not stand in it, null when nothing is left, and the one that is left when there is only one. -/
+def Memory.withoutCalls (m : Memory) (a b : BitVec 64) : BitVec 64 := match m.callsWithout a b with
+  | [] => 0#64
+  | [one] => one
+  | several => if several.length = (m.callsOf a).length then a else m.next
+
+/-- The memory after that, with a new delegate where there are several left. -/
+def Memory.removeCalls (m : Memory) (a b : BitVec 64) : Memory := match m.callsWithout a b with
+  | [] => m
+  | [_] => m
+  | several => if several.length = (m.callsOf a).length then m else m.addCalls a several
+
+/-- The memory with the new array that `GetInvocationList` gives. -/
+def Memory.addCallList (m : Memory) (delegate : BitVec 64) : Memory :=
+  m.add "System.Delegate[]" (BitVec.ofNat 32 (m.callsOf delegate).length) fun c => match (m.callsOf delegate)[c.toNat]? with
+    | some call => .object call
+    | none => .nothing
+
+/-- What `GetHashCode` gives for a delegate of a type that calls these methods on these objects. It is always the same. -/
+opaque hashOfCalls (type : String) (calls : List (BitVec 64 × String)) : BitVec 32
+
+/-- `GetHashCode` of a delegate. -/
+def Memory.hashOfDelegate (m : Memory) (delegate : BitVec 64) : BitVec 32 :=
+  hashOfCalls (m.objects delegate).type ((m.callsOf delegate).map fun call => (m.readObject call 0#64, match m.cellAt call 1#64 with
+    | .code method => method
+    | _ => ""))
+
+/-! Arrays of objects that are of a more exact type than the variables that have them, as a `string[]` in one of the type `object[]`. -/
+
+/-- Whether an array of the first type takes an object of the second one. -/
+opaque takes (array object : String) : Bool
+
+/-- Whether an array takes an object or null. For another one there is an exception when it is written to an element. -/
+def Memory.canHold (m : Memory) (array value : BitVec 64) : Bool := decide (value = 0#64) || takes (m.objects array).type (m.objects value).type
+
+/-- How many of the elements that stand in an array from `first` on another array takes, until the first one that it does not take. -/
+def Memory.fitting (m : Memory) (array source first count : BitVec 64) : BitVec 64 :=
+  match (List.range count.toNat).find? fun n => !m.canHold array (m.readObject source (first + BitVec.ofNat 64 n)) with
+  | some n => BitVec.ofNat 64 n
+  | none => count
+
+/-- Whether the type of one object is below that of another one. -/
+def Memory.isBelowTypeOf (m : Memory) (object above : BitVec 64) : Bool := isBelow (m.objects object).type (m.objects above).type
+
+/-- Whether so many elements stand there in an array of this type or of one below it, when each element is an object. -/
+def Memory.holdsObjects (m : Memory) (object : BitVec 64) (type : String) (cell offset count : BitVec 64) : Bool :=
+  (m.isOf object type || isBelow (m.objects object).type type) && decide (offset = 0#64) && decide (cell.toNat + count.toNat ≤ (m.length object).toNat)
+
+/-- How many bytes a `Vector<T>` has: 16 on a processor of x86 without AVX2 and on most of ARM, and 32 with AVX2. Settings of .NET can change it. -/
+opaque Processor.bytesOfVector : Nat
+
+/-- What a model with a `Vector<T>` has in its name `.when`: this is the processor, or the setting, that it is about. -/
+def LongVectors : Prop := Processor.bytesOfVector = 32
+
+/-! Instructions of the processor for several numbers at once, which are no calculation with each pair of them alone. -/
+
+namespace Instruction
+
+/-- A number in the 16 bits of a lane, or the nearest one that has room there. -/
+def saturate16 (n : Int) : BitVec 16 := BitVec.ofInt 16 (if n < -32768 then -32768 else if 32767 < n then 32767 else n)
+
+/-- `MultiplyAddAdjacent` for bytes: each two products, of a byte without a sign and one with a sign, as one sum. -/
+def sumsOfBytes (a b : BitVec 64) : BitVec 64 :=
+  Vector.ofLanes 16 (fun i => saturate16 ((Vector.lane 8 a (2 * i)).toNat * (Vector.lane 8 b (2 * i)).toInt + (Vector.lane 8 a (2 * i + 1)).toNat * (Vector.lane 8 b (2 * i + 1)).toInt)) 4
+
+/-- The same for numbers of 16 bits with a sign. Only the lowest 32 bits of a sum are kept. -/
+def sumsOfWords (a b : BitVec 64) : BitVec 64 :=
+  Vector.ofLanes 32 (fun i => (Vector.lane 16 a (2 * i)).signExtend 32 * (Vector.lane 16 b (2 * i)).signExtend 32 + (Vector.lane 16 a (2 * i + 1)).signExtend 32 * (Vector.lane 16 b (2 * i + 1)).signExtend 32) 2
+
+/-- `SumAbsoluteDifferences`: how far the eight bytes of two blocks are apart, together. -/
+def distances (a b : BitVec 64) : BitVec 64 :=
+  BitVec.ofNat 64 (((List.range 8).map fun i => let x := (Vector.lane 8 a i).toNat; let y := (Vector.lane 8 b i).toNat; (x - y) + (y - x)).foldl (· + ·) 0)
+
+/-- A product in which nothing is carried from one bit to the next. -/
+def carrylessOf (a b : Nat) : (bits : Nat) → Nat
+  | 0 => 0
+  | bits + 1 => Nat.xor (if Nat.testBit a bits then b <<< bits else 0) (carrylessOf a b bits)
+
+/-- `Pclmulqdq.CarrylessMultiply` -/
+def carryless (a b : BitVec 64) : BitVec 128 := BitVec.ofNat 128 (carrylessOf a.toNat b.toNat 64)
+
+/-- One of 256 bytes that stand in a number, the lowest first. -/
+def entry (table : Nat) (byte : BitVec 8) : BitVec 8 := BitVec.ofNat 8 (table >>> (8 * byte.toNat))
+
+/-- The table of AES that gives another byte for each byte, and the one that gives the first byte back. -/
+def tableOfAes : Nat := 0x16bb54b00f2d99416842e6bf0d89a18cdf2855cee9871e9b948ed9691198f8e19e1dc186b95735610ef6034866b53e708a8bbd4b1f74dde8c6b4a61c2e2578ba08ae7a65eaf4566ca94ed58d6d37c8e779e4959162acd3c25c2406490a3a32e0db0b5ede14b8ee4688902a22dc4f816073195d643d7ea7c41744975fec130ccdd2f3ff1021dab6bcf5389d928f40a351a89f3c507f02f94585334d43fbaaefd0cf584c4a39becb6a5bb1fc20ed00d153842fe329b3d63b52a05a6e1b1a2c830975b227ebe28012079a059618c323c7041531d871f1e5a534ccf73f362693fdb7c072a49cafa2d4adf04759fa7dc982ca76abd7fe2b670130c56f6bf27b777c63
+def inverseTableOfAes : Nat := 0x7d0c2155631469e126d677ba7e042b17619953833cbbebc8b0f52aae4d3be0a0ef9cc9939f7ae52d0d4ab519a97f51605fec8027591012b131c7078833a8dd1ff45acd78fec0db9a2079d2c64b3e56fc1bbe18aa0e62b76f89c5291d711af1476edf751ce837f9e28535ade72274ac9673e6b4f0cecff297eadc674f4111913a6b8a130103bdafc1020f3fca8f1e2cd00645b3b80558e4f70ad3bc8c00abd890849d8da75746155edab9edfd5048706c92b6655dcc5ca4d41698688664f6f87225d18b6d49a25b76b224d92866a12e084ec3fa420b954cee3d23c2a632947b54cbe9dec444438e3487ff2f9b8239e37cfbd7f3819ea340bf38a53630d56a0952
+
+/-- A byte of a state of AES. Four of them are a column. -/
+def byteOf (state : BitVec 128) (i : Nat) : BitVec 8 := (state >>> (8 * i)).setWidth 8
+
+def ofBytes (each : Nat → BitVec 8) : (count : Nat) → BitVec 128
+  | 0 => 0#128
+  | count + 1 => ofBytes each count ||| ((each count).setWidth 128 <<< (8 * count))
+
+/-- Two times a byte, in the numbers of AES. -/
+def twice (b : BitVec 8) : BitVec 8 := (b <<< 1) ^^^ (if b.msb then 0x1b#8 else 0#8)
+
+/-- `Aes.EncryptLast` before the key: each row of the state goes on by its number, and each byte gives the one of the table. -/
+def aesEncryptLast (state : BitVec 128) : BitVec 128 := ofBytes (fun i => entry tableOfAes (byteOf state ((i + 4 * (i % 4)) % 16))) 16
+
+/-- `Aes.Encrypt` before the key: after that, the four bytes of each column are mixed. -/
+def aesEncrypt (state : BitVec 128) : BitVec 128 :=
+  let s := aesEncryptLast state
+  ofBytes (fun i =>
+    let at' := fun n => byteOf s (4 * (i / 4) + (i + n) % 4)
+    twice (at' 0) ^^^ twice (at' 1) ^^^ at' 1 ^^^ at' 2 ^^^ at' 3) 16
+
+/-- `Aes.DecryptLast` before the key. -/
+def aesDecryptLast (state : BitVec 128) : BitVec 128 := ofBytes (fun i => entry inverseTableOfAes (byteOf state ((i + 12 * (i % 4)) % 16))) 16
+
+/-- `Aes.InverseMixColumns`: the factors are 14, 11, 13 and 9. -/
+def aesInverseMix (s : BitVec 128) : BitVec 128 :=
+  ofBytes (fun i =>
+    let at' := fun n => byteOf s (4 * (i / 4) + (i + n) % 4)
+    let all := at' 0 ^^^ at' 1 ^^^ at' 2 ^^^ at' 3
+    -- 8 times all four, 4 times the first and the third, twice the first two, and each but the first once.
+    twice (twice (twice all)) ^^^ twice (twice (at' 0 ^^^ at' 2)) ^^^ twice (at' 0 ^^^ at' 1) ^^^ at' 1 ^^^ at' 2 ^^^ at' 3) 16
+
+/-- `Aes.Decrypt` before the key. -/
+def aesDecrypt (state : BitVec 128) : BitVec 128 := aesInverseMix (aesDecryptLast state)
+
+/-- `Aes.KeygenAssist`: the second and the fourth number of 32 bits with other bytes, and the same once more with the bytes moved by one place and a constant. -/
+def aesKeygen (key : BitVec 128) (constant : BitVec 8) : BitVec 128 :=
+  ofBytes (fun i =>
+    let from' := 4 * (2 * (i / 8) + 1)
+    if i % 8 < 4 then entry tableOfAes (byteOf key (from' + i % 4))
+    else entry tableOfAes (byteOf key (from' + (i + 1) % 4)) ^^^ (if i % 4 = 0 then constant else 0#8)) 16
+
+end Instruction
+
 end Dotnet

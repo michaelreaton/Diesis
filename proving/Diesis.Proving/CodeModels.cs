@@ -133,6 +133,7 @@ internal sealed class CodeModels
             RentsArrays = all.Any(static m => m.RentsArrays),
             PassesStructs = all.Any(static m => m.PassesStructs),
             KeepsOperands = all.Any(static m => m.KeepsOperands),
+            HasLongVectors = all.Any(static m => m.HasLongVectors),
             StartedTypes = StartedTypesOf(model.Method),
         };
     }

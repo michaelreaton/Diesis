@@ -335,13 +335,13 @@ internal static class UnknownCallSamples
         }
     }
 
-    /// <summary>It is given a text and makes an array, so the memory behind it is another one.</summary>
-    [NobodyKnows("byte[] System.Convert.FromHexString(string)")]
+    /// <summary>It is given two texts and makes an array, so the memory behind it is another one.</summary>
+    [NobodyKnows("string[] System.Text.RegularExpressions.Regex.Split(string, string)")]
     public static int DoesMoreThanCalculate(int number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
-        return Convert.FromHexString(number > 3 ? "no number" : "0a0B7f").Length + shared[0];
+        return System.Text.RegularExpressions.Regex.Split("one,two,three", number > 3 ? "(" : ",").Length + shared[0];
     }
 
     // ---- what a method gives away ---------------------------------------------------------

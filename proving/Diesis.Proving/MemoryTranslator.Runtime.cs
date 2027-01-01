@@ -91,6 +91,17 @@ internal sealed partial class MemoryTranslator
         {
             if (t.AskForLock(c, s, ref at)) s.Memory = t.Of("exit", s.Memory, c.Given[0].Single);
         },
+        // What the methods with this name do in the end. The first one gives yes or no, the other one the number of "entered".
+        ("TryEnter_FastPath", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+        {
+            t.TakeFreeLock(t.ObjectIn(c), s);
+            t.PushBool(s, t._values.True);
+        },
+        ("TryEnter_FastPath_WithTimeout", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+        {
+            t.TakeFreeLock(t.ObjectIn(c), s);
+            Push(s, StackKind.Int32, t._values.Literal(32, 1));
+        },
         // Somebody who waits is another thread.
         ("Pulse" or "PulseAll", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.AskForLock(c, s, ref at),
         ("Wait", _) => SaysNothing,
@@ -103,6 +114,21 @@ internal sealed partial class MemoryTranslator
     };
 
     private ModelValue ObjectIn(MemoryCall call, int number = 0) => call.Given[number].Kind == StackKind.Object ? call.Given[number].Single : throw Refuse("a value that is no object where one has to be", call.Instruction);
+
+    /// <summary>The same as <c>TryEnter</c> since .NET 11.</summary>
+    private static void TryLock(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        ModelValue on = t.ObjectIn(call);
+        if (!t.Fails(t.IsNull(on), "System.ArgumentNullException", state, ref at)) return;
+        t.TakeFreeLock(on, state);
+        t.PushBool(state, t._values.True);
+    }
+
+    private void TakeFreeLock(ModelValue on, MemoryState state)
+    {
+        _conditions.Add(ConditionKind.OneThread);
+        state.Memory = Of("enter", state.Memory, on);
+    }
 
     /// <summary>With no other thread, a lock is free or this thread has it.</summary>
     private static void EnterLock(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)

@@ -13,6 +13,9 @@ namespace Diesis.Proving;
 /// </remarks>
 internal sealed partial class MemoryCode
 {
+    /// <summary>At an instruction that takes a value out of an object: the object has to be one of exactly this type. An enum is no number there.</summary>
+    public const long OnlyItself = 1;
+
     /// <summary>The type <c>T?</c> that an instruction names, or null when it names another one.</summary>
     private static CilType? NullableAt(CilMethod method, CilInstruction instruction)
     {
@@ -62,7 +65,7 @@ internal sealed partial class MemoryCode
         {
             Write(origin, ILOpCode.Ldloc, given);
             _typesAt.Add(_next, content);
-            Write(origin, ILOpCode.Unbox_any, 0);
+            Write(origin, ILOpCode.Unbox_any, OnlyItself);
             CilMethod constructor = MethodOf(".ctor", 1);
             NewStruct(constructor, IsSmall(constructor, around), origin, around);
         }

@@ -109,6 +109,12 @@ internal sealed class MemoryLayout
     /// <summary>Whether a value is nothing but bytes, in one cell.</summary>
     public bool IsBytes => Cells is [>= 0] && !IsApart;
 
+    /// <summary>Whether it is another one on another processor: a <c>Vector&lt;T&gt;</c>, or something with one in it.</summary>
+    public bool IsOfProcessor { get => field || Fields.Values.Any(static f => f.Layout.IsOfProcessor); init; }
+
+    /// <summary>How many bytes a <c>Vector&lt;T&gt;</c> is taken to have. A model with one says so in its conditions.</summary>
+    public const int BytesOfVector = 32;
+
     /// <summary>How many bytes it has. Only for a type that <see cref="IsBytes"/>.</summary>
     public int Size => IsBytes ? Cells[0] : throw new NotModeledException($"the number of bytes of {Type.Text}");
 
@@ -123,9 +129,9 @@ internal sealed class MemoryLayout
 
     public bool HasPlaces => Cells.Contains(PlaceCell);
 
-    /// <summary>The names of the types that its fields say for the objects in it, one after the other.</summary>
-    public IEnumerable<string> ObjectTypes
-        => IsObject ? [Type.Text] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
+    /// <summary>The types that its fields say for the objects in it, one after the other.</summary>
+    public IEnumerable<CilType> ObjectTypes
+        => IsObject ? [Type] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);
 
     /// <summary>Whether it is a struct, so that its parts stay apart on the evaluation stack.</summary>
     public bool IsStruct { get; init; }
@@ -304,7 +310,12 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         // What is in it nobody knows. One number stands for all of that, and for the number that an enum is.
         if (assembly.IsMissing) return new MemoryLayout { Type = type, Leaves = [new MemoryLeaf(LeafKind.Unknown, 64, 0, 0, null)], Cells = [8], IsStruct = true, IsApart = true, IsUnknown = true };
         bool isOfNet = assembly.Name == "System.Private.CoreLib";
-        if (isOfNet && name == "System.Numerics.Vector`1") throw new NotModeledException("a vector that is as long as the processor has it");
+        if (isOfNet && name == "System.Numerics.Vector`1")
+        {
+            // Its two fields are only the smallest one. In memory it begins at a multiple of 8, however long it is.
+            if (type.Arguments[0].Kind != CilTypeKind.Primitive) throw new NotModeledException("a vector of something that is no number");
+            return new MemoryLayout { Type = type, Leaves = [.. Words(MemoryLayout.BytesOfVector)], Cells = [MemoryLayout.BytesOfVector], Multiple = 8, IsStruct = true, IsRaw = true, IsOfProcessor = true };
+        }
         (string Name, FieldDefinitionHandle Handle, int Offset, MemoryLayout Layout)[] fields = FieldsOf(assembly, definition, type.Arguments, isStatic: false);
         TypeLayout own = definition.GetLayout();
         TypeAttributes kind = definition.Attributes & TypeAttributes.LayoutMask;
@@ -441,12 +452,12 @@ internal sealed class MemoryLayouts(CodeLibrary library)
         }
         return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, IsRaw = isRaw, HasOffsets = true };
 
-        // How long a struct with references is, .NET decides. Behind the last field it does not matter.
+        // Behind the last field it does not matter how long it is.
         int EndOf(int at)
         {
             (_, _, int offset, MemoryLayout layout) = order[at];
             if (layout.IsBytes) return offset + layout.Size;
-            return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : throw new NotModeledException("a type with a layout of its own that has a reference");
+            return layout.IsObject ? offset + Reference : at == order.Length - 1 ? int.MaxValue : offset + (StructSizes.Of(layout) ?? throw new NotModeledException("a type with a layout of its own that has a reference"));
         }
     }
 

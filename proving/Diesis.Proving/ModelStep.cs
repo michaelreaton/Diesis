@@ -103,6 +103,9 @@ internal sealed class ThrowStep(string exception, (CodeAssembly Assembly, System
     public bool IsAskedBefore { get; init; }
 }
 
+/// <summary>Nothing comes after this: the program is ended here, or the thread waits for ever. So the method has no result and no exception.</summary>
+internal sealed class StopStep : ModelStep;
+
 internal sealed class ChoiceStep(ModelValue condition, StepPlace first, StepPlace second) : ModelStep
 {
     public ModelValue Condition { get; } = condition;
@@ -158,6 +161,9 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
 
     /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
     public string? Unknown { get; set; }
+
+    /// <summary>For an unknown call, what it asks outside of all code that can be read, in a few words. Null when that is not known of it, or when its code could be read.</summary>
+    public string? Asks { get; init; }
 
     /// <summary>For an unknown call, the objects to which it gets references with which one can write. Only of these a text can say something else after it. Null when nobody knows them.</summary>
     public IReadOnlyList<ModelValue>? Written { get; init; } = [];

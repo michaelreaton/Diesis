@@ -654,9 +654,6 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
     /// <summary>Why methods have no model with one memory, with all that they call. Null for one that has.</summary>
     public Dictionary<CilMethod, NotModeledException?> RefusedInMemory { get; } = [];
 
-    /// <summary>The short methods of which it is known whether they free a handle, by themselves or by other short ones.</summary>
-    public Dictionary<CilMethod, bool> FreesHandle { get; } = [];
-
     /// <summary>The methods of which it is known whether a <c>finally</c> block can run in them after an exception was thrown.</summary>
     public Dictionary<CilMethod, bool> LastBlocks { get; } = [];
 
@@ -1265,6 +1262,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     /// <summary>Whether no class further down can have another method in its place.</summary>
     public bool IsFinal => (Definition.Attributes & MethodAttributes.Final) != 0;
+
+    /// <summary>Whether its name says more than a name, as that of the code of a property.</summary>
+    public bool IsSpecialName => (Definition.Attributes & MethodAttributes.SpecialName) != 0;
 
     /// <summary>Whether a derived class in any assembly can see it.</summary>
     public bool IsForDerivedClasses => (Definition.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem;

@@ -59,7 +59,7 @@ internal sealed partial class MemoryCode
         Write(origin, ILOpCode.Box, 0);
         for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
         (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
-        CilMethod? runs = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.OfInterfaceFor(called, type) : VirtualMethods.On(assembly, handle, type.Arguments, called);
+        CilMethod? runs = !called.IsVirtual ? called : CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.OfInterfaceFor(called, type) : VirtualMethods.On(assembly, handle, type.Arguments, called);
         if (runs is null) WriteUnknown(called, ILOpCode.Call, isOfAnyClass: true, origin);
         else if (IsUnknown(runs)) WriteUnknown(runs, ILOpCode.Call, isOfAnyClass: false, origin);
         else

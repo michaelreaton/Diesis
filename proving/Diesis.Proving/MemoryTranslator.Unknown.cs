@@ -61,8 +61,9 @@ internal sealed partial class MemoryTranslator
         CodeAssembly from = origin.Method.Assembly;
         if (CilStack.TokenOf(instruction) is not { Kind: HandleKind.StandaloneSignature } token) throw Refuse("a damaged token", instruction);
         MethodSignature<CilType> signature = from.Metadata.GetStandaloneSignature((StandaloneSignatureHandle)token).DecodeMethodSignature(from.Types, origin.Method.Context);
+        Surroundings.Entry? asks = Surroundings.BehindAddressIn(origin.Method);
         if (signature.ParameterTypes.Append(signature.ReturnType).Any(AnyClass.IsIn)) throw Refuse("a call by an address with a type that is not known", instruction);
-        if (!from.Library.IsOfProgram(from) || signature.Header.IsInstance || signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a call by an address", instruction);
+        if ((!from.Library.IsOfProgram(from) && asks is null) || signature.Header.IsInstance || signature.Header.CallingConvention == SignatureCallingConvention.VarArgs) throw Refuse("a call by an address", instruction);
         MemorySlot address = Pop(state, instruction);
         var given = new MemorySlot[signature.ParameterTypes.Length + 1];
         for (int i = given.Length - 2; i >= 0; i--) given[i] = Pop(state, instruction);
@@ -70,6 +71,13 @@ internal sealed partial class MemoryTranslator
         if (address.Leaves is [{ } code] && _addressOfCode.TryGetValue(code, out CilMethod? known) && known.IsStatic && known.Signature.ParameterTypes.Select(static p => p.Text).SequenceEqual(signature.ParameterTypes.Select(static p => p.Text)))
         {
             CallMethodAt(known, given[..^1], instruction, state, ref at);
+            return;
+        }
+        if (asks is { Effect: Surroundings.Effect.Number })
+        {
+            foreach (MemorySlot one in given) Tell(one, instruction, state);
+            MemoryLayout returns = LayoutOf(signature.ReturnType, instruction);
+            Push(state, OnStack(returns, [_values.Resize(Answer(asks.Asks, state), returns.Leaves[0].Width, signed: false)], instruction));
             return;
         }
         CilType number = from.Types.GetPrimitiveType(PrimitiveTypeCode.IntPtr);

@@ -62,6 +62,9 @@ internal static class LeanSyntax
             ".value {0}", LeanTightness.Application, (result, LeanTightness.Atom));
     }
 
+    /// <summary>A call that neither returns nor throws.</summary>
+    public static LeanTerm NoEnd(LeanTerm type) => LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.unfinished"), type), ".unfinished", LeanTightness.Atom);
+
     public static LeanTerm Throws(ModelType type, string exception) => Throws(TypeOf(type), exception);
 
     public static LeanTerm Throws(LeanTerm type, string exception)
@@ -279,8 +282,7 @@ internal static class LeanSyntax
     public static LeanTerm NoCalls(ModelRecord methods)
         => MethodsOf(methods, static type =>
         {
-            LeanTerm end = TypeOf(type.Element!), nothing = LeanTerm.Written(LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.unfinished"), end), ".unfinished", LeanTightness.Atom);
-            return LeanTerm.Lambda([new LeanBinder("_", GivenTo(type))], nothing);
+            return LeanTerm.Lambda([new LeanBinder("_", GivenTo(type))], NoEnd(TypeOf(type.Element!)));
         });
 
     /// <summary>One call of each of such methods.</summary>
@@ -739,6 +741,9 @@ internal static class LeanSyntax
     /// <summary>That .NET leaves out no operand of <c>Math.Max</c> or <c>Math.Min</c>.</summary>
     public static LeanTerm OperandsKept { get; } = LeanTerm.Const("Dotnet.OperandsKept");
 
+    /// <summary>That a <c>Vector&lt;T&gt;</c> has 32 bytes.</summary>
+    public static LeanTerm LongVectors { get; } = LeanTerm.Const("Dotnet.LongVectors");
+
     /// <summary>That the static constructor of a type has ended.</summary>
     public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
 
@@ -808,6 +813,7 @@ internal static class LeanSyntax
         yield return ReturnedArraysRest;
         yield return StructsApart;
         yield return OperandsKept;
+        yield return LongVectors;
         yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");

@@ -205,9 +205,13 @@ internal sealed partial class RealMemory
         else if (type.IsArray) made = Array.CreateInstance(type.GetElementType()!, (int)of.Length);
         else if (type.IsAssignableTo(typeof(Delegate)))
         {
-            if (of.Cells is not [ulong target, RunCode code]) throw new NotSupportedException($"what a {type} calls");
-            MethodInfo method = MethodNamed(code.Method);
-            made = method.IsStatic ? method.CreateDelegate(type) : method.CreateDelegate(type, Make(target, memory));
+            if (of.Length > 0) made = Delegate.Combine([.. of.Cells.Skip(2).Select(c => (Delegate)Make((ulong)c!, memory)!)])!;
+            else if (of.Cells is [ulong target, RunCode code])
+            {
+                MethodInfo method = MethodNamed(code.Method);
+                made = method.IsStatic ? method.CreateDelegate(type) : method.CreateDelegate(type, Make(target, memory));
+            }
+            else throw new NotSupportedException($"what a {type} calls");
         }
         else if (type.IsAbstract) throw new NotSupportedException($"an object of the abstract {type}");
         else made = RealInputs.Unfinished(type);

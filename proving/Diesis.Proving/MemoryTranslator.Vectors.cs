@@ -15,7 +15,7 @@ namespace Diesis.Proving;
 /// </summary>
 internal sealed partial class MemoryTranslator
 {
-    private const string Vectors = "System.Runtime.Intrinsics.Vector";
+    private const string Vectors = "System.Runtime.Intrinsics.Vector", LongVectors = "System.Numerics.Vector";
 
     /// <summary>The numbers in a vector.</summary>
     /// <param name="Width">How many bits each has.</param>
@@ -41,21 +41,35 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>How many blocks a vector type has, and what its lanes are. Null for any other type, and for a vector of numbers that are not whole.</summary>
     private static (int Blocks, Lane Lane)? VectorOf(CilType type)
-        => type.Kind == CilTypeKind.Generic && type.Arguments.Length == 1 && type.Text.StartsWith(Vectors, StringComparison.Ordinal) && LaneOf(type.Arguments[0]) is { } lane
-            && int.TryParse(type.Text.AsSpan(Vectors.Length, 3).TrimEnd('<'), NumberStyles.None, CultureInfo.InvariantCulture, out int bits) ? (bits / 64, lane) : null;
+        => type.Kind != CilTypeKind.Generic || type.Arguments.Length != 1 || LaneOf(type.Arguments[0]) is not { } lane ? null
+            : type.Element!.Text == LongVectors + "`1" ? (MemoryLayout.BytesOfVector / 8, lane)
+            : type.Text.StartsWith(Vectors, StringComparison.Ordinal) && int.TryParse(type.Text.AsSpan(Vectors.Length, 3).TrimEnd('<'), NumberStyles.None, CultureInfo.InvariantCulture, out int bits) ? (bits / 64, lane) : null;
 
     private static Meaning? MeaningOfVector(CilMethod called, string type, int count)
     {
         string name = called.Name;
-        if (name == "get_IsHardwareAccelerated") return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Has(c.Method.Assembly.NameOf(c.Method.DeclaringType)[(Vectors.Length - "Vector".Length)..]));
+        if (name == "get_IsHardwareAccelerated") return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => t.PushBool(s, t.Has(c.Method.Assembly.NameOf(c.Method.DeclaringType).Split('.')[^1]));
+        if (MeaningOfOpen(called) is { } open) return open;
         CilType[] given = [.. called.Signature.ParameterTypes];
         CilType gives = called.Signature.ReturnType;
+        // Nobody says what the others are.
+        if (name == "CreateScalarUnsafe" && count == 1 && NumberOf(given[0]) is { IsReal: true } real && ShapeOf(gives) is { IsReal: true } into && into.Width == real.Width)
+            return (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+            {
+                ModelValue only = t.BitsNow(t.NumberIn(c, 0), s);
+                t.PushLanes(c, s, i => i == 0 ? only : t._values.Resize(t.Answer("the rest of a vector", s), into.Width, signed: false));
+            };
         if (type.EndsWith("`1", StringComparison.Ordinal))
         {
             if (LaneOf(called.Context.OfType[0]) is null) return null;
             switch (name)
             {
-                case "get_Count": return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Literal(32, (ulong)(BitsOf(c.Method) / LaneOf(c.Method.Context.OfType[0])!.Value.Width)));
+                case "get_Count":
+                    return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
+                    {
+                        if (c.Method.Assembly.NameOf(c.Method.DeclaringType) == LongVectors + "`1") t._conditions.Add(ConditionKind.LongVectors);
+                        Push(s, StackKind.Int32, t._values.Literal(32, (ulong)(BitsOf(c.Method) / LaneOf(c.Method.Context.OfType[0])!.Value.Width)));
+                    };
                 case "get_IsSupported": return static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => t.PushBool(s, t._values.True);
             }
         }
@@ -236,7 +250,7 @@ internal sealed partial class MemoryTranslator
         };
     }
 
-    private static int BitsOf(CilMethod called) => int.Parse(called.Assembly.NameOf(called.DeclaringType).AsSpan(Vectors.Length).TrimEnd("`1"), NumberStyles.None, CultureInfo.InvariantCulture);
+    private static int BitsOf(CilMethod called) => called.Assembly.NameOf(called.DeclaringType) is LongVectors or LongVectors + "`1" ? 8 * MemoryLayout.BytesOfVector : int.Parse(called.Assembly.NameOf(called.DeclaringType).AsSpan(Vectors.Length).TrimEnd("`1"), NumberStyles.None, CultureInfo.InvariantCulture);
 
     /// <summary>One block of a result, made of a block of each of two vectors.</summary>
     private delegate ModelValue BlockMeaning(MemoryTranslator t, Lane lane, ModelValue a, ModelValue b);
@@ -367,7 +381,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The lanes of a vector that is given, the lowest first.</summary>
     private IEnumerable<ModelValue> LanesIn(MemoryCall call, int number)
     {
-        Lane lane = VectorOf(call.Method.Signature.ParameterTypes[number])!.Value.Lane;
+        Lane lane = ShapeOf(call.Method.Signature.ParameterTypes[number])!.Value.Lane;
         return BlocksIn(call, number).SelectMany(b => Enumerable.Range(0, lane.InBlock).Select(i => LaneOfBlock(b, lane, i)));
     }
 
@@ -394,15 +408,15 @@ internal sealed partial class MemoryTranslator
 
     private void PushBlocks(MemoryCall call, MemoryState state, BlockMeaning block)
     {
-        Lane lane = VectorOf(call.Method.Signature.ParameterTypes[0])!.Value.Lane;
-        ModelValue[] a = BlocksIn(call, 0), b = call.Given.Length > 1 && VectorOf(call.Method.Signature.ParameterTypes[1]) is not null ? BlocksIn(call, 1) : a;
+        Lane lane = ShapeOf(call.Method.Signature.ParameterTypes[0])!.Value.Lane;
+        ModelValue[] a = BlocksIn(call, 0), b = call.Given.Length > 1 && ShapeOf(call.Method.Signature.ParameterTypes[1]) is not null ? BlocksIn(call, 1) : a;
         PushVector(call, state, i => block(this, lane, a[i], b[i]));
     }
 
     /// <summary>Pushes a vector of which each lane is known by itself.</summary>
     private void PushLanes(MemoryCall call, MemoryState state, Func<int, ModelValue> number)
     {
-        Lane lane = VectorOf(call.Method.Signature.ReturnType)!.Value.Lane;
+        Lane lane = ShapeOf(call.Method.Signature.ReturnType)!.Value.Lane;
         PushVector(call, state, i => Enumerable.Range(0, lane.InBlock)
             .Select(j => _values.Shift(ModelOperation.ShiftLeft, _values.Resize(number(i * lane.InBlock + j), 64, signed: false), _values.Literal(32, (ulong)(j * lane.Width)))).Aggregate(Or));
     }
@@ -418,7 +432,7 @@ internal sealed partial class MemoryTranslator
     {
         MemorySlot place = PlaceIn(call, number);
         if (call.Given.Length == number + 1 || !call.Method.Signature.ParameterTypes[number + 1].Is(PrimitiveTypeCode.UIntPtr)) return place;
-        int bytes = LaneOf(call.Method.Signature.ParameterTypes[number].Element)?.Width / 8 ?? throw Refuse($"the method {call.Method.Display}", call.Instruction);
+        int bytes = NumberOf(call.Method.Signature.ParameterTypes[number].Element)?.Width / 8 ?? throw Refuse($"the method {call.Method.Display}", call.Instruction);
         return Moved(place, Times(NativeIn(call, number + 1), (ulong)bytes), false, state, ref at);
     }
 
@@ -447,173 +461,6 @@ internal sealed partial class MemoryTranslator
         return all;
 
         ModelValue Pick(ModelValue low, ModelValue high, ModelValue which) => _values.Calculate(RealFunction.Named("Dotnet.Vector.pick8"), low, high, which);
-    }
-
-    // ---- instructions of x86 ---------------------------------------------------------------
-
-    private static Meaning? MeaningOfVectorInstruction(CilMethod called, string group, int count)
-    {
-        CilType[] given = [.. called.Signature.ParameterTypes];
-        if (count == 0) return null;
-        if (group is "Sse" or "Sse2" or "Sse2.X64" or "Sse3" or "Avx" or "Avx2" or "Avx512F" or "Avx512BW" && MeaningOfMove(called, given) is { } move) return move;
-        if (VectorOf(given[0]) is not { } first) return null;
-        if (called.Signature.ReturnType.Is(PrimitiveTypeCode.Boolean) && group is "Sse41" or "Avx" && called.Name is "TestZ" && count == 2 && VectorOf(given[1]) == first)
-        {
-            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                ModelValue[] a = t.BlocksIn(c, 0), b = t.BlocksIn(c, 1);
-                t.PushBool(s, Enumerable.Range(0, a.Length).Select(i => t._values.Equal(t._values.Binary(ModelOperation.And, a[i], b[i]), t._values.Literal(64, 0))).Aggregate(t._values.And));
-            };
-        }
-        if (VectorOf(called.Signature.ReturnType) is not { } result) return null;
-        // Those that .NET has for all processors as well.
-        if (count == 2 && VectorOf(given[1]) == first && result == first && group is "Sse2" or "Avx2" or "Avx512F" or "Avx512BW" && called.Name is "Add" or "Subtract" or "And" or "Or" or "Xor" or "AddSaturate" or "CompareEqual" or "CompareGreaterThan" or "CompareLessThan" or "Min" or "Max")
-        {
-            string name = called.Name switch { "And" => "BitwiseAnd", "Or" => "BitwiseOr", "CompareEqual" => "Equals", "CompareGreaterThan" => "GreaterThan", "CompareLessThan" => "LessThan", var other => other };
-            return OfTwo(name, first.Lane) is not { } two ? null : (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (t.AskForInstructions(c, s, ref at)) t.PushBlocks(c, s, two);
-            };
-        }
-        return (group, called.Name) switch
-        {
-            // Numbers with a sign become shorter ones without. Each 128 bits have eight bytes from either vector.
-            ("Sse2" or "Avx2" or "Avx512BW", "PackUnsignedSaturate") when count == 2 && first.Lane == new Lane(16, true) && VectorOf(given[1]) == first && result == (first.Blocks, new Lane(8, false)) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                Lane lane = VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane;
-                ModelValue most = t.Everywhere(t._values.Literal(16, 255)), zero = t._values.Literal(64, 0);
-                ModelValue[] a = [.. t.BlocksIn(c, 0).Select(Shortened)], b = [.. t.BlocksIn(c, 1).Select(Shortened)];
-                t.PushVector(c, s, i => i % 2 == 0 ? t.Joined(a[i], a[i + 1], 8) : t.Joined(b[i - 1], b[i], 8));
-
-                ModelValue Shortened(ModelValue block)
-                {
-                    ModelValue atLeast = t._values.Binary(ModelOperation.And, block, t._values.Unary(ModelOperation.Complement, t.Each("slt", lane, block, zero)));
-                    return t.Choose(t.Each("slt", lane, most, atLeast), most, atLeast);
-                }
-            },
-            ("Sse2" or "Avx2", "UnpackLow" or "UnpackHigh") when count == 2 && VectorOf(given[1]) == first && result == first => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                Lane lane = VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane;
-                ModelValue[] a = t.BlocksIn(c, 0), b = t.BlocksIn(c, 1);
-                int half = c.Method.Name == "UnpackLow" ? 0 : 1;
-                t.PushVector(c, s, i =>
-                {
-                    ModelValue x = a[(i & ~1) + half], y = b[(i & ~1) + half];
-                    if (lane.Width == 64) return i % 2 == 0 ? x : y;
-                    var plain = new Lane(lane.Width, false);
-                    return t.Or(t.Spread(x, plain, 32 * (i % 2)), t._values.Shift(ModelOperation.ShiftLeft, t.Spread(y, plain, 32 * (i % 2)), t._values.Literal(32, (ulong)lane.Width)));
-                });
-            },
-            ("Avx2", "Permute4x64") when count == 2 && first is { Blocks: 4, Lane.Width: 64 } => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                if (c.Given[1].Single is not { IsLiteral: true } which) throw t.Refuse("a choice of lanes that is not known", c.Instruction);
-                ModelValue[] from = t.BlocksIn(c, 0);
-                t.PushVector(c, s, i => from[(int)((uint)which.Literal >> (2 * i)) & 3]);
-            },
-            ("Avx512F", "PermuteVar8x64") when count == 2 && first is { Blocks: 8, Lane.Width: 64 } && VectorOf(given[1]) is { Blocks: 8, Lane.Width: 64 } => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                ModelValue[] from = t.BlocksIn(c, 0), numbers = t.BlocksIn(c, 1);
-                Lane lane = VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane;
-                t.PushVector(c, s, i => t.LaneAt(from, lane, t._values.Binary(ModelOperation.And, t._values.Resize(numbers[i], 32, signed: false), t._values.Literal(32, 7))));
-            },
-            ("Ssse3" or "Avx2", "Shuffle") when count == 2 && first.Lane.Width == 8 && VectorOf(given[1]) == first => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                // Each 128 bits by themselves. A number of 128 or more gives 0, and of the others the four lowest bits count.
-                ModelValue[] from = t.BlocksIn(c, 0), numbers = t.BlocksIn(c, 1);
-                ModelValue bits = t.Everywhere(t._values.Literal(8, 0x8f));
-                t.PushVector(c, s, i => t.Picked(from.AsSpan(i & ~1, 2), t._values.Binary(ModelOperation.And, numbers[i], bits)));
-            },
-            ("Avx2", "PermuteVar8x32") when count == 2 && first.Lane.Width == 32 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                ModelValue[] from = t.BlocksIn(c, 0), numbers = [.. t.LanesIn(c, 1)];
-                Lane lane = VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane;
-                t.PushLanes(c, s, i => t.LaneAt(from, lane, t._values.Binary(ModelOperation.And, numbers[i], t._values.Literal(32, 7))));
-            },
-            ("Avx2" or "Avx", "Permute2x128") when count == 3 && VectorOf(given[1]) == first && first.Blocks == 4 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                if (c.Given[2].Single is not { IsLiteral: true } which) throw t.Refuse("a choice of lanes that is not known", c.Instruction);
-                ModelValue[] from = [.. t.BlocksIn(c, 0), .. t.BlocksIn(c, 1)];
-                t.PushVector(c, s, i =>
-                {
-                    // Four bits say what each half is: one of the four halves that are given, or 0.
-                    int half = (int)((uint)which.Literal >> (i / 2 * 4)) & 15;
-                    return (half & 8) != 0 ? t._values.Literal(64, 0) : from[((half & 3) * 2) + (i % 2)];
-                });
-            },
-            ("Avx2", "Blend") when count == 3 && first.Lane.Width == 32 && VectorOf(given[1]) == first => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                if (c.Given[2].Single is not { IsLiteral: true } which) throw t.Refuse("a choice of lanes that is not known", c.Instruction);
-                ModelValue[] a = [.. t.LanesIn(c, 0)], b = [.. t.LanesIn(c, 1)];
-                t.PushLanes(c, s, i => ((uint)which.Literal >> i & 1) != 0 ? b[i] : a[i]);
-            },
-            ("Sse41" or "Avx2", _) when called.Name.StartsWith("ConvertToVector", StringComparison.Ordinal) && count == 1 && result.Lane.Width > first.Lane.Width => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                Lane from = VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane, to = VectorOf(c.Method.Signature.ReturnType)!.Value.Lane;
-                ModelValue[] numbers = [.. t.LanesIn(c, 0)];
-                t.PushLanes(c, s, i => t._values.Resize(numbers[i], to.Width, from.IsSigned));
-            },
-            _ => null,
-        };
-    }
-
-    /// <summary>Instructions that move numbers between vectors, memory and the other registers.</summary>
-    private static Meaning? MeaningOfMove(CilMethod called, CilType[] given)
-    {
-        CilType gives = called.Signature.ReturnType;
-        string name = called.Name;
-        if (given.Length == 1 && IsPlaceOfLanes(given[0]) && VectorOf(gives) is { } read && (name == $"LoadVector{64 * read.Blocks}" || name == $"LoadAlignedVector{64 * read.Blocks}"))
-        {
-            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (t.AskForInstructions(c, s, ref at)) t.LoadLanes(c, 0, c.Method.Name.StartsWith("LoadAligned", StringComparison.Ordinal), s, ref at);
-            };
-        }
-        if (given.Length == 2 && IsPlaceOfLanes(given[0]) && VectorOf(given[1]) is { } written && (name is "Store" or "StoreAligned" || (name == "StoreScalar" && written.Lane.Width == 64)))
-        {
-            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (t.AskForInstructions(c, s, ref at)) t.StoreLanes(c, 1, 0, c.Method.Name == "StoreAligned", c.Method.Name == "StoreScalar", s, ref at);
-            };
-        }
-        if (given.Length != 1) return null;
-        if (VectorOf(given[0]) is { } from && LaneOf(gives) is { } number)
-        {
-            if (name == "MoveMask" && from.Lane.Width == 8 && from.Blocks <= 4)
-            {
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-                {
-                    if (t.AskForInstructions(c, s, ref at)) t.PushNumber(c, s, t.SignsOf(t.BlocksIn(c, 0), VectorOf(c.Method.Signature.ParameterTypes[0])!.Value.Lane));
-                };
-            }
-            if (name is "ConvertToInt32" or "ConvertToUInt32" or "ConvertToInt64" or "ConvertToUInt64" && number.Width == from.Lane.Width)
-            {
-                return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-                {
-                    if (t.AskForInstructions(c, s, ref at)) t.PushNumber(c, s, t.BlocksIn(c, 0)[0]);
-                };
-            }
-        }
-        // The rest of the register is cleared.
-        if (LaneOf(given[0]) is { } one && VectorOf(gives) is { Blocks: 2 } into && one.Width == into.Lane.Width && name.StartsWith("ConvertScalarToVector128", StringComparison.Ordinal))
-        {
-            return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
-            {
-                if (!t.AskForInstructions(c, s, ref at)) return;
-                ModelValue only = t._values.Resize(t.NumberIn(c, 0), 64, signed: false);
-                t.PushVector(c, s, i => i == 0 ? only : t._values.Literal(64, 0));
-            };
-        }
-        return null;
     }
 
     /// <summary>The product of two numbers with all its bits, or the division of a number of twice as many.</summary>

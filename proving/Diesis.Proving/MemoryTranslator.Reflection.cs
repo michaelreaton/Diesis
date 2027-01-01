@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
 
@@ -234,5 +235,30 @@ internal sealed partial class MemoryTranslator
             "IsSealed" => (attributes & TypeAttributes.Sealed) != 0,
             _ => null,
         };
+    }
+
+    /// <summary><c>Activator.CreateInstance&lt;T&gt;()</c> for a type that is known: what <c>new</c> does, but an exception of the constructor is in another one.</summary>
+    private static void NewByReflection(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
+    {
+        CilType type = call.TypeArgument;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, t._method.Assembly);
+        CilMethod? constructor = CilMethod.OfType(assembly, handle, ".ctor").SingleOrDefault(static m => m is { IsStatic: false, Signature.ParameterTypes.Length: 0 });
+        if (CodeTypes.IsStruct(type))
+        {
+            if (constructor is not null) throw t.Refuse("a struct with a constructor of its own, made by reflection", call.Instruction);
+            MemoryLayout layout = t.LayoutOf(type, call.Instruction);
+            Push(state, t.OnStack(layout, t.Zeros(layout), call.Instruction));
+            return;
+        }
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || CodeTypes.IsDelegate(assembly, handle) || (assembly.Metadata.GetTypeDefinition(handle).Attributes & TypeAttributes.Abstract) != 0) throw t.Refuse($"{type.Text}, made by reflection", call.Instruction);
+        if (constructor is not { IsPublic: true })
+        {
+            t.Raise("System.MissingMethodException", state, at!);
+            at = null;
+            return;
+        }
+        constructor = new CilMethod(assembly, constructor.Handle, new CilContext(type.Arguments, []));
+        if (t._code.NameOfUnknown(constructor) is not null) throw t.Refuse($"{type.Text}, made by reflection", call.Instruction);
+        t.MakeObject(type, assembly, handle, new MemoryCall(call.Instruction, constructor, []), state, ref at, wraps: true);
     }
 }

@@ -18,15 +18,29 @@ public class MemoryRunTests
     {
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
-        // .NET throws in the constructor when there is no list or an empty place in it.
-        ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
-        // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
-        ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
+        // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
+        ["Threads.OfSemaphore(int)"] = "Nobody knows what virtual void System.Threading.SemaphoreSlim.Dispose(bool) does.",
+        ["Threads.ReleasesTooOften(int)"] = "Nobody knows what virtual void System.Threading.SemaphoreSlim.Dispose(bool) does.",
+        ["Threads.OfEvent(bool)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
+        ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.CountdownEvent.Dispose(bool) does.",
+        ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
+        ["Threads.OfLazyThatFails(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
+        ["Tasks.AwaitsFault(string)"] = "Nobody knows what virtual string System.Exception.get_Message() does.",
+        ["Tasks.Cancels(int)"] = "Nobody knows what virtual void System.Threading.ContextCallback.Invoke(object) does.",
+        ["Tasks.Runs(int)"] = "Nobody knows what virtual void System.Threading.Tasks.TaskScheduler.QueueTask(System.Threading.Tasks.Task) does.",
+        ["DelegatesAsValues.TakenAway(bool)"] = "Nobody knows what virtual bool object.Equals(object) does.",
+        // The random bytes of the system, and a switch that somebody can have set before.
+        ["Asked.OfGuid()"] = "a number that only the system knows decides on the way",
+        ["Asked.OfSwitch(string)"] = "Nobody knows what bool System.AppContext.TryGetSwitch(string, bool&) does.",
+        // The model has the hash code of a delegate as a number that it does not know.
+        ["DelegatesAsValues.SameHash(int)"] = "the hash code of a delegate that the model has made",
+        ["CastsAndArrays.ClearAll(System.Array)"] = "Nobody knows what void System.Array.Clear(System.Array) does.",
+        // An address that comes back as a number from another method leads anywhere.
+        ["Handles.OfHGlobal(int, int)"] = "where an address leads",
         // Inputs for a struct with pointers in it are not made.
         ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
-        ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
     };
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
@@ -36,7 +50,11 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked",
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+        // Such a model is about processors where these vectors have 32 bytes.
+        if (System.Numerics.Vector<byte>.Count == 32)
+            foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
         return data;
     }
 
@@ -133,7 +151,7 @@ public class MemoryRunTests
         {
             string rest = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Calls.Rest")));
             Assert.Contains("isOf it \"Diesis.Samples.Memory.RealPause\"", rest, StringComparison.Ordinal);
-            Assert.Contains("\"void System.Threading.Thread.Sleep(int)\"", rest, StringComparison.Ordinal);
+            Assert.Contains("Compiled.Diesis.Samples.Memory.RealPause.Take.inMemory m it", rest, StringComparison.Ordinal);
             Assert.Contains("m.unknown (BitVec 32) \"virtual int Diesis.Samples.Memory.Pause.Take()\" it", rest, StringComparison.Ordinal);
             Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
         });
