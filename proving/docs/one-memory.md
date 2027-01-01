@@ -152,8 +152,9 @@ Of what happens beside the call, by conditions that a theorem has to name:
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it.
 - `Dotnet.OperandsKept`: .NET leaves out no operand of `Math.Max` or `Math.Min` that does something.
+- `Dotnet.InterfacesByClass`: the class of an object says which interfaces it has. .NET asks an object itself when its class is an `IDynamicInterfaceCastable` or belongs to COM, and such an object can say something else the next time. Code that asks an
+  object of an unknown class for an interface has this condition, and so has code that puts such an object into an array of an interface. Where a method makes such an object itself, its model ends at the question.
 - `Dotnet.PlainCulture`: the culture of the thread is one of .NET and not of a class that somebody has derived from `CultureInfo`, and what .NET keeps of a culture was asked for before.
-- `Dotnet.InterfacesByClass`: the class of an object says which interfaces it has. An object with `IDynamicInterfaceCastable` can say it itself.
 - `Dotnet.LongVectors`: a `Vector<T>` has 32 bytes.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
