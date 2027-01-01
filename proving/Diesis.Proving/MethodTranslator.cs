@@ -1437,6 +1437,7 @@ internal sealed partial class MethodTranslator
             ModelValue variable = VariableFor(value.Type, name, value);
             _standsFor.Add(variable, [value]);
             (changes ? loop.State : loop.Kept).Add(new LoopVariable(variable, value, number, path));
+            if (!changes) _sameInRounds.Add(variable, value);
             return variable;
         }
 
