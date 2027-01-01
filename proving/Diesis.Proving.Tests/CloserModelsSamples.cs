@@ -24,6 +24,12 @@ internal static class CloserModelsReceivers
         return count;
     }
 
+    public static int PutEverywhere(IList<object?> list, object? given)
+    {
+        for (int i = 0; i < list.Count; i++) list[i] = given;
+        return list.Count;
+    }
+
     public static int Sum(IEnumerable<int> all)
     {
         int sum = 0;
@@ -92,4 +98,14 @@ internal static class CloserModelsSamples
 
     /// <summary>It calls itself, and the other way hands over a lambda.</summary>
     public static int Nested(int[] all, int depth) => depth <= 0 ? CloserModelsReceivers.Count(all, static n => n > 2) : Nested(all, (depth & 3) - 1) + 1;
+
+    /// <summary>The list can be an array that takes no other object than a text.</summary>
+    public static int PutThere(int which, object? given)
+    {
+        IList<object?> all = new object?[1];
+        if (which == 1) all = new string?[1];
+        if (which == 2) all = new Sound?[2];
+        if (which == 3) all = new List<object?> { given, which };
+        return CloserModelsReceivers.PutEverywhere(all, given);
+    }
 }

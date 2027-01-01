@@ -617,7 +617,7 @@ internal sealed partial class MemoryTranslator
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
                 {
                     ModelValue number = c.Given[0].Kind == StackKind.Object ? c.Given[0].Single : throw t.Refuse("a value that is no object where one has to be", c.Instruction);
-                    ModelValue isOne = t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction));
+                    ModelValue isOne = t.ExactOf(number, s) is { } exact && IsArrayLike(exact, c.TypeArgument) ? t._values.True : t.Of("isOf", WithoutWrites(s.Memory), number, t.NameIn(c.TypeArgument, c.Instruction));
                     // .NET does not look. An object of another class would be taken for what it is not.
                     if (t.Require(t._values.Or(t._values.Equal(number, t.Number(0)), isOne), ref at, static (x, _, there) => there.Step = new ReturnStep(x._values.EndLost(x._result)), s)) Push(s, t.OnObject(c.TypeArgument, number));
                 };

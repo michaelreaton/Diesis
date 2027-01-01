@@ -759,8 +759,10 @@ internal sealed partial class MemoryTranslator
     private ModelValue AddArray(CilType element, ModelValue length, CilInstruction instruction, MemoryState state)
     {
         MemoryLayout layout = LayoutOf(element, instruction);
-        ModelValue name = NameIn(_method.Assembly.Types.GetSZArrayType(element), instruction);
+        CilType type = _method.Assembly.Types.GetSZArrayType(element);
+        ModelValue name = NameIn(type, instruction);
         ModelValue made = New(state);
+        IsOfClass(made, type, state);
         state.Memory = layout.IsBytes ? Of("addNumbers", state.Memory, name, Number((ulong)layout.Size), length)
             : Of("addArray", state.Memory, name, _values.Cells(MemoryLayout.TextOf(layout.Cells)), length);
         return made;
@@ -1136,15 +1138,22 @@ internal sealed partial class MemoryTranslator
         if (value.Kind != StackKind.Object) throw Refuse("a value that is no object where one has to be", instruction);
         MemoryLayout element = ElementOf(instruction with { Operation = ILOpCode.Ldelem_ref });
         if (PlaceOfElement(array.Single, index, element, instruction, state, ref at) is not { } place) return;
-        if (!(value.Single.IsLiteral && value.Single.Literal == 0) && !IsArrayFor(array, instruction, state, ref at)) return;
+        if (!(value.Single.IsLiteral && value.Single.Literal == 0) && !IsArrayFor(array, value.Single, instruction, state, ref at)) return;
         KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
     }
 
-    /// <summary>Whether an array takes the object that the compiler lets the code write to it. That is so when it is exactly of the type that the code knows.</summary>
-    private bool IsArrayFor(MemorySlot array, CilInstruction instruction, MemoryState state, ref StepPlace? at)
-        => array.Layout?.Type is { Kind: CilTypeKind.Array } type ? AskForExactArray(array.Single, type, instruction, state, ref at)
-            : throw Refuse("an object that is written to an array of which the code does not say the type", instruction);
+    /// <summary>
+    /// Whether an array takes an object that the compiler lets the code write to it. That is so when it is exactly of the type that the code knows. When it is known to be another one, as a <c>string[]</c> behind <c>object[]</c>, the
+    /// object has to fit into that one, else there is an exception.
+    /// </summary>
+    private bool IsArrayFor(MemorySlot array, ModelValue value, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        if (array.Layout?.Type is not { Kind: CilTypeKind.Array } type) throw Refuse("an object that is written to an array of which the code does not say the type", instruction);
+        if (ExactOf(array.Single, state) is not { Kind: CilTypeKind.Array, Element: { } of } exact || CodeLibrary.IsOne(exact, type)) return AskForExactArray(array.Single, type, instruction, state, ref at);
+        ModelValue fits = _values.Or(_values.Equal(value, Number(0)), IsKind(state, value, of, instruction));
+        return Fails(_values.Not(fits), "System.ArrayTypeMismatchException", state, ref at);
+    }
 
     /// <summary>A number or an object of which nobody knows which one it is.</summary>
     private ModelValue AnyValue(MemoryLeaf leaf, CilInstruction instruction, MemoryState state)

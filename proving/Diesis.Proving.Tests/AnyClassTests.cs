@@ -34,7 +34,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     /// <summary>Methods whose model is lost for some inputs, with the reason. For all others it has to say what happens.</summary>
     private static readonly Dictionary<string, string> s_lost = new()
     {
-        ["Put"] = OtherElements, ["PlaceIn"] = OtherElements, ["PutAsObject"] = OtherElements,
+        ["Put"] = OtherElements, ["PlaceIn"] = OtherElements, ["PutAsObject"] = OtherElements, ["PutInList"] = OtherElements,
     };
 
     private const string OtherElements = "an array of a class below stands where one of its base class is asked for, so .NET looks at what is stored";

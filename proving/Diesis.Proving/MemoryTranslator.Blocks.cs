@@ -21,7 +21,10 @@ internal sealed partial class MemoryTranslator
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
         if (layout.IsBytes) return Of("holds", WithoutNumbers(state.Memory), on, cell, offset, count);
         AskForRow(on, cell, state);
-        return Of("holdsCells", WithoutWrites(state.Memory), on, NameIn(_method.Assembly.Types.GetSZArrayType(layout.Type), instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
+        CilType array = _method.Assembly.Types.GetSZArrayType(layout.Type);
+        // The same cells are in an array of a more exact type.
+        if (ExactOf(on, state) is { } exact && IsArrayLike(exact, array)) array = exact;
+        return Of("holdsCells", WithoutWrites(state.Memory), on, NameIn(array, instruction), cell, offset, count, Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Copies elements, as if all were read before one is written.</summary>
@@ -263,7 +266,9 @@ internal sealed partial class MemoryTranslator
         }
         MemoryLayout layout = t.ElementsOf(from, call.Instruction);
         if (!t.Fails(t.IsNull(from.Single), "System.ArgumentNullException", state, ref at) || !t.Fails(t.IsNull(to.Single), "System.ArgumentNullException", state, ref at)) return;
-        if (!t.IsExact(from, call.Instruction, state, ref at) || !t.IsExact(to, call.Instruction, state, ref at)) return;
+        // What comes from an array of a more exact type fits into one that is exactly what its variable says.
+        if (!(t.ExactOf(from.Single, state) is { } exact && IsArrayLike(exact, from.Layout!.Type)) && !t.IsExact(from, call.Instruction, state, ref at)) return;
+        if (!t.IsExact(to, call.Instruction, state, ref at)) return;
         // .NET looks at one array after the other. Two numbers that are not negative have a sum below 2^32.
         if (!t.Fails(t._values.Or(t.IsNegative(length), t.IsNegative(first)), "System.ArgumentOutOfRangeException", state, ref at)) return;
         if (!t.Fails(t.UnsignedLess(t.LengthOf(state, from.Single), t.Plus(first, length)), "System.ArgumentException", state, ref at)) return;

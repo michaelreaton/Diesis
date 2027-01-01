@@ -596,6 +596,22 @@ internal static class AnyClassSamples
 
     // ---- collections of .NET --------------------------------------------------------------
 
+    /// <summary>What the array is decides whether the object may be written: for <c>string</c> it is no text, and for <c>object</c> it may.</summary>
+    public static int PutBehind<T>(T one, object other) where T : class
+    {
+        T[] all = [one];
+        ((IList<object>)all)[0] = other;
+        return all.Length;
+    }
+
+    public static bool IsBehind<T>(T one, object other) where T : class => ((ICollection<object>)new T[] { one }).Contains(other);
+
+    public static int PutInList<T>(IList<T> all, T one)
+    {
+        all[0] = one;
+        return all.Count;
+    }
+
     public static int CountAll<T>(IEnumerable<T> items)
     {
         int count = 0;
