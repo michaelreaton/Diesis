@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Diesis.Samples.Calls;
@@ -307,13 +308,13 @@ internal static class UnknownCallSamples
         }
     }
 
-    /// <summary>It is given a text and makes an array, so the memory behind it is another one.</summary>
-    [NobodyKnows("byte[] System.Convert.FromHexString(string)")]
+    /// <summary>It is given texts and makes another one, so the memory behind it is another one.</summary>
+    [NobodyKnows("string System.Text.RegularExpressions.Regex.Replace(string, string, string)")]
     public static int DoesMoreThanCalculate(int number)
     {
         int[] shared = Kept.Array!;
         shared[0] = 5;
-        return Convert.FromHexString(number > 3 ? "no number" : "0a0B7f").Length + shared[0];
+        return Regex.Replace("a1b22", number > 3 ? "no pattern (" : "[0-9]+", "two").Length + shared[0];
     }
 
     // ---- what a method gives away ---------------------------------------------------------
