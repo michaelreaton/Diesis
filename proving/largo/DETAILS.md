@@ -110,19 +110,28 @@ In December 2026 wrong models were found and repaired in `diesis --model`. We lo
 The checker says `accepted`, `rejected` or `declined`, like con-leche, and how many declarations **the file** has. The basic declarations that come before every file are not counted.
 
 - `accepted` means that every declaration of the file, as it was read, is stored. A `sorryAx` that nothing uses is the exception: it is counted and accepted, but never stored.
-- `rejected` means that something in the file is wrong. **It carries no proof.** Mostly it is con-leche's check, run by the numbers, that says so. The search never does. In these cases code of [Checker.cs](Diesis.Largo.Checker/Checker.cs), [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs) and [DeclarationOrder.cs](Diesis.Largo.Checker/DeclarationOrder.cs) says it instead, and is only tested:
+- `rejected` means that something in the file is wrong. **It carries no proof.** Mostly it is con-leche's check, run by the numbers, that says so. The search never does. In these cases code of [Checker.cs](Diesis.Largo.Checker/Checker.cs), [ExportFile.cs](Diesis.Largo.Checker/ExportFile.cs), [FileNames.cs](Diesis.Largo.Checker/FileNames.cs) and [DeclarationOrder.cs](Diesis.Largo.Checker/DeclarationOrder.cs) says it instead, and is only tested:
   - the file breaks the rules of the format, or what it says about an inductive type doesn't fit together,
-  - a constant, a number or bytes are used before they are declared,
+  - a constant, a number or bytes are used that the file does not declare, or only later. The basic declarations such as `Nat` and `Eq`, and what the operations on `Nat` need, may come later, because Largo brings them forward as con-leche does,
+  - `sorryAx` is declared twice,
   - a projection asks for something that isn't there. con-leche's check with the proof only says that it has no such projection. The rule that tells wrong from unsupported is the one of con-leche's faster, cached check,
   - a safe declaration uses one that is marked unsafe or partial. A number uses `Nat`, and a text uses `String`,
   - the file has Lean's quotient types and also a declaration of its own with one of their names.
 - `declined` means that Largo can't tell. That is so for everything it doesn't support, and for a file that is too large for the machine.
-- What the header says is not used, not even the version of the format, and names of variables are not looked up. A line is judged by what it says.
+- What the header says is not used, not even the version of the format. A line is judged by what it says.
 - A file with a header and no declarations is accepted, and the answer says that it has none. With `--trees`, the same goes for a file that has trees and no declaration.
 - A file of 0 bytes is declined, because it may have been cut off, with `--trees` as well. con-leche accepts an empty export.
 - With `--trees`, a line declines the file if it has anything but digits and blanks after its first letter, or if it names a line that doesn't come before it.
-- con-leche declines a file at the first declaration that says it is unsafe or partial. Largo reads on, and rejects the file if the rest is broken or if a safe declaration uses that one. Apart from the empty file and from the limits below, this is the only difference in the answers that we know of.
+- con-leche declines a file at the first declaration that says it is unsafe or partial. Largo reads on, and rejects the file if the rest is broken or if a safe declaration uses that one.
 - How many declarations a file has is known only if the whole file could be read. Otherwise the answer says 0.
+
+**What con-leche accepts and Lean refuses.** We asked Lean 4.37.1 (`leanchecker --from-export`) about each of these, and Largo refuses them as well: a file that uses a basic constant and never declares it, a second `sorryAx`, a recursor whose counts are wrong but have the right sum where its type says that it has nested types, and the name of a variable or a name in `all` that is not in the file. An unknown word for the safety of a definition is declined by con-leche, and rejected by Lean and Largo. The [tests](Diesis.Largo.Tests/FileNamesTests.cs) have an example of each. Apart from these, from unsafe declarations, from the empty file and from the limits below, we know of no difference between the answers of Largo and con-leche.
+
+**What Largo accepts and Lean refuses.** Lean 4.37.1 asks for the members `all`, `hints`, `cidx`, `induct` and `isReflexive`, and refuses a line without them. Largo and con-leche accept it, since nothing depends on them.
+
+**What nobody uses.** What a type says about `numIndices`, `isRec` and `isReflexive` changes the answer of none of the three. Of `numNested` Largo and con-leche only ask whether it is zero, and Lean doesn't ask for it.
+
+**What Lean accepts and Largo rejects.** `leanchecker` looks for what a declaration needs, so it accepts a file whose declarations stand in the wrong order. Largo and con-leche reject it, except for the declarations that they bring forward.
 
 Nothing is decided by the clock. The machine forgets what its functions have given when it remembers more than eight million answers after a declaration; that changes the time and the memory, and no answer. The search leaves a declaration to the numbers where it would go too deep for the stack, needs 67,108,863 facts, or makes more than 67,108,864 new terms at a stretch. Every term that the rules make counts, also if there is one like it. The count begins again whenever terms are kept for later: after each part of the constants that were declared before, after the type of the declaration, with the value if it is a definition, and then for the search itself. A part of a constant that doesn't fit isn't known to the search from then on.
 

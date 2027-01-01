@@ -99,9 +99,9 @@ public sealed class CheckerTests : IDisposable
     [Fact]
     public void AnUnusedSorryIsCountedAndNotStored()
     {
-        // As con-leche: one that nothing uses is accepted, twice as well, because it is never stored.
-        (Verdict verdict, Checker checker) = Check([.. s_sorry, Sorry, Sorry]);
-        Assert.Equal((Verdict.Accepted, 2), (verdict, checker.Declarations));
+        // As con-leche: one that nothing uses is accepted, and it is never stored. A second one is refused, as Lean does (FileNamesTests).
+        (Verdict verdict, Checker checker) = Check([.. s_sorry, Sorry]);
+        Assert.Equal((Verdict.Accepted, 1), (verdict, checker.Declarations));
     }
 
     [Fact]
@@ -389,13 +389,14 @@ public sealed class CheckerTests : IDisposable
     public void ALineMayBeLong() =>
         Assert.Equal(Verdict.Accepted, CheckText("{\"meta\":{\"\":\"" + new string('x', 300_000) + "\"}}\n{\"ie\":0,\"sort\":0}").Verdict);
 
-    /// <summary>These members are not used, so it does not matter whether their names are there. They still have to be numbers.</summary>
+    /// <summary>The list of a definition has to name what is there, as Lean asks. A list of the whole block is no part of the format, and Lean does not read it. Both have to be numbers.</summary>
     [Theory]
-    [InlineData("def", "[2]", Verdict.Accepted)]
+    [InlineData("def", "[1]", Verdict.Accepted)]
+    [InlineData("def", "[2]", Verdict.Rejected)]
     [InlineData("def", "[\"2\"]", Verdict.Rejected)]
     [InlineData("inductive", "[99]", Verdict.Accepted)]
     [InlineData("inductive", "99", Verdict.Rejected)]
-    public void AnUnusedListOfNamesIsNotLookedUp(string kind, string all, Verdict expected)
+    public void AListOfNamesIsLookedUpWhereLeanDoesSo(string kind, string all, Verdict expected)
     {
         string[] lines = Sample();
         lines = lines[..(Array.FindIndex(lines, l => l.StartsWith("{\"inductive\"", StringComparison.Ordinal)) + 1)];

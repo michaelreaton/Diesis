@@ -50,6 +50,9 @@ public sealed class Trees(Diesis.Rules.Rules machine, int mostCells = Trees.Most
         return machine.Tree2(tag, first, second);
     }
 
+    /// <summary>How many cells the machine has in use. Every tree is the number of one.</summary>
+    public int Cells => machine.Cells();
+
     private void RequireRoom()
     {
         if (machine.Cells() > mostCells) throw new DeclinedException("The file is too large for the machine.");
