@@ -86,7 +86,7 @@ A model does not say whether a struct and one of its fields stand at the same pl
 
 ## A library that is not there
 
-A program can use a library whose file is not beside it. The code of the program says enough about it to go on:
+A program can use a library whose file is not beside it. A model with places has no way to say that nobody knows the library, so it is refused. With one memory, the code of the program says enough about it to go on:
 
 - A call into that library is an answer that nobody knows, and the name of the method stands in it: `m.unknown (BitVec 32) "int Shop.Prices.Of(string)" name`.
 - An enum is a number with 64 bits, since the code does not say how large it is. Any other struct is a number too, and the same value has the same one. Where the program reads a field of such a struct, the model stops.
