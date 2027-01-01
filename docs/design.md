@@ -3235,8 +3235,8 @@ check, since the stack is the recursion bound (section 7).
 
 **The native build for the Arena.** `scripts/arena-native.sh x86-64-v3` compiles
 the four profiles ahead of time from the same source, next to the managed
-builds. With `DIESIS_ARENA_LATENCY=native` the launcher `scripts/arena-check.sh`
-runs them for every file. It first looks for the instructions they need in
+builds. `scripts/arena-check.sh`, which the Arena calls, runs them for every file and never
+looks at how long a file is. It first looks for the instructions they need in
 `/proc/cpuinfo` and runs the managed build where one is missing or the list
 cannot be read. A checker that fails is never replaced by the other one.
 The compiler also reads `src/Diesis.Cli/Native/diesis.mibc`, which says how often

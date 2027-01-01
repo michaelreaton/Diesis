@@ -4,8 +4,9 @@
   arena-tests.py DATA sync                 fetch the published test list, find every test under DATA by its checksum,
                                            write DATA/current.json. Fails if a test is missing.
   arena-tests.py DATA run TREE MODE OUT    sync, then run every test through TREE/scripts/arena-check.sh with the
-                                           builds in TREE/arena-bin. MODE is native, managed or steps0 (managed, first
-                                           thread without steps of its own). Fails on a missing test or a wrong verdict.
+                                           builds in TREE/arena-bin. MODE is native (as in the Arena), managed (as on a processor
+                                           that cannot run the native code) or steps0 (native, and several threads from the
+                                           first step on). Fails on a missing test or a wrong verdict.
 
 A test counts as held only if the SHA-256 of its file is the published one, so a changed test is found as well as a new
 one. Tests in the Arena's repository that no published run has used yet count as missing. Files the Arena does not offer
@@ -17,7 +18,7 @@ import collections, fcntl, hashlib, json, os, subprocess, sys, tarfile, tempfile
 SITE, REPO = "https://arena.lean-lang.org/", "https://github.com/leanprover/lean-kernel-arena"
 SOURCES = ("tests", "tutorial", "renovation", "invalid-utf8", "templates")
 STATUSES = {"accept": (0,), "reject": (1,), "either": (0, 1, 2)}
-MODES = {"native": {"DIESIS_ARENA_LATENCY": "native"}, "managed": {}, "steps0": {"DIESIS_FIRST_THREAD_STEPS": "0"}}
+MODES = {"native": {}, "managed": {"DIESIS_ARENA_CPUINFO": "/dev/null"}, "steps0": {"DIESIS_FIRST_THREAD_STEPS": "0"}}
 
 
 def digest(path):

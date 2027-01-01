@@ -3,26 +3,27 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export DIESIS_ARENA_BIN="$tmp/checkers" PATH="$tmp:$PATH"
-unset DIESIS_FORK_RUN_TERMS DIESIS_ARENA_LATENCY
+export DIESIS_ARENA_BIN="$tmp/checkers" PATH="$tmp:$PATH" DIESIS_ARENA_CPUINFO="$tmp/cpuinfo"
 export IN="$tmp/test with spaces"
+# Stands for every checker: says which one it is and what the script added to the environment.
 cat > "$tmp/dotnet" <<'DRIVER'
 #!/usr/bin/env bash
 set -euo pipefail
 program=$0
 if [[ $0 == */dotnet ]]; then program=$1; shift; fi
 [[ $# == 6 && $1 == --arena-export && $2 == "$IN" && $3 == --jobs && $4 == 8 && $5 == --second && $6 == off ]]
-echo "${program#"$DIESIS_ARENA_BIN"/} ${DIESIS_FORK_RUN_TERMS-unset}"
+echo "${program#"$DIESIS_ARENA_BIN"/}$(env | sed -n 's/=.*//p' | grep -E '^(DIESIS|DOTNET|COMPlus)_' | sort | diff "$KNOWN" - || true)"
 exit "$CODE"
 DRIVER
 chmod +x "$tmp/dotnet"
+export KNOWN="$tmp/known" CODE=0
+env | sed -n 's/=.*//p' | grep -E '^(DIESIS|DOTNET|COMPlus)_' | sort > "$KNOWN"
 for version in 4.36.0 4.37.0 4.37.1 4.38.0-rc1; do
     mkdir -p "$DIESIS_ARENA_BIN/$version/native"
     for path in diesis native/diesis; do
         ln -s "$tmp/dotnet" "$DIESIS_ARENA_BIN/$version/$path"
     done
 done
-"${CC:-cc}" -O2 scripts/arena-small.c -o "$DIESIS_ARENA_BIN/arena-small"
 check() {
     local status=0
     export CODE=$1
@@ -30,68 +31,65 @@ check() {
     [[ $status == "$2" ]]
     printf '%s\n' "$3" | diff -u - "$tmp/actual"
 }
-echo '{"format":{"version":"3.2.0"}}' > "$IN"
-check 0 0 "4.38.0-rc1/diesis.dll unset"
-export DIESIS_ARENA_LATENCY=1
-check 75 2 "4.38.0-rc1/diesis 262144"
-export DIESIS_FORK_RUN_TERMS=0
-check 1 1 "4.38.0-rc1/diesis 0"
-export DIESIS_ARENA_LATENCY=auto
-truncate -s $((1024 * 1024 - 1)) "$IN"
-check 1 1 "4.38.0-rc1/diesis.dll 0"
-truncate -s 1M "$IN"
-check 1 1 "4.38.0-rc1/native/diesis 0"
-unset DIESIS_FORK_RUN_TERMS
-echo '{"format": {"version": "3.1.0"}}' > "$IN"
-truncate -s 1M "$IN"
-check 75 2 "4.36.0/native/diesis unset"
-truncate -s $((16 * 1024 * 1024 - 1)) "$IN"
-check 42 42 "4.36.0/native/diesis unset"
-truncate -s 16M "$IN"
-check 0 0 "4.36.0/diesis.dll unset"
+flags="fpu sse4_2 fma movbe avx bmi1 avx2 bmi2 abm"
+fast() { printf 'processor\t: 0\nflags\t\t: %s\nflags\t\t: none\n' "$flags" > "$DIESIS_ARENA_CPUINFO"; }
+slow() { echo 'processor : 0' > "$DIESIS_ARENA_CPUINFO"; }
 
-# con-leche uses the same format as 4.36, with different kernel rules.
+# However long a file is, it goes the same way, with nothing added to the environment.
+header='{"format":{"version":"3.2.0"}}'
+for size in 31 1048575 1048576 16777215 16777216 3000000000; do
+    for length in "$size" "+$size"; do
+        echo "$header" > "$IN"
+        truncate -s "$length" "$IN"
+        fast
+        check 0 0 "4.38.0-rc1/native/diesis"
+        check 1 1 "4.38.0-rc1/native/diesis"
+        slow
+        check 1 1 "4.38.0-rc1/diesis.dll"
+    done
+done
+# The same with what earlier versions of the script took for an order to go another way.
+echo "$header" > "$IN"
+fast
+for old in 0 1 auto native; do
+    CODE=0 DIESIS_ARENA_LATENCY=$old bash scripts/arena-check.sh "$IN" | grep -q '^4.38.0-rc1/native/diesis'
+done
+
+# Only the checker says what becomes of a file.
+check 75 2 "4.38.0-rc1/native/diesis"
+check 42 42 "4.38.0-rc1/native/diesis"
+check 134 134 "4.38.0-rc1/native/diesis"
+
+# The header says which rules. con-leche uses the same format as 4.36, with different kernel rules.
 for version in 4.37.0 4.37.1; do
     cat "tests/fixtures/profiles/$version.json" > "$IN"
-    check 0 0 "$version/diesis.dll unset"
-    truncate -s 1M "$IN"
-    check 75 2 "$version/native/diesis unset"
+    fast
+    check 0 0 "$version/native/diesis"
+    slow
+    check 75 2 "$version/diesis.dll"
 done
-unset DIESIS_ARENA_LATENCY
+fast
 echo '{"meta":{"lean": {"version" : "4.37.0", "githash":"unknown"}, "format": {"version": "3.1.0"}}}' > "$IN"
-check 75 2 "4.37.0/diesis.dll unset"
+check 75 2 "4.37.0/native/diesis"
 # Converted examples keep older exporter and Lean metadata but use the 3.2 format.
 sed 's/"format":{"version":"3.1.0"/"format":{"version":"3.2.0"/' tests/fixtures/profiles/4.37.0.json > "$IN"
-check 1 1 "4.38.0-rc1/diesis.dll unset"
+check 1 1 "4.38.0-rc1/native/diesis"
+echo '{"format": {"version": "3.1.0"}}' > "$IN"
+check 1 1 "4.36.0/native/diesis"
 
-# Native mode covers every size and picks the managed build of the same
-# profile before starting anything if the CPU lacks a required instruction.
-export DIESIS_ARENA_LATENCY=native DIESIS_ARENA_CPUINFO="$tmp/cpuinfo"
-flags="fpu sse4_2 fma movbe avx bmi1 avx2 bmi2 abm"
-printf 'processor\t: 0\nflags\t\t: %s\nflags\t\t: none\n' "$flags" > "$DIESIS_ARENA_CPUINFO"
-check 0 0 "4.38.0-rc1/native/diesis unset"
-truncate -s 16M "$IN"
-check 1 1 "4.38.0-rc1/native/diesis unset"
-check 75 2 "4.38.0-rc1/native/diesis unset"
-check 134 134 "4.38.0-rc1/native/diesis unset"
-for version in 4.37.0 4.37.1; do
-    cat "tests/fixtures/profiles/$version.json" > "$IN"
-    check 0 0 "$version/native/diesis unset"
-done
-echo '{"format":{"version":"3.1.0"}}' > "$IN"
-check 1 1 "4.36.0/native/diesis unset"
+# The managed build of the same rules runs if the processor lacks a required instruction.
 for flag in fma movbe bmi1 avx2 bmi2 abm; do
     kept=" $flags "
     printf 'flags\t\t: %s\n' "${kept/ $flag / }" > "$DIESIS_ARENA_CPUINFO"
-    check 1 1 "4.36.0/diesis.dll unset"
+    check 1 1 "4.36.0/diesis.dll"
 done
-echo 'processor : 0' > "$DIESIS_ARENA_CPUINFO"
-check 75 2 "4.36.0/diesis.dll unset"
-# So does a machine that hides its CPU. Failing here would read as a rejection.
+slow
+check 75 2 "4.36.0/diesis.dll"
+# So it does on a machine that hides its processor. Failing here would read as a rejection.
 rm "$DIESIS_ARENA_CPUINFO"
-check 0 0 "4.36.0/diesis.dll unset"
+check 0 0 "4.36.0/diesis.dll"
 # A native checker that is not there is an error, never a managed run.
-printf 'flags\t\t: %s\n' "$flags" > "$DIESIS_ARENA_CPUINFO"
+fast
 rm "$DIESIS_ARENA_BIN/4.36.0/native/diesis"
 status=0
 bash scripts/arena-check.sh "$IN" > "$tmp/actual" 2> /dev/null || status=$?

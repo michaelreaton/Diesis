@@ -102,6 +102,13 @@ class ArenaTests(unittest.TestCase):
         self.call("sync")
         self.assertEqual(self.fetched, ["results.json", "lean-arena-tests.tar.gz", "results.json"])
 
+    def test_each_mode_is_told_to_the_script(self):
+        (self.tree / "scripts/arena-check.sh").write_text('env | grep "^DIESIS_" | grep -v "^DIESIS_ARENA_BIN=" || true\n' + RUNNER)
+        for mode, expected in [("native", ""), ("managed", "DIESIS_ARENA_CPUINFO=/dev/null\n"), ("steps0", "DIESIS_FIRST_THREAD_STEPS=0\n")]:
+            status, text = self.call("run", self.tree, mode, self.work / mode)
+            self.assertEqual(status, 0, text)
+            self.assertEqual((self.work / mode / "good_one.out").read_text(), expected)
+
     def test_bad_arguments_run_nothing(self):
         for args in [(), ("run",), ("run", self.tree, "fast", self.work / "out")]:
             self.assertEqual(self.call(*args)[0], 2)
