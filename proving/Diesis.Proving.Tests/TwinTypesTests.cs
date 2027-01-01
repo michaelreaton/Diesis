@@ -743,13 +743,13 @@ public sealed class TwinTypesTests
         });
 
     /// <summary>
-    /// A generic type has a structure for each type argument, and a theorem about one of them says nothing about another one. In code for every type nobody can tell which one it is. What a property without a body does, or a
-    /// field, is the same for all of them.
+    /// A generic type has a structure for each type argument, and a theorem about one of them says nothing about another one. In code for every type nobody can tell which one it is, so no theorem counts. The structure for one
+    /// type argument can leave a field out that the one for another has.
     /// </summary>
     [Theory]
     [InlineData("int", true, false)]
     [InlineData("string", false, true)]
-    [InlineData("every type", true, true)]
+    [InlineData("every type", false, false)]
     public void An_old_test_can_use_a_property_of_a_generic_type(string of, bool isAboutNumbers, bool isAboutTexts)
         => InAFolder(folder =>
         {
@@ -810,6 +810,177 @@ public sealed class TwinTypesTests
             MethodInfo MethodOf(Type type, Type generic, string name) => of == "every type" ? TypeBuilder.GetMethod(type, generic.GetMethod(name)!) : type.GetMethod(name)!;
 
             static Type Nested(string name) => CodeProofsTests.Sample("NullWays").GetNestedType(name, BindingFlags.NonPublic)!;
+        });
+
+    /// <summary>The same for two type arguments that are written in one way: a theorem about the objects for one of them says nothing about those for the other one.</summary>
+    [Fact]
+    public void An_old_test_with_a_type_argument_stays_when_the_theorem_is_about_another_one_with_its_name()
+        => InAFolder(folder =>
+        {
+            string samples = Path.Combine(folder, "Diesis.Samples.dll");
+            File.Copy(CompiledCodeSupport.Samples(true), samples);
+            Type kept = CodeProofsTests.Sample("NullWays").GetNestedType("Kept`1", BindingFlags.NonPublic)!, wrap = CodeProofsTests.Sample("NullWays").GetNestedType("Wrap`1", BindingFlags.NonPublic)!;
+            var context = new AssemblyLoadContext("twins", isCollectible: true);
+            var levels = new List<Type>();
+            foreach ((string name, Type number) in s_twins)
+            {
+                Save(folder, name, module => module.DefineEnum("Twin.Level", TypeAttributes.Public, number).CreateType());
+                levels.Add(CompiledCodeSupport.LoadCopy(context, Path.Combine(folder, name + ".dll")).GetType("Twin.Level")!);
+            }
+            Save(folder, "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", OnlyShared);
+                for (int k = 0; k < levels.Count; k++)
+                {
+                    Type keptOf = kept.MakeGenericType(levels[k]), wrapOf = wrap.MakeGenericType(levels[k]);
+                    ILGenerator code = user.DefineMethod("Kept" + k, Shared, typeof(void), [keptOf]).GetILGenerator();
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Call, keptOf.GetMethod("get_Value")!);
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Ldtoken, keptOf);
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Ret);
+                    code = user.DefineMethod("Wrap" + k, Shared, typeof(void), [wrapOf]).GetILGenerator();
+                    code.Emit(OpCodes.Ldarg_0);
+                    code.Emit(OpCodes.Ldfld, wrapOf.GetField("Field")!);
+                    code.Emit(OpCodes.Pop);
+                    code.Emit(OpCodes.Ret);
+                }
+                user.CreateType();
+            });
+            context.Unload();
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll")), read = library.Open(samples);
+            foreach (string type in new List<string> { "Kept", "Wrap" })
+            {
+                Assert.True(read.TryFindType($"Diesis.Samples.NullWays.{type}`1", out TypeDefinitionHandle found));
+                CilMethod[] tests = [.. Enumerable.Range(0, 2).Select(k => Assert.Single(CodeModels.Find(own, $"User.{type}{k}")))];
+                ModelRecord[] structures = [.. tests.Select(t => CodeTypes.RecordOf(read, found, t.Signature.ParameterTypes[0].Arguments))];
+                Assert.Equal(structures[0].Name, structures[1].Name);
+                for (int k = 0; k < 2; k++)
+                {
+                    CodeUse[] uses = [.. ReplacedTest.Read(own, [tests[k].Handle], [], static name => name == "Diesis.Samples", [])];
+                    Assert.Equal(type == "Kept" ? 2 : 1, uses.Length);
+                    Assert.All(uses, u => Assert.True(u.IsIn(structures[k]) && !u.IsIn(structures[1 - k])));
+                }
+            }
+        });
+
+    /// <summary>A record without fields has nothing for a theorem to say, and still a test that compares two of them needs one that speaks about the type.</summary>
+    [Fact]
+    public void An_old_test_that_compares_records_without_fields_uses_their_type()
+        => InAFolder(folder =>
+        {
+            var equals = new List<MethodInfo>();
+            Save(folder, "Project", module =>
+            {
+                foreach (string name in new List<string> { "Empty", "Other" })
+                {
+                    TypeBuilder type = module.DefineType(name, TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+                    foreach (string method in new List<string> { "op_Equality", "op_Inequality", "ToString" })
+                    {
+                        bool isText = method == "ToString";
+                        MethodBuilder made = type.DefineMethod(method, isText ? MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig : Shared | MethodAttributes.SpecialName, isText ? typeof(string) : typeof(bool), isText ? [] : [type, type]);
+                        made.SetCustomAttribute(new CustomAttributeBuilder(typeof(CompilerGeneratedAttribute).GetConstructor([])!, []));
+                        ILGenerator code = made.GetILGenerator();
+                        code.Emit(isText ? OpCodes.Ldnull : OpCodes.Ldc_I4_1);
+                        code.Emit(OpCodes.Ret);
+                        if (method == "op_Equality") equals.Add(made);
+                    }
+                    type.CreateType();
+                }
+            });
+            Save(folder, "Written", module =>
+            {
+                TypeBuilder user = module.DefineType("User", OnlyShared);
+                ILGenerator code = user.DefineMethod("Use", Shared, typeof(void), []).GetILGenerator();
+                LocalBuilder one = code.DeclareLocal(equals[0].DeclaringType!);
+                code.Emit(OpCodes.Ldloc, one);
+                code.Emit(OpCodes.Ldloc, one);
+                code.Emit(OpCodes.Call, equals[0]);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Ret);
+                user.CreateType();
+            });
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll")), project = library.Open(Path.Combine(folder, "Project.dll"));
+            CodeUse use = Assert.Single(ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "User.Use")).Handle], [], static name => name == "Project", []), static u => u.Text.Contains("op_Equality", StringComparison.Ordinal));
+            Assert.Equal([true, false], new List<string> { "Empty", "Other" }.Select(name => project.TryFindType(name, out TypeDefinitionHandle type) && use.IsIn(CodeTypes.RecordOf(project, type, []))));
+        });
+
+    private readonly record struct Nothing;
+
+    /// <summary>The same when the test runs: .NET says that the method of the record ran.</summary>
+    [Theory]
+    [InlineData("op_Equality")]
+    [InlineData("ToString")]
+    [InlineData("GetHashCode")]
+    public void What_the_compiler_writes_for_a_record_without_fields_is_noted_when_it_runs(string name)
+    {
+        using var code = new LoadedCode();
+        CodeUse use = Assert.IsType<CodeUse>(code.UseOf(typeof(Nothing).GetMethod(name)!));
+        Assert.Equal(ReplacedTest.OwnerOf(typeof(Nothing)), use.Owner);
+        Assert.Empty(use.Fields!);
+    }
+
+    private sealed record NothingAsAnObject;
+
+    /// <summary>Only the methods of the record ask for its type, and they are noted themselves.</summary>
+    [Fact]
+    public void The_property_of_a_record_that_gives_its_type_is_not_noted()
+    {
+        using var code = new LoadedCode();
+        Assert.Null(code.UseOf(typeof(NothingAsAnObject).GetProperty("EqualityContract", BindingFlags.NonPublic | BindingFlags.Instance)!.GetMethod!));
+    }
+
+    /// <summary><c>!=</c> of a record calls <c>==</c>, and that calls <c>Equals</c>. The last one that ran says what the others say, and is the one to name.</summary>
+    [Theory]
+    [InlineData("Equals", "op_Inequality", "op_Equality", "Equals")]
+    [InlineData("op_Equality", "op_Inequality", "op_Equality")]
+    [InlineData("op_Equality", "op_Equality")]
+    [InlineData("op_Inequality Equals", "op_Inequality", "Equals")]
+    public void What_the_compiler_writes_for_a_record_is_said_by_what_it_calls(string named, params string[] ran)
+    {
+        using var code = new LoadedCode();
+        CodeUse[] uses = [.. ran.Select(r => code.UseOf(r == "Equals" ? typeof(Nothing).GetMethod(r, [typeof(Nothing)])! : typeof(Nothing).GetMethod(r)!)!)];
+        Assert.Equal(named, string.Join(' ', ran.Where((_, i) => !uses[i].IsSaidByOthers(uses))));
+    }
+
+    /// <summary>A copy by <c>with</c> is made by a constructor of the record, which has the fields. So that one is noted, and not the method around it.</summary>
+    [Fact]
+    public void A_copy_of_a_record_is_noted_by_the_constructor_that_makes_it()
+    {
+        using var code = new LoadedCode();
+        Type record = CodeProofsTests.Sample("ForATypeParameter").GetNestedType("Parity", BindingFlags.NonPublic)!;
+        ConstructorInfo copies = record.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single(c => c.GetParameters()[0].ParameterType == record);
+        Assert.NotEmpty(Assert.IsType<CodeUse>(code.UseOf(copies)).Fields!);
+        Assert.Null(code.UseOf(record.GetMethod("<Clone>$")!));
+    }
+
+    /// <summary>No compiler writes this. If each of the two were said by the other one, nobody would name any.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Methods_that_call_each_other_in_a_circle_are_not_said_by_each_other(int count)
+        => InAFolder(folder =>
+        {
+            Save(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Round", OnlyShared);
+                MethodBuilder[] all = [.. Enumerable.Range(0, count).Select(k => type.DefineMethod("op_" + k, Shared | MethodAttributes.SpecialName, typeof(void), []))];
+                for (int k = 0; k < count; k++)
+                {
+                    all[k].SetCustomAttribute(new CustomAttributeBuilder(typeof(CompilerGeneratedAttribute).GetConstructor([])!, []));
+                    ILGenerator code = all[k].GetILGenerator();
+                    code.Emit(OpCodes.Call, all[(k + 1) % count]);
+                    code.Emit(OpCodes.Ret);
+                }
+                type.CreateType();
+            });
+            using CodeLibrary library = Open(folder, "Written");
+            CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
+            CodeUse[] uses = [.. Enumerable.Range(0, count).Select(k => ReplacedTest.UseOfFields(Assert.Single(CodeModels.Find(own, "Round.op_" + k)))!)];
+            Assert.All(uses, u => Assert.True(u.Through.Count == 1 && !u.IsSaidByOthers(uses)));
         });
 
     // Is0(o) is `o is T`, for the first of some types, and so on.

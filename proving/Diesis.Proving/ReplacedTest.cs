@@ -23,8 +23,8 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// </summary>
     public IReadOnlyList<FieldDefinitionHandle>? Fields { get; init; }
 
-    /// <summary>With <see cref="Fields"/>: the name of the structure. Null when nobody can tell what stands for the type parameters. What the fields are follows from their declarations then, too.</summary>
-    public string? Structure { get; init; }
+    /// <summary>With <see cref="Fields"/>: a text for the types that stand for the type parameters of the type. Null when nobody can tell which these are.</summary>
+    public string? With { get; init; }
 
     /// <summary>With <see cref="Fields"/>: whether there can be no such theorem, since one of them is static or has no model.</summary>
     public bool HasNoStructure { get; init; }
@@ -32,13 +32,19 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// <summary>For a method, the token of its declaration.</summary>
     public int Token { get; init; }
 
+    /// <summary>For a method of the compiler that works with no field: the tokens of those of its own type that it calls. So <c>==</c> of a record calls <c>Equals</c>.</summary>
+    public IReadOnlyList<int> Through { get; init; } = [];
+
     /// <summary>The method, where the call says which one it is.</summary>
     public CilMethod? Method { get; init; }
 
     /// <summary>For a call that cannot be followed to a method: why.</summary>
     public string? Refusal { get; init; }
 
-    /// <summary>For a method that ran: whether it is generic. Then .NET does not say what stood for the type parameters.</summary>
+    /// <summary>
+    /// Whether a theorem for any type arguments counts. So it is for a generic method that ran, since .NET does not say what stood for the type parameters, and for what the compiler has written in place of a method that the test
+    /// calls: that call says it.
+    /// </summary>
     public bool IsOpen { get; init; }
 
     /// <summary>A text that no other method, field or type has. Two libraries can each have a type with one name, and <c>F(Level)</c> and <c>Of&lt;Level&gt;</c> are written in one way for both.</summary>
@@ -47,14 +53,32 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// <summary>Whether this is what a model was made of. Two names in the code can be one in Lean, so the name of the model is not enough.</summary>
     public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Key == modeled.Key);
 
+    /// <summary>
+    /// For a method of the compiler: whether another use says what this one says. <c>==</c> of a record works with no field itself. It calls <c>Equals</c>, which does, or which a person has written. But when only <c>==</c> ran,
+    /// since one object was compared with itself, nothing else says it.
+    /// </summary>
+    public bool IsSaidByOthers(IReadOnlyCollection<CodeUse> uses)
+    {
+        var seen = new HashSet<CodeUse>();
+        return Through.Count > 0 && Leads(this);
+
+        // In damaged code two of them can call each other. Then neither says it for the other.
+        bool Leads(CodeUse from)
+        {
+            if (!seen.Add(from)) return false;
+            CodeUse[] next = [.. uses.Where(u => u.Method is not null && u.Owner == from.Owner && from.Through.Contains(u.Token))];
+            return next.Length == 0 ? from != this : next.Any(Leads);
+        }
+    }
+
     /// <summary>Whether a theorem that speaks about a structure speaks about these fields. It says nothing about a static one, or about one that the structure leaves out.</summary>
     public bool IsIn(ModelRecord structure)
     {
         if (Fields is null) return false;
-        // An object has the fields of its base class, too.
-        for (ModelRecord? at = structure; at is not null; at = Fields.Count > 0 ? at.Base : null)
+        // An object has the fields and the methods of its base class, too.
+        for (ModelRecord? at = structure; at is not null; at = Fields.Count > 0 || Method is not null ? at.Base : null)
         {
-            if (at.Definition is var (assembly, type) && Owner == ReplacedTest.OwnerOf(assembly, type) && (Structure is null || Structure == at.Name)
+            if (at.Definition is var (assembly, type) && Owner == ReplacedTest.OwnerOf(assembly, type) && (With is null ? IsOpen : With == ReplacedTest.KeyOf(at.Arguments))
                 && Fields.All(f => at.Fields.Any(m => m.Home == assembly && m.Handle == f))) return true;
         }
         return false;
@@ -84,6 +108,9 @@ internal sealed class ReplacedTest
     private readonly Dictionary<string, (string Name, int Parameters)> _abstract = [];
     private readonly Dictionary<string, CodeUse> _uses = [];
     private readonly HashSet<string> _madeByCompiler = [];
+
+    /// <summary>Whether the methods are looked for now that take the place of those that the test calls.</summary>
+    private bool _isFilling;
 
     private ReplacedTest(CodeAssembly own, Func<string, bool> isProject, IEnumerable<CilMethod> claimed)
     {
@@ -311,7 +338,7 @@ internal sealed class ReplacedTest
         if (!isMethod)
         {
             FieldDefinitionHandle field = default;
-            IReadOnlyList<CilType> arguments = [];
+            IReadOnlyList<CilType>? arguments = null;
             try
             {
                 field = CodeTypes.FieldOf(_own, token).Field;
@@ -344,19 +371,24 @@ internal sealed class ReplacedTest
     }
 
     /// <summary>For fields of a type. Without fields it is the type itself.</summary>
-    private static CodeUse UseOf(string text, CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, FieldDefinitionHandle[] fields)
+    /// <param name="text">What it is called in a message.</param>
+    /// <param name="assembly">The library of the type.</param>
+    /// <param name="type">The type.</param>
+    /// <param name="arguments">What stands for its type parameters. Null, or too few, when nobody can tell.</param>
+    /// <param name="fields">The fields.</param>
+    private static CodeUse UseOf(string text, CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType>? arguments, FieldDefinitionHandle[] fields)
     {
         // In code for every type the type parameters stand for themselves.
-        bool isKnown = arguments.Count == assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count && !arguments.Any(static a => a.Text.Contains('!'));
+        string? with = arguments?.Count == assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count && !arguments.Any(static a => a.Text.Contains('!')) ? KeyOf(arguments) : null;
         string owner = OwnerOf(assembly, type), key = $"{text} of {owner}";
-        var use = new CodeUse(text, null, owner) { Fields = fields };
-        return isKnown ? use with { Structure = LeanNames.OfType(assembly, type, arguments), HasNoStructure = fields.Length > 0 && !HasStructure(), Key = arguments.Count > 0 ? $"{key} with {CilContext.KeyOf(arguments)}" : key } : use;
+        var use = new CodeUse(text, null, owner) { Fields = fields, With = with };
+        return with is null ? use with { Key = $"{key} with any types" } : use with { HasNoStructure = fields.Length > 0 && !HasStructure(), Key = with.Length > 0 ? $"{key} with {with}" : key };
 
         bool HasStructure()
         {
             try
             {
-                return use.IsIn(CodeTypes.RecordOf(assembly, type, arguments));
+                return use.IsIn(CodeTypes.RecordOf(assembly, type, arguments!));
             }
             catch (NotModeledException)
             {
@@ -365,16 +397,32 @@ internal sealed class ReplacedTest
         }
     }
 
+    /// <summary>A text that stands for these types and for no others. Null when a library is missing, and nobody can tell which they are.</summary>
+    public static string? KeyOf(IReadOnlyList<CilType> types)
+    {
+        try
+        {
+            return CilContext.KeyOf(types);
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// For a method that the compiler has written for a declaration, such as that of a property without a body: the fields with which it works. What it does to them follows from the declaration, but only a theorem about them says
-    /// what became of them. Null when it works with none.
+    /// what became of them. One that works with none, such as <c>ToString</c> of a record, still needs a theorem about the type. Null when it works with none and is a part of another method, or gives the type of a record: only the
+    /// methods of the record ask for that.
     /// </summary>
     public static CodeUse? UseOfFields(CilMethod method)
     {
         if (method.Address == 0) return null;
         var fields = new List<FieldDefinitionHandle>();
+        var through = new List<int>();
         foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
         {
+            if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt && OwnMethodOf(method, CilStack.TokenOf(instruction)) is { } called) through.Add(called);
             if (instruction.Operation is not (ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld)) continue;
             FieldDefinitionHandle field = default;
             try
@@ -387,9 +435,23 @@ internal sealed class ReplacedTest
             }
             if (!fields.Contains(field)) fields.Add(field);
         }
-        if (fields.Count == 0) return null;
+        if (fields.Count == 0 && (method.StandsInAnother || method.Name == "get_EqualityContract")) return null;
         CodeUse use = UseOf(method), ofFields = UseOf(use.Text, method.Assembly, method.DeclaringType, method.Context.OfType, [.. fields]);
-        return use with { Fields = ofFields.Fields, Structure = ofFields.Structure, HasNoStructure = ofFields.HasNoStructure };
+        return use with { Fields = ofFields.Fields, With = ofFields.With, HasNoStructure = ofFields.HasNoStructure, Through = fields.Count == 0 ? through : [] };
+    }
+
+    /// <summary>The token of a method, when it belongs to the same type as the one that calls it.</summary>
+    private static int? OwnMethodOf(CilMethod method, EntityHandle token)
+    {
+        try
+        {
+            CilMethod called = CilMethod.Resolve(method.Assembly, token, method.Context);
+            return called.Assembly == method.Assembly && called.DeclaringType == method.DeclaringType ? MetadataTokens.GetToken(called.Handle) : null;
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
     }
 
     public static CodeUse UseOf(CilMethod method)
@@ -427,7 +489,7 @@ internal sealed class ReplacedTest
         }
         else if (_madeByCompiler.Add(use.Key))
         {
-            if (UseOfFields(method) is { } ofFields) Add(ofFields);
+            if (UseOfFields(method) is { } ofFields) Add(ofFields with { IsOpen = _isFilling && method.IsOpen });
             LookThrough(method, use);
         }
         return use;
@@ -476,7 +538,7 @@ internal sealed class ReplacedTest
         EntityHandle type = GenericOf(_own, token);
         if (type.Kind != HandleKind.TypeReference || !IsOfProject(type)) return;
         (CodeAssembly assembly, TypeDefinitionHandle owner) = _own.Resolve(type);
-        IReadOnlyList<CilType> arguments = [];
+        IReadOnlyList<CilType>? arguments = null;
         try
         {
             arguments = CilMethod.TypeAt(_own, token, CilContext.None).Arguments;
@@ -506,6 +568,7 @@ internal sealed class ReplacedTest
             foreach ((EntityHandle method, string name) in FillersOf(_own, type))
                 if (method.Kind == HandleKind.MethodDefinition) Fill((MethodDefinitionHandle)method, name);
         }
+        _isFilling = true;
         // What is found can call more by name.
         for (int before = -1; before != _calledByName.Count;)
         {

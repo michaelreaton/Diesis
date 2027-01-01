@@ -390,7 +390,9 @@ public sealed class CodeProofs
         HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (string Text, bool IsCertain)[] left = [.. uses.Where(u => !proved.Any(u.Use.Is) && !structures.Any(u.Use.IsIn) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner))
+        (CodeUse Use, bool IsCertain)[] all = [.. uses];
+        CodeUse[] said = [.. all.Select(static u => u.Use)];
+        (string Text, bool IsCertain)[] left = [.. all.Where(u => !proved.Any(u.Use.Is) && !structures.Any(u.Use.IsIn) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner) && !u.Use.IsSaidByOthers(said))
             .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
         if (left.Length == 0) return null;
         string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));
