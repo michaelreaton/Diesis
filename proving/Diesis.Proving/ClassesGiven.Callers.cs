@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -133,25 +134,43 @@ internal sealed partial class ClassesGiven
                     if (!isOne && !(method.IsVirtual && named.IsVirtual && ShortNameOf(named.Name) == ShortNameOf(method.Name) && named.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length && MayRun(named, method))) continue;
                     try
                     {
-                        CilContext? context = isOne ? Solved(open, c => CilMethod.Resolve(assembly, site.Method, c) is var called ? [.. called.Context.OfType, .. called.TypeArguments] : [], [.. method.Context.OfType, .. method.TypeArguments]) : CilContext.None;
-                        // It is for other types.
-                        if (context is null) continue;
-                        isCalled = true;
-                        var caller = new CilMethod(assembly, handle, context);
-                        int at = argument - (site.Operation == ILOpCode.Newobj ? 1 : 0);
-                        // What a method does to its own object, or to one of its own family, whoever holds the object has asked for.
-                        bool isHeld = asked.IsHeld && (isOfFamily || (!caller.IsStatic && site.Operation != ILOpCode.Newobj && IsThis(shape, site.Given[0])));
-                        found = Both(found, at < 0 ? Answer.Of(MemoryCode.TypeOf(method)) : at < site.Given.Length ? WithArguments(new Follower(this, caller, shape, ask).Of(site.Given[at]), caller, ask, isHeld) : Answer.Any);
+                        // For other types than these it is another call.
+                        foreach (CilContext context in isOne ? For([.. method.Context.OfType, .. method.TypeArguments]) : WaysTo(named, method) is { } ways ? ways.SelectMany(w => For([.. w, .. method.TypeArguments])) : [CilContext.None])
+                        {
+                            isCalled = true;
+                            var caller = new CilMethod(assembly, handle, context);
+                            int at = argument - (site.Operation == ILOpCode.Newobj ? 1 : 0);
+                            // What a method does to its own object, or to one of its own family, whoever holds the object has asked for.
+                            bool isHeld = asked.IsHeld && (isOfFamily || (!caller.IsStatic && site.Operation != ILOpCode.Newobj && IsThis(shape, site.Given[0])));
+                            found = Both(found, at < 0 ? Answer.Of(MemoryCode.TypeOf(method)) : at < site.Given.Length ? WithArguments(new Follower(this, caller, shape, ask).Of(site.Given[at]), caller, ask, isHeld) : Answer.Any);
+                        }
                     }
                     catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
                     {
                         found = Both(found, Answer.NotFollowed($"an argument of {method.Display} in {open.Display}"));
                     }
+
+                    IEnumerable<CilContext> For(CilType[] types)
+                        => Solved(open, c => CilMethod.Resolve(assembly, site.Method, c) is var called ? [.. called.Context.OfType, .. called.TypeArguments] : [], types) is { } context ? [context] : [];
                 }
             }
         }
         // Somebody calls it in a way that nobody sees, or else it does not matter.
-        return isCalled || isForOthers || asked.IsHeld ? found : Both(found, Answer.NotFollowed($"an argument of {method.Display}, which nobody calls"));
+        return Closed(isCalled || isForOthers || asked.IsHeld ? found : Both(found, Answer.NotFollowed($"an argument of {method.Display}, which nobody calls")), argument < MemoryCode.ParametersOf(method).Count() ? MemoryCode.ParametersOf(method).ElementAt(argument).Type : null);
+    }
+
+    /// <summary>With which types the class of a method has the one that a virtual call names, or an interface that it names. Null when a class below it adds the interface, or when a type there can stand for another one.</summary>
+    private static List<ImmutableArray<CilType>>? WaysTo(CilMethod named, CilMethod method)
+    {
+        if (CodeTypes.IsInterface(named.Assembly, named.DeclaringType) && method.Assembly.Library.Program.Append(method.Assembly).Distinct().Any(a => a.Classes.AddsBelow((method.Assembly, method.DeclaringType), (named.Assembly, named.DeclaringType)))) return null;
+        var found = new List<ImmutableArray<CilType>>();
+        foreach (TypeAbove above in MemoryTranslator.AllAbove(MemoryCode.TypeOf(method), method.Assembly))
+        {
+            if (above.Home != (named.Assembly, named.DeclaringType)) continue;
+            if (above.Variance.Any(static v => v != GenericParameterAttributes.None)) return null;
+            found.Add(above.Type.Arguments);
+        }
+        return found.Count == 0 ? null : found;
     }
 
     /// <summary>Why the calls of a method in an assembly are not all found. Null when they are.</summary>
@@ -234,6 +253,8 @@ internal sealed partial class ClassesGiven
             return !found.TryGetValue(type.Text, out CilType? before) ? found.TryAdd(type.Text, wanted) : AnyClass.MayBeOne(before, wanted);
         }
         if (!IsOpen(type) && !IsOpen(wanted)) return AnyClass.MayBeOne(type, wanted);
+        // A struct is no class, whatever stands for its type parameters.
+        if ((wanted.Kind == CilTypeKind.AnyClass && CodeTypes.IsStruct(type)) || (type.Kind == CilTypeKind.AnyClass && CodeTypes.IsStruct(wanted))) return false;
         if (IsParameter(wanted) || wanted.Kind == CilTypeKind.AnyClass || type.Kind == CilTypeKind.AnyClass) return true;
         if (type.Kind == CilTypeKind.Generic && wanted.Kind == CilTypeKind.Generic)
             return CodeLibrary.IsOne(type.Element!, wanted.Element!) && type.Arguments.Length == wanted.Arguments.Length && Enumerable.Range(0, type.Arguments.Length).All(i => Fits(type.Arguments[i], wanted.Arguments[i], found));

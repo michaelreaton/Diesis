@@ -43,8 +43,33 @@ internal sealed partial class ClassesGiven
         /// <summary>No object, but the code of a method: <see cref="Shape.Codes"/>.</summary>
         Code,
 
-        /// <summary>What stands in an array for a type parameter. Who chooses the type has put it there.</summary>
-        OfParameter,
+        /// <summary>What stands in an element of an array: <see cref="Shape.Arrays"/>.</summary>
+        Element,
+
+        /// <summary>No object, but the place of an element.</summary>
+        PlaceOfElement,
+
+        /// <summary>What stands at a place that is not known by its name alone: <see cref="Shape.Behind"/>.</summary>
+        Behind,
+
+        /// <summary>What a call has written to a place that it was given: <see cref="Shape.Lent"/>.</summary>
+        Written,
+    }
+
+    /// <summary>What else is done with an array than to read and to write its elements. Then there are others who can write there.</summary>
+    [Flags]
+    private enum Uses
+    {
+        None = 0,
+
+        /// <summary>The method returns it.</summary>
+        Returned = 1,
+
+        /// <summary>It is written to a field.</summary>
+        Stored = 2,
+
+        /// <summary>Anything else.</summary>
+        Other = 4,
     }
 
     private readonly record struct Origin(From Kind, int Number = 0);
@@ -60,7 +85,26 @@ internal sealed partial class ClassesGiven
     /// <param name="Fields">The fields that it names.</param>
     /// <param name="Stores">What is written to which field.</param>
     /// <param name="Codes">The methods whose code is given to a delegate.</param>
-    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, EntityHandle[] Fields, (EntityHandle Field, Origin[] Value)[] Stores, EntityHandle[] Codes);
+    /// <param name="Arrays">The arrays of which an element is read or named.</param>
+    /// <param name="Elements">What is written to an element of which array.</param>
+    /// <param name="Behind">What can stand at a place that came from somewhere.</param>
+    /// <param name="Lent">The calls that are given a place, and as which argument.</param>
+    /// <param name="Through">What is written to the place that an argument is, for each of them.</param>
+    /// <param name="Used">What else is done with what comes from somewhere.</param>
+    /// <param name="Empty">Which of the objects that it makes are arrays without an element.</param>
+    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, EntityHandle[] Fields, (EntityHandle Field, Origin[] Value)[] Stores, EntityHandle[] Codes,
+        Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty)
+    {
+        /// <summary>What comes from some places, without the variables and the places between them.</summary>
+        public Origin[] Ends(Origin[] of)
+        {
+            if (!Array.Exists(of, static o => o.Kind is From.Variable or From.Behind)) return of;
+            var found = new HashSet<Origin>();
+            var open = new Stack<Origin>(of);
+            while (open.TryPop(out Origin one)) if (found.Add(one)) foreach (Origin next in one.Kind switch { From.Variable => Variables[one.Number], From.Behind => Behind[one.Number], _ => [] }) open.Push(next);
+            return [.. found.Where(static o => o.Kind is not (From.Variable or From.Behind))];
+        }
+    }
 
     private static readonly Origin[] s_anywhere = [new Origin(From.Anywhere)];
 
@@ -80,6 +124,15 @@ internal sealed partial class ClassesGiven
         var fields = new List<EntityHandle>();
         var stores = new List<(EntityHandle, Origin[])>();
         var codes = new List<EntityHandle>();
+        var arrays = new List<Origin[]>();
+        var elements = new List<(Origin[], Origin[])>();
+        var behind = new List<Origin[]>();
+        var lent = new List<(int, int)>();
+        var empty = new HashSet<int>();
+        // What is written to a place that is in a variable, which can have more places in it before the end.
+        var later = new List<(Origin[] To, Origin[] Value)>();
+        HashSet<Origin>[] through = [.. Enumerable.Range(0, arguments).Select(static _ => new HashSet<Origin>())];
+        var used = new Dictionary<Origin, Uses>();
         // With which stack a jump comes to an instruction.
         var at = new Dictionary<int, Origin[][]>();
         foreach (ExceptionRegion region in body.ExceptionRegions)
@@ -109,7 +162,20 @@ internal sealed partial class ClassesGiven
             }
             isReached = now.FallsThrough;
         }
-        return new Shape([.. returned], [.. variables.Select(static v => v.ToArray())], [.. made], [.. calls], [.. fields], [.. stores], [.. codes]);
+        foreach ((Origin[] to, Origin[] value) in later) foreach (Origin place in EndsOf(to, variables)) Store(place, value);
+        // Who has a variable has what is in it, and who has a place what stands there.
+        var open = new Stack<(Origin, Uses)>(used.Where(static u => u.Key.Kind is From.Variable or From.Behind).Select(static u => (u.Key, u.Value)));
+        while (open.TryPop(out (Origin One, Uses How) next))
+        {
+            foreach (Origin one in next.One.Kind == From.Behind ? EndsOf(behind[next.One.Number], variables).Select(At) : EndsOf([next.One], variables).Select(static o => IsPlace(o) ? At(o) : o))
+            {
+                if ((used.GetValueOrDefault(one) & next.How) == next.How) continue;
+                Use(one, next.How);
+                if (one.Kind is From.Variable or From.Behind) open.Push((one, next.How));
+            }
+        }
+        return new Shape([.. returned], [.. variables.Select(static v => v.ToArray())], [.. made], [.. calls], [.. fields], [.. stores], [.. codes],
+            [.. arrays], [.. elements], [.. behind.Select(b => EndsOf(b, variables).Select(At).Distinct().ToArray())], [.. lent], [.. through.Select(static t => t.ToArray())], used, empty);
 
         void Step(CilInstruction now, int i)
         {
@@ -128,13 +194,30 @@ internal sealed partial class ClassesGiven
                     codes.Add(CilStack.TokenOf(now));
                     Push([new Origin(From.Code, codes.Count - 1)]);
                     return;
-                case ILOpCode.Ldelem when IsParameter(CilStack.TokenOf(now)):
+                case ILOpCode.Ldelem or ILOpCode.Ldelem_ref or ILOpCode.Ldelema:
                     Pop();
-                    PopObject();
-                    Push([new Origin(From.OfParameter)]);
+                    arrays.Add(Pop());
+                    Push([new Origin(now.Operation == ILOpCode.Ldelema ? From.PlaceOfElement : From.Element, arrays.Count - 1)]);
+                    return;
+                case ILOpCode.Stelem or ILOpCode.Stelem_ref:
+                {
+                    Origin[] value = PopObject();
+                    Pop();
+                    elements.Add((Pop(), value));
+                    return;
+                }
+                case ILOpCode.Pop or ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
+                    Pop();
+                    return;
+                case ILOpCode.Ldlen or ILOpCode.Ceq or ILOpCode.Cgt_un:
+                    if (now.Operation != ILOpCode.Ldlen) Pop();
+                    Pop();
+                    Push(s_anywhere);
                     return;
                 case ILOpCode.Newarr:
                     Pop();
+                    // Nobody jumps there with another length.
+                    if (i > 0 && code[i - 1] is { Operation: ILOpCode.Ldc_i4_0 } or { Operation: ILOpCode.Ldc_i4 or ILOpCode.Ldc_i4_s, Operand: 0 } && !code.Exists(c => (c.IsBranch && c.Operand == now.Offset) || c.Targets.Contains(now.Offset))) empty.Add(made.Count);
                     Push([Make(now, CilStack.TokenOf(now))]);
                     return;
                 case ILOpCode.Box:
@@ -170,7 +253,7 @@ internal sealed partial class ClassesGiven
                     Push([Field(now, From.PlaceOfField)]);
                     return;
                 case ILOpCode.Stfld or ILOpCode.Stsfld:
-                    stores.Add((CilStack.TokenOf(now), PopObject()));
+                    stores.Add((CilStack.TokenOf(now), PopObject(Uses.Stored)));
                     if (now.Operation == ILOpCode.Stfld) PopPlace();
                     return;
                 case ILOpCode.Ldtoken:
@@ -179,19 +262,19 @@ internal sealed partial class ClassesGiven
                     Push(s_anywhere);
                     return;
                 case ILOpCode.Initobj:
-                    foreach (Origin to in Pop()) Store(to, [new Origin(From.Null)]);
+                    Write(Pop(), [new Origin(From.Null)]);
                     return;
                 case ILOpCode.Ldind_ref or ILOpCode.Ldobj:
-                    Push(Pop() is [{ Kind: From.PlaceOfField or From.PlaceOfVariable } from] ? [At(from)] : s_anywhere);
+                    Push(StandsAt(Pop()));
                     return;
                 case ILOpCode.Stind_ref or ILOpCode.Stobj:
                 {
                     Origin[] value = PopObject();
-                    foreach (Origin to in Pop()) Store(to, value);
+                    Write(Pop(), value);
                     return;
                 }
                 case ILOpCode.Ret:
-                    if (stack.Count > 0) returned.UnionWith(PopObject());
+                    if (stack.Count > 0) returned.UnionWith(PopObject(Uses.Returned));
                     return;
                 case ILOpCode.Calli or ILOpCode.Jmp:
                     throw Damaged(method);
@@ -212,7 +295,8 @@ internal sealed partial class ClassesGiven
         void Variable(int number, CilInstruction now)
         {
             if (number >= variables.Length) throw Damaged(method);
-            if (CilStack.IsStore(now.Operation)) variables[number].UnionWith(PopObject());
+            // A variable can have a place in it. What is written there is looked for at the end.
+            if (CilStack.IsStore(now.Operation)) variables[number].UnionWith(Pop());
             else if (now.Operation is ILOpCode.Ldloca or ILOpCode.Ldloca_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s)
             {
                 Push([new Origin(From.PlaceOfVariable, number)]);
@@ -226,12 +310,12 @@ internal sealed partial class ClassesGiven
             EntityHandle token = CilStack.TokenOf(now);
             var given = new Origin[takes][];
             for (int k = takes - 1; k >= 0; k--) given[k] = Pop();
-            // Some methods do with the place of a field nothing but what an instruction does.
-            if (given.Length > 0 && given[0] is [{ Kind: From.PlaceOfField or From.PlaceOfVariable } of] && WhatIsDoneTo(assembly, token) is { } done)
+            // Some methods do with a place nothing but what an instruction does.
+            if (given.Length > 0 && WhatIsDoneTo(assembly, token) is { } done)
             {
                 for (int k = 1; k < given.Length; k++) GiveAway(given[k]);
-                if (done != Access.Reads) Store(of, given[1]);
-                if (puts > 0) Push([At(of)]);
+                if (done != Access.Reads) Write(given[0], given[1]);
+                if (puts > 0) Push(StandsAt(given[0]));
                 return;
             }
             if (given is [[{ Kind: From.PlaceOfField or From.PlaceOfVariable } resized], _] && IsResize(assembly, token))
@@ -240,13 +324,20 @@ internal sealed partial class ClassesGiven
                 calls.Add(new Site(now.Offset, now.Operation, token, null, given));
                 return;
             }
-            foreach (Origin[] one in given) GiveAway(one);
+            EntityHandle? constrained = CilStack.TypeBefore(code, i) is { } type ? CilStack.TokenOf(type) : null;
+            for (int k = 0; k < given.Length; k++)
+            {
+                // The object that stands there is called, and nobody puts another one there.
+                if (k == 0 && constrained is not null) given[0] = StandsAt(given[0]);
+                foreach (Origin one in given[k]) Use(one, Uses.Other);
+                if (!Array.Exists(given[k], static o => IsPlace(o) || o.Kind == From.Variable)) continue;
+                lent.Add((calls.Count, k + (now.Operation == ILOpCode.Newobj ? 1 : 0)));
+                Write(given[k], [new Origin(From.Written, lent.Count - 1)]);
+            }
             if (now.Operation == ILOpCode.Newobj) Push([Make(now, token, given is [_, [{ Kind: From.Code }] code] ? code : null)]);
             else if (puts > 0) Push([new Origin(From.Result, calls.Count)]);
-            calls.Add(new Site(now.Offset, now.Operation, token, CilStack.TypeBefore(code, i) is { } type ? CilStack.TokenOf(type) : null, given));
+            calls.Add(new Site(now.Offset, now.Operation, token, constrained, given));
         }
-
-        bool IsParameter(EntityHandle type) => type.Kind == HandleKind.TypeSpecification && CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, type, CilContext.None)) is { Kind: CilTypeKind.Other, Element: null };
 
         Origin Make(CilInstruction now, EntityHandle type, Origin[]? from = null)
         {
@@ -271,28 +362,69 @@ internal sealed partial class ClassesGiven
         }
 
         // What is no place. A place that goes anywhere else than to the instructions above can be written to by anybody.
-        Origin[] PopObject()
+        Origin[] PopObject(Uses how = Uses.Other)
         {
             Origin[] top = Pop();
-            GiveAway(top);
-            return Array.Exists(top, static o => o.Kind is From.PlaceOfField or From.PlaceOfVariable) ? s_anywhere : top;
+            GiveAway(top, how);
+            return Array.Exists(top, IsPlace) ? s_anywhere : top;
         }
 
         // The place of a struct, of which one field is named. Each field of it is looked at by itself.
         void PopPlace() => Pop();
 
-        void GiveAway(Origin[] one)
+        void GiveAway(Origin[] one, Uses how = Uses.Other)
         {
-            foreach (Origin to in one) Store(to, s_anywhere);
+            foreach (Origin to in one) Use(to, how);
+            Write(one, s_anywhere);
+        }
+
+        void Use(Origin one, Uses how)
+        {
+            if (IsPlace(one)) one = At(one);
+            if (one.Kind is From.Made or From.Result or From.Field or From.Variable or From.Behind) used[one] = used.GetValueOrDefault(one) | how;
+        }
+
+        void Write(Origin[] to, Origin[] value)
+        {
+            if (Array.Exists(to, static o => o.Kind == From.Variable)) later.Add((to, value));
+            else foreach (Origin one in to) Store(one, value);
         }
 
         void Store(Origin to, Origin[] value)
         {
             if (to.Kind == From.PlaceOfField) stores.Add((fields[to.Number], value));
             else if (to.Kind == From.PlaceOfVariable) variables[to.Number].UnionWith(value);
+            else if (to.Kind == From.PlaceOfElement) elements.Add((arrays[to.Number], value));
+            else if (to.Kind == From.Argument) through[to.Number].UnionWith(value);
         }
 
-        static Origin At(Origin place) => new(place.Kind == From.PlaceOfField ? From.Field : From.Variable, place.Number);
+        Origin[] StandsAt(Origin[] places)
+        {
+            if (places is [var only] && IsPlace(only)) return [At(only)];
+            behind.Add(places);
+            return [new Origin(From.Behind, behind.Count - 1)];
+        }
+    }
+
+    private static bool IsPlace(Origin one) => one.Kind is From.PlaceOfField or From.PlaceOfVariable or From.PlaceOfElement;
+
+    /// <summary>What stands at a place.</summary>
+    private static Origin At(Origin place) => place.Kind switch
+    {
+        From.PlaceOfField => new Origin(From.Field, place.Number),
+        From.PlaceOfVariable => new Origin(From.Variable, place.Number),
+        From.PlaceOfElement => new Origin(From.Element, place.Number),
+        _ => new Origin(From.Anywhere),
+    };
+
+    /// <summary>What can be in some variables, as a place.</summary>
+    private static Origin[] EndsOf(Origin[] of, IReadOnlyList<IReadOnlyCollection<Origin>> variables)
+    {
+        if (!Array.Exists(of, static o => o.Kind == From.Variable)) return of;
+        var found = new HashSet<Origin>();
+        var open = new Stack<Origin>(of);
+        while (open.TryPop(out Origin one)) if (found.Add(one) && one.Kind == From.Variable) foreach (Origin next in variables[one.Number]) open.Push(next);
+        return [.. found.Where(static o => o.Kind != From.Variable)];
     }
 
     private static Origin[] Both(Origin[] a, Origin[] b) => ReferenceEquals(a, b) ? a : [.. a.Union(b)];

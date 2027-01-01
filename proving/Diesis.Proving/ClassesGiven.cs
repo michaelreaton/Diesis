@@ -58,6 +58,17 @@ internal sealed partial class ClassesGiven
         /// <summary>Whether code of .NET makes one of the objects that is of another type. What is in it that code has put there, and nobody has looked at that.</summary>
         public bool IsByNet { get; init; }
 
+        /// <summary>Whether one of the objects is known only by the type behind which it stands, of which there are no other classes. Who has made it and what was put into it, nobody has looked at.</summary>
+        public bool IsByType { get; private init; }
+
+        /// <summary>The same where only the type says what it can be.</summary>
+        /// <param name="all">All classes that there are behind the type.</param>
+        /// <param name="isOfNet">Whether the type is one of .NET.</param>
+        public Answer ByType(IReadOnlyList<CilType> all, bool isOfNet) => (this with { Lost = null, OrNull = true, IsByType = true, IsByNet = IsByNet || isOfNet, IsFull = false }).Or(None with { Classes = [.. all] }, MostOrigins);
+
+        /// <summary>The same for an object of a type that somebody has chosen who is not known. They bring all objects of it.</summary>
+        public Answer ByTheirs() => this with { Lost = null, IsOutside = true, IsFull = false };
+
         public static Answer Of(CilType type) => new(false, [type], []);
 
         public static Answer Calls(CilType type, CilMethod code) => new(false, [type], []) { Codes = [code] };
@@ -73,13 +84,13 @@ internal sealed partial class ClassesGiven
             return new Answer(OrNull || other.OrNull, isFull ? [] : classes, [.. Arguments.Union(other.Arguments).Order()])
             {
                 IsOutside = IsOutside || other.IsOutside, Lost = isFull ? lost ?? "more classes than are counted" : lost, IsFull = isFull,
-                IsByNet = IsByNet || other.IsByNet,
+                IsByNet = IsByNet || other.IsByNet, IsByType = IsByType || other.IsByType,
                 Codes = other.Codes.Length == 0 ? Codes : [.. Codes.Union(other.Codes).OrderBy(static c => c.Display, StringComparer.Ordinal)],
             };
         }
 
         public bool IsSame(Answer other)
-            => IsOutside == other.IsOutside && IsByNet == other.IsByNet && Lost == other.Lost && OrNull == other.OrNull && Classes.SequenceEqual(other.Classes, CodeLibrary.ByHome) && Arguments.SequenceEqual(other.Arguments) && Codes.SequenceEqual(other.Codes);
+            => IsOutside == other.IsOutside && IsByNet == other.IsByNet && IsByType == other.IsByType && Lost == other.Lost && OrNull == other.OrNull && Classes.SequenceEqual(other.Classes, CodeLibrary.ByHome) && Arguments.SequenceEqual(other.Arguments) && Codes.SequenceEqual(other.Codes);
     }
 
     /// <summary>A method, or else a field of a type with what stands for its type parameters.</summary>
@@ -91,15 +102,21 @@ internal sealed partial class ClassesGiven
         /// <summary>Which argument it is when this is about what the callers of a method hand over.</summary>
         public int? Argument { get; init; }
 
+        /// <summary>The argument when this is about what a method writes to the place that it is given there.</summary>
+        public int? Writes { get; init; }
+
+        /// <summary>Whether it is about the elements of an array that a method gives or that stands in a field, and not about the array.</summary>
+        public bool IsElements { get; init; }
+
         /// <summary>Whether it is about an object that only code of the program has. Then it does not matter that others could call the same method on an object of their own.</summary>
         public bool IsHeld { get; init; }
 
         /// <summary>The types themselves. Two questions with the same types have the same text for them, so they are not asked for here.</summary>
         public CilType[] Arguments { get; init; } = [];
 
-        public bool Equals(Question other) => Equals(Method, other.Method) && Call == other.Call && Argument == other.Argument && IsHeld == other.IsHeld && Assembly == other.Assembly && Field == other.Field && Types == other.Types && Arguments.AsSpan().SequenceEqual(other.Arguments, CodeLibrary.ByHome);
+        public bool Equals(Question other) => Equals(Method, other.Method) && Call == other.Call && Argument == other.Argument && Writes == other.Writes && IsElements == other.IsElements && IsHeld == other.IsHeld && Assembly == other.Assembly && Field == other.Field && Types == other.Types && Arguments.AsSpan().SequenceEqual(other.Arguments, CodeLibrary.ByHome);
 
-        public override int GetHashCode() => HashCode.Combine(Method, Call, Argument, IsHeld, Field, Types);
+        public override int GetHashCode() => HashCode.Combine(Method, Call, Argument, (Writes, IsElements, IsHeld), Field, Types);
     }
 
     /// <summary>
@@ -109,7 +126,7 @@ internal sealed partial class ClassesGiven
     private readonly bool _isForOrigins;
     private readonly Dictionary<Question, Answer> _known = [];
     private readonly Dictionary<(CodeAssembly, MethodDefinitionHandle), Shape?> _shapes = [];
-    private readonly Dictionary<CodeAssembly, ILookup<FieldDefinitionHandle, MethodDefinitionHandle>?> _writers = [];
+    private readonly Dictionary<CodeAssembly, Mentions?> _mentions = [];
 
     /// <param name="forOrigins">Whether to go on where a way cannot be followed, and to say why.</param>
     public ClassesGiven(bool forOrigins = false) => _isForOrigins = forOrigins;
@@ -137,6 +154,21 @@ internal sealed partial class ClassesGiven
     /// <param name="isHeld">Whether it is the field of an object that only code of the program has, and that no method of .NET has made.</param>
     public Answer In(CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types, bool isHeld = false) => Find(QuestionFor(assembly, field, types) with { IsHeld = isHeld });
 
+    /// <summary>What a type alone says of an object behind it. Null when others can have classes there, or when they are too many.</summary>
+    public Answer? ByType(CilType type)
+    {
+        if (!_byType.TryGetValue(type, out Answer? known)) _byType.Add(type, known = Closed(Answer.Any, type) is { Lost: null } answer ? answer : null);
+        return known;
+    }
+
+    private readonly Dictionary<CilType, Answer?> _byType = new(CodeLibrary.ByHome);
+
+    /// <summary>The classes of what stands in the elements of an array that is in a field.</summary>
+    /// <param name="assembly">Where the field is.</param>
+    /// <param name="field">The field.</param>
+    /// <param name="types">What stands for the type parameters of its type.</param>
+    public Answer InElementsOf(CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) => Find(QuestionFor(assembly, field, types) with { IsElements = true });
+
     private static Question QuestionFor(CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) => new(null, assembly, field, string.Join(", ", types.Select(static t => t.Text))) { Arguments = [.. types] };
 
     // ---- answers that hang on each other ---------------------------------------------------
@@ -151,7 +183,7 @@ internal sealed partial class ClassesGiven
         while (open.TryDequeue(out Question now))
         {
             isOpen.Remove(now);
-            Answer found = Both(answers[now], now switch { { Argument: not null } => OfArgument(now, Ask), { Method: { } method } => OfMethod(method, now.Call, Ask), _ => OfField(now, Ask) });
+            Answer found = Both(answers[now], now switch { { Argument: not null } => OfArgument(now, Ask), { Method: not null } => OfMethod(now, Ask), { IsElements: true } => OfElements(now, Ask), _ => OfField(now, Ask) });
             if (found.IsSame(answers[now])) continue;
             answers[now] = found;
             foreach (Question one in askedBy.GetValueOrDefault(now) ?? []) if (isOpen.Add(one)) open.Enqueue(one);
@@ -173,11 +205,28 @@ internal sealed partial class ClassesGiven
         return answers[first];
     }
 
-    private Answer OfMethod(CilMethod method, int? call, Func<Question, Answer> ask)
+    private Answer OfMethod(Question asked, Func<Question, Answer> ask)
     {
+        CilMethod method = asked.Method!;
         if (GrowingTypes.IsTooLong(method) || ShapeIn(method) is not { } shape) return Answer.NotFollowed(method.Display);
-        Origin[] asked = call is null ? shape.Returned : Array.Find(shape.Calls, c => c.Offset == call) is { Given: [var on, ..] } ? on : s_anywhere;
-        return new Follower(this, method, shape, ask).Of(asked);
+        var follower = new Follower(this, method, shape, ask);
+        if (asked.IsElements) return follower.ElementsOf(shape.Returned, Uses.Returned);
+        return follower.Of(asked switch
+        {
+            { Call: { } call } => Array.Find(shape.Calls, c => c.Offset == call) is { Given: [var on, ..] } ? on : s_anywhere,
+            { Writes: { } argument } => argument < shape.Through.Length ? shape.Through[argument] : s_anywhere,
+            _ => shape.Returned,
+        });
+    }
+
+    /// <summary>What the type of a place says of an object that is not followed. Nothing for a type behind which others can have classes.</summary>
+    private Answer Closed(Answer answer, CilType? type)
+    {
+        if (!_isForOrigins || answer.Lost is null || type is null || type.IsPlace) return answer;
+        if (type.Kind == CilTypeKind.AnyClass) return answer.ByTheirs();
+        if (IsOpen(type) || CodeTypes.IsStruct(type)) return answer;
+        IReadOnlyList<CilType>? all = MemoryTranslator.IsSealed(type) ? [type] : ClassesBelow.AllBehind(type);
+        return all is null || all.Count > MostClasses ? answer : answer.ByType(all, type.Kind != CilTypeKind.Array && type.Kind != CilTypeKind.Primitive && CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!).Assembly.IsPartOfDotnet);
     }
 
     /// <summary>The shape of a method, or null for one without code that could be followed.</summary>
@@ -241,36 +290,130 @@ internal sealed partial class ClassesGiven
         {
             try
             {
-                switch (one.Kind)
-                {
-                    case From.Null: return Answer.Null;
-                    case From.Argument: return new Answer(false, [], [one.Number]);
-                    case From.Made: return Made(shape.Made[one.Number]);
-                    case From.Result: return Result(shape.Calls[one.Number]);
-                    case From.Field:
-                    {
-                        EntityHandle token = shape.Fields[one.Number];
-                        (CodeAssembly assembly, FieldDefinitionHandle field) = CodeTypes.FieldOf(method.Assembly, token);
-                        return ask(QuestionFor(assembly, field, TypesOfOwner(method.Assembly, token, method.Context)));
-                    }
-                    case From.Variable:
-                    {
-                        Answer soFar = _variables[one.Number] ?? Answer.None;
-                        if (!_seen.Add(one.Number)) return soFar;
-                        Answer now = all.Both(soFar, OfAll(shape.Variables[one.Number]));
-                        if (now.IsSame(soFar)) return soFar;
-                        _hasChanged = true;
-                        return _variables[one.Number] = now;
-                    }
-                    case From.OfParameter: return Answer.Outside;
-                    default: return all._isForOrigins ? Answer.NotFollowed($"an object in {method.Display} that is not followed") : Answer.Any;
-                }
+                Answer found = Found(one);
+                return found.Lost is null || !all._isForOrigins ? found : all.Closed(found, TypeOf(one));
             }
             catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
             {
                 return Answer.NotFollowed(method.Display);
             }
         }
+
+        private Answer Found(Origin one)
+        {
+            switch (one.Kind)
+            {
+                case From.Null: return Answer.Null;
+                case From.Argument: return new Answer(false, [], [one.Number]);
+                case From.Made: return Made(shape.Made[one.Number]);
+                case From.Result: return Result(shape.Calls[one.Number], default);
+                case From.Written: return Result(shape.Calls[shape.Lent[one.Number].Call], new Question { Writes = shape.Lent[one.Number].Argument });
+                case From.Behind: return OfAll(shape.Behind[one.Number]);
+                case From.Element: return ElementsOf(shape.Arrays[one.Number]);
+                case From.Field:
+                {
+                    (CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) = FieldAt(one.Number);
+                    return ask(QuestionFor(assembly, field, types));
+                }
+                case From.Variable:
+                {
+                    Answer soFar = _variables[one.Number] ?? Answer.None;
+                    if (!_seen.Add(one.Number)) return soFar;
+                    Answer now = all.Both(soFar, OfAll(shape.Variables[one.Number]));
+                    if (now.IsSame(soFar)) return soFar;
+                    _hasChanged = true;
+                    return _variables[one.Number] = now;
+                }
+                default: return NotFollowed();
+            }
+        }
+
+        private Answer NotFollowed() => all._isForOrigins ? Answer.NotFollowed($"an object in {method.Display} that is not followed") : Answer.Any;
+
+        private (CodeAssembly Assembly, FieldDefinitionHandle Field, IReadOnlyList<CilType> Types) FieldAt(int number)
+        {
+            EntityHandle token = shape.Fields[number];
+            (CodeAssembly assembly, FieldDefinitionHandle field) = CodeTypes.FieldOf(method.Assembly, token);
+            return (assembly, field, TypesOfOwner(method.Assembly, token, method.Context));
+        }
+
+        // ---- types --------------------------------------------------------------------------
+
+        private CilType[] TypesOfVariables => field ??= [.. MemoryCode.ParametersOf(method).Select(static p => p.Type), .. MemoryCode.VariablesOf(method)];
+
+        /// <summary>The type that the code has for what comes from somewhere, or null when it says none.</summary>
+        private CilType? TypeOf(Origin one)
+        {
+            switch (one.Kind)
+            {
+                case From.Argument or From.Variable: return one.Number < TypesOfVariables.Length ? TypesOfVariables[one.Number] : null;
+                case From.Result: return CilMethod.Resolve(method.Assembly, shape.Calls[one.Number].Method, method.Context).Signature.ReturnType;
+                case From.Field:
+                {
+                    (CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) = FieldAt(one.Number);
+                    return assembly.Metadata.GetFieldDefinition(field).DecodeSignature(assembly.Types, new CilContext([.. types], []));
+                }
+                case From.Made when shape.Made[one.Number] is { Operation: ILOpCode.Newarr or ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Unbox_any, Type: { Kind: not HandleKind.MethodSpecification } named } made:
+                {
+                    CilType type = CodeTypes.AsInSignature(CilMethod.TypeAt(method.Assembly, named, method.Context));
+                    return made.Operation == ILOpCode.Newarr ? method.Assembly.Types.GetSZArrayType(type) : type;
+                }
+                case From.Element:
+                {
+                    CilType?[] arrays = [.. shape.Ends(shape.Arrays[one.Number]).Where(static o => o.Kind != From.Null).Select(TypeOf)];
+                    return arrays is [{ Kind: CilTypeKind.Array, Element: { } element }, ..] && arrays.All(a => a?.Text == arrays[0]!.Text) ? element : null;
+                }
+                default: return null;
+            }
+        }
+
+        // ---- elements of arrays -------------------------------------------------------------
+
+        /// <summary>The classes of what stands in the elements of some arrays.</summary>
+        /// <param name="arrays">Where the arrays come from.</param>
+        /// <param name="seen">What else may be done with them, as who asks has looked at it.</param>
+        /// <param name="to">The field to which they may be written.</param>
+        public Answer ElementsOf(Origin[] arrays, Uses seen = Uses.None, (CodeAssembly, FieldDefinitionHandle)? to = null)
+        {
+            Answer found = Answer.None;
+            foreach (Origin one in shape.Ends(arrays))
+            {
+                if (one.Kind == From.Null || IsEmpty(one)) continue;
+                Answer its = NotFollowed();
+                bool isOnlyHere = IsOnlyHere(one, seen, to);
+                if (one.Kind == From.Made && shape.Made[one.Number].Operation == ILOpCode.Newarr && isOnlyHere) its = all.Both(Answer.Null, WrittenTo(one));
+                else if (one.Kind == From.Result && isOnlyHere) its = all.Both(Result(shape.Calls[one.Number], new Question { IsElements = true }), WrittenTo(one));
+                else if (one.Kind == From.Field)
+                {
+                    (CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) = FieldAt(one.Number);
+                    its = ask(QuestionFor(assembly, field, types) with { IsElements = true });
+                }
+                found = all.Both(found, TypeOf(one) is { Kind: CilTypeKind.Array, Element: { } element } ? all.Closed(its, element) : its);
+                if (all.IsEnd(found)) return found;
+            }
+            return found;
+        }
+
+        /// <summary>Whether it is an array without an element. Whoever has it cannot write to it.</summary>
+        public bool IsEmpty(Origin one) => one.Kind switch
+        {
+            From.Made => shape.Empty.Contains(one.Number),
+            From.Result => CilMethod.Resolve(method.Assembly, shape.Calls[one.Number].Method, method.Context) is { Name: "Empty", TypeName: "System.Array", Assembly.Name: "System.Private.CoreLib" },
+            _ => false,
+        };
+
+        /// <summary>What this method writes to the elements of what comes from somewhere.</summary>
+        public Answer WrittenTo(Origin array) => shape.Elements.Where(e => shape.Ends(e.Array).Contains(array)).Aggregate(Answer.None, (found, one) => all.Both(found, OfAll(one.Value)));
+
+        /// <summary>Whether nobody else gets what comes from somewhere.</summary>
+        public bool IsOnlyHere(Origin one, Uses seen = Uses.None, (CodeAssembly, FieldDefinitionHandle)? to = null)
+        {
+            Uses its = shape.Used.GetValueOrDefault(one) & ~seen;
+            if ((its & Uses.Stored) != 0 && to is not null && shape.Stores.Where(s => shape.Ends(s.Value).Contains(one)).All(s => CodeTypes.FieldOf(method.Assembly, s.Field) == to)) its &= ~Uses.Stored;
+            return its == Uses.None;
+        }
+
+        // ---- what is made here, and what calls give ------------------------------------------
 
         private Answer Made((ILOpCode Operation, EntityHandle Type, Origin[] From) made)
         {
@@ -290,15 +433,40 @@ internal sealed partial class ClassesGiven
             CilType type = CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, made.Type, method.Context));
             if (made.Operation is ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Unbox_any) return IsOpen(type) ? OfAll(made.From) : OfAll(made.From).Below(type);
             if (made.Operation == ILOpCode.Newarr) return Known(assembly.Types.GetSZArrayType(type));
-            if (IsOpen(type)) return NotKnown(type);
+            if (IsOpen(type)) return type.Element is null && IsAlwaysClass(type) ? OfAll(made.From) : NotKnown(type);
             // Of a class it gives the object itself.
             if (!CodeTypes.IsStruct(type)) return OfAll(made.From);
             return type.Kind == CilTypeKind.Generic && type.Element!.Text == "System.Nullable`1" ? all.Both(Known(type.Arguments[0]), Answer.Null) : Known(type);
         }
 
-        private Answer Result(Site site)
+        /// <summary>Whether only a class can stand for a type parameter for which nothing stands here.</summary>
+        private bool IsAlwaysClass(CilType parameter)
+        {
+            CodeAssembly assembly = method.Assembly;
+            (GenericParameter Parameter, bool IsOfType)[] all = [.. AnyClass.ParametersIn(method)];
+            int index = Array.FindIndex(all, p => (p.IsOfType ? assembly.Types.GetGenericTypeParameter(CilContext.None, p.Parameter.Index) : assembly.Types.GetGenericMethodParameter(CilContext.None, p.Parameter.Index)).Text == parameter.Text);
+            if (index < 0) return false;
+            if ((all[index].Parameter.Attributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0) return true;
+            foreach (GenericParameterConstraintHandle one in all[index].Parameter.GetConstraints())
+            {
+                CilType asked = CodeTypes.AsInSignature(CilMethod.TypeAt(assembly, assembly.Metadata.GetGenericParameterConstraint(one).Type, method.Context));
+                // The classes above structs are those of .NET that have no objects of their own.
+                if (asked.Kind is CilTypeKind.Named or CilTypeKind.Generic && asked.Text is not ("System.ValueType" or "System.Enum" or "System.Object") && !CodeTypes.IsStruct(asked) && CilMethod.DefinitionOf(asked, assembly) is var (home, handle) && !CodeTypes.IsInterface(home, handle)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>What a call gives, or what else is asked of the method that it runs.</summary>
+        /// <param name="site">The call.</param>
+        /// <param name="about">What is asked. It is for the method that the call runs.</param>
+        private Answer Result(Site site, Question about)
         {
             CilMethod called = CilMethod.Resolve(method.Assembly, site.Method, method.Context);
+            if (about != default)
+            {
+                if (about.IsElements && called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Array", Name: "Empty" }) return Answer.None;
+                return ResultOf(called, site, about);
+            }
             // `Unsafe.As<T>(object)` gives what it is given.
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Runtime.CompilerServices.Unsafe", Name: "As", TypeArguments.Count: 1 }) return OfAll(site.Given[0]);
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Object", Name: "MemberwiseClone" }) return OfAll(site.Given[0]);
@@ -307,11 +475,16 @@ internal sealed partial class ClassesGiven
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Runtime.Serialization.SerializationInfo", Name: "GetValue" or "GetValueNoThrow" }) return Answer.Outside;
             if (called is { Assembly.Name: "System.Private.CoreLib", Name: "get_Default", Context.OfType: [var compared] } && !IsOpen(compared) && called.Assembly.NameOf(called.DeclaringType) is "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1")
                 return MemoryCode.UsualComparersOf(compared, called.Assembly, called.Assembly.NameOf(called.DeclaringType) == "System.Collections.Generic.Comparer`1").Aggregate(Answer.None, (found, one) => all.Both(found, Answer.Of(one.Class)));
+            return ResultOf(called, site, about);
+        }
+
+        private Answer ResultOf(CilMethod called, Site site, Question about)
+        {
             CilType? type = site.Constrained is { } constrained ? CodeTypes.AsInSignature(CilMethod.TypeAt(method.Assembly, constrained, method.Context)) : null;
             if (type is not null && CodeTypes.IsStruct(type))
             {
                 // What a struct has from `object` works on a copy of it in a box.
-                return CilMethod.InsteadOf(called, type) is { } own ? Given(own, site) : Answer.NotFollowed(called.Display);
+                return CilMethod.InsteadOf(called, type) is { } own ? Given(own, site, about) : Answer.NotFollowed(called.Display);
             }
             // Whoever chooses the type that stands for a type parameter chooses this as well.
             bool isOfAny = type is { Kind: CilTypeKind.AnyClass } || (type is not null && IsOpen(type));
@@ -319,35 +492,37 @@ internal sealed partial class ClassesGiven
             if (called.IsStatic && (type is not null || called.IsVirtual)) return isOfAny ? Answer.Outside : Answer.NotFollowed(called.Display);
             if (called is { Name: "CreateInstance", TypeName: "System.Activator", TypeArguments: [var wanted], Signature.ParameterTypes.Length: 0 }) return wanted.Kind == CilTypeKind.AnyClass || IsOpen(wanted) ? Answer.Outside : Known(wanted);
             bool isOfDelegate = called.Name == "Invoke" && CodeTypes.IsDelegate(called.Assembly, called.DeclaringType);
-            if (!isOfDelegate && (site.Operation != ILOpCode.Callvirt || !called.IsOverridable)) return called.IsAbstract ? Answer.NotFollowed(called.Display) : Given(called, site);
+            if (!isOfDelegate && (site.Operation != ILOpCode.Callvirt || !called.IsOverridable)) return called.IsAbstract ? Answer.NotFollowed(called.Display) : Given(called, site, about);
             if (type is not null) return isOfAny ? Answer.Outside : Answer.NotFollowed(called.Display);
             Answer on = all.WithArguments(OfAll(site.Given[0]), method, ask);
             if (all.IsEnd(on)) return on;
             Answer found = on.IsOutside ? Answer.Outside : Answer.None;
             if (on.Lost is { } lost) found = all.Both(found, Answer.NotFollowed(lost));
-            if (isOfDelegate && on.Classes.Length > 0) return on.Codes.Aggregate(found, (soFar, code) => all.Both(soFar, GivenByDelegate(code, site)));
+            if (isOfDelegate && on.Classes.Length > 0) return on.Codes.Aggregate(found, (soFar, code) => all.Both(soFar, GivenByDelegate(code, site, about)));
             foreach (CilType one in on.Classes)
-                found = all.Both(found, MemoryCode.AsSeenBy(called, one) is { } seen && MemoryCode.RunBy(seen, one) is { } runs ? Given(runs, site) : Answer.NotFollowed(called.Display));
+                found = all.Both(found, MemoryCode.AsSeenBy(called, one) is { } seen && MemoryCode.RunBy(seen, one) is { } runs ? Given(runs, site, about) : Answer.NotFollowed(called.Display));
             return found;
         }
 
         /// <summary>What a method gives for what this call hands over.</summary>
-        private Answer Given(CilMethod runs, Site site)
+        private Answer Given(CilMethod runs, Site site, Question about)
         {
-            Answer given = ask(new Question(runs, null, default, ""));
+            Answer given = ask(about with { Method = runs, Types = "" });
             if (all.IsEnd(given) || given.Arguments.Length == 0) return given;
             Answer found = given with { Arguments = [] };
-            foreach (int argument in given.Arguments) found = all.Both(found, argument < site.Given.Length ? OfAll(site.Given[argument]) : Answer.Any);
+            // A constructor has the new object before the others.
+            int shift = site.Operation == ILOpCode.Newobj ? 1 : 0;
+            foreach (int argument in given.Arguments) found = all.Both(found, argument - shift is >= 0 and var at && at < site.Given.Length ? OfAll(site.Given[at]) : Answer.Any);
             return found;
         }
 
         /// <summary>What a delegate gives that calls a method.</summary>
-        private Answer GivenByDelegate(CilMethod code, Site site)
+        private Answer GivenByDelegate(CilMethod code, Site site, Question about)
         {
-            Answer given = ask(new Question(code, null, default, ""));
-            if (all.IsEnd(given) || given.Arguments.Length == 0) return given;
             // The method begins with the object that the delegate has, or with what it is given.
             int shift = site.Given.Length - MemoryCode.ParametersOf(code).Count();
+            Answer given = ask(about with { Method = code, Types = "", Writes = about.Writes - shift });
+            if (all.IsEnd(given) || given.Arguments.Length == 0) return given;
             return given.Arguments.Aggregate(given with { Arguments = [] }, (found, one) => all.Both(found, one + shift is > 0 and var at && at < site.Given.Length ? OfAll(site.Given[at]) : Answer.NotFollowed($"the object of a delegate that calls {code.Display}")));
         }
 
@@ -382,7 +557,7 @@ internal sealed partial class ClassesGiven
         // The runtime itself writes to fields of this one, and no code says to which.
         bool isOfRuntime = assembly.Name == "System.Private.CoreLib";
         if (!_isForOrigins && (who != Writers.Here || isOfRuntime)) return Answer.Any;
-        if (who == Writers.Anybody || WritersIn(assembly) is not { } writers) return Answer.NotFollowed("a field that is written without its name");
+        if (who == Writers.Anybody || MentionsIn(assembly)?.Writers is not { } writers) return assembly.IsMissing ? Answer.NotFollowed("a field that is written without its name") : Closed(Answer.NotFollowed("a field that is written without its name"), TypeOf(asked));
         // Until somebody writes there, it is null.
         Answer found = who != Writers.Others ? Answer.Null : !asked.IsHeld ? Answer.Outside : assembly.Library.Program.Any(a => a != assembly) ? Answer.NotFollowed("a field that more than one assembly can write to") : Answer.Null;
         bool isWritten = false;
@@ -413,8 +588,73 @@ internal sealed partial class ClassesGiven
                 if (IsEnd(found)) return found;
             }
         }
-        return isOfRuntime && !isWritten ? Answer.NotFollowed("a field that the runtime writes") : found;
+        if (isOfRuntime && !isWritten) found = Answer.NotFollowed("a field that the runtime writes");
+        return found.Lost is null ? found : Closed(found, TypeOf(asked));
     }
+
+    /// <summary>The type of a field, for the types that stand for the type parameters of its class.</summary>
+    private static CilType TypeOf(Question asked) => asked.Assembly!.Metadata.GetFieldDefinition(asked.Field).DecodeSignature(asked.Assembly.Types, new CilContext(asked.Arguments, []));
+
+    /// <summary>What stands in the elements of an array in a field that only its own assembly sees. All methods there that name the field are looked at: what they write to elements, and whether one of them gives the array away.</summary>
+    private Answer OfElements(Question asked, Func<Question, Answer> ask)
+    {
+        CodeAssembly assembly = asked.Assembly!;
+        if (_isForOrigins && IsAlwaysEmpty(assembly, asked.Field)) return Answer.Null;
+        string name = $"an array in {assembly.NameOf(assembly.Metadata.GetFieldDefinition(asked.Field).GetDeclaringType())}.{assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(asked.Field).Name)}";
+        if (WhoWrites(assembly, asked.Field) != Writers.Here || !IsHidden(assembly, asked.Field) || (assembly.Name == "System.Private.CoreLib" && !_isForOrigins) || MentionsIn(assembly) is not { } mentions) return Answer.NotFollowed(name);
+        Answer found = Answer.None;
+        foreach (MethodDefinitionHandle handle in mentions.By[asked.Field])
+        {
+            var open = new CilMethod(assembly, handle);
+            if (ShapeIn(open) is not { } shape) return Both(found, Answer.NotFollowed(open.Display));
+            try
+            {
+                for (int i = 0; i < shape.Fields.Length; i++)
+                {
+                    if (FollowerFor(shape.Fields[i]) is not var (writer, by)) continue;
+                    var array = new Origin(From.Field, i);
+                    if (!by.IsOnlyHere(array, Uses.None, (assembly, asked.Field))) return Both(found, Answer.NotFollowed($"{name}, which {open.Display} hands on"));
+                    found = Both(found, WithArguments(by.WrittenTo(array), writer, ask));
+                }
+                foreach ((EntityHandle token, Origin[] value) in shape.Stores)
+                    if (FollowerFor(token) is var (writer, by)) found = Both(found, WithArguments(by.ElementsOf(value, Uses.None, (assembly, asked.Field)), writer, ask));
+            }
+            catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
+            {
+                found = Both(found, Answer.NotFollowed(open.Display));
+            }
+            if (IsEnd(found)) return found;
+
+            (CilMethod Writer, Follower By)? FollowerFor(EntityHandle token)
+            {
+                if (CodeTypes.FieldOf(assembly, token) != (assembly, asked.Field) || ContextFor(open, token, asked.Arguments) is not { } context) return null;
+                var writer = new CilMethod(assembly, handle, context);
+                return (writer, new Follower(this, writer, shape, ask));
+            }
+        }
+        return found;
+    }
+
+    /// <summary>Whether a field that is <c>readonly</c> has an array without an element in every object, as the one with which each new list begins. Then it does not matter who else has it.</summary>
+    private bool IsAlwaysEmpty(CodeAssembly assembly, FieldDefinitionHandle field)
+    {
+        if (_alwaysEmpty.TryGetValue((assembly, field), out bool known)) return known;
+        known = (assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.InitOnly) != 0 && WhoWrites(assembly, field) == Writers.Here && MentionsIn(assembly) is { } mentions && mentions.Writers[field].Any() && mentions.Writers[field].All(IsIt);
+        _alwaysEmpty.Add((assembly, field), known);
+        return known;
+
+        bool IsIt(MethodDefinitionHandle handle)
+        {
+            var writer = new CilMethod(assembly, handle);
+            if (ShapeIn(writer) is not { } shape) return false;
+            // Whoever has the place of the field could write another array there.
+            if (CilCode.Read(assembly.BodyAt(writer.Address).GetILReader(), writer.Display).Exists(i => i.Operation is ILOpCode.Ldflda or ILOpCode.Ldsflda && CodeTypes.FieldOf(assembly, CilStack.TokenOf(i)) == (assembly, field))) return false;
+            var by = new Follower(this, writer, shape, static _ => Answer.Any);
+            return shape.Stores.Where(s => CodeTypes.FieldOf(assembly, s.Field) == (assembly, field)).All(s => shape.Ends(s.Value) is { Length: > 0 } all && all.All(by.IsEmpty));
+        }
+    }
+
+    private readonly Dictionary<(CodeAssembly Assembly, FieldDefinitionHandle Field), bool> _alwaysEmpty = [];
 
     // ---- arguments -------------------------------------------------------------------------
 
@@ -458,17 +698,24 @@ internal sealed partial class ClassesGiven
         if (assembly.HasAttribute(type.GetCustomAttributes(), "System.Runtime.CompilerServices.InlineArrayAttribute")) return Writers.Anybody;
         // What reads objects from a text or a file goes by such marks, and writes to private fields as well.
         if (!assembly.IsPartOfDotnet && (((type.Attributes & OwnFields.Serializable) != 0 && (field.Attributes & FieldAttributes.Static) == 0) || OwnFields.TellsOthers(assembly, type.GetCustomAttributes()) || OwnFields.TellsOthers(assembly, field.GetCustomAttributes()))) return Writers.Others;
-        if ((field.Attributes & FieldAttributes.InitOnly) != 0) return Writers.Here;
+        return (field.Attributes & FieldAttributes.InitOnly) != 0 || IsHidden(assembly, handle) ? Writers.Here : Writers.Others;
+    }
+
+    /// <summary>Whether no other assembly sees a field.</summary>
+    private static bool IsHidden(CodeAssembly assembly, FieldDefinitionHandle handle)
+    {
+        MetadataReader metadata = assembly.Metadata;
+        FieldDefinition field = metadata.GetFieldDefinition(handle);
         bool hasFriends = CodeTypes.HasFriends(assembly);
-        if ((field.Attributes & FieldAttributes.FieldAccessMask) is var access && IsHidden(access is FieldAttributes.Private, access is FieldAttributes.Assembly or FieldAttributes.FamANDAssem)) return Writers.Here;
-        for (TypeDefinition around = type; ; around = metadata.GetTypeDefinition(around.GetDeclaringType()))
+        if ((field.Attributes & FieldAttributes.FieldAccessMask) is var access && Is(access is FieldAttributes.Private, access is FieldAttributes.Assembly or FieldAttributes.FamANDAssem)) return true;
+        for (TypeDefinition around = metadata.GetTypeDefinition(field.GetDeclaringType()); ; around = metadata.GetTypeDefinition(around.GetDeclaringType()))
         {
             TypeAttributes visible = around.Attributes & TypeAttributes.VisibilityMask;
-            if (IsHidden(visible is TypeAttributes.NestedPrivate, visible is TypeAttributes.NotPublic or TypeAttributes.NestedAssembly or TypeAttributes.NestedFamANDAssem)) return Writers.Here;
-            if (around.GetDeclaringType().IsNil) return Writers.Others;
+            if (Is(visible is TypeAttributes.NestedPrivate, visible is TypeAttributes.NotPublic or TypeAttributes.NestedAssembly or TypeAttributes.NestedFamANDAssem)) return true;
+            if (around.GetDeclaringType().IsNil) return false;
         }
 
-        bool IsHidden(bool isPrivate, bool isInternal) => isPrivate || (isInternal && !hasFriends);
+        bool Is(bool isPrivate, bool isInternal) => isPrivate || (isInternal && !hasFriends);
     }
 
     /// <summary>The field of an assembly that an instruction of it names. Null for a field of another one, and for a type or a method.</summary>
@@ -479,10 +726,16 @@ internal sealed partial class ClassesGiven
             ? CodeTypes.OwnFieldOf(assembly, token) : null;
     }
 
-    /// <summary>For each field the methods of its assembly that write to it, or take its place. Null when the code of one cannot be read.</summary>
-    private ILookup<FieldDefinitionHandle, MethodDefinitionHandle>? WritersIn(CodeAssembly assembly)
+    /// <summary>The methods of an assembly that name its fields.</summary>
+    /// <param name="Writers">For each field those that write to it, or take its place.</param>
+    /// <param name="By">For each field these and those that read it.</param>
+    private sealed record Mentions(ILookup<FieldDefinitionHandle, MethodDefinitionHandle> Writers, ILookup<FieldDefinitionHandle, MethodDefinitionHandle> By);
+
+    /// <summary>Who names the fields of an assembly. Null when the code of a method cannot be read.</summary>
+    private Mentions? MentionsIn(CodeAssembly assembly)
     {
-        if (_writers.TryGetValue(assembly, out ILookup<FieldDefinitionHandle, MethodDefinitionHandle>? known)) return known;
+        if (_mentions.TryGetValue(assembly, out Mentions? known)) return known;
+        var readers = new HashSet<(FieldDefinitionHandle Field, MethodDefinitionHandle Method)>();
         var found = new HashSet<(FieldDefinitionHandle Field, MethodDefinitionHandle Method)>();
         try
         {
@@ -494,15 +747,19 @@ internal sealed partial class ClassesGiven
                 if (method.RelativeVirtualAddress == 0) continue;
                 if ((method.ImplAttributes & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.Unmanaged)) != 0) throw new NotModeledException("a method without code of its own");
                 foreach (CilInstruction instruction in CilCode.Read(assembly.BodyAt(method.RelativeVirtualAddress).GetILReader(), ""))
-                    if (instruction.Operation is ILOpCode.Stfld or ILOpCode.Stsfld or ILOpCode.Ldflda or ILOpCode.Ldsflda or ILOpCode.Ldtoken && FieldNamedBy(assembly, instruction) is { } field) found.Add((field, handle));
+                {
+                    bool isRead = instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldsfld;
+                    if (isRead || instruction.Operation is ILOpCode.Stfld or ILOpCode.Stsfld or ILOpCode.Ldflda or ILOpCode.Ldsflda or ILOpCode.Ldtoken && FieldNamedBy(assembly, instruction) is not null)
+                        if (FieldNamedBy(assembly, instruction) is { } field) (isRead ? readers : found).Add((field, handle));
+                }
             }
-            known = found.ToLookup(static f => f.Field, static f => f.Method);
+            known = new Mentions(found.ToLookup(static f => f.Field, static f => f.Method), found.Union(readers).ToLookup(static f => f.Field, static f => f.Method));
         }
         catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)
         {
             // The one that cannot be read may write to any of them.
         }
-        _writers.Add(assembly, known);
+        _mentions.Add(assembly, known);
         return known;
     }
 }

@@ -468,7 +468,7 @@ internal sealed partial class MemoryCode
     }
 
     /// <summary>The types of the locals of a method.</summary>
-    private static CilType[] VariablesOf(CilMethod method)
+    public static CilType[] VariablesOf(CilMethod method)
     {
         StandaloneSignatureHandle signature = method.Assembly.BodyAt(method.Address).LocalSignature;
         return signature.IsNil ? [] : [.. method.Assembly.Metadata.GetStandaloneSignature(signature).DecodeLocalSignature(method.Assembly.Types, method.Context)];
