@@ -1158,12 +1158,23 @@ internal static unsafe class OneMemorySamples
 
     private static string WritesARow(int a, string b) => string.Format("{0}{1}{2}{3}", a, b, "c", "d");
 
-    /// <summary>No run has this one either, nor the last one below.</summary>
+    /// <summary>No run has this one either, nor the two below it, nor the one that reads bytes as characters.</summary>
     private static string WritesTwoOfOne(string a)
     {
         object? one = a;
         return string.Format("{0}{1}", MemoryMarshal.CreateReadOnlySpan(ref one, 2));
     }
+
+    private static string WritesFiveOfFour(string a)
+    {
+        var four = new Four<object?>();
+        four[0] = a;
+        return string.Format("{0}{1}{2}{3}{4}", MemoryMarshal.CreateReadOnlySpan(ref four[0], 5));
+    }
+
+    /// <summary>The span begins where the text does, and is as long as another one.</summary>
+    private static int ReadsAsMuchAsAnother(string text, string other)
+        => int.TryParse(MemoryMarshal.CreateReadOnlySpan(in text.GetPinnableReference(), other.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) ? number : -1;
 
     private static int ReadsAText(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) ? number : -1;
     private static bool WritesIntoAnArray(int number) => number.TryFormat(new char[12], out _, default, CultureInfo.InvariantCulture);
