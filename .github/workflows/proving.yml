@@ -170,6 +170,9 @@ jobs:
           global-json-file: global.json
           dotnet-version: 10.0.x
 
+      - name: Test the script that reads what became of the bugs in other libraries
+        run: python3 -B proving/scripts/test_bug_reports.py
+
       - name: Pack, and use the packages from separate projects
         run: bash proving/scripts/pack.sh "$RUNNER_TEMP/proving"
 

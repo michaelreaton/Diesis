@@ -5,9 +5,11 @@
 
   python3 docs/images/draw.py
 
-The times are those of docs/arena.md, and the counts of methods those of proving/docs/progress.md. Change them here when they change there.
+The times come from arena.json beside it, which scripts/update-reports.py writes. The counts of methods are those of proving/docs/progress.md. Change them here when they
+change there.
 """
 import html
+import json
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
@@ -19,10 +21,12 @@ THEMES = {
     "dark": dict(ink="#f0f6fc", soft="#9198a1", line="#3d444d", card="#151b23", accent="#a792ff", good="#3fb950", bar="#59636e",
                  from_="#8a6dff", to="#d07bf0"),
 }
-SECONDS = [  # Mathlib on Lean 4.38.0-rc1
-    ("Lean's kernel", "one thread", 649.23, "649 s"),
-    ("Diesis", "processor time of its eight threads", 59.68, "60 s"),
-    ("Diesis", "on the clock", 13.53, "14 s"),
+ARENA = json.loads((OUT / "arena.json").read_text(encoding="utf-8"))
+LEAN, OURS = next(row["wall"] for row in ARENA["table"] if row["name"] == "official"), ARENA["workloads"]["Mathlib"]
+SECONDS = [  # Mathlib
+    ("Lean's kernel", "one thread", LEAN, f"{LEAN:.0f} s"),
+    ("Diesis", "processor time of its eight threads", OURS["cpu"], f"{OURS['cpu']:.0f} s"),
+    ("Diesis", "on the clock", OURS["wall"], f"{OURS['wall']:.0f} s"),
 ]
 METHODS = 202185  # in the 99 libraries of proving/docs/progress.md
 MODELS = [
@@ -101,8 +105,12 @@ def times(c):
         out.append(f'<path d="M{left} {y - 14}h{length - 4:.1f}a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-{length - 4:.1f}z" '
                    f'fill="{c["accent"] if ours else c["bar"]}"/>')
         out.append(text(left + length + 10, y, says, 14, c["ink"], 600))
-    return picture(816, y + 14, "Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 60 of processor time over "
-                                "eight threads, and 14 on the clock.", out)
+    return picture(816, y + 14, times_said(), out)
+
+
+def times_said():
+    lean, processor, clock = (round(seconds) for _, _, seconds, _ in SECONDS)
+    return f"Seconds to check all of Mathlib. Lean's kernel with one thread: {lean}. Diesis: {processor} of processor time over eight threads, and {clock} on the clock."
 
 
 def bars(c, title, rows, whole, footer, said):

@@ -243,18 +243,21 @@ CheckResult result = ProofChecker.Check("proof.ndjson",
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mathlib-dark.svg">
-  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 60 of processor time over eight threads, and 14 on the clock." src="docs/images/mathlib-light.svg" width="816">
+  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 59 of processor time over eight threads, and 13 on the clock." src="docs/images/mathlib-light.svg" width="816">
 </picture>
 
+<a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>
+
+<!-- the Arena: written by scripts/update-reports.py -->
 Both are official results of the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on
 Lean 4.38.0-rc1 and the same type of machine, from runs on different days:
-[Diesis 2.0.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575477) on 27 December 2026,
-[Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December.
+[Diesis 2.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103) on 28 December 2026,
+[Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December 2026.
 
-<a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>In that Arena,
-**Diesis 2.1.0 placed 5th of 44** on 31 December and gave the expected verdict on all 503 tests that have one. The first
-four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
+In that Arena, **Diesis 2.1.0 placed 5th of 44** on 1 January 2027 and gave the expected verdict on all 503 tests that have one.
+The first four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
 [The ranking and all figures](docs/arena.md)
+<!-- end of the Arena -->
 
 <a id="what-it-tells-you-and-what-it-does-not"></a>
 

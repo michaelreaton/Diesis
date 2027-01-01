@@ -1,21 +1,20 @@
 # Results in the Lean Kernel Arena
 
-**Diesis 2.1.0 placed 5th of 44** in the [31 December 2026 Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/52930826364).
-It gave the expected verdict on all 503 tests that have one: it accepted
-every valid file, rejected every invalid one and declined none. It checked
-Mathlib on Lean 4.38.0-rc1 in **13.32 seconds** using eight workers.
-
 **Please update from any earlier version.** Up to 1.7.0, Diesis gives a wrong verdict on some tests that
 the Arena added on 24 December 2026: it accepts four invalid files, three of which prove `False`.
 See [what was wrong](changes.md#changes-in-171). 1.7.1 to 1.7.3 still accept some other invalid files made by
 hand, which [1.7.4 refuses](changes.md#changes-in-174). 2.0.0 to 2.1.1 accept a proof of `False` from a large file made for it when several
 workers check it, which [2.2.0 refuses](changes.md#changes-in-220). No test of the Arena is such a file.
 
+<!-- the Arena: written by scripts/update-reports.py -->
+**Diesis 2.1.0 placed 5th of 44** in the [1 January 2027 Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643).
+It gave the expected verdict on all 503 tests that have one: it accepted
+every valid file, rejected every invalid one and declined none. It checked
+Mathlib on Lean 4.38.0-rc1 in **13.32 seconds** using eight workers.
+
 ## Published Mathlib results
 
-Diesis 2.1.0 used 3.7% fewer retired instructions on Mathlib than
-[2.0.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575477),
-which used 86.43 billion and took 13.53 seconds, and it needs less memory: 8.91 GiB after 9.56 GiB.
+[Diesis 2.0.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575477) used 86.43 billion retired instructions on Mathlib, took 13.53 seconds and needed 9.56 GiB.
 
 | Rank | Checker | Wrong verdicts | Retired instructions | Wall time | CPU time | Peak RSS |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -25,14 +24,14 @@ which used 86.43 billion and took 13.53 seconds, and it needs less memory: 8.91 
 | 4 | [bee-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/51815458526/job/160190786555) | 0 | 73.98 billion | 65.27 s | 64.61 s | 10.90 GiB |
 | 5 | [**Diesis 2.1.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103) | 0 | **83.25 billion** | **13.32 s** | 59.28 s | 8.91 GiB |
 | 6 | [doppio](https://github.com/leanprover/lean-kernel-arena/actions/runs/51665606787/job/159705844070) | 0 | 99.10 billion | 60.68 s | 59.77 s | 10.66 GiB |
-| 33 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 0 | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
+| 35 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 0 | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
 
 The table shows the first six places and Lean’s own kernel. The
 [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
 wrongly accepted proofs, then by wrongly rejected ones, then by Mathlib
 instructions. It converts the count to virtual CPU time at six billion instructions per second.
 By wall time on Mathlib, Diesis is 11th among those without a wrong verdict, and
-[pluplu](https://github.com/leanprover/lean-kernel-arena/actions/runs/52647369394/job/162924543036) is first, with 5.10 seconds.
+[pluplu](https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643/job/164315546785) is first, with 3.33 seconds.
 
 ## Diesis 2.1.0 by workload
 
@@ -55,6 +54,8 @@ seven. There were no declines or timeouts.
 On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103),
 the kernel checked 812,809 declarations and admitted four axioms after
 checking their types. It reported zero failures and zero budget declines.
+<!-- end of the Arena -->
+
 The [experiment log](history/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 

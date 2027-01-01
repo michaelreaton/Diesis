@@ -1,5 +1,7 @@
 """Run with python3 -B scripts/test_check_reports.py."""
 
+import json
+import re
 import runpy
 import shutil
 import tempfile
@@ -8,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 reports = runpy.run_path(str(Path(__file__).with_name("check-reports.py")))
+update = runpy.run_path(str(Path(__file__).with_name("update-reports.py")))
 VERSION = "9.9.9"
 
 
@@ -16,8 +19,8 @@ class ReportTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
-        pictures = [f"docs/images/{name}-{theme}.svg" for name in ("progress", "kernel") for theme in ("light", "dark")]
-        for name in (reports["README"], reports["PROGRESS"], reports["BUGS"], reports["DRAW"], *reports["PROJECTS"], *pictures):
+        pictures = [f"docs/images/{name}-{theme}.svg" for name in ("progress", "kernel", "mathlib") for theme in ("light", "dark")]
+        for name in (reports["README"], reports["PROGRESS"], reports["BUGS"], reports["DRAW"], update["ARENA"], "docs/arena.md", "docs/nuget.md", "docs/github-action.md", *reports["PROJECTS"], *pictures):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.root / name)
 
@@ -57,14 +60,30 @@ class ReportTests(unittest.TestCase):
                          {reports["PROGRESS"], reports["README"], "docs/images/kernel-light.svg", "docs/images/kernel-dark.svg"})
 
     def test_a_release_needs_reports_of_its_own(self):
-        for project in reports["PROJECTS"]:
-            path = self.root / project
-            text = path.read_text(encoding="utf-8")
-            path.write_text(text.replace(text.split("<Version>")[1].split("</Version>")[0], VERSION, 1), encoding="utf-8")
+        update["write"](self.root, list(update["version_pages"](self.root, VERSION)))
         self.assertEqual(self.wrong(), [])
         wrong = self.wrong(release=True)
         for name, word in ((reports["PROGRESS"], "counted"), (reports["BUGS"], "looked"), (reports["DRAW"], "picture")):
             self.assertTrue(any(w.startswith(name) and word in w and VERSION in w for w in wrong), (name, wrong))
+
+    def test_a_figure_of_the_arena_cannot_be_changed_by_hand(self):
+        figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))
+        place = f"placed {update['ordinal'](figures['place'])} of"
+        for name in ("README.md", "docs/arena.md", "docs/nuget.md"):
+            self.change(name, place, "placed 1st of")
+        self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/arena.md", "docs/nuget.md"])
+
+    def test_the_picture_of_the_times_has_the_figures_of_the_arena(self):
+        figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))
+        figures["workloads"]["Mathlib"]["wall"] += 10
+        (self.root / update["ARENA"]).write_text(json.dumps(figures), encoding="utf-8")
+        self.assertEqual({w.split(":")[0] for w in self.wrong()}, {"README.md", "docs/arena.md", "docs/nuget.md", "docs/images/mathlib-light.svg", "docs/images/mathlib-dark.svg"})
+
+    def test_every_example_names_the_version_of_the_packages(self):
+        for name in ("README.md", "docs/github-action.md"):
+            path = self.root / name
+            path.write_text(re.sub(r"Diesis@v\d+\.\d+\.\d+", "Diesis@v1.0.0", path.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        self.assertEqual([w.split(":")[0] for w in self.wrong()], ["README.md", "docs/github-action.md"])
 
     def test_the_packages_have_one_version(self):
         text = (self.root / reports["PROJECTS"][0]).read_text(encoding="utf-8")
