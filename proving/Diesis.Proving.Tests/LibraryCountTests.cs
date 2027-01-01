@@ -35,9 +35,144 @@ public sealed class LibraryCountTests
         Assert.Equal(methods.Length, all.Select(static line => line.Split('\t')[1]).Distinct().Count());
         foreach (Outcome outcome in (Outcome[])[Outcome.Model, Outcome.Condition, Outcome.Generic, Outcome.Refused]) Assert.Contains(all, line => line.StartsWith($"{outcome}\t", StringComparison.Ordinal));
         Assert.All(all, static line => Assert.Equal(line.StartsWith("Refused\t", StringComparison.Ordinal), line.Split('\t')[^1].Length > 0));
-        string[] open = [.. methods.Where(static m => m.IsOpen).Select(static m => m.Display)];
-        Assert.All(all.Where(static line => line.StartsWith("Generic\t", StringComparison.Ordinal)), line => Assert.Contains(line.Split('\t')[1].Split(' ', 2)[1], open));
-        Assert.All(all.Where(static line => line.StartsWith("Model\t", StringComparison.Ordinal)), line => Assert.DoesNotContain(line.Split('\t')[1].Split(' ', 2)[1], open));
+        Assert.Equal(methods.Where(static m => m.IsOpen).Select(static m => m.Display).Order(StringComparer.Ordinal),
+            all.Where(static line => line.StartsWith("Generic\t", StringComparison.Ordinal)).Select(static line => line.Split('\t')[1].Split(' ', 2)[1]).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Some generic methods have something else too that no model has, and the translator names whichever it meets first. That must not decide what they count as.</summary>
+    [Fact]
+    public void Every_open_method_is_generic_whatever_else_would_stop_it()
+    {
+        string json = Path.Combine(Dotnet, "System.Text.Json.dll");
+        using CodeLibrary library = CodeLibrary.Beside(json, Dotnet);
+        CilMethod[] open = [.. Methods(library.Open(json)).Where(static m => m.IsOpen && m.TypeName == "System.Text.Json.Serialization.Metadata.JsonMetadataServices")];
+        Assert.Contains(open, static m => Assert.Throws<NotModeledException>(() => new CodeModels().AddWithCondition(m)).Construct != "a generic method or type without its type arguments");
+        Assert.All(open, static m => Assert.Equal((Outcome.Generic, ""), LibraryCount.Ask(m)));
+    }
+
+    [Fact]
+    public void A_model_under_a_condition_and_one_without_are_told_apart()
+    {
+        using CodeLibrary library = CodeLibrary.Beside(Library, Dotnet);
+        CilMethod[] all = [.. Methods(library.Open(Library)).Where(static m => m.TypeName == "Diesis.Samples.PutBack")];
+        Assert.Equal((Outcome.Condition, ""), LibraryCount.Ask(all.Single(static m => m.Name == "Between")));
+        Assert.Equal((Outcome.Model, ""), LibraryCount.Ask(all.Single(static m => m.Name == "Set")));
+    }
+
+    /// <summary>The translator refuses what it cannot follow, and then the count would only be smaller.</summary>
+    [Fact]
+    public void A_library_that_cannot_be_read_ends_the_count()
+    {
+        string folder = Directory.CreateTempSubdirectory("diesis-count-").FullName, framework = Directory.CreateDirectory(Path.Combine(folder, "dotnet")).FullName;
+        try
+        {
+            string copy = Path.Combine(folder, "Diesis.Samples.dll"), report = Path.Combine(folder, "report.tsv"), beside = Path.Combine(folder, "Beside.dll"), ofDotnet = Path.Combine(framework, "Beside.dll");
+            File.Copy(Library, copy);
+            LibraryCount.LookBeside(copy, framework);
+            foreach (string bad in (string[])[beside, ofDotnet])
+            {
+                File.WriteAllText(bad, "no library");
+                Assert.StartsWith($"{bad} cannot be read", Assert.Throws<InvalidDataException>(() => new LibraryCount(copy, framework, report).Run(0, Parts)).Message, StringComparison.Ordinal);
+                Assert.False(File.Exists(report));
+                File.Delete(bad);
+            }
+            // .NET for Windows has files with this ending that are no libraries of .NET. Beside a library there is none that was not asked for.
+            byte[] native = WithoutMetadata(File.ReadAllBytes(Library));
+            File.WriteAllBytes(ofDotnet, native);
+            LibraryCount.LookBeside(copy, framework);
+            File.WriteAllBytes(beside, native);
+            Assert.Throws<InvalidDataException>(() => LibraryCount.LookBeside(copy, framework));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_method_whose_library_cannot_be_read_any_more_is_a_fault_and_not_refused()
+    {
+        string bad = Path.GetTempFileName();
+        try
+        {
+            using var library = new CodeLibrary(_ => bad);
+            CilMethod method = Methods(library.Open(Library)).First(static m => m.TypeName == "Diesis.Samples.PutBack" && m.Name == "Between");
+            (Outcome outcome, string about) = LibraryCount.Ask(method);
+            Assert.Equal(Outcome.Broken, outcome);
+            Assert.Contains("the unreadable assembly ", about, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(bad);
+        }
+    }
+
+    /// <summary>The answers of two parts in one report would be counted in both.</summary>
+    [Fact]
+    public void A_report_of_another_part_is_not_continued()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 1, Parts)}"]);
+            foreach ((int part, int parts) in ((int, int)[])[(0, Parts), (1, Parts + 1)])
+                Assert.Contains("another part", Assert.Throws<InvalidDataException>(() => new LibraryCount(Library, Dotnet, path).Run(part, parts)).Message, StringComparison.Ordinal);
+            // The comparison with .NET has the same report.
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 200, null, 1, Parts)}"]);
+            Assert.Contains("another part", Assert.Throws<InvalidDataException>(() => new LibraryCheck(Library, path, 200).Run(0, Parts)).Message, StringComparison.Ordinal);
+            Assert.Single(File.ReadAllLines(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("begin\t1 A()\nModel\t1 A()\t0\t0\t\nModel\t1 A()\t0\t0\t\n")]
+    [InlineData("begin\t1 A()\nModel\t1 A()\t0\t0\t\nbegin\t1 A()\n")]
+    [InlineData("begin\t1 A()\nbegin\t2 B()\nModel\t2 B()\t0\t0\t\n")]
+    [InlineData("Model\t1 A()\t0\t0\t\n")]
+    [InlineData("begin\t1 A()\nModel\t2 B()\t0\t0\t\n")]
+    [InlineData("begin\t1 A()\nModel\t1 A()\n")]
+    [InlineData("begin\t1 A()\nModel\t1 A()\t0\t0\t\nbegin\t2")]
+    public void A_report_in_which_a_method_has_not_one_start_and_one_answer_is_not_continued(string lines)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "about\tx\n" + lines);
+            Assert.Throws<InvalidDataException>(() => new Report(path, "x"));
+            Assert.Equal("about\tx\n" + lines, File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void The_sum_of_a_count_says_that_nothing_was_run()
+    {
+        string counted = Path.GetTempFileName(), run = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllLines(counted, ["about\tx", .. ((string[])["Model", "Model", "Model", "Condition", "Condition", "Generic", "Refused"]).SelectMany(static (kind, i) => (string[])[$"begin\t{i} A()", $"{kind}\t{i} A()\t0\t0\t"])]);
+            File.WriteAllLines(run, ["about\tx", "begin\t1 A()", "Same\t1 A()\t5\t0\t", "begin\t2 A()", "Refused\t2 A()\t0\t0\ta box"]);
+            using var said = new StringWriter();
+            Report.Sum([counted], said);
+            Assert.StartsWith("7 methods, 5 with a model, 2 of them under a condition. None was run", said.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("Why", said.ToString(), StringComparison.Ordinal);
+            using var ran = new StringWriter();
+            Report.Sum([run], ran);
+            Assert.StartsWith("2 methods, 1 with a model, 1 of them run and compared", ran.ToString(), StringComparison.Ordinal);
+            Assert.Throws<InvalidDataException>(() => Report.Sum([counted, run], ran));
+        }
+        finally
+        {
+            File.Delete(counted);
+            File.Delete(run);
+        }
     }
 
     /// <summary>The parts are counted in processes of their own, on several machines.</summary>
@@ -69,7 +204,7 @@ public sealed class LibraryCountTests
         {
             string[] all = Counted.Value;
             string first = all[0].Split('\t')[1];
-            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet)}", $"begin\t{first}"]);
+            File.WriteAllLines(path, [$"about\t{LibraryCheck.Subject(Library, 0, Dotnet, 0, Parts)}", $"begin\t{first}"]);
             new LibraryCount(Library, Dotnet, path).Run(0, Parts);
             Assert.Equal([$"{first}: the process ended while the method ran"], Report.Faults(path));
             Assert.Equal(all.Skip(1), Answers(path).Skip(1));
@@ -106,6 +241,17 @@ public sealed class LibraryCountTests
         Assembly read = new AssemblyLoadContext("elsewhere").LoadFromAssemblyPath(Library);
         Assert.Empty(LibraryCount.Strangers([typeof(object).Assembly, typeof(LibraryCount).Assembly, typeof(CodeModels).Assembly]));
         Assert.Equal([made.FullName!, read.FullName!], LibraryCount.Strangers([typeof(object).Assembly, made, typeof(CodeModels).Assembly, read]));
+    }
+
+    private static IEnumerable<CilMethod> Methods(CodeAssembly assembly)
+        => assembly.Metadata.TypeDefinitions.Where(t => !assembly.IsMadeByCompiler(t)).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler);
+
+    /// <summary>A library whose header does not say any more where the part for .NET is, as in a program for the processor.</summary>
+    private static byte[] WithoutMetadata(byte[] library)
+    {
+        int optional = BitConverter.ToInt32(library, 0x3c) + 24, directories = optional + (BitConverter.ToUInt16(library, optional) == 0x20b ? 112 : 96);
+        library.AsSpan(directories + (14 * 8), 8).Clear();
+        return library;
     }
 
     private static string[] Count(int part, int parts, Action<CilMethod>? asked = null, Action<string>? look = null)

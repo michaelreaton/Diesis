@@ -12,7 +12,7 @@ namespace Diesis.Proving.Agreement;
 /// <summary>
 /// For each method of an assembly that has a model: makes inputs, runs the method and follows the model, and compares the result, the exception and what was written. Nobody writes a test for that.
 /// <c>check ASSEMBLY REPORT PART PARTS [INPUTS]</c> adds one line for each method to the report, and goes on where an earlier run of the same part has ended, also when a method took the process with it.
-/// <c>sum REPORT...</c> counts.
+/// <c>sum REPORT...</c> adds up the reports of either kind.
 /// <c>count ASSEMBLY FRAMEWORK REPORT PART PARTS</c> runs nothing: it only asks which methods have a model, as <c>proving/scripts/count-models.py</c> needs it. It ends with 1 when there is a method without an answer.
 /// </summary>
 internal static class Program
@@ -47,8 +47,15 @@ internal static class Program
     {
         if (args is ["sum", .. string[] reports])
         {
-            Report.Sum(reports, Console.Out);
-            return 0;
+            try
+            {
+                Report.Sum(reports, Console.Out);
+                return 0;
+            }
+            catch (InvalidDataException mixed)
+            {
+                return Say(mixed);
+            }
         }
         if (args is ["count", string counted, string framework, string answers, string first, string all])
         {

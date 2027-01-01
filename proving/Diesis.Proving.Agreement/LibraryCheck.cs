@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -58,7 +59,7 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
     public bool Run(int part, int parts)
     {
         TimeSpan begun = Environment.CpuUsage.TotalTime;
-        using var found = new Report(report, Subject(path, inputs));
+        using var found = new Report(report, Subject(path, inputs, null, part, parts));
         using var library = new CodeLibrary(name => Find(Path.GetDirectoryName(path)!, name));
         CodeAssembly assembly = library.Open(path);
         // The core library is there already, and there is only one.
@@ -80,11 +81,13 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
         return true;
     }
 
-    /// <summary>A hash of what the answers depend on: the assembly and the libraries beside it, this program, its .NET, and how many inputs there are.</summary>
+    /// <summary>What the answers depend on: a hash of the assembly and the libraries beside it, of this program, its .NET, and how many inputs there are. And which part of the types it is, because the answers of two parts in one report would be counted twice.</summary>
     /// <param name="path">The assembly.</param>
     /// <param name="inputs">How many inputs each method gets.</param>
     /// <param name="framework">The folder with the libraries of .NET, when they are not those of the .NET that runs this.</param>
-    internal static string Subject(string path, int inputs, string? framework = null)
+    /// <param name="part">Which part of the types.</param>
+    /// <param name="parts">Of how many.</param>
+    internal static string Subject(string path, int inputs, string? framework = null, int part = 0, int parts = 1)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (Type of in (Type[])[typeof(LibraryCheck), typeof(CompiledCodeSupport), typeof(object)]) hash.AppendData(of.Module.ModuleVersionId.ToByteArray());
@@ -97,7 +100,7 @@ internal sealed class LibraryCheck(string path, string report, int inputs, strin
             using FileStream open = File.OpenRead(file);
             hash.AppendData(SHA256.HashData(open));
         }
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+        return string.Create(CultureInfo.InvariantCulture, $"{Convert.ToHexStringLower(hash.GetHashAndReset())} {part} {parts}");
     }
 
     private (Outcome Outcome, int Runs, int Shared, string About) Check(CodeAssembly assembly, Assembly loaded, CilMethod method)

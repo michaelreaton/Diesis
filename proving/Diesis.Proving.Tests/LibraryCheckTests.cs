@@ -120,7 +120,7 @@ public sealed class LibraryCheckTests
             File.Copy(made, library);
             File.WriteAllText(beside, "1");
             string subject = LibraryCheck.Subject(library, 200);
-            File.WriteAllText(report, $"about\t{subject}\nSame\t1 First()\t5\t0\t\n");
+            File.WriteAllText(report, $"about\t{subject}\nbegin\t1 First()\nSame\t1 First()\t5\t0\t\n");
             Assert.Equal(subject, LibraryCheck.Subject(library, 200));
             Assert.NotEqual(subject, LibraryCheck.Subject(library, 100));
             File.WriteAllText(beside, "2");
@@ -131,7 +131,7 @@ public sealed class LibraryCheckTests
 
             using (var same = new Report(report, subject)) Assert.True(same.IsDone("1 First()"));
             string[] lines = File.ReadAllLines(report);
-            Assert.Equal(2, lines.Length);
+            Assert.Equal(3, lines.Length);
             Assert.Contains("is about another build", Assert.Throws<InvalidDataException>(() => new LibraryCheck(made, report, 200).Run(0, 1)).Message, StringComparison.Ordinal);
             // One from before there was a first line about it.
             File.WriteAllLines(report, lines.Skip(1));
