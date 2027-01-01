@@ -113,6 +113,8 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // A handle is an address, and no number may be taken for one.
         if (type == typeof(DependentHandle)) return random.Next(3) == 0 ? default(DependentHandle) : new DependentHandle(Value(typeof(object), depth + 1), Value(typeof(object), depth + 1));
         if (type == typeof(GCHandle)) return default(GCHandle);
+        // That of a type, or the one that stands for none.
+        if (type == typeof(RuntimeTypeHandle)) return random.Next(3) switch { 0 => default(RuntimeTypeHandle), 1 => typeof(string).TypeHandle, _ => typeof(int[]).TypeHandle };
         // Its fields are not free: .NET has one way only for each number.
         if (type == typeof(BigInteger))
         {

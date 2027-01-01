@@ -31,14 +31,6 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         typeof(AnyClassSamples.MarkedTwice<string>), typeof(AnyClassSamples.MarkedTwice<object>),
     ];
 
-    /// <summary>Methods whose model is lost for some inputs, with the reason. For all others it has to say what happens.</summary>
-    private static readonly Dictionary<string, string> s_lost = new()
-    {
-        ["Put"] = OtherElements, ["PlaceIn"] = OtherElements, ["PutAsObject"] = OtherElements,
-    };
-
-    private const string OtherElements = "an array of a class below stands where one of its base class is asked for, so .NET looks at what is stored";
-
     /// <summary>The types that inputs are made of.</summary>
     private static readonly Type[] s_samples = [.. typeof(AnyClassSamples).Assembly.GetTypes().Where(static t => t.FullName!.StartsWith(typeof(AnyClassSamples).FullName!, StringComparison.Ordinal))];
 
@@ -71,9 +63,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         }
         // With one class, a model for that class would do.
         Assert.True(classes > 1, $"{classes} choices of classes could be compared");
-        Assert.True(lost.Count == 0 || s_lost.ContainsKey(name), $"the same {same} times, and lost {lost.Count} times:\n{string.Join('\n', lost)}");
-        // A reason that is not one any more leaves the list.
-        Assert.True(lost.Count > 0 || !s_lost.ContainsKey(name), "the model is lost no more");
+        Assert.True(lost.Count == 0, $"the same {same} times, and lost {lost.Count} times:\n{string.Join('\n', lost)}");
     }
 
     [Theory, MemberData(nameof(NamesForStructs))]

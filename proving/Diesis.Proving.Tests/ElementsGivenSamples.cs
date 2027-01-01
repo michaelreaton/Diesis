@@ -14,18 +14,18 @@ internal static class ElementsGivenSamples
 {
     // ---- arrays that nobody else has -------------------------------------------------------
 
-    private static Link OfOwn(int number)
+    private static ClassesGivenSamples.Link OfOwn(int number)
     {
-        Link[] all = [new One(), new Two()];
+        ClassesGivenSamples.Link[] all = [new One(), new Two()];
         return all[number % 2];
     }
 
     public static int NumberOfOwn(int number) => OfOwn(number).Number;
 
-    private static Link OfChanged(int number)
+    private static ClassesGivenSamples.Link OfChanged(int number)
     {
-        Link[] all = [new One(), new One()];
-        ref Link place = ref all[1];
+        ClassesGivenSamples.Link[] all = [new One(), new One()];
+        ref ClassesGivenSamples.Link place = ref all[1];
         if (number > 0) place = new Two();
         Interlocked.Exchange(ref all[0], new Three());
         return all[number % 2];
@@ -33,27 +33,27 @@ internal static class ElementsGivenSamples
 
     public static int NumberOfChanged(int number) => OfChanged(number).Number;
 
-    private static Link[] Made() => [new One(), new Two()];
+    private static ClassesGivenSamples.Link[] Made() => [new One(), new Two()];
 
     /// <summary>It is made for whoever calls the method, and they write there as well.</summary>
-    private static Link OfMade(int number)
+    private static ClassesGivenSamples.Link OfMade(int number)
     {
-        Link[] all = Made();
+        ClassesGivenSamples.Link[] all = Made();
         if (number > 2) all[0] = new Three();
         return all[number % 2];
     }
 
     public static int NumberOfMade(int number) => OfMade(number).Number;
 
-    private static readonly Link[] s_all = [new One(), new Three()];
+    private static readonly ClassesGivenSamples.Link[] s_all = [new One(), new Three()];
 
-    private static Link OfField(int number) => s_all[number % 2];
+    private static ClassesGivenSamples.Link OfField(int number) => s_all[number % 2];
 
     public static int NumberOfField(int number) => OfField(number).Number;
 
     public sealed class Row
     {
-        private Link?[] _links = new Link?[1];
+        private ClassesGivenSamples.Link?[] _links = new ClassesGivenSamples.Link?[1];
         private int _count;
 
         public void Add(int number)
@@ -62,7 +62,7 @@ internal static class ElementsGivenSamples
             _links[_count++] = number % 2 == 0 ? new Two() : new Three();
         }
 
-        private Link? First() => _links[0];
+        private ClassesGivenSamples.Link? First() => _links[0];
 
         public int FirstNumber() => First()!.Number;
     }
@@ -76,20 +76,20 @@ internal static class ElementsGivenSamples
 
     // ---- arrays that somebody else has -----------------------------------------------------
 
-    private static void Fill(Link[] all) => all[0] = new Two();
+    private static void Fill(ClassesGivenSamples.Link[] all) => all[0] = new Two();
 
-    private static Link OfFilled()
+    private static ClassesGivenSamples.Link OfFilled()
     {
-        Link[] all = [new One()];
+        ClassesGivenSamples.Link[] all = [new One()];
         Fill(all);
         return all[0];
     }
 
     public static int NumberOfFilled() => OfFilled().Number;
 
-    private static Link OfSpan()
+    private static ClassesGivenSamples.Link OfSpan()
     {
-        Link[] all = [new One(), new One()];
+        ClassesGivenSamples.Link[] all = [new One(), new One()];
         all.AsSpan()[1] = new Two();
         return all[1];
     }
@@ -97,39 +97,39 @@ internal static class ElementsGivenSamples
     public static int NumberOfSpan() => OfSpan().Number;
 
     /// <summary>The reference is to the first element, and the second one is written.</summary>
-    private static Link BehindFirst()
+    private static ClassesGivenSamples.Link BehindFirst()
     {
-        Link[] all = [new One(), new One()];
+        ClassesGivenSamples.Link[] all = [new One(), new One()];
         Unsafe.Add(ref all[0], 1) = new Two();
         return all[1];
     }
 
     public static int NumberBehindFirst() => BehindFirst().Number;
 
-    private static Link OfAllFrom()
+    private static ClassesGivenSamples.Link OfAllFrom()
     {
-        Link[] all = [new One(), new One()];
+        ClassesGivenSamples.Link[] all = [new One(), new One()];
         MemoryMarshal.CreateSpan(ref all[0], 2)[1] = new Two();
         return all[1];
     }
 
     public static int NumberOfAllFrom() => OfAllFrom().Number;
 
-    private static Link OfCast()
+    private static ClassesGivenSamples.Link OfCast()
     {
-        Link[] all = [new One()];
+        ClassesGivenSamples.Link[] all = [new One()];
         object same = all;
-        ((Link[])same)[0] = new Two();
+        ((ClassesGivenSamples.Link[])same)[0] = new Two();
         return all[0];
     }
 
     public static int NumberOfCast() => OfCast().Number;
 
     /// <summary>The array of the one array stands in the other one.</summary>
-    private static Link OfInner()
+    private static ClassesGivenSamples.Link OfInner()
     {
-        Link[] all = [new One()];
-        Link[][] rows = [all];
+        ClassesGivenSamples.Link[] all = [new One()];
+        ClassesGivenSamples.Link[][] rows = [all];
         rows[0][0] = new Two();
         return all[0];
     }
@@ -138,10 +138,10 @@ internal static class ElementsGivenSamples
 
     public sealed class Open
     {
-        private readonly Link[] _shown = [new One()];
-        private readonly Link[] _kept;
-        private readonly Link[] _same;
-        private Link[] _lent = [new One()];
+        private readonly ClassesGivenSamples.Link[] _shown = [new One()];
+        private readonly ClassesGivenSamples.Link[] _kept;
+        private readonly ClassesGivenSamples.Link[] _same;
+        private ClassesGivenSamples.Link[] _lent = [new One()];
 
         public Open()
         {
@@ -149,13 +149,13 @@ internal static class ElementsGivenSamples
             _same = _kept;
         }
 
-        public Link[] Shown() => _shown;
+        public ClassesGivenSamples.Link[] Shown() => _shown;
 
-        private Link OfShown() => _shown[0];
+        private ClassesGivenSamples.Link OfShown() => _shown[0];
 
         public int NumberOfShown() => OfShown().Number;
 
-        private Link OfKept() => _kept[0];
+        private ClassesGivenSamples.Link OfKept() => _kept[0];
 
         public int NumberOfKept()
         {
@@ -163,9 +163,9 @@ internal static class ElementsGivenSamples
             return OfKept().Number;
         }
 
-        private Link OfLent() => _lent[0];
+        private ClassesGivenSamples.Link OfLent() => _lent[0];
 
-        private static void Change(ref Link[] all) => all[0] = new Two();
+        private static void Change(ref ClassesGivenSamples.Link[] all) => all[0] = new Two();
 
         public int NumberOfLent()
         {
@@ -187,31 +187,31 @@ internal static class ElementsGivenSamples
 
     // ---- places ------------------------------------------------------------------------------
 
-    private static bool Find(int number, out Link one)
+    private static bool Find(int number, out ClassesGivenSamples.Link one)
     {
         one = new One();
         return Look(number, ref one);
     }
 
-    private static bool Look(int number, ref Link one)
+    private static bool Look(int number, ref ClassesGivenSamples.Link one)
     {
         if (number % 2 == 0) return false;
         one = new Three();
         return true;
     }
 
-    private static Link Found(int number)
+    private static ClassesGivenSamples.Link Found(int number)
     {
-        if (!Find(number, out Link one)) one.Itself();
+        if (!Find(number, out ClassesGivenSamples.Link one)) one.Itself();
         return one;
     }
 
     public static int NumberOfFound(int number) => Found(number).Number;
 
-    private static Link OfEither(int number)
+    private static ClassesGivenSamples.Link OfEither(int number)
     {
-        Link one = new One(), other = new One();
-        ref Link place = ref number % 2 == 0 ? ref one : ref other;
+        ClassesGivenSamples.Link one = new One(), other = new One();
+        ref ClassesGivenSamples.Link place = ref number % 2 == 0 ? ref one : ref other;
         place = new Two();
         return one;
     }
@@ -220,45 +220,45 @@ internal static class ElementsGivenSamples
 
     public interface IFinds
     {
-        void Find(out Link one);
+        void Find(out ClassesGivenSamples.Link one);
     }
 
     public sealed class FindsTwo : IFinds
     {
-        void IFinds.Find(out Link one) => one = new Two();
+        void IFinds.Find(out ClassesGivenSamples.Link one) => one = new Two();
     }
 
-    private static Link FoundBy()
+    private static ClassesGivenSamples.Link FoundBy()
     {
         IFinds by = new FindsTwo();
-        by.Find(out Link one);
+        by.Find(out ClassesGivenSamples.Link one);
         return one;
     }
 
     public static int NumberOfFoundBy() => FoundBy().Number;
 
-    private static ref Link Same(ref Link one) => ref one;
+    private static ref ClassesGivenSamples.Link Same(ref ClassesGivenSamples.Link one) => ref one;
 
     /// <summary>The method gives back the place that it was given, and it is written there.</summary>
-    private static Link OfSame()
+    private static ClassesGivenSamples.Link OfSame()
     {
-        Link one = new One();
+        ClassesGivenSamples.Link one = new One();
         Same(ref one) = new Two();
         return one;
     }
 
     public static int NumberOfSame() => OfSame().Number;
 
-    private ref struct Kept(ref Link one)
+    private ref struct Kept(ref ClassesGivenSamples.Link one)
     {
-        private readonly ref Link _one = ref one;
+        private readonly ref ClassesGivenSamples.Link _one = ref one;
 
-        public readonly void Set(Link other) => _one = other;
+        public readonly void Set(ClassesGivenSamples.Link other) => _one = other;
     }
 
-    private static Link OfKeptPlace()
+    private static ClassesGivenSamples.Link OfKeptPlace()
     {
-        Link one = new One();
+        ClassesGivenSamples.Link one = new One();
         new Kept(ref one).Set(new Two());
         return one;
     }
@@ -266,9 +266,9 @@ internal static class ElementsGivenSamples
     public static int NumberOfKeptPlace() => OfKeptPlace().Number;
 
     /// <summary>What is in an element hangs on what is in the array itself.</summary>
-    private static Link OfMoved()
+    private static ClassesGivenSamples.Link OfMoved()
     {
-        Link[] all = [new One(), new Two()];
+        ClassesGivenSamples.Link[] all = [new One(), new Two()];
         all[0] = all[1];
         return all[0];
     }
@@ -276,10 +276,10 @@ internal static class ElementsGivenSamples
     public static int NumberOfMoved() => OfMoved().Number;
 
     /// <summary>No model speaks of a reference that is taken for one to another class.</summary>
-    internal static Link OfOtherType()
+    internal static ClassesGivenSamples.Link OfOtherType()
     {
-        Link one = new One();
-        Unsafe.As<Link, object>(ref one) = new Two();
+        ClassesGivenSamples.Link one = new One();
+        Unsafe.As<ClassesGivenSamples.Link, object>(ref one) = new Two();
         return one;
     }
 
@@ -289,18 +289,18 @@ internal static class ElementsGivenSamples
     public static int NumberOfUnwritten(int number) => Unwritten(number).Number;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Link Unwritten(int number)
+    private static ClassesGivenSamples.Link Unwritten(int number)
     {
-        Link found;
+        ClassesGivenSamples.Link found;
         if (number > 0) found = new Two();
         else Unsafe.SkipInit(out found);
         return found;
     }
 
-    public static bool IsNothingFound(int number) => Tries(number, out Link found) == (found is null);
+    public static bool IsNothingFound(int number) => Tries(number, out ClassesGivenSamples.Link found) == (found is null);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool Tries(int number, out Link found)
+    private static bool Tries(int number, out ClassesGivenSamples.Link found)
     {
         Unsafe.SkipInit(out found);
         if (number > 0) return false;

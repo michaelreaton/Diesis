@@ -1028,8 +1028,8 @@ internal sealed partial class WhoDecides
         if (call.ForClass is { } only)
         {
             CilType type = Put(only, @in);
-            on = [.. Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type)))))];
-            // No object of this class has come here yet.
+            on = [.. Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsOutside && t.Behind is { IsPlace: false } behind ? AnyClass.MayBeOne(type, behind) || MayBe(type, behind) : t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type)))))];
+            // No object of this class has come here yet. What stands behind another type can be none.
             if (on.Count == 0) return;
         }
         // A delegate runs the method only when it has come to this place.
