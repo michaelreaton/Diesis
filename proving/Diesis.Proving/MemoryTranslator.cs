@@ -1157,7 +1157,7 @@ internal sealed partial class MemoryTranslator
         {
             var there = new MemoryState(memory, state.Frame, state.Variables.Copy(), [OnObject(caught ?? _method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), exception)])
             {
-                Rows = state.Rows, Pins = state.Pins, Copied = state.Copied, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
+                Rows = state.Rows, Begin = state.Begin, Pins = state.Pins, Copied = state.Copied, Classes = type is null ? state.Classes : state.Classes.SetItem(exception, new KnownClass(type)),
             };
             ModelValue takes = caught is null ? _values.True : type is not null && (IsBelow(type, caught) || !MayBeBelow(type, caught)) ? _values.Bool(IsBelow(type, caught)) : Known(IsKind(there, exception, caught, _now), at);
             if (takes == _values.False) continue;
