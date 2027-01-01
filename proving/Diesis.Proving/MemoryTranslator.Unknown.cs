@@ -22,7 +22,7 @@ internal sealed partial class MemoryTranslator
     /// <param name="instruction">Where the call is.</param>
     /// <param name="state">What there is before it.</param>
     /// <param name="at">Where steps are written.</param>
-    /// <param name="on">The type parameter that decides which static method it is.</param>
+    /// <param name="on">The type that decides which method it is: a type parameter for a static one, or one of a library whose file is not there.</param>
     private void CallUnknown(string name, CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at, CilType? on = null)
     {
         // `new T()` in C# is a call of this method.
@@ -30,6 +30,8 @@ internal sealed partial class MemoryTranslator
         bool isNew = instruction.Operation == ILOpCode.Newobj;
         CilType type = isNew ? MemoryCode.TypeOf(called) : called.Signature.ReturnType;
         CilType[] parameters = [.. MemoryCode.ParametersOf(called).Skip(isNew ? 1 : 0).Select(static p => p.Type)];
+        // The method of a struct is given the place of it.
+        if (on is not null && !called.IsStatic) parameters[0] = _method.Assembly.Types.GetByReferenceType(on);
         if (instruction.Operation == ILOpCode.Callvirt && !called.IsStatic && given[0].Kind == StackKind.Object && !AskForObject(given[0].Single, state, ref at)) return;
         if (ArgumentsOf(parameters, given, instruction, state, ref at) is not { } arguments) return;
         // It may start a thread, and give that whatever it can reach.
@@ -40,6 +42,16 @@ internal sealed partial class MemoryTranslator
         // `new` gives an object, and one of exactly this class.
         _new.Add(result!);
         _classesOfValues.TryAdd(result!, type);
+    }
+
+    /// <summary>The methods whose address the code of this method takes.</summary>
+    private readonly Dictionary<ModelValue, CilMethod> _addressOfCode = [];
+
+    /// <summary>A call by an address that this method has taken itself.</summary>
+    private void CallMethodAt(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        if (_code.NameOfUnknown(called) is { } unknown) CallUnknown(unknown, called, given, instruction, state, ref at);
+        else CallKnown(called, given, instruction, state, ref at);
     }
 
     /// <summary>A call of the code at an address. Nobody knows which code that is.</summary>
@@ -55,6 +67,11 @@ internal sealed partial class MemoryTranslator
         var given = new MemorySlot[signature.ParameterTypes.Length + 1];
         for (int i = given.Length - 2; i >= 0; i--) given[i] = Pop(state, instruction);
         given[^1] = address;
+        if (address.Leaves is [{ } code] && _addressOfCode.TryGetValue(code, out CilMethod? known) && known.IsStatic && known.Signature.ParameterTypes.Select(static p => p.Text).SequenceEqual(signature.ParameterTypes.Select(static p => p.Text)))
+        {
+            CallMethodAt(known, given[..^1], instruction, state, ref at);
+            return;
+        }
         CilType number = from.Types.GetPrimitiveType(PrimitiveTypeCode.IntPtr);
         if (ArgumentsOf([.. signature.ParameterTypes, number], given, instruction, state, ref at) is not { } arguments) return;
         _conditions.Add(ConditionKind.OneThread);
@@ -62,6 +79,18 @@ internal sealed partial class MemoryTranslator
         AddCall(_method, arguments, LayoutOf(signature.ReturnType, instruction), name, instruction, state, ref at);
 
         string NameOf(CilType type) => type.Is(PrimitiveTypeCode.Void) ? type.Text : from.Library.NameOf(MemoryLayouts.Unmarked(type)) ?? throw Refuse("a type that nobody can tell from others", instruction);
+    }
+
+    /// <summary>A condition of a <c>catch</c> that .NET has asked earlier, and that may have changed something. Nobody knows its answer, nor what it did with all that it has in its hands.</summary>
+    private void CallCondition(CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
+        if (!_begin.HasFlag(Beginning.IsTold)) throw new NeedsBegin(Beginning.IsTold);
+        CilType[] types = _code.GivenAt(instruction);
+        var given = new MemorySlot[types.Length];
+        for (int i = given.Length - 1; i >= 0; i--) given[i] = Pop(state, instruction);
+        if (ArgumentsOf(types, given, instruction, state, ref at) is not { } arguments) return;
+        _conditions.Add(ConditionKind.OneThread);
+        AddCall(_method, arguments, LayoutOf(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Boolean), instruction), "the condition of a catch", instruction, state, ref at);
     }
 
     /// <summary>The types of .NET whose methods work only with the numbers that they are given. None of them keeps anything, asks for the culture or runs other code.</summary>
@@ -144,7 +173,7 @@ internal sealed partial class MemoryTranslator
         if (type.Is(PrimitiveTypeCode.String)) return true;
         if (type.IsPlace || type.Text.EndsWith('*')) return type.Element is { } element && !type.Text.EndsWith('*') && IsForNobodyElse(element, depth + 1);
         MemoryLayout layout = _layouts.Of(type);
-        if (layout.IsObject || depth > 4) return false;
+        if (layout.IsObject || layout.IsUnknown || depth > 4) return false;
         return layout.Fields.Values.All(f => IsForNobodyElse(f.Layout.Type, depth + 1));
     }
 }

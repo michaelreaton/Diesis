@@ -14,6 +14,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 
 namespace Diesis.Proving.Tests;
 
@@ -51,7 +52,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     {
         if (!_objects.TryGetValue(number, out object? one)) return null;
         (string type, uint length, object?[] cells) = Read(one);
-        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one) };
+        return new RunObject(type, length, [.. cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)]) { Dimensions = DimensionsOf(one), Begin = BeginOf(one) };
     }
 
     /// <summary>For an array with several dimensions, how many elements each has, and its first index.</summary>
@@ -176,13 +177,21 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     /// <summary>
     /// The address that an array of numbers has now. Who looks at what is done with it gives an array that stays where it is. Of other objects, and of the variables of a method, nobody knows it: in one run all of them are low, in another one
-    /// high, so that whatever hangs on it is not the same in both.
+    /// high and in the opposite order, so that whatever hangs on it is not the same in both. In the first of these the parts of one object lie as far apart as they do in .NET: one can begin where another one ends.
     /// </summary>
     public ulong AddressOf(ulong number, ulong cell)
     {
-        if (cell != 0 || !_objects.TryGetValue(number, out object? one) || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes) return (seed == 1 ? 1UL << 55 : seed == 2 ? 1UL << 20 : Mixed(number, 3) >> 9) + (Mixed(number, 3) << 32 >> 32 & ~63UL) + (cell << 3);
+        object? one = _objects.GetValueOrDefault(number);
+        if (cell != 0 || one is not Array array || !LayoutOf(array.GetType().GetElementType()!).IsBytes)
+        {
+            ulong somewhere = Mix(number * 31 + cell) >> 32 & ~63UL;
+            if (seed == 1 && one is not null && HasDistance(one, cell)) return (1UL << 55) + (Mix(number) >> 32 << 20) + (ulong)DistanceOf(number, cell, 0, typeof(void))!.Value;
+            return seed switch { 1 => (1UL << 55) + somewhere, 2 => (1UL << 33) - somewhere, _ => Mixed(number * 31 + cell, 3) >> 9 & ~63UL };
+        }
         return (ulong)Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
     }
+
+    private bool HasDistance(object one, ulong cell) => one is Array || (one is not (string or Statics or Delegate) && library.MemoryLayouts.OfObject(TypeOf(one.GetType())) is var layout && cell >= layout.Begin && cell - layout.Begin < (ulong)layout.Cells.Length);
 
     public ulong TypeOf(string type) => NumberOf(TypeNamed(type) ?? throw new NotSupportedException($"the type {type}"));
 
@@ -237,10 +246,14 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
                 return arguments.Contains(null) ? null : TypeOf(type.Element!)?.MakeGenericType(arguments!);
             case CilTypeKind.Named:
                 (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
-                return AppDomain.CurrentDomain.GetAssemblies().Prepend(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
+                if (assembly.IsMissing) return TypeNamed(loaded, assembly.NameOf(handle));
+                return NearestTo(loaded).FirstOrDefault(a => !a.IsDynamic && a.ManifestModule.ModuleVersionId == assembly.ModuleId)?.ManifestModule.ResolveType(MetadataTokens.GetToken(handle));
             default: return TypeNamed(typeof(object).Assembly, type.Text);
         }
     }
+
+    /// <summary>All assemblies that are loaded. A library can be there more than once, and the one that belongs to the assembly comes first.</summary>
+    private static IEnumerable<Assembly> NearestTo(Assembly loaded) => [loaded, .. AssemblyLoadContext.GetLoadContext(loaded)?.Assemblies ?? [], .. AppDomain.CurrentDomain.GetAssemblies()];
 
     /// <summary>What a type of .NET is called in a memory.</summary>
     private string NameOf(Type type) => library.NameOf(TypeOf(type)) ?? throw new NotSupportedException($"a name for {type}");
@@ -269,7 +282,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
             }
             return parts.Contains(null) ? null : (TypeNamed(loaded, $"{name[..at]}`{parts.Count}") ?? TypeNamed(loaded, name[..at]))?.MakeGenericType([.. parts!]);
         }
-        foreach (Assembly assembly in (Assembly[])[loaded, typeof(object).Assembly, .. AppDomain.CurrentDomain.GetAssemblies()])
+        foreach (Assembly assembly in NearestTo(loaded).Prepend(typeof(object).Assembly).Prepend(loaded))
         {
             Dictionary<string, Type> named = s_named.GetValue(assembly, static a => TypesOf(a).DistinctBy(static t => t.FullName!.Replace('+', '.')).ToDictionary(static t => t.FullName!.Replace('+', '.')));
             if (named.TryGetValue(name, out Type? found)) return found;
@@ -328,6 +341,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         CilType Definition(Type of)
         {
             CodeAssembly assembly = library.Load(of.Assembly.GetName().Name!);
+            if (assembly.IsMissing) return assembly.Types.GetTypeFromDefinition(assembly.Metadata, DefinitionIn(assembly, of), of.IsValueType ? (byte)0x11 : (byte)0x12);
             if (assembly.ModuleId != of.Module.ModuleVersionId) throw new NotSupportedException($"another build of {assembly.Name}");
             return assembly.Types.GetTypeFromDefinition(assembly.Metadata, (TypeDefinitionHandle)MetadataTokens.EntityHandle(of.MetadataToken), of.IsValueType ? (byte)0x11 : (byte)0x12);
         }
@@ -343,6 +357,15 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         for (Type? one = type; one is not null; one = isStatic ? null : one.BaseType)
         {
             CodeAssembly assembly = library.Load(one.Assembly.GetName().Name!);
+            if (assembly.IsMissing)
+            {
+                foreach ((FieldDefinitionHandle handle, FieldInfo named) in NamedFields(assembly, one, isStatic))
+                {
+                    known.Add((assembly, handle), named);
+                    if (!isStatic) s_makers.TryAdd(named, type);
+                }
+                continue;
+            }
             foreach (FieldInfo field in one.GetFields((isStatic ? BindingFlags.Static : BindingFlags.Instance) | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {
                 known.Add((assembly, (FieldDefinitionHandle)MetadataTokens.EntityHandle(field.MetadataToken)), field);
@@ -517,6 +540,7 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     private void Fill(object?[] cells, int first, MemoryLayout layout, ref byte place, Type type)
     {
         if (layout.IsObject) cells[first] = new RealReference(Unsafe.As<byte, object?>(ref place));
+        else if (layout.IsUnknown) cells[first] = NumberOfMissing(ref place, type);
         else if (layout.IsBytes)
         {
             cells[first] = MemoryMarshal.CreateSpan(ref place, SizeOf(type, layout)).ToArray();
@@ -527,28 +551,36 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
     }
 
     /// <summary>How many bytes a place of a model stands behind the first one of its object. Null for one of static fields.</summary>
-    public nint? DistanceOf(ulong number, ulong cell, ulong offset)
+    /// <param name="number">The object.</param>
+    /// <param name="cell">The cell of the model.</param>
+    /// <param name="offset">So many bytes behind the beginning of the cell.</param>
+    /// <param name="to">What the place leads to. A model knows a struct by its first cell, but .NET can have the field of this cell further behind, since it puts the objects of a struct first.</param>
+    public nint? DistanceOf(ulong number, ulong cell, ulong offset, Type to)
     {
         object one = _objects[number];
         if (one is Statics) return null;
         Type type = one.GetType();
-        if (one is not Array array) return one is string ? (nint)offset + TextStart : Within(library.MemoryLayouts.OfObject(TypeOf(type)), type, (int)cell) + (nint)offset;
+        if (one is not Array array) return one is string ? (nint)offset + TextStart : Within(library.MemoryLayouts.OfObject(TypeOf(type)), type, (int)(cell - BeginOf(one)), to) + (nint)offset;
         Type element = type.GetElementType()!;
         MemoryLayout layout = LayoutOf(element);
         nint start = Unsafe.ByteOffset(ref Unsafe.As<Raw>(array).First, ref MemoryMarshal.GetArrayDataReference(array));
         if (layout.IsBytes) return start + (nint)offset;
         (ulong number, ulong rest) at = (cell / (ulong)layout.Cells.Length, cell % (ulong)layout.Cells.Length);
-        return start + ((nint)at.number * RuntimeHelpers.SizeOf(element.TypeHandle)) + (at.rest == 0 ? 0 : Within(layout, element, (int)at.rest)) + (nint)offset;
+        return start + ((nint)at.number * RuntimeHelpers.SizeOf(element.TypeHandle)) + (at.rest == 0 && element == to ? 0 : Within(layout, element, (int)at.rest, to)) + (nint)offset;
     }
 
     /// <summary>The first character of a text stands behind its length.</summary>
     private const int TextStart = 4;
 
-    private nint Within(MemoryLayout layout, Type type, int cell)
+    private nint Within(MemoryLayout layout, Type type, int cell, Type to)
     {
         if (layout.Fields.Count == 0) return 0;
+        // All elements of an [InlineArray] are one field.
+        int each = layout.Times is { } times ? layout.Cells.Length / times : 0, before = each > 0 ? cell / each : 0;
+        cell -= before * each;
         (KeyValuePair<(CodeAssembly, FieldDefinitionHandle), MemoryField> found, FieldInfo field) = layout.Fields.Where(f => f.Value.Cell <= cell && cell < f.Value.Cell + f.Value.Layout.Cells.Length).Select(f => (f, FieldsOf(type, isStatic: false)[f.Key])).First();
-        return OffsetOf(field) - found.Value.Offset + (found.Value.Layout.Cells.Length == 1 ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell));
+        bool isThere = found.Value.Layout.Cells.Length == 1 || (cell == found.Value.Cell && field.FieldType == to);
+        return OffsetOf(field) - found.Value.Offset + (before == 0 ? 0 : before * RuntimeHelpers.SizeOf(field.FieldType.TypeHandle)) + (isThere ? 0 : Within(found.Value.Layout, field.FieldType, cell - found.Value.Cell, to));
     }
 
     /// <summary>The same for a place of .NET.</summary>

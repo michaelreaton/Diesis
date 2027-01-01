@@ -131,7 +131,8 @@ internal sealed partial class MemoryCode
         }
         foreach (CilType one in UsualClassesOfNet(on, origin.Method)) Try(one);
         // It is for objects of any class, and an interface that only takes objects of a class can stand for one that takes any.
-        if (on is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1", Arguments: [{ } of] } && !CodeTypes.IsStruct(of) && of.Kind is CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Array)
+        if (on is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1", Arguments: [{ } of] } 
+            && !CodeTypes.IsStruct(of) && (of.Kind is CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Array || of.Is(PrimitiveTypeCode.Object) || of.Is(PrimitiveTypeCode.String)))
         {
             CodeAssembly core = origin.Method.Assembly.Library.Load("System.Private.CoreLib");
             CilType byReference = NamedOfNet(core, "System.Collections.Generic.ReferenceEqualityComparer");
@@ -201,7 +202,7 @@ internal sealed partial class MemoryCode
             if (CodeTypes.IsStruct(type)) return CilMethod.InsteadOf(called, type);
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
             CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
-            CilMethod? found = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.InsteadOf(assembly, handle, type.Arguments, wanted) : VirtualMethods.On(assembly, handle, type.Arguments, wanted);
+            CilMethod? found = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.InsteadOf(assembly, handle, type.Arguments, wanted) ?? CilMethod.OfInterfaceFor(wanted, type) : VirtualMethods.On(assembly, handle, type.Arguments, wanted);
             if (found is null || found.IsAbstract) return null;
             return called.TypeArguments.Count == 0 ? found : new CilMethod(found.Assembly, found.Handle, found.Context with { OfMethod = called.TypeArguments });
         }
@@ -329,7 +330,7 @@ internal sealed partial class MemoryCode
     {
         CilType on = TypeOf(invoke);
         int count = invoke.Signature.ParameterTypes.Length, self = _variables.Count, first = self + 1;
-        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => m.Signature.ParameterTypes.Length == count && !m.IsOpen && !GrowingTypes.Grows(Method, m) && (m.IsStatic || !CodeTypes.IsStruct(m.Assembly, m.DeclaringType)))];
+        CilMethod[] known = [.. MethodsGivenTo(on, origin).Where(m => (m.Signature.ParameterTypes.Length == count || HasFirstArgument(m, count)) && !m.IsOpen && !GrowingTypes.Grows(Method, m))];
         if (known.Length > MostClasses) known = [];
         _variables.Add(new MemoryVariable(null, on, false));
         _variables.AddRange(invoke.Signature.ParameterTypes.Select(static p => new MemoryVariable(null, p, false)));
@@ -355,11 +356,19 @@ internal sealed partial class MemoryCode
         for (int k = 0; k < known.Length; k++)
         {
             _code[ways[k]] = _code[ways[k]] with { Operand = _next };
-            if (!known[k].IsStatic)
+            if (!known[k].IsStatic || HasFirstArgument(known[k], count))
             {
+                CilType target = known[k].IsStatic ? known[k].Signature.ParameterTypes[0] : TypeOf(known[k]);
+                bool isStruct = CodeTypes.IsStruct(target);
                 Write(origin, ILOpCode.Ldloc, self);
-                _typesAt.Add(_next, TypeOf(known[k]));
+                _typesAt.Add(_next, isStruct ? origin.Method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object) : target);
                 Write(origin, ILOpCode.Ckfinite, TargetOf);
+                if (isStruct)
+                {
+                    // A delegate has a struct in an object, and the method works on what is in there.
+                    _typesAt.Add(_next, target);
+                    Write(origin, ILOpCode.Unbox, 0);
+                }
             }
             for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
             _forOneClass.Add(_next);
@@ -371,6 +380,15 @@ internal sealed partial class MemoryCode
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         Write(origin, ILOpCode.Nop, 0);
     }
+
+    /// <summary>How many parameters the calls of a delegate have.</summary>
+    /// <param name="constructor">The constructor of its type.</param>
+    /// <returns>Null when the file with the type is not there, and nobody calls one.</returns>
+    public static int? ParametersOfDelegate(CilMethod constructor) => CilMethod.OfType(constructor.Assembly, constructor.DeclaringType).SingleOrDefault(static m => m.Name == "Invoke")?.Signature.ParameterTypes.Length;
+
+    /// <summary>Whether a delegate that is called with so many arguments has the first one of a static method itself, as C# makes it of an extension method. This has to be an object.</summary>
+    public static bool HasFirstArgument(CilMethod method, int count)
+        => method.IsStatic && method.Signature.ParameterTypes is [var first, ..] all && all.Length == count + 1 && !first.IsPlace && !first.Text.EndsWith('*') && !CodeTypes.IsStruct(first);
 
     private static List<CilMethod> MethodsGivenTo(CilType type, CodeOrigin origin)
     {
@@ -413,6 +431,8 @@ internal sealed partial class MemoryCode
             // `D : B` and `B : IComparable<B>`: by the `in` of the interface, `D` has `IComparable<D>` as well.
             all.Add((byItself, own));
         }
+        // Nobody knows whether it is an enum.
+        if (MissingLibrary.Has(type) && CodeTypes.IsStruct(type)) all.Add((NamedOfNet(core, space + "Enum" + kind, type), NamedOfNet(core, "System.Enum")));
         all.Add((type.Element?.Text == "System.Nullable`1" ? NamedOfNet(core, space + "Nullable" + kind, type.Arguments[0])
             : NamedOfNet(core, space + (type.Kind != CilTypeKind.Primitive && CodeTypes.Underlying(type).Kind == CilTypeKind.Primitive ? "Enum" : "Object") + kind, type), null));
         return all;

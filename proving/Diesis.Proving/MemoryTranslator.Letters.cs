@@ -123,7 +123,7 @@ internal sealed partial class MemoryTranslator
             ("ToUpper" or "ToLower", 1) when isOfSystem => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _)
                 => Push(s, StackKind.Int32, t._values.Resize(t._values.Calculate(RealFunction.Named("Dotnet.ordinalLetter"), t._values.Bool(c.Method.Name == "ToUpper"), t._values.Resize(c.Given[0].Single, 16, signed: false)), 32, signed: false)),
             ("ToUpperOrdinal" or "ToLowerOrdinal", 2) when isOfSystem => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at)
-                => t.WriteUnits(c.Given[1], t._values.Calculate(RealFunction.Named("Dotnet.ordinalInCase"), t._values.Bool(c.Method.Name == "ToUpperOrdinal"), t.UnitsOfSpan(c.Given[0], c, s)), t.LengthOfSpan(c.Given[0], c), c, s, ref at),
+                => t.WriteUnits(c.Given[1], t._values.Calculate(RealFunction.Named("Dotnet.ordinalInCase"), t._values.Bool(c.Method.Name == "ToUpperOrdinal"), t.UnitsOfSpan(c.Given[0], c, s)), t.LengthOfSpan(c.Given[0], s, c), c, s, ref at),
             ("ToUpper" or "ToLower", 1) when called.Signature.ParameterTypes[0] is { Kind: CilTypeKind.Primitive } of && (of.Is(PrimitiveTypeCode.Char) || of.Is(PrimitiveTypeCode.UInt32)) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
             {
                 bool isCharacter = c.Method.Signature.ParameterTypes[0].Is(PrimitiveTypeCode.Char);
@@ -139,7 +139,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>Writes so many characters into a span that has room for them.</summary>
     private void WriteUnits(MemorySlot span, ModelValue units, ModelValue length, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
-        ModelValue[] leaves = Written(Narrow(span, LayoutOf(call.Method.Signature.ParameterTypes[1], call.Instruction), call.Instruction), call.Instruction);
+        ModelValue[] leaves = Written(Narrow(span, LayoutOf(call.Method.Signature.ParameterTypes[1], call.Instruction), call.Instruction), state, call.Instruction);
         WriteUnits(PlaceAt(leaves[0], leaves[1], leaves[2], null), units, length, call.Instruction, state, ref at);
     }
 
@@ -151,7 +151,7 @@ internal sealed partial class MemoryTranslator
             state.Memory = Of("writeUnits", state.Memory, place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, units);
     }
 
-    private ModelValue LengthOfSpan(MemorySlot span, MemoryCall call) => PartsOfSpan(span, CharacterOfText, call.Instruction)[3];
+    private ModelValue LengthOfSpan(MemorySlot span, MemoryState state, MemoryCall call) => PartsOfSpan(span, CharacterOfText, state, call.Instruction)[3];
 
     /// <summary>The order of two texts by the numbers of their characters, or the place of one in the other. .NET compares many characters at once, in loops for each width that a processor can have.</summary>
     private static void OnTwoTexts(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
@@ -175,7 +175,7 @@ internal sealed partial class MemoryTranslator
 
     private ModelValue UnitsOfSpan(MemorySlot span, MemoryCall call, MemoryState state)
     {
-        ModelValue[] leaves = PartsOfSpan(span, CharacterOfText, call.Instruction);
+        ModelValue[] leaves = PartsOfSpan(span, CharacterOfText, state, call.Instruction);
         return KnownTextOf(span) is { } known ? UnitsOf(known) : Of("unitsAt", state.Memory, leaves[0], leaves[1], leaves[2], leaves[3]);
     }
 

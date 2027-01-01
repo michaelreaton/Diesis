@@ -736,6 +736,9 @@ internal static class LeanSyntax
     /// <summary>That no struct is copied partly over itself on a way that a model does not show.</summary>
     public static LeanTerm StructsApart { get; } = LeanTerm.Const("Dotnet.StructsApart");
 
+    /// <summary>That .NET leaves out no operand of <c>Math.Max</c> or <c>Math.Min</c>.</summary>
+    public static LeanTerm OperandsKept { get; } = LeanTerm.Const("Dotnet.OperandsKept");
+
     /// <summary>That the culture of the thread is one of .NET, and that what .NET keeps of it is there.</summary>
     public static LeanTerm PlainCulture { get; } = LeanTerm.Const("Dotnet.PlainCulture");
 
@@ -807,6 +810,7 @@ internal static class LeanSyntax
         yield return OneThread;
         yield return ReturnedArraysRest;
         yield return StructsApart;
+        yield return OperandsKept;
         yield return PlainCulture;
         yield return StartedType("");
         yield return UsualKeys;

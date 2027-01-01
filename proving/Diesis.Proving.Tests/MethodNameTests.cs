@@ -77,7 +77,7 @@ public sealed class MethodNameTests : IDisposable
     [InlineData(Structs + ".Join<,>", "the type parameter TJoins, for which only a struct can stand (name one in its place, as in <Diesis.Proving.Tests.AnyStructSamples.Sum, int>),")]
     [InlineData(Structs + ".Twice<,>.Join", "the type parameter TJoins, for which only a struct can stand (name one in its place, as in <int, Diesis.Proving.Tests.AnyStructSamples.Sum>.Join),")]
     [InlineData(Structs + ".Cache<,,>.Other<>", "the type parameter TPolicy, for which only a struct can stand (name one in its place),")]
-    [InlineData("Diesis.Proving.Tests.NoStructSamples.OfNobody<>", "the type parameter T, for which only a struct can stand (name one in its place),")]
+    [InlineData("Diesis.Proving.Tests.NoStructSamples.OfNobody<>", "the type parameter T, for which only a struct can stand (name one in its place, as in <struct>),")]
     public void What_cannot_stand_there_is_refused_by_name(string name, string construct)
         => Assert.Equal(construct, Assert.Throws<NotModeledException>(() => TypesOf(name)).Construct);
 

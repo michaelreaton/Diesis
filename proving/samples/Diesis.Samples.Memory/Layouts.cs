@@ -40,13 +40,50 @@ internal struct Named { public byte Mark; public string? Name; public long Numbe
 
 internal struct Outer { public Spread Inside; public byte Mark; public Key Key; }
 
+/// <summary>It leaves the order of its fields to .NET, and has only one.</summary>
+[StructLayout(LayoutKind.Auto)]
+internal struct Alone { public short Number; }
+
+/// <summary>What is in it has places that a model knows, and .NET chooses the order of these three.</summary>
+internal struct AroundAlone { public byte Mark; public Alone Alone; public DateTime Time; }
+
+/// <summary>A time is one number, so it can lie over others.</summary>
+[StructLayout(LayoutKind.Explicit)]
+internal struct Several { [FieldOffset(0)] public long Number; [FieldOffset(0)] public DateTime Time; [FieldOffset(0)] public TimeSpan Span; [FieldOffset(0)] public double Real; [FieldOffset(8)] public string? Name; }
+
+/// <summary>A class with fields over each other: two numbers in part, and arrays of several types, of which nobody asks .NET which one is there.</summary>
+[StructLayout(LayoutKind.Explicit)]
+internal sealed class Buffers { [FieldOffset(0)] public int Count; [FieldOffset(2)] public ushort High; [FieldOffset(8)] public byte[]? Bytes; [FieldOffset(8)] public float[]? Reals; [FieldOffset(8)] public object? Any; }
+
+[InlineArray(300)]
+internal struct ManyNumbers { private int _first; }
+
+/// <summary>It has more parts than the evaluation stack of a model takes, and three bytes behind the first one that belong to none.</summary>
+internal struct Many { public byte Mark; public ManyNumbers Numbers; public Spread Spread; }
+
+internal struct ManyNamed { public byte Mark; public ManyNumbers Numbers; public string? Name; public Spread Spread; }
+
+internal sealed class HasMany { public Many Own; public ManyNamed Named; }
+
+internal struct NamedSpread { public string? Name; public Spread Spread; }
+
+/// <summary>An enum in a generic type has the type parameters of that type, and is a number as any other.</summary>
+internal static class Lamp<T>
+{
+    internal enum State : short { Off, On = 5, Dim }
+
+    public static State Next(State now) => now switch { State.Off => State.On, State.On => State.Dim, _ => State.Off };
+}
+
+internal static class LampOfText { public static Lamp<string>.State Next(Lamp<string>.State now) => Lamp<string>.Next(now); }
+
 /// <summary>Where the fields of a struct stand, seen through the bytes of an array and through references of other types.</summary>
 internal static unsafe class Layouts
 {
     public static int Sizes(int which) => which switch
     {
         0 => sizeof(Spread), 1 => sizeof(Packed), 2 => sizeof(HalfPacked), 3 => sizeof(Key), 4 => sizeof(Longer), 5 => sizeof(Shorter),
-        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), _ => sizeof(bool),
+        6 => sizeof(Overlaid), 7 => sizeof(FiveShorts), 8 => sizeof(Buffered), 9 => sizeof(Outer), 10 => sizeof(decimal), 11 => sizeof(Int128), 12 => sizeof(DateTime), 13 => sizeof(Guid), 14 => sizeof(Alone), 15 => sizeof(AroundAlone), _ => sizeof(bool),
     };
 
     /// <summary>A value on the stack may have anything between its fields, and this writes all of it.</summary>
@@ -83,6 +120,41 @@ internal static unsafe class Layouts
     public static void Move(Named[] all, int from, int to) => all[to] = all[from];
     public static string? NameAt(Named[] all, int at) => all[at].Name;
     public static bool AreSame(Key a, Key b) => MemoryMarshal.AsBytes(new ReadOnlySpan<Key>(ref a)).SequenceEqual(MemoryMarshal.AsBytes(new ReadOnlySpan<Key>(ref b)));
+
+    public static long NumberOf(DateTime time) => new Several { Time = time }.Number;
+    public static DateTime TimeOf(long number, string? name) { var it = new Several { Number = number & long.MaxValue / 4, Name = name }; return it.Name is null ? it.Time : it.Time.AddTicks(1); }
+    public static TimeSpan SpanIn(ref Several it, DateTime time) { it.Time = time; return it.Span; }
+    public static string? NameIn(Several[] all, int at) { all[at].Real = 1; return all[at].Number == 0x3FF0000000000000 ? all[at].Name : ""; }
+    public static byte ByteOf(DateTime[] all, int at) => MemoryMarshal.AsBytes(MemoryMarshal.Cast<DateTime, long>(all.AsSpan()))[at];
+    public static ulong Seen(ref DateTime time) => Unsafe.As<DateTime, ulong>(ref time);
+    public static AroundAlone Around(AroundAlone it, short number, DateTime time) { it.Alone.Number = number; it.Mark++; it.Time = time; return it; }
+    public static int Fill(Buffers it, byte[] all) { it.Bytes = all; it.Count = all.Length; it.High++; return it.Count; }
+    public static int LengthIn(Buffers it) => it.Any is byte[] ? it.Bytes!.Length : it.Any is float[] ? it.Reals!.Length : -1;
+    public static float RealAt(Buffers it, int at) => it.Reals![at];
+    public static Buffers Copied(Buffers it) => new() { Any = it.Any, Count = it.Count };
+
+    /// <summary>The evaluation stack has a value here with more parts than a model writes down.</summary>
+    public static int Parts(Many[] all, int at) { Many one = all[at]; all[at].Mark++; return one.Mark + one.Numbers[5] + one.Spread.Last; }
+    public static void Put(HasMany to, Many[] all, int at) => to.Own = all[at];
+    public static void Make(HasMany to, byte mark, Spread spread, string? name) { to.Own = new Many { Mark = mark, Spread = spread }; to.Named = new ManyNamed { Mark = mark, Numbers = to.Own.Numbers, Name = name, Spread = spread }; }
+    public static string? PutNamed(HasMany to, ref ManyNamed it) { to.Named = it; it.Name = ""; return to.Named.Name; }
+    public static int Twice(HasMany at, int number) { Many one = at.Own; one.Numbers[299] += number; at.Own = one; Many other = at.Own; return other.Numbers[299] + other.Mark; }
+
+    /// <summary>Nobody says whether .NET copies what lies between two fields, so a model knows nothing of it afterwards.</summary>
+    public static byte Between(NamedSpread[] all, int from, int to)
+    {
+        all[from].Name = "from";
+        MemoryMarshal.AsBytes(new Span<Spread>(ref all[from].Spread))[3] = 7;
+        all[to] = all[from];
+        return MemoryMarshal.AsBytes(new Span<Spread>(ref all[to].Spread))[3];
+    }
+
+    public static byte BetweenMany(Many[] all, int from, int to)
+    {
+        MemoryMarshal.AsBytes(all.AsSpan(from, 1))[2] = 7;
+        all[to] = all[from];
+        return MemoryMarshal.AsBytes(all.AsSpan(to, 1))[2];
+    }
 
     /// <summary>The lower half stands first.</summary>
     public static uint HalfOf(ulong[] all, int at) => MemoryMarshal.Cast<ulong, uint>(all.AsSpan())[at];

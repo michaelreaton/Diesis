@@ -150,7 +150,7 @@ internal sealed partial class MemoryTranslator
     private static void AreOverEachOther(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout element = t.LayoutOf(call.Method.TypeArguments[0], call.Instruction);
-        ModelValue[] a = t.PartsOfSpan(call.Given[0], call.Method.TypeArguments[0], call.Instruction), b = t.PartsOfSpan(call.Given[1], call.Method.TypeArguments[0], call.Instruction);
+        ModelValue[] a = t.PartsOfSpan(call.Given[0], call.Method.TypeArguments[0], state, call.Instruction), b = t.PartsOfSpan(call.Given[1], call.Method.TypeArguments[0], state, call.Instruction);
         ModelValue none = t._values.Literal(32, 0), from = t._values.Binary(ModelOperation.Subtract, b[2], a[2]);
         ModelValue isInFirst = t.UnsignedLess(from, Bytes(a[3])), isInSecond = t.UnsignedLess(t._values.Binary(ModelOperation.Subtract, t.Number(0), Bytes(b[3])), from);
         t.PushBool(state, new[] { t._values.Not(t._values.Equal(b[3], none)), t._values.Equal(a[0], b[0]), t._values.Equal(a[1], b[1]), t._values.Or(isInFirst, isInSecond) }.Aggregate(t._values.Not(t._values.Equal(a[3], none)), t._values.And));
@@ -159,8 +159,8 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>The object, the cell, the offset and the length of a <c>ReadOnlySpan&lt;T&gt;</c>.</summary>
-    private ModelValue[] PartsOfSpan(MemorySlot span, CilType element, CilInstruction instruction)
-        => Written(Narrow(span, LayoutOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary).Types.GetGenericInstantiation(CoreType("System.ReadOnlySpan`1"), [element]), instruction), instruction), instruction);
+    private ModelValue[] PartsOfSpan(MemorySlot span, CilType element, MemoryState state, CilInstruction instruction)
+        => Written(Narrow(span, LayoutOf(_method.Assembly.Library.Load(RunMemory.CoreLibrary).Types.GetGenericInstantiation(CoreType("System.ReadOnlySpan`1"), [element]), instruction), instruction), state, instruction);
 
     // ---- arrays ---------------------------------------------------------------------------
 

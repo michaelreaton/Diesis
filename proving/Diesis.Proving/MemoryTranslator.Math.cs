@@ -126,7 +126,7 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     /// <remarks>
     /// What stands in a local variable or in memory it does not know at that time, and what is on the stack when a block begins it has put into a variable. Everything else counts as known: a parameter can be, when .NET puts the method in the place of a call.
-    /// Where an operand may be left out, the model ends before the first one.
+    /// Where an operand may be left out, the model is one for a .NET that leaves out none, and says so in a condition. Where the code itself has a value that is no number, the model ends before the first operand.
     /// </remarks>
     private void AskOperands(CilMethod called, MemorySlot[] given, CilInstruction instruction, MemoryState state, StepPlace at)
     {
@@ -139,11 +139,15 @@ internal sealed partial class MemoryTranslator
         for (; code[end].Offset != instruction.Offset; end++)
             if (_code.OriginOf(code[end]) == origin) before = end;
         int begin = IndexOf(first), middle = IndexOf(second);
-        NotModeledException reason = Refuse("Math.Min or Math.Max with NaN and an operand that has an effect", instruction);
-        if (begin < 0 || middle < begin) throw new NeedsStop(-1, reason);
+        // Nobody can say what belongs to which operand.
+        bool isKnown = begin >= 0 && middle >= begin;
         Before now = new(at, state.Memory, false);
-        bool firstActs = HasActed(Known(begin), Known(middle)), secondActs = HasActed(Known(middle), now);
-        if ((secondActs && !IsHidden(given[0], begin, middle)) || (firstActs && !IsHidden(given[1], middle, end))) throw new NeedsStop(code[begin].Offset, reason);
+        bool firstActs = !isKnown || HasActed(Known(begin), Known(middle)), secondActs = !isKnown || HasActed(Known(middle), now);
+        if (!(secondActs && !(isKnown && IsHidden(given[0], begin, middle))) && !(firstActs && !(isKnown && IsHidden(given[1], middle, end)))) return;
+        // The code itself says that .NET does it.
+        if ((secondActs && IsNoNumber(given[0].Single) == _values.True) || (firstActs && IsNoNumber(given[1].Single) == _values.True))
+            throw new NeedsStop(isKnown ? code[begin].Offset : -1, Refuse("Math.Min or Math.Max with NaN and an operand that has an effect", instruction));
+        _conditions.Add(ConditionKind.OperandsKept);
 
         int IndexOf(int offset)
         {

@@ -26,6 +26,7 @@ internal sealed partial class MemoryTranslator
         type = CodeTypes.AsInSignature(MemoryLayouts.Unmarked(type));
         ModelValue number = _values.Calculate(RealFunction.Named("Dotnet.typeOf"), NameIn(type, instruction));
         _namedTypes.TryAdd(number, type);
+        _new.Add(number);
         return IsType(number);
     }
 
@@ -224,6 +225,7 @@ internal sealed partial class MemoryTranslator
         if (type.Kind is CilTypeKind.Other || type.IsPlace) return null;
         if (question == "IsArray") return type.Kind == CilTypeKind.Array;
         if (type.Kind == CilTypeKind.Array) return null;
+        if (MissingLibrary.Has(type) && CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!) is var (missing, its)) return MissingLibrary.AnswerFor(missing.Metadata.GetTypeDefinition(its), question);
         switch (question)
         {
             case "IsValueType": return CodeTypes.IsStruct(type);

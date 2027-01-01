@@ -307,7 +307,7 @@ internal sealed partial class MemoryTranslator
         CilType type = t.NumberOf(MemoryCode.TypeOf(call.Method)), number = t._method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Int32);
         if (t.Read(state, t.PlaceIn(call, 0), t.LayoutOf(type, call.Instruction), ref at) is not [{ } value] || at is null) return;
         ModelValue units = t.UnitsFor(value, type, format, provider, state), count = t._values.Length(units);
-        ModelValue[] into = t.Written(t.Narrow(call.Given[1], t.LayoutOf(call.Method.Signature.ParameterTypes[0], call.Instruction), call.Instruction), call.Instruction);
+        ModelValue[] into = t.Written(t.Narrow(call.Given[1], t.LayoutOf(call.Method.Signature.ParameterTypes[0], call.Instruction), call.Instruction), state, call.Instruction);
         ModelValue fits = t._values.Not(t.UnsignedLess(into[3], count));
         state.Memory = t._values.Select(fits, t.Of("writeUnits", state.Memory, into[0], into[1], into[2], units), state.Memory);
         if (t.Write(state, t.PlaceIn(call, 2), t.LayoutOf(number, call.Instruction), [t._values.Select(fits, count, t._values.Literal(32, 0))], ValueSource.Own, call.Instruction, ref at)) t.PushBool(state, fits);
@@ -485,19 +485,19 @@ internal sealed partial class MemoryTranslator
     {
         if (value.Kind == StackKind.Known) throw Refuse(KnownText(value), call.Instruction);
         if (DateKindOf(type) is { } date && DateSourceOf(provider, state) is not FormatSource.Unknown and var source && PlanOf(date, format, source == FormatSource.Invariant) is { } plan)
-            return UnitsOfDate(date, Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), call.Instruction), plan, provider, state, ref at);
+            return UnitsOfDate(date, Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), state, call.Instruction), plan, provider, state, ref at);
         bool isOfMachine = SourceOf(provider, state) != FormatSource.Unknown;
-        if (isOfMachine && IsWrittenHere(type, format)) return UnitsFor(Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), call.Instruction)[0], type, format, provider, state);
+        if (isOfMachine && IsWrittenHere(type, format)) return UnitsFor(Written(Narrow(value, LayoutOf(type, call.Instruction), call.Instruction), state, call.Instruction)[0], type, format, provider, state);
         if (isOfMachine && type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var some] } && IsWrittenHere(some, format))
         {
             MemoryLayout layout = LayoutOf(type, call.Instruction);
-            ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), call.Instruction);
+            ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), state, call.Instruction);
             return _values.Select(_values.Equal(leaves[FieldOf(layout, "hasValue").First], _values.Literal(8, 0)), NoCharacters, UnitsFor(leaves[FieldOf(layout, "value").First], some, format, provider, state));
         }
         if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1", Arguments: [var inside] })
         {
             MemoryLayout layout = LayoutOf(type, call.Instruction);
-            ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), call.Instruction);
+            ModelValue[] leaves = Written(Narrow(value, layout, call.Instruction), state, call.Instruction);
             MemoryField own = FieldOf(layout, "value");
             return Either(_values.Equal(leaves[FieldOf(layout, "hasValue").First], _values.Literal(8, 0)), state, ref at, (MemoryState _, ref StepPlace? _) => NoCharacters,
                 (MemoryState s, ref StepPlace? there) => UnitsOfPart(OnStack(LayoutOf(inside, call.Instruction), leaves[own.First..(own.First + own.Layout.Leaves.Length)], call.Instruction), inside, format, provider, call, s, ref there));
@@ -570,7 +570,7 @@ internal sealed partial class MemoryTranslator
     private ModelValue BoxOf(CilType type, MemorySlot value, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         MemoryLayout layout = LayoutOf(type, instruction);
-        ModelValue[] leaves = Written(Narrow(value, layout, instruction), instruction);
+        ModelValue[] leaves = Written(Narrow(value, layout, instruction), state, instruction);
         PassOn(value, layout);
         ModelValue made = New(state);
         IsOfClass(made, type, state);

@@ -292,6 +292,33 @@ internal static unsafe class OneMemorySamples
         return one.First + one.Last + one.Bytes[at & 1023] + one.Bytes[(at + 1) & 1023];
     }
 
+    public struct Huge
+    {
+        public int First;
+        public fixed byte Bytes[5000];
+    }
+
+    private static int FillsAHugeOne(Huge* one, int value, int at)
+    {
+        one->First = value;
+        one->Bytes[at & 4095] = (byte)(value + 1);
+        return one->First + one->Bytes[at & 4095];
+    }
+
+    /// <summary>It is as short as what stands in the place of its call, but has a variable that no model has on its stack.</summary>
+    public static int HasAHugeOne(int value, int at)
+    {
+        Huge one;
+        return FillsAHugeOne(&one, value, at);
+    }
+
+    public static int UsesAHugeOneThere(int value, int at)
+    {
+        int sum = 0;
+        for (int i = 0; i < 3; i++) sum += HasAHugeOne(value + i, at);
+        return sum;
+    }
+
     public static void ClearsALargeOne(Large[] all, int at) => all[at] = default;
 
     public static void CopiesALargeOne(Large[] all, int from, int to) => all[to] = all[from];
@@ -393,7 +420,7 @@ internal static unsafe class OneMemorySamples
         return ((delegate*<int, int>)code.At)(value) + 1;
     }
 
-    /// <summary>A model cannot follow an address of code that is a value. The rest can be said.</summary>
+    /// <summary>Which number the address is, nobody knows. The rest can be said.</summary>
     public static nint AddressOfCode(int value)
     {
         if (value < 0) return -1;
@@ -575,6 +602,92 @@ internal static unsafe class OneMemorySamples
         catch (DivideByZeroException)
         {
             return false;
+        }
+    }
+
+    /// <summary>The same for the <c>finally</c> block of a method that is called.</summary>
+    public static bool SeesTheLevelInACall(int[] levels, int level, int value)
+    {
+        if (levels.Length == 0) return false;
+        levels[0] = level;
+        try
+        {
+            return DividesAndClears(levels, value);
+        }
+        catch (DivideByZeroException) when (levels[0] > 3)
+        {
+            return true;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool DividesAndClears(int[] levels, int value)
+    {
+        try
+        {
+            return 100 / value > 0;
+        }
+        finally
+        {
+            levels[0] = 0;
+        }
+    }
+
+    public static int WhatIsInWhatItThrows(string? message, int value)
+    {
+        try
+        {
+            if (value > 2) throw new InvalidOperationException(message, new FormatException(message));
+            return 100 / value > 9 ? 1 : 2;
+        }
+        catch (ArithmeticException it)
+        {
+            return it.InnerException is null ? 3 : 4;
+        }
+        catch (InvalidOperationException it)
+        {
+            return it.InnerException!.HResult + it.HResult;
+        }
+    }
+
+    public static int WhatIsInWhatACallThrows(int value)
+    {
+        try
+        {
+            return NotAbove(value, 3);
+        }
+        catch (ArgumentException it) when (it.InnerException is null)
+        {
+            return -1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int NotAbove(int value, int most) => value > most ? throw new ArgumentOutOfRangeException(nameof(value)) : value;
+
+    /// <summary>Which number .NET gives to an exception that it makes itself is not in the code of this method.</summary>
+    public static int NumberOfWhatACallThrows(int value)
+    {
+        try
+        {
+            return NotAbove(value, 3);
+        }
+        catch (ArgumentException it)
+        {
+            return it.HResult;
+        }
+    }
+
+    public static Exception? MarksWhatItCatches(int value, string text)
+    {
+        try
+        {
+            return 100 / value > 9 ? null : new FormatException(text);
+        }
+        catch (DivideByZeroException it)
+        {
+            it.HResult = 7;
+            return it.HResult == 7 ? it : null;
         }
     }
 
@@ -774,6 +887,14 @@ internal static unsafe class OneMemorySamples
 
     public static long BetweenAddresses(nint one, nint other) => (byte*)one - (byte*)other;
 
+    private static bool AreOne(byte* one, byte* other) => one == other;
+
+    private static bool IsBelow(byte* one, byte* other) => one + 1 < other;
+
+    public static bool IsOneAddress(nint one, nint other) => AreOne((byte*)one, (byte*)other);
+
+    public static bool IsAddressBelow(nint one, nint other) => IsBelow((byte*)one, (byte*)other);
+
     public static int ThroughTwoPointers(int value)
     {
         int here = value;
@@ -892,11 +1013,27 @@ internal static unsafe class OneMemorySamples
         return first.After(second.After(log[0]));
     }
 
+    /// <summary>With a loop it is a call in the model, and does not stand in the place of its call.</summary>
+    private static Nothing GivenAtTheEnd(int[] log)
+    {
+        foreach (int one in log) log[0] += one;
+        return default;
+    }
+
+    public static int CallsOnNothingAtTheEnd(int[] log) => GivenAtTheEnd(log).After(log[0]);
+
     /// <summary>What .NET gives here has no field, and nobody knows what the call does.</summary>
     public static int AsksForNothing(int value)
     {
         System.Threading.Tasks.Task.Yield().GetAwaiter();
         return value + 1;
+    }
+
+    private static void StartsATask(System.Action work) => System.Threading.Tasks.Task.Run(work);
+
+    private static void FreesAHandle(object one)
+    {
+        using var pin = new PinnedGCHandle<object>(one);
     }
 
     public static Nothing GivesNothing(int[] log) => log.Length > 1 ? Given(log) : new Nothing();
@@ -957,6 +1094,21 @@ internal static unsafe class OneMemorySamples
         four[3] = a;
         ref object? end = ref Unsafe.Add(ref four[0], 4);
         return isFar ? Unsafe.AreSame(ref Unsafe.Add(ref four[0], 5), ref end) : Unsafe.AreSame(ref Unsafe.Add(ref four[3], 1), ref end);
+    }
+
+    private static object? LastOfARow(object? a)
+    {
+        var four = new Four<object?>();
+        four[3] = a;
+        return Unsafe.Add(ref four[0], 3);
+    }
+
+    /// <summary>No run has this method: in .NET it takes whatever stands on the stack for an object.</summary>
+    private static object? BehindARow(object? a)
+    {
+        var four = new Four<object?>();
+        four[3] = a;
+        return Unsafe.Add(ref four[0], 4);
     }
 
     public static string? GivesARow(string? a, string? b) => LongestOf(a, "ab", b);
@@ -1068,6 +1220,76 @@ internal static unsafe class OneMemorySamples
     public static bool IsWhereItsFirstIsInArray(LeftAndRight[] all, int i) => Unsafe.AreSame(ref all[0].Left, ref Unsafe.As<LeftAndRight, long>(ref all[i]));
 
     public static bool IsWhereItsOtherIs(LeftAndRight all) => Unsafe.AreSame(ref all.Left, ref all.Right) || !Unsafe.AreSame(ref all.Right, ref all.Right);
+
+    /// <summary>.NET puts the object of such a struct first, also where the code has it last.</summary>
+    public struct ObjectLast
+    {
+        public long Number;
+        public object? It;
+    }
+
+    public sealed class HasObjectLast
+    {
+        public int Before;
+        public ObjectLast Last;
+    }
+
+    public static ref ObjectLast PlaceOfStruct(HasObjectLast all) => ref all.Last;
+
+    public static ref long PlaceOfNumber(HasObjectLast all) => ref all.Last.Number;
+
+    public static ref object? PlaceOfObject(HasObjectLast all) => ref all.Last.It;
+
+    public static ref ObjectLast PlaceOfElement(ObjectLast[] all, int i) => ref all[i];
+
+    public static ref long PlaceOfNumberInElement(ObjectLast[] all, int i) => ref all[i].Number;
+
+    // ---- what stands in the message of an exception -------------------------------------------
+
+    /// <summary>A key with a text of its own, which not every key has.</summary>
+    public readonly struct Key(int number) : IEquatable<Key>
+    {
+        public bool Equals(Key other) => number == other.Number;
+
+        public override bool Equals(object? obj) => obj is Key other && Equals(other);
+
+        public override int GetHashCode() => number;
+
+        public override string ToString() => number > 0 ? "a key" : throw new NotSupportedException();
+
+        private int Number => number;
+    }
+
+    /// <summary>.NET writes the key that is not there into the message, and so the method of the key runs.</summary>
+    public static int MissesAKey(int number) => new Dictionary<Key, int>()[new Key(number)];
+
+    public static int MissesANumber(int number) => new Dictionary<int, int> { [3] = 4 }[number];
+
+    public static int MissesAColor(int number) => new Dictionary<Color, int> { [Color.Blue] = 4 }[(Color)number];
+
+    // ---- delegates as objects ---------------------------------------------------------------
+
+    private sealed class Adder(int by)
+    {
+        public int Add(int n) => n + by;
+    }
+
+    /// <summary>.NET has more in a delegate than a model, and in other places. So nobody knows what its own code finds there.</summary>
+    public static bool TargetOfADelegate(int by)
+    {
+        var one = new Adder(by);
+        return ReferenceEquals(((Func<int, int>)one.Add).Target, one);
+    }
+
+    public static bool HasADelegateOneMethod(int by) => ((Func<int, int>)new Adder(by).Add).HasSingleTarget;
+
+    public sealed class TwoNumbers
+    {
+        public int First, Second;
+    }
+
+    /// <summary>Nobody says where a field ends and the next one begins. In .NET these two are neighbours.</summary>
+    public static bool IsRightBehind(TwoNumbers all) => Unsafe.AreSame(ref Unsafe.Add(ref all.First, 1), ref all.Second);
 
     public static object? OnlyOne(Only one, object? other)
     {

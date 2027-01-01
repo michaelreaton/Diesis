@@ -138,6 +138,13 @@ internal static class UnknownCallSamples
     [DllImport("diesis-has-no-such-library")]
     private static extern int OfNoLibrary(int n);
 
+    /// <summary>With some advice the system takes the contents of the memory away. Here it is about no memory at all.</summary>
+    [NobodyKnows("int Diesis.Samples.Calls.UnknownCallSamples.madvise(nint, nuint, int)")]
+    public static int Advises(int advice) => madvise(0, 0, advice);
+
+    [DllImport("libc")]
+    private static extern int madvise(nint from, nuint length, int advice);
+
     // ---- what a call can change -----------------------------------------------------------
 
     [NobodyKnows(Action)]
@@ -171,6 +178,28 @@ internal static class UnknownCallSamples
     {
         change(ref n);
         return n;
+    }
+
+    /// <summary>.NET puts the object of this struct first, also where the code has it last.</summary>
+    public struct ObjectLast
+    {
+        public long Number;
+        public object? It;
+    }
+
+    public sealed class HasObjectLast
+    {
+        public int Before;
+        public ObjectLast Last;
+    }
+
+    public delegate void StructChanger(ref ObjectLast one);
+
+    [NobodyKnows("virtual void Diesis.Samples.Calls.UnknownCallSamples.StructChanger.Invoke(Diesis.Samples.Calls.UnknownCallSamples.ObjectLast&)")]
+    public static long ShowsAStructInAnObject(StructChanger change, HasObjectLast all)
+    {
+        change(ref all.Last);
+        return all.Last.Number + all.Before + (all.Last.It is null ? 100 : 200);
     }
 
     // ---- what stays -----------------------------------------------------------------------

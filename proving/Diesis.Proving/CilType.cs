@@ -62,6 +62,9 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
 
     public ImmutableArray<CilType> Arguments { get; init; } = [];
 
+    /// <summary>For a function pointer, the first byte of its signature. Null for any other type.</summary>
+    public byte? Calling { get; init; }
+
     /// <summary>The type that a signature marks this one with, as for <c>in</c>, and whether a caller has to know the mark.</summary>
     public (CilType Type, bool IsRequired)? Modifier { get; init; }
 
@@ -154,10 +157,10 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
 
     public CilType GetPinnedType(CilType elementType) => Other("pinned " + elementType.Text, elementType);
 
-    /// <summary>The text of every type of a function pointer.</summary>
+    /// <summary>The text of every type of a function pointer. What it takes and gives is in <see cref="CilType.Arguments"/>, and how it is called in <see cref="CilType.Calling"/>.</summary>
     public const string FunctionPointer = "function pointer";
 
-    public CilType GetFunctionPointerType(MethodSignature<CilType> signature) => Other(FunctionPointer, null);
+    public CilType GetFunctionPointerType(MethodSignature<CilType> signature) => Other(FunctionPointer, null) with { Arguments = [.. signature.ParameterTypes, signature.ReturnType], Calling = signature.Header.RawValue };
 
     public CilType GetGenericMethodParameter(CilContext genericContext, int index)
         => index < genericContext.OfMethod.Count ? genericContext.OfMethod[index] : Other($"!!{index}", null);

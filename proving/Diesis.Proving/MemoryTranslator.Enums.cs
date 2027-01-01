@@ -74,7 +74,7 @@ internal sealed partial class MemoryTranslator
                 t.CallAsItIs(c, s, ref at);
                 return;
             }
-            ModelValue leaf = t.Written(t.Narrow(c.Given[0], t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction), c.Instruction)[0], n = t._values.Resize(leaf, 64, signed: false);
+            ModelValue leaf = t.Written(t.Narrow(c.Given[0], t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction), s, c.Instruction)[0], n = t._values.Resize(leaf, 64, signed: false);
             ModelValue units = t._values.Calculate(RealFunction.Named("Dotnet.enumUnits"), names.Names, names.Values, names.AsFlags, n, t.NoCharacters);
             ModelValue isThere = t.IsAmong(names.Values, n), text = t.Of("keptName", s.Memory, t.NameIn(names.Type, c.Instruction), units);
             s.Memory = t._values.Select(isThere, t.Of("withText", t.Of("ask", s.Memory), text, units), s.Memory);
@@ -83,7 +83,7 @@ internal sealed partial class MemoryTranslator
         ("IsDefined", 1) when called.TypeArguments.Count == 1 => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             if (t.NamesOf(c.TypeArgument) is not { } names) t.CallAsItIs(c, s, ref at);
-            else t.PushBool(s, t.IsAmong(names.Values, t._values.Resize(t.Written(t.Narrow(c.Given[0], t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction), c.Instruction)[0], 64, signed: false)));
+            else t.PushBool(s, t.IsAmong(names.Values, t._values.Resize(t.Written(t.Narrow(c.Given[0], t.LayoutOf(c.TypeArgument, c.Instruction), c.Instruction), s, c.Instruction)[0], 64, signed: false)));
         },
         ("IsDefined", 2) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
@@ -125,7 +125,7 @@ internal sealed partial class MemoryTranslator
             return;
         }
         MemoryLayout layout = t.LayoutOf(type, call.Instruction), from = t.LayoutOf(call.Method.Signature.ParameterTypes[1], call.Instruction);
-        ModelValue number = t.Written(t.Narrow(call.Given[1], from, call.Instruction), call.Instruction)[0];
+        ModelValue number = t.Written(t.Narrow(call.Given[1], from, call.Instruction), state, call.Instruction)[0];
         bool isSigned = call.Method.Signature.ParameterTypes[1].Primitive is PrimitiveTypeCode.SByte or PrimitiveTypeCode.Int16 or PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Int64;
         Push(state, t.OnObject(call.Method.Signature.ReturnType, t.BoxOf(type, t.OnStack(layout, [t._values.Resize(number, layout.Leaves[0].Width, isSigned)], call.Instruction), call.Instruction, state, ref at)));
     }

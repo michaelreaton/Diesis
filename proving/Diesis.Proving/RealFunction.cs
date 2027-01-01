@@ -64,6 +64,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         .. OfTexts(),
         new("Dotnet.Processor.has", [ModelType.Text], ModelType.Bool, false),
         new("Dotnet.Processor.pageSize", [], ModelType.Bits32, false),
+        new("Dotnet.oldestGeneration", [], ModelType.Bits32, false),
         new("Dotnet.Processor.bmi2X64", [], ModelType.Bool, false),
     ];
 
@@ -85,11 +86,14 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("holdsObject", ModelType.Bool, number, number, number);
         yield return Make("holdsPlace", ModelType.Bool, number, number, number);
         yield return Make("ask", memory);
+        yield return Make("askUnless", memory, ModelType.Bool);
         yield return Make("says", ModelType.Bool, name);
         yield return Make("answer64", number, name);
         yield return Make("addressOf", number, number, number);
         yield return Make("forget", memory, number, number, number, number);
         yield return Make("forgetCells", memory, number, number, number);
+        yield return Make("learnObject", memory, number, number, number);
+        yield return Make("learnNumber", memory, number, number, number, number);
         yield return Make("overlaid", memory, number, number, number, number, number, number, number);
         yield return Make("copy", memory, number, number, number, number, number, number, number);
         yield return Make("clear", memory, number, number, number, number);
@@ -110,6 +114,7 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("givenText", number);
         yield return Make("giveText", memory);
         yield return Make("addObject", memory, name, ModelType.Cells);
+        yield return Make("addObjectFrom", memory, name, number, ModelType.Cells);
         yield return Make("addNumbers", memory, name, number, ModelType.Bits32);
         yield return Make("addArray", memory, name, ModelType.Cells, ModelType.Bits32);
         yield return Make("addThrown", memory, name);

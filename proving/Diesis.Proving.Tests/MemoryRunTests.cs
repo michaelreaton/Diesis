@@ -21,10 +21,12 @@ public class MemoryRunTests
         // .NET throws in the constructor when there is no list or an empty place in it.
         ["Ends.OfMany(System.Exception[])"] = "what new System.AggregateException(System.Exception[]) does",
         // Nobody knows what .NET does with an object that is not of the class that its place says.
-        ["Names.AsAnother(Diesis.Samples.Memory.Node&)"] = "a reference to an object as one to an object of another class",
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // The runtime gives a number for a handle, and what it leads to is an answer that nobody knows.
         ["Pointers.Pinned(int[])"] = "System.Runtime.InteropServices.GCHandle.Alloc(object, System.Runtime.InteropServices.GCHandleType) does",
+        // Inputs for a struct with pointers in it are not made.
+        ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
+        ["Machine.Handled(Diesis.Samples.Memory.Node)"] = "Nobody knows what new System.Runtime.InteropServices.GCHandle(object, System.Runtime.InteropServices.GCHandleType) does.",
     };
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
@@ -34,7 +36,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 
@@ -85,6 +87,63 @@ public class MemoryRunTests
             Assert.Contains("overlaid", models.Write(), StringComparison.Ordinal);
             Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
         });
+
+    /// <summary>Two references into two objects have two addresses. Nobody knows these, but the method goes on.</summary>
+    [Theory]
+    [InlineData("IsOneBegin")]
+    [InlineData("AreEqual")]
+    [InlineData("HaveSame")]
+    [InlineData("Meet")]
+    [InlineData("IsBefore")]
+    public void References_into_two_objects_are_compared_by_addresses(string name)
+        => WithSamples("Diesis.Samples.Memory", true, (library, assembly, loaded) =>
+        {
+            MemoryCheck check = new MemoryRuns(library, loaded).Check(MethodsOf(assembly, "Diesis.Samples.Memory.Pointers").Single(m => m.Name == name), 200, new RealInputs(new Random(1), loaded));
+            Assert.Null(check.Difference);
+            Assert.Equal(0, check.Lost);
+            Assert.InRange(check.Same, 20, 200);
+        });
+
+    /// <summary>The model that knows no memory has such an enum as a number, too, and declares no type for it.</summary>
+    [Fact]
+    public void An_enum_in_a_generic_type_is_a_number()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            CilMethod next = Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.LampOfText.Next"));
+            var models = new CodeModels();
+            models.Add(next);
+            string text = models.Write();
+            Assert.Contains("BitVec 16", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("structure", text, StringComparison.Ordinal);
+        });
+
+    /// <summary>The constructor of this one asks the runtime for its text, and does no more than that.</summary>
+    [Fact]
+    public void An_exception_with_a_text_of_the_runtime_has_a_model()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, _, _) =>
+        {
+            CilMethod full = Assert.Single(CodeModels.Find(library.Open(typeof(object).Assembly.Location), "System.ThrowHelper.ThrowOutOfMemoryException"));
+            Assert.Contains("System.OutOfMemoryException", TextOf(full), StringComparison.Ordinal);
+        });
+
+    /// <summary>Which method a virtual call runs is known for the classes that the code has. For any other class, and for what nobody knows, the model names the call and goes on behind it.</summary>
+    [Fact]
+    public void A_virtual_call_goes_on_where_nobody_knows_the_class()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            string rest = TextOf(Assert.Single(CodeModels.Find(assembly, "Diesis.Samples.Memory.Calls.Rest")));
+            Assert.Contains("isOf it \"Diesis.Samples.Memory.RealPause\"", rest, StringComparison.Ordinal);
+            Assert.Contains("\"void System.Threading.Thread.Sleep(int)\"", rest, StringComparison.Ordinal);
+            Assert.Contains("m.unknown (BitVec 32) \"virtual int Diesis.Samples.Memory.Pause.Take()\" it", rest, StringComparison.Ordinal);
+            Assert.DoesNotContain("lost", rest, StringComparison.Ordinal);
+        });
+
+    private static string TextOf(CilMethod method)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(method);
+        return models.Write();
+    }
 
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
         => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)

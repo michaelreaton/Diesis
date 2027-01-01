@@ -35,7 +35,7 @@ internal sealed partial class MemoryTranslator
             t.PushNewText(t._values.Calculate(RealFunction.Named("Dotnet.toHex"), t.IsLower(call.Given[1]), t.BytesOfSpan(call.Given[0], call, state)), state),
         ("System.HexConverter", "EncodeToUtf16", 3) => static (MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at) =>
         {
-            ModelValue[] from = t.PartsOfSpan(call.Given[0], t.ByteOfBytes, call.Instruction), to = t.PartsOfSpan(call.Given[1], CharacterOf(t), call.Instruction);
+            ModelValue[] from = t.PartsOfSpan(call.Given[0], t.ByteOfBytes, state, call.Instruction), to = t.PartsOfSpan(call.Given[1], CharacterOf(t), state, call.Instruction);
             // .NET does not ask whether there is room, and bytes that stand where the text goes can change on the way.
             ModelValue needs = t._values.Binary(ModelOperation.Multiply, from[3], t._values.Literal(32, 2)), isNothing = t._values.Equal(from[3], t._values.Literal(32, 0));
             ModelValue hasRoom = t._values.And(Not(t.Less(ModelOperation.UnsignedLess, t._values.Literal(32, 0x3FFF_FFFF), from[3])), Not(t.Less(ModelOperation.UnsignedLess, to[3], needs)));
@@ -61,7 +61,7 @@ internal sealed partial class MemoryTranslator
 
     private ModelValue BytesOfSpan(MemorySlot span, MemoryCall call, MemoryState state)
     {
-        ModelValue[] parts = PartsOfSpan(span, ByteOfBytes, call.Instruction);
+        ModelValue[] parts = PartsOfSpan(span, ByteOfBytes, state, call.Instruction);
         return Of("bytesAt", state.Memory, parts[0], parts[1], parts[2], parts[3]);
     }
 

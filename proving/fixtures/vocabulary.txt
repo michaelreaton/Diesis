@@ -202,12 +202,14 @@ Dotnet.Memory.addCopy
 Dotnet.Memory.addDelegate
 Dotnet.Memory.addNumbers
 Dotnet.Memory.addObject
+Dotnet.Memory.addObjectFrom
 Dotnet.Memory.addText
 Dotnet.Memory.addThrown
 Dotnet.Memory.addUnits
 Dotnet.Memory.addressOf
 Dotnet.Memory.answer64
 Dotnet.Memory.ask
+Dotnet.Memory.askUnless
 Dotnet.Memory.beginsWith
 Dotnet.Memory.bitsOfDouble
 Dotnet.Memory.bitsOfSingle
@@ -254,6 +256,8 @@ Dotnet.Memory.keep
 Dotnet.Memory.keepAll
 Dotnet.Memory.keepCells
 Dotnet.Memory.keptName
+Dotnet.Memory.learnNumber
+Dotnet.Memory.learnObject
 Dotnet.Memory.length
 Dotnet.Memory.lengthInCulture
 Dotnet.Memory.letterInCase
@@ -316,6 +320,7 @@ Dotnet.Memory.writePlace
 Dotnet.Memory.writeSingle
 Dotnet.Memory.writeUnits
 Dotnet.OneThread
+Dotnet.OperandsKept
 Dotnet.Outcome
 Dotnet.Outcome.andThen
 Dotnet.Outcome.bind
@@ -462,6 +467,7 @@ Dotnet.letterInCase
 Dotnet.literal
 Dotnet.lookup
 Dotnet.loop
+Dotnet.oldestGeneration
 Dotnet.onceSet
 Dotnet.ordinalInCase
 Dotnet.ordinalLetter
