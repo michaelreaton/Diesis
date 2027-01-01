@@ -3,12 +3,13 @@
 Before Diesis can prove anything about a method, it needs a *model* of it: what the compiled code does, written in Lean. Our goal is a model for
 all C# code that has a definite meaning. This page says how far we are. We count again for each release.
 
+<!-- the count: written by proving/scripts/count-models.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/progress-dark.svg">
   <img alt="Methods with a model, of 202,185 in 99 public .NET libraries. Version 2.0.0: 30,648, 15 %. Version 2.1.1: 39,636, 20 %. Version 2.2.0: 47,873, 24 %. Version 2.3.0: 47,844, 24 %." src="../../docs/images/progress-light.svg" width="816">
 </picture>
 
-| Version | Out on | Methods with a model | Of all 202,185 | Without the generic ones |
+| Version | Date | Methods with a model | Of all 202,185 | Without the generic ones |
 |---|---|---:|---:|---:|
 | 2.0.0 | 26 December 2026 | 30,648 | 15.2 % | 18.9 % |
 | 2.1.0 | 27 December 2026 | 39,682 | 19.6 % | 24.5 % |
@@ -18,12 +19,14 @@ all C# code that has a definite meaning. This page says how far we are. We count
 
 Last counted for version 2.3.0, on 31 December 2026.
 
+- 40,356 of the methods have no model because they are generic, such as `Max<T>`. Diesis reads these for one concrete type at a time, such as `Max<int>`, and the count
+  asks for none. They count as not read, and the last column leaves them out.
+- 3,079 of the 47,844 have a model under a condition that Diesis names, such as that two arrays are not the same one.
+<!-- end of the count -->
+
 - Versions 2.1.1 and 2.3.0 have fewer than the ones before them. We took models away that [did not say what .NET does](../../docs/changes.md#changes-in-211), or that
   [could not be known to say it](../../docs/changes.md#changes-in-230). A smaller number is better than a wrong model, and that will happen again. Of the 29 that 2.3.0 has less, 19 need a library that is
   not beside the others in our count, so that nobody can say which type they mean. For 18 of them we put it there, and then they have their model.
-- 40,356 of the methods are generic, such as `Max<T>`. Diesis reads these for one concrete type at a time, such as `Max<int>`, and the count
-  asks for none. They count as not read, and the last column leaves them out.
-- 3,079 of the 47,844 have a model under a condition that Diesis names, such as that two arrays are not the same one.
 - **A model is not a proof.** It is what a proof can be about.
 
 ## What works, and what is next
@@ -51,6 +54,7 @@ And because the step from compiled code to Lean is [tested and not proved](compi
 
 ## Our own kernel
 
+<!-- our own kernel: written by proving/scripts/count-models.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/kernel-dark.svg">
   <img alt="Of the 2,632 methods of Diesis's own kernel, 536 have a model in Lean, 20 %, and 7 have a proof about their answers." src="../../docs/images/kernel-light.svg" width="816">
@@ -63,11 +67,15 @@ And because the step from compiled code to Lean is [tested and not proved](compi
 | Have a proof about their answers | 7 | 31 December 2026 |
 
 The count is for the kernel of version 2.3.0, built for Lean 4.38.0-rc1. 26 of the 536 have a model under a condition. The seven are in
-[four proofs about Diesis itself](../kernel/README.md). It takes three steps to the goal, and the first one is not done: a model of every method, a statement of what the kernel as a whole must never
+[four proofs about Diesis itself](../kernel/README.md).
+<!-- end of our own kernel -->
+
+It takes three steps to the goal, and the first one is not done: a model of every method, a statement of what the kernel as a whole must never
 do, and its proof.
 
 ## What stops the other methods
 
+<!-- what stops them: written by proving/scripts/count-models.py -->
 The first thing that Diesis met and cannot read, for the 113,985 methods that are not generic and have no model. Many of them hold more than one
 such thing, so a step that removes one reason gives fewer models than the number beside it.
 
@@ -81,17 +89,25 @@ such thing, so a step that removes one reason gives fewer models than the number
 | A reference that may be null where nothing says so | 7,910 |
 | No code to read, because it is not C# or in an assembly that was missing | 4,585 |
 | Other reasons | 6,100 |
+<!-- end of what stops them -->
 
 ## How we count
 
 `diesis --model` is asked for each method of these 99 libraries that has code and that a person wrote, not the compiler. It counts when there is a
-model. We chose the libraries for the kinds of code in them: calculations, dates, texts, packing, parsers, crypto, games, blockchains, and parts of .NET itself.
+model. Beside each library lies what it needs, in the versions that NuGet chooses. [The list](../libraries.json) has every file with its source and
+its SHA-256, and `python3 proving/scripts/count-models.py` counts again on your machine.
+
+We chose the libraries for the kinds of code in them: calculations, dates, texts, packing, parsers, crypto, games, blockchains, and parts of .NET itself.
 It is no random choice, and your own code will have another share.
 
 Having a model says nothing about whether it is right. So where we can make the inputs, we also run a method in .NET and in its model, and compare.
+
+<!-- the runs beside .NET: written by proving/scripts/count-models.py -->
 In the last such run these were 36,458 methods of 85 of the libraries, with 2,351,014 inputs, and no answer was different. That run was made with
 version 2.3.0 on .NET 11. On .NET 10 it was 36,440 methods with 2,345,782 inputs, and no difference either. [`Diesis.Proving.Agreement`](../Diesis.Proving.Agreement) makes such runs.
+<!-- end of the runs beside .NET -->
 
+<!-- the libraries: written by proving/scripts/count-models.py -->
 <details>
 <summary><b>All 99 libraries</b></summary>
 <br>
@@ -150,7 +166,7 @@ The share is of the methods that are not generic.
 | IPAddressRange | 6.3.0 | 84 | 22 | 0 | 26 % |
 | Terminal.Gui | 2.6.0 | 6,325 | 1,504 | 529 | 26 % |
 | OxyPlot | 2.2.1 | 1,606 | 383 | 115 | 26 % |
-| Neo.VM | 3.11.6 | 547 | 136 | 10 | 25 % |
+| Neo.VM | 3.11.5 | 547 | 136 | 10 | 25 % |
 | CsvHelper | 34.1.0 | 865 | 158 | 238 | 25 % |
 | Polly.Core | 8.9.1 | 502 | 58 | 265 | 24 % |
 | System.Private.Uri | .NET 10.0.16 | 342 | 80 | 13 | 24 % |
@@ -195,9 +211,10 @@ The share is of the methods that are not generic.
 | ZstdSharp | 0.9.1 | 1,254 | 72 | 11 | 6 % |
 | MoreLinq | 4.4.0 | 787 | 3 | 716 | 4 % |
 | TimeZoneConverter | 8.0.1 | 59 | 2 | 0 | 3 % |
-| Neo.Cryptography.BLS12_381 | 3.11.6 | 326 | 8 | 5 | 2 % |
+| Neo.Cryptography.BLS12_381 | 3.9.0 | 326 | 8 | 5 | 2 % |
 | Combinatorics | 2.0.0 | 55 | 0 | 50 | 0 % |
 | Masuit.Tools.Core | 2026.4.8 | 47 | 0 | 39 | 0 % |
 | Polly.Contrib.WaitAndRetry | 1.1.1 | 10 | 0 | 0 | 0 % |
 
 </details>
+<!-- end of the libraries -->

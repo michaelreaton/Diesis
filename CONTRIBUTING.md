@@ -181,9 +181,8 @@ more than it gains.
 Some things that we say about ourselves grow old: how much C# Diesis reads, how far it is with its own kernel, what became of the bugs that
 it found in other libraries, and its place in the Arena. So each release, and each new entry in the Lean Kernel Arena, brings them up to date:
 
-1. **How much C# it reads.** Ask `diesis --model` for each method of the 99 libraries, and for each method of `Diesis.Core.dll`. The numbers go into
-   [the progress report](proving/docs/progress.md), into `docs/images/draw.py`, which makes the pictures, and into the words for them in the README.
-   The report says *Last counted for version X, on DATE*.
+1. **How much C# it reads.** Push the new version to a branch `release/X`. The workflow [Publish the count of models](.github/workflows/publish-count.yml) counts, and commits
+   the numbers, the pages and the pictures to it. Here, `python3 proving/scripts/count-models.py` does the same. Write only what the numbers do not say, such as why a version has fewer.
 2. **The bugs.** The workflow [Publish our reports](.github/workflows/publish-reports.yml) asks GitHub twice a day and writes down by itself when a
    repair is proposed or merged. What a maintainer wrote, and a new version that may have a repair, it puts into an issue, because somebody has to
    read or try that: run the example of the report before you write *released* into [the list](proving/docs/bugs-found.md). `python3 proving/scripts/bug-reports.py`

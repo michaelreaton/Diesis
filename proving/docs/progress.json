@@ -1,0 +1,779 @@
+{
+ "version": "2.3.0",
+ "counted": "2026-12-31",
+ "libraries": {
+  "Akka": {
+   "version": "1.5.76",
+   "model": 716,
+   "condition": 5,
+   "generic": 731,
+   "refused": 2872
+  },
+  "BitFaster.Caching": {
+   "version": "2.6.1",
+   "model": 72,
+   "condition": 4,
+   "generic": 1003,
+   "refused": 41
+  },
+  "BouncyCastle.Cryptography": {
+   "version": "2.7.0",
+   "model": 6324,
+   "condition": 1016,
+   "generic": 228,
+   "refused": 16292
+  },
+  "ByteSize": {
+   "version": "2.1.2",
+   "model": 60,
+   "condition": 0,
+   "generic": 0,
+   "refused": 17
+  },
+  "C5": {
+   "version": "3.0.0",
+   "model": 33,
+   "condition": 1,
+   "generic": 1775,
+   "refused": 9
+  },
+  "ClosedXML": {
+   "version": "0.105.1",
+   "model": 1002,
+   "condition": 27,
+   "generic": 310,
+   "refused": 5093
+  },
+  "Combinatorics": {
+   "version": "2.0.0",
+   "model": 0,
+   "condition": 0,
+   "generic": 50,
+   "refused": 5
+  },
+  "CommunityToolkit.HighPerformance": {
+   "version": "8.4.2",
+   "model": 63,
+   "condition": 0,
+   "generic": 556,
+   "refused": 95
+  },
+  "Crc32.NET": {
+   "version": "2.1.0",
+   "model": 10,
+   "condition": 2,
+   "generic": 0,
+   "refused": 51
+  },
+  "Cronos": {
+   "version": "0.13.0",
+   "model": 36,
+   "condition": 1,
+   "generic": 0,
+   "refused": 98
+  },
+  "CsvHelper": {
+   "version": "34.1.0",
+   "model": 147,
+   "condition": 11,
+   "generic": 238,
+   "refused": 469
+  },
+  "DateTimeExtensions": {
+   "version": "6.0.3",
+   "model": 163,
+   "condition": 0,
+   "generic": 5,
+   "refused": 514
+  },
+  "DotNetty.Common": {
+   "version": "0.7.6",
+   "model": 162,
+   "condition": 1,
+   "generic": 204,
+   "refused": 675
+  },
+  "Enums.NET": {
+   "version": "5.0.0",
+   "model": 65,
+   "condition": 3,
+   "generic": 602,
+   "refused": 297
+  },
+  "ExcelNumberFormat": {
+   "version": "1.2.0",
+   "model": 40,
+   "condition": 1,
+   "generic": 0,
+   "refused": 67
+  },
+  "ExtendedNumerics.BigDecimal": {
+   "version": "3004.0.1.330",
+   "model": 31,
+   "condition": 0,
+   "generic": 0,
+   "refused": 162
+  },
+  "FluentDateTime": {
+   "version": "3.0.0",
+   "model": 236,
+   "condition": 0,
+   "generic": 0,
+   "refused": 28
+  },
+  "Fractions": {
+   "version": "8.3.2",
+   "model": 93,
+   "condition": 10,
+   "generic": 0,
+   "refused": 95
+  },
+  "FuzzySharp": {
+   "version": "2.0.2",
+   "model": 28,
+   "condition": 0,
+   "generic": 70,
+   "refused": 71
+  },
+  "Google.Protobuf": {
+   "version": "3.37.1",
+   "model": 782,
+   "condition": 1,
+   "generic": 359,
+   "refused": 2115
+  },
+  "HashDepot": {
+   "version": "3.2.0",
+   "model": 15,
+   "condition": 6,
+   "generic": 0,
+   "refused": 32
+  },
+  "Hashids.net": {
+   "version": "1.7.0",
+   "model": 3,
+   "condition": 2,
+   "generic": 3,
+   "refused": 30
+  },
+  "HdrHistogram": {
+   "version": "2.5.0",
+   "model": 138,
+   "condition": 0,
+   "generic": 1,
+   "refused": 204
+  },
+  "Humanizer": {
+   "version": "3.0.10",
+   "model": 698,
+   "condition": 20,
+   "generic": 48,
+   "refused": 1603
+  },
+  "Ical.Net": {
+   "version": "5.2.4",
+   "model": 167,
+   "condition": 8,
+   "generic": 118,
+   "refused": 889
+  },
+  "ICSharpCode.SharpZipLib": {
+   "version": "1.4.2",
+   "model": 547,
+   "condition": 28,
+   "generic": 10,
+   "refused": 800
+  },
+  "IdGen": {
+   "version": "3.0.7",
+   "model": 50,
+   "condition": 2,
+   "generic": 0,
+   "refused": 29
+  },
+  "IPAddressRange": {
+   "version": "6.3.0",
+   "model": 22,
+   "condition": 0,
+   "generic": 0,
+   "refused": 62
+  },
+  "Itenso.TimePeriod": {
+   "version": "2.1.6",
+   "model": 411,
+   "condition": 43,
+   "generic": 63,
+   "refused": 781
+  },
+  "K4os.Compression.LZ4": {
+   "version": "1.3.10",
+   "model": 56,
+   "condition": 0,
+   "generic": 8,
+   "refused": 286
+  },
+  "K4os.Hash.xxHash": {
+   "version": "1.0.8",
+   "model": 7,
+   "condition": 0,
+   "generic": 0,
+   "refused": 55
+  },
+  "LanguageExt.Core": {
+   "version": "4.4.9",
+   "model": 1387,
+   "condition": 6,
+   "generic": 17427,
+   "refused": 1388
+  },
+  "Markdig": {
+   "version": "1.8.0",
+   "model": 454,
+   "condition": 15,
+   "generic": 174,
+   "refused": 932
+  },
+  "Masuit.Tools.Core": {
+   "version": "2026.4.8",
+   "model": 0,
+   "condition": 0,
+   "generic": 39,
+   "refused": 8
+  },
+  "MathNet.Numerics": {
+   "version": "5.0.0",
+   "model": 2050,
+   "condition": 105,
+   "generic": 1369,
+   "refused": 4024
+  },
+  "MessagePack": {
+   "version": "4.1.2",
+   "model": 153,
+   "condition": 17,
+   "generic": 1725,
+   "refused": 581
+  },
+  "Microsoft.Extensions.Primitives": {
+   "version": "5.0.1",
+   "model": 40,
+   "condition": 0,
+   "generic": 10,
+   "refused": 133
+  },
+  "MongoDB.Bson": {
+   "version": "3.14.2",
+   "model": 882,
+   "condition": 16,
+   "generic": 772,
+   "refused": 2530
+  },
+  "MonoGame.Framework": {
+   "version": "3.8.6.1",
+   "model": 1675,
+   "condition": 97,
+   "generic": 194,
+   "refused": 2438
+  },
+  "MoreLinq": {
+   "version": "4.4.0",
+   "model": 3,
+   "condition": 0,
+   "generic": 716,
+   "refused": 68
+  },
+  "MurmurHash": {
+   "version": "1.0.3",
+   "model": 51,
+   "condition": 0,
+   "generic": 1,
+   "refused": 33
+  },
+  "NAudio.Core": {
+   "version": "3.4.0",
+   "model": 756,
+   "condition": 45,
+   "generic": 28,
+   "refused": 840
+  },
+  "NCrontab": {
+   "version": "3.4.0",
+   "model": 10,
+   "condition": 0,
+   "generic": 10,
+   "refused": 35
+  },
+  "Neo": {
+   "version": "3.11.6",
+   "model": 323,
+   "condition": 14,
+   "generic": 96,
+   "refused": 1774
+  },
+  "Neo.Cryptography.BLS12_381": {
+   "version": "3.9.0",
+   "model": 8,
+   "condition": 0,
+   "generic": 5,
+   "refused": 313
+  },
+  "Neo.Extensions": {
+   "version": "3.11.6",
+   "model": 14,
+   "condition": 1,
+   "generic": 13,
+   "refused": 75
+  },
+  "Neo.IO": {
+   "version": "3.11.6",
+   "model": 3,
+   "condition": 0,
+   "generic": 69,
+   "refused": 26
+  },
+  "Neo.Json": {
+   "version": "3.11.6",
+   "model": 44,
+   "condition": 0,
+   "generic": 6,
+   "refused": 74
+  },
+  "Neo.VM": {
+   "version": "3.11.5",
+   "model": 130,
+   "condition": 6,
+   "generic": 10,
+   "refused": 401
+  },
+  "Nerdbank.Streams": {
+   "version": "2.14.416",
+   "model": 118,
+   "condition": 2,
+   "generic": 78,
+   "refused": 685
+  },
+  "Nethermind.Blockchain": {
+   "version": "2.3.0",
+   "model": 406,
+   "condition": 36,
+   "generic": 121,
+   "refused": 1968
+  },
+  "Nethermind.Consensus": {
+   "version": "2.3.0",
+   "model": 337,
+   "condition": 65,
+   "generic": 126,
+   "refused": 1721
+  },
+  "Nethermind.Core": {
+   "version": "2.3.0",
+   "model": 697,
+   "condition": 88,
+   "generic": 805,
+   "refused": 1929
+  },
+  "Nethermind.Crypto": {
+   "version": "2.3.0",
+   "model": 33,
+   "condition": 3,
+   "generic": 5,
+   "refused": 196
+  },
+  "Nethermind.Evm": {
+   "version": "2.3.0",
+   "model": 511,
+   "condition": 128,
+   "generic": 1351,
+   "refused": 1422
+  },
+  "Nethermind.Evm.Precompiles": {
+   "version": "2.3.0",
+   "model": 63,
+   "condition": 36,
+   "generic": 3,
+   "refused": 144
+  },
+  "Nethermind.Int256": {
+   "version": "2.3.0",
+   "model": 270,
+   "condition": 8,
+   "generic": 29,
+   "refused": 576
+  },
+  "Nethermind.Serialization.Json": {
+   "version": "2.3.0",
+   "model": 53,
+   "condition": 0,
+   "generic": 41,
+   "refused": 328
+  },
+  "Nethermind.Serialization.Rlp": {
+   "version": "2.3.0",
+   "model": 191,
+   "condition": 2,
+   "generic": 186,
+   "refused": 688
+  },
+  "Nethermind.Specs": {
+   "version": "2.3.0",
+   "model": 125,
+   "condition": 34,
+   "generic": 16,
+   "refused": 405
+  },
+  "Nethermind.State": {
+   "version": "2.3.0",
+   "model": 144,
+   "condition": 16,
+   "generic": 64,
+   "refused": 1103
+  },
+  "Nethermind.Trie": {
+   "version": "2.3.0",
+   "model": 264,
+   "condition": 5,
+   "generic": 57,
+   "refused": 965
+  },
+  "Nethermind.TxPool": {
+   "version": "2.3.0",
+   "model": 122,
+   "condition": 13,
+   "generic": 301,
+   "refused": 720
+  },
+  "NetTopologySuite": {
+   "version": "2.6.0",
+   "model": 2130,
+   "condition": 105,
+   "generic": 375,
+   "refused": 4505
+  },
+  "NewId": {
+   "version": "4.0.1",
+   "model": 24,
+   "condition": 0,
+   "generic": 0,
+   "refused": 75
+  },
+  "NodaMoney": {
+   "version": "2.11.0",
+   "model": 102,
+   "condition": 3,
+   "generic": 2,
+   "refused": 347
+  },
+  "NodaTime": {
+   "version": "3.3.7",
+   "model": 770,
+   "condition": 11,
+   "generic": 147,
+   "refused": 1216
+  },
+  "NumSharp": {
+   "version": "0.81.0",
+   "model": 3368,
+   "condition": 105,
+   "generic": 2127,
+   "refused": 15735
+  },
+  "Open.Numeric.Primes": {
+   "version": "4.0.4",
+   "model": 35,
+   "condition": 1,
+   "generic": 34,
+   "refused": 122
+  },
+  "OpenTK.Mathematics": {
+   "version": "4.9.4",
+   "model": 2183,
+   "condition": 77,
+   "generic": 1,
+   "refused": 1503
+  },
+  "OxyPlot": {
+   "version": "2.2.1",
+   "model": 368,
+   "condition": 15,
+   "generic": 115,
+   "refused": 1108
+  },
+  "Polly.Contrib.WaitAndRetry": {
+   "version": "1.1.1",
+   "model": 0,
+   "condition": 0,
+   "generic": 0,
+   "refused": 10
+  },
+  "Polly.Core": {
+   "version": "8.9.1",
+   "model": 58,
+   "condition": 0,
+   "generic": 265,
+   "refused": 179
+  },
+  "protobuf-net.Core": {
+   "version": "3.4.68",
+   "model": 336,
+   "condition": 11,
+   "generic": 570,
+   "refused": 874
+  },
+  "PublicHoliday": {
+   "version": "4.2.0",
+   "model": 688,
+   "condition": 0,
+   "generic": 2,
+   "refused": 735
+  },
+  "QRCoder": {
+   "version": "1.10.0",
+   "model": 171,
+   "condition": 3,
+   "generic": 4,
+   "refused": 288
+  },
+  "Quartz": {
+   "version": "4.10.1",
+   "model": 1163,
+   "condition": 111,
+   "generic": 444,
+   "refused": 5544
+  },
+  "RoaringBitmap": {
+   "version": "0.0.9",
+   "model": 33,
+   "condition": 5,
+   "generic": 0,
+   "refused": 75
+  },
+  "S2Geometry": {
+   "version": "1.0.3",
+   "model": 424,
+   "condition": 2,
+   "generic": 74,
+   "refused": 279
+  },
+  "ScottPlot": {
+   "version": "5.1.59",
+   "model": 3126,
+   "condition": 207,
+   "generic": 273,
+   "refused": 2220
+  },
+  "Semver": {
+   "version": "3.0.0",
+   "model": 56,
+   "condition": 0,
+   "generic": 6,
+   "refused": 224
+  },
+  "SharpCompress": {
+   "version": "0.50.12",
+   "model": 1625,
+   "condition": 119,
+   "generic": 204,
+   "refused": 4312
+  },
+  "SharpDX.Mathematics": {
+   "version": "4.2.0",
+   "model": 783,
+   "condition": 188,
+   "generic": 0,
+   "refused": 886
+  },
+  "Silk.NET.Maths": {
+   "version": "2.23.0",
+   "model": 13,
+   "condition": 0,
+   "generic": 1271,
+   "refused": 24
+  },
+  "SimpleBase": {
+   "version": "5.6.4",
+   "model": 47,
+   "condition": 24,
+   "generic": 13,
+   "refused": 183
+  },
+  "Snappier": {
+   "version": "1.3.3",
+   "model": 64,
+   "condition": 3,
+   "generic": 15,
+   "refused": 127
+  },
+  "Spectre.Console": {
+   "version": "0.57.2",
+   "model": 756,
+   "condition": 5,
+   "generic": 293,
+   "refused": 853
+  },
+  "Sqids": {
+   "version": "3.2.1",
+   "model": 4,
+   "condition": 0,
+   "generic": 0,
+   "refused": 41
+  },
+  "System.Collections": {
+   "version": ".NET 10.0.16",
+   "model": 12,
+   "condition": 0,
+   "generic": 667,
+   "refused": 46
+  },
+  "System.Formats.Cbor": {
+   "version": ".NET 10.0.16",
+   "model": 30,
+   "condition": 7,
+   "generic": 6,
+   "refused": 228
+  },
+  "System.Net.IPNetwork": {
+   "version": "5.0.2",
+   "model": 23,
+   "condition": 7,
+   "generic": 0,
+   "refused": 200
+  },
+  "System.Net.Primitives": {
+   "version": ".NET 10.0.16",
+   "model": 127,
+   "condition": 3,
+   "generic": 19,
+   "refused": 321
+  },
+  "System.Private.Uri": {
+   "version": ".NET 10.0.16",
+   "model": 80,
+   "condition": 0,
+   "generic": 13,
+   "refused": 249
+  },
+  "System.Text.Json": {
+   "version": ".NET 10.0.16",
+   "model": 431,
+   "condition": 25,
+   "generic": 608,
+   "refused": 2347
+  },
+  "Terminal.Gui": {
+   "version": "2.6.0",
+   "model": 1461,
+   "condition": 43,
+   "generic": 529,
+   "refused": 4292
+  },
+  "TimeZoneConverter": {
+   "version": "8.0.1",
+   "model": 2,
+   "condition": 0,
+   "generic": 0,
+   "refused": 57
+  },
+  "Ulid": {
+   "version": "2.0.1",
+   "model": 13,
+   "condition": 0,
+   "generic": 2,
+   "refused": 52
+  },
+  "ZstdSharp": {
+   "version": "0.9.1",
+   "model": 72,
+   "condition": 0,
+   "generic": 11,
+   "refused": 1171
+  },
+  "zxing": {
+   "version": "0.16.11",
+   "model": 693,
+   "condition": 49,
+   "generic": 37,
+   "refused": 1197
+  }
+ },
+ "reasons": {
+  "no code": 4585,
+  "static": 20041,
+  "calls": 25898,
+  "types": 10627,
+  "memory": 17969,
+  "null": 7910,
+  "shared": 20855,
+  "other": 6100
+ },
+ "kernel": {
+  "lean": "4.38.0-rc1",
+  "model": 510,
+  "condition": 26,
+  "generic": 0,
+  "refused": 2096
+ },
+ "history": [
+  {
+   "version": "2.0.0",
+   "date": "2026-12-26",
+   "models": 30648
+  },
+  {
+   "version": "2.1.0",
+   "date": "2026-12-27",
+   "models": 39682
+  },
+  {
+   "version": "2.1.1",
+   "date": "2026-12-28",
+   "models": 39636
+  },
+  {
+   "version": "2.2.0",
+   "date": "2026-12-31",
+   "models": 47873
+  },
+  {
+   "version": "2.3.0",
+   "date": "2027-01-01",
+   "models": 47844
+  }
+ ],
+ "by hand": {
+  "proofs about the kernel": {
+   "proofs": 4,
+   "methods": 7,
+   "date": "2026-12-31"
+  },
+  "runs beside .NET": {
+   "version": "2.3.0",
+   "libraries": 85,
+   "runs": [
+    {
+     "dotnet": "11",
+     "methods": 36458,
+     "inputs": 2351014,
+     "different": 0
+    },
+    {
+     "dotnet": "10",
+     "methods": 36440,
+     "inputs": 2345782,
+     "different": 0
+    }
+   ]
+  },
+  "numbers in sentences": [
+   {
+    "version": "2.3.0",
+    "models": 47844,
+    "numbers": [
+     29,
+     19,
+     18
+    ]
+   }
+  ]
+ }
+}

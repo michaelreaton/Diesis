@@ -5,11 +5,12 @@
 
   python3 docs/images/draw.py
 
-The times come from arena.json beside it, which scripts/update-reports.py writes. The counts of methods are those of proving/docs/progress.md. Change them here when they
-change there.
+The times come from arena.json beside it, which scripts/update-reports.py writes, and the counts of methods from proving/docs/progress.json, which
+proving/scripts/count-models.py writes. Nobody types a number here.
 """
 import html
 import json
+from datetime import datetime
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
@@ -30,18 +31,33 @@ SECONDS = [  # Mathlib
     ("Diesis", f"processor time of its {THREADS} threads", OURS["cpu"], f"{rough(OURS['cpu'])} s"),
     ("Diesis", "on the clock", OURS["wall"], f"{rough(OURS['wall'])} s"),
 ]
-METHODS = 202185  # in the 99 libraries of proving/docs/progress.md
-MODELS = [
-    ("2.0.0", "26 December", 30648),
-    ("2.1.1", "28 December", 39636),
-    ("2.2.0", "31 December", 47873),
-    ("2.3.0", "1 January", 47844),
-]
-KERNEL = 2632  # methods of Diesis.Core of 2.3.0 for Lean 4.38.0-rc1, as proving/docs/progress.md has them
-KERNEL_STEPS = [
-    ("Has a model", "in Lean", 536),
-    ("Has a proof", "in Lean", 7),
-]
+COUNT = json.loads((OUT.parents[1] / "proving/docs/progress.json").read_text(encoding="utf-8"))
+ROWS = 5  # versions in one picture
+
+
+def methods(row):
+    """All methods of a library or of the kernel: each one has one answer, and its kinds are the numbers of the row."""
+    return sum(n for n in row.values() if type(n) is int)
+
+
+def day(date):
+    d = datetime.strptime(date, "%Y-%m-%d")
+    return f"{d.day} {d:%B}"
+
+
+def versions(count):
+    """The versions for which there is room: the first one, and the newest. One that had a repair, as 2.1.0 had 2.1.1, leaves its place to that."""
+    last = {row["version"].rsplit(".", 1)[0]: row for row in count["history"]}
+    rows = [(row["version"], day(row["date"]), row["models"]) for row in last.values()]
+    return rows if len(rows) <= ROWS else [rows[0], *rows[1 - ROWS:]]
+
+
+def kernel_steps(count):
+    return [("Has a model", "in Lean", count["kernel"]["model"] + count["kernel"]["condition"]), ("Has a proof", "in Lean", count["by hand"]["proofs about the kernel"]["methods"])]
+
+
+METHODS, MODELS = sum(methods(row) for row in COUNT["libraries"].values()), versions(COUNT)
+KERNEL, KERNEL_STEPS = methods(COUNT["kernel"]), kernel_steps(COUNT)
 BADGES = [  # file, words on the left and on the right with their widths, colour
     ("nuget", "NuGet", 34, "Diesis", 35, "#6d4aff"),
     ("lean", "Lean", 26, "4.33.1 to 4.38", 81, "#6d4aff"),
@@ -135,15 +151,29 @@ def bars(c, title, rows, whole, footer, said):
     return picture(816, y + 8, said, out)
 
 
-def progress(c):
-    said = ", ".join(f"{version} {models:,}" for version, _, models in MODELS)
-    return bars(c, "Methods that Diesis can read, in 99 public .NET libraries", MODELS, METHODS, f"all {METHODS:,} methods",
-                f"Methods with a model, of {METHODS:,} in 99 public .NET libraries: {said}.")
+def progress(c, count):
+    whole, rows, libraries = sum(methods(row) for row in count["libraries"].values()), versions(count), len(count["libraries"])
+    said = ", ".join(f"{version} {models:,}" for version, _, models in rows)
+    return bars(c, f"Methods that Diesis can read, in {libraries} public .NET libraries", rows, whole, f"all {whole:,} methods",
+                f"Methods with a model, of {whole:,} in {libraries} public .NET libraries: {said}.")
 
 
-def kernel(c):
-    said = ", ".join(f"{name.lower()} {more}: {count:,}" for name, more, count in KERNEL_STEPS)
-    return bars(c, "Diesis on its own kernel", KERNEL_STEPS, KERNEL, f"all {KERNEL:,} methods", f"Of the {KERNEL:,} methods of Diesis's own kernel, {said}.")
+def progress_said(count):
+    """The words for a page that shows the picture."""
+    whole = sum(methods(row) for row in count["libraries"].values())
+    return f"Methods with a model, of {whole:,} in {len(count['libraries'])} public .NET libraries. " + " ".join(
+        f"Version {version}: {models:,}, {100 * models / whole:.0f} %." for version, _, models in versions(count))
+
+
+def kernel(c, count):
+    whole, steps = methods(count["kernel"]), kernel_steps(count)
+    said = ", ".join(f"{name.lower()} {more}: {n:,}" for name, more, n in steps)
+    return bars(c, "Diesis on its own kernel", steps, whole, f"all {whole:,} methods", f"Of the {whole:,} methods of Diesis's own kernel, {said}.")
+
+
+def kernel_said(count):
+    whole, ((*_, models), (*_, proofs)) = methods(count["kernel"]), kernel_steps(count)
+    return f"Of the {whole:,} methods of Diesis's own kernel, {models:,} have a model in Lean, {100 * models / whole:.0f} %, and {proofs:,} have a proof about their answers."
 
 
 def badge(left, left_width, right, right_width, colour):
@@ -158,11 +188,13 @@ def badge(left, left_width, right, right_width, colour):
     ])
 
 
-def pictures():
+def pictures(count=COUNT):
     """The name of each file, and what is in it."""
     for theme, colours in THEMES.items():
-        for name, draw in (("banner", banner), ("how-it-works", way), ("progress", progress), ("kernel", kernel), ("mathlib", times)):
+        for name, draw in (("banner", banner), ("how-it-works", way), ("mathlib", times)):
             yield f"{name}-{theme}.svg", draw(colours)
+        for name, draw in (("progress", progress), ("kernel", kernel)):
+            yield f"{name}-{theme}.svg", draw(colours, count)
     for name, *parts in BADGES:
         yield f"badge-{name}.svg", badge(*parts)
 
