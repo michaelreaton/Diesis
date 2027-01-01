@@ -61,8 +61,8 @@ internal static class OnceSetSamples
 
     private static readonly object s_lock = new();
     private static readonly int[] s_table = new int[4];
-    private static readonly int s_most = 12, s_least = -7;
-    private static readonly long s_far = 5, s_below = -5;
+    private static readonly int s_most = 12, s_least = -7, s_none = -1;
+    private static readonly long s_far = 5, s_below = -5, s_noneFar = -1;
     private static readonly byte s_small = 200;
     private static readonly double s_half = 0.5;
     private static readonly string s_name = "abc";
@@ -114,6 +114,9 @@ internal static class OnceSetSamples
     }
 
     public static int OfTables(int n) => s_primes.Length + s_primes[n & 3] + s_names.Length + (s_set is HashSet<int> ? 1 : 0) + s_filled.Second + s_things.Length;
+
+    /// <summary>The code of C# has an instruction for a -1 alone.</summary>
+    public static long IsNone(int n) => n == s_none ? s_noneFar : s_none;
 
     public static long Numbers(int n) => ((n * s_most) + s_least + s_small) * (s_far + (s_below * n)) * (s_half > 0 ? 1 : 2);
 

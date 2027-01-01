@@ -124,11 +124,13 @@ internal sealed class MemoryLayout
     /// <summary>How the code wants the fields of a struct to stand of which each one has cells of its own: in their order or not, how closely, and in how many bytes.</summary>
     public (TypeAttributes Kind, int Packing, int Size) Wanted { get; init; }
 
-    /// <summary>What surely stands at the beginning of such a struct: its only field. Null when there are more, since .NET orders them itself.</summary>
+    /// <summary>
+    /// What surely stands at the beginning of such a struct: its first field, when that is an object or the only one. .NET orders the fields itself, and begins with the objects as they come. Null when the first field is something else.
+    /// </summary>
     public MemoryLayout? First { get; init; }
 
     /// <summary>Whether nobody has to know in which order .NET puts its fields: there is one thing, or the same one several times.</summary>
-    private bool IsInOrder => !IsApart || First is { IsInOrder: true };
+    private bool IsInOrder => !IsApart || (First is { IsInOrder: true } && Fields.Count == 1);
 
     /// <summary>Whether the first cell is what stands first in memory. In a struct with references that is often another field than the first one in the code.</summary>
     public bool IsBeginKnown => IsInOrder || InNet is not null || First is { IsBeginKnown: true };
@@ -324,7 +326,7 @@ internal sealed class MemoryLayouts(CodeLibrary library)
             cells.AddRange(layout.Cells);
         }
         if (cells.Count > MostCells) throw new NotModeledException("a struct with more than 4096 fields");
-        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, Wanted = wanted, First = fields is [var only] ? only.Layout : null, InNet = inNet };
+        return new MemoryLayout { Type = type, Leaves = hasLeaves ? [.. leaves] : [], HasLeaves = hasLeaves, Cells = [.. cells], IsStruct = true, Fields = found, IsApart = true, Wanted = wanted, First = fields is [var first, .. var others] && (others.Length == 0 || first.Layout.IsObject) ? first.Layout : null, InNet = inNet };
     }
 
     /// <summary>How many bytes a struct has of which .NET leaves the fields in their order: one without objects. A pointer has 8.</summary>

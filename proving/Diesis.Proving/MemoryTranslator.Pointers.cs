@@ -68,6 +68,8 @@ internal sealed partial class MemoryTranslator
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         if (NumberOf(place) is { } number) return number;
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
+        // As a number, nobody would see that it is compared with the address of a field.
+        if (place.Safe is not { IsStruct: false } && IsInStruct(place, state)) throw Refuse("the address of a struct in a variable as a number", _now);
         // Of what stays where it is, the address is the same one each time. It is asked as if at the beginning, where all addresses that anybody asked for before have other numbers.
         bool stays = IsOfMethod(place.Leaves[0]!, state) || _fixed.Contains(place.Leaves[0]!);
         if (stays && state.Begin is null) throw new NeedsBegin(Beginning.IsKept);

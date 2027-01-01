@@ -290,6 +290,7 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     private ModelValue? ComparePlaces(ILOpCode question, MemorySlot a, MemorySlot b, CilInstruction instruction, MemoryState state, ref StepPlace? at, ModelValue? array)
     {
+        if (question == ILOpCode.Ceq && IsStructBesideField(a, b, state)) throw Refuse("whether a struct and one of its fields stand at the same place", instruction);
         if (a.Variable is { } x && b.Variable is { } y && question == ILOpCode.Ceq && a.Variable.Layout.Leaves.Length > 0 && b.Variable.Layout.Leaves.Length > 0)
             return _values.Bool(x.Variable == y.Variable && x.First == y.First);
         if ((a.Variable ?? b.Variable) is { } variable) throw new NeedsPlace(variable.Variable);
@@ -317,6 +318,28 @@ internal sealed partial class MemoryTranslator
         static bool IsNull(MemorySlot place) => place.Leaves.All(static l => IsNumber(l!) && l!.Literal == 0);
 
         ModelValue IsByte(MemorySlot place) => Of("holds", WithoutNumbers(state.Memory), place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!, Number(1));
+    }
+
+    /// <summary>
+    /// Whether one reference may come from a struct, and the other one from a field of it. In a variable, .NET can keep the fields of a struct apart, and a new array or object can be one. So two references into one object are compared only when
+    /// both are known to lead to the same kind of thing, or when nothing says that they lead into a struct.
+    /// </summary>
+    private bool IsStructBesideField(MemorySlot a, MemorySlot b, MemoryState state)
+    {
+        if (a.Variable is { } x && b.Variable is { } y) return x.Variable == y.Variable && x.First == y.First && !MemoryLayouts.StandAlike(x.Layout, y.Layout);
+        if (a.Variable is not null || b.Variable is not null || a.Leaves[0] != b.Leaves[0]) return false;
+        if (a.Leaves[2] is { IsLiteral: true } first && b.Leaves[2] is { IsLiteral: true } second && first.Literal != second.Literal) return false;
+        if (a.Safe is { } one && b.Safe is { } other) return !MemoryLayouts.StandAlike(one, other);
+        return IsInStruct(a, state) || IsInStruct(b, state);
+    }
+
+    /// <summary>Whether a place is in a variable of the method, or may be, that is a struct with fields of its own.</summary>
+    private bool IsInStruct(MemorySlot place, MemoryState state)
+    {
+        if (place.Leaves[0] != state.Frame) return false;
+        if (!IsNumber(place.Leaves[1]!)) return true;
+        int cell = (int)place.Leaves[1]!.Literal;
+        return _homes.Any(h => !_rows.ContainsKey(h.Key) && h.Value <= cell && cell < h.Value + LayoutOf(h.Key).Cells.Length && LayoutOf(h.Key) is { IsStruct: true, Times: null });
     }
 
     /// <summary>The type of an array when each of its elements is one cell with an object. Such elements stand one behind the other, so the order of the cells is that of the addresses.</summary>

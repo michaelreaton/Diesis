@@ -469,7 +469,8 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         var memory = new RunMemory(world);
         // First what the method is given: the same objects have the same numbers in each run then.
         LookAt(memory, values);
-        LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
+        // Without such a call only the method itself can change them, and .NET keeps there what it has made for the program of this run.
+        if (MayRun is not null) LookAt(memory, [.. StaticsIn(model.Method).Select(world.NumberOfStatics).OfType<ulong>().Select(static n => (object)(UInt128)n)]);
         object[] all = [memory, .. Types, .. NumbersOf(world, values)];
         var reached = new HashSet<StepPlace>();
         ModelEnd ended = new ModelRunner(new CodeModels()) { World = world, Reached = reached }.Follow(model, all, MaxSteps);
@@ -575,7 +576,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
         {
             foreach (ulong number in after.Known.Where(static n => n < RunMemory.FirstNew))
                 // Who waits for something counts in its handle, and that is another thread.
-                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, $"object {number}") is { } wrong) return wrong;
+                if (world.TryFind(number, out object? one) && one is not SafeWaitHandle && Contents(number, one!, RealMemory.NameOf(number, one!)) is { } wrong) return wrong;
             return Rest();
         }
 
