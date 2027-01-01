@@ -30,7 +30,7 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a struct without references | bytes, each field where .NET puts it |
 | a text | one cell with two bytes for each character, and a zero behind the last |
 | a number, an enum or a `bool` in a field | a cell with its bytes |
-| a delegate | the object that it calls the method on, and the method |
+| a delegate | the object that it calls the method on, and the method. .NET keeps more there, so what reads it, such as `Target`, is a call that nobody knows |
 | a row of objects on the stack, such as `ReadOnlySpan<object> all = [a, b, c]` | an array of its own, which goes when the method ends |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
 | a `readonly` static field | the number or the text that the code gives it, or else `Dotnet.onceSet "Shop.Cart" cell`: always the same object, of which the model knows the class when the static constructor makes it |
@@ -54,9 +54,12 @@ it was copied to a place that lies partly over the first one, since .NET copies 
 another one: two calls may get two answers. An answer also depends on what was asked: `$"Hello {n}"` and `$"Bye {n}"` are two texts of which nobody knows the characters, and the model does not say that they are one text. For this it writes the question
 into the memory first, as in `(m.tellNumber n).giveText`.
 
+An exception that the method throws itself has in it what its constructor keeps, as soon as the method can look at it. Of one that comes out of a call, or from .NET itself, only the class is known, and that there is no other exception in it. Its text and
+its number are such answers.
+
 ## Where a model stops
 
-Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, a type in an assembly that is not there. The model follows the method up to such an instruction, and says of the
+Some instructions have no exact meaning here: a vector that is as long as the processor has it, a jump into the middle of a loop, an object that is taken as one of another class. The model follows the method up to such an instruction, and says of the
 rest only that nobody knows it:
 
 ```lean
@@ -68,14 +71,29 @@ else m.unknown (BitVec 32) "what Shop.Vectors.Sum(int[]) does from 9 on, because
 Everything can be proved about an array with less than 100 elements then, and nothing about a longer one. The text names the place in the compiled code and the reason. The call stands for all that the method does from there on, so it may write to every
 object that the method can reach, throw, or not end. A method of .NET is never followed only in part: where one has no model, the call to it is one [that nobody knows](unknown-calls.md).
 
-A model stops as well before `Math.Max(Next(), x)` with two `double`. .NET can leave out all that `Next` does when it finds that `x` is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). Where the code shows that this cannot
-happen, or that the operands do nothing but calculate, the model has the maximum.
+A model stops as well before `Math.Max(double.NaN, Next())`. .NET can leave out all that `Next` does when it finds that the other operand is a constant that is no number, [a known fault](https://github.com/dotnet/runtime/issues/133718). In
+`Math.Max(x, Next())` only a caller could give it such a constant, and the model asks by [a condition](#what-the-model-assumes) that this does not happen.
 
 And it stops where a struct with a reference in it is taken as another type, as in `Unsafe.As<Row, int>(ref row)`, or gets a pointer. .NET orders the fields of such a struct itself, and the objects come before the numbers, so the first one in the
 code is often not the first one in memory. `Unsafe.As<Memory<char>, ReadOnlyMemory<char>>(ref text)` goes on, since the two have the same kinds of fields one after the other, and so does `Unsafe.As<Row, string>(ref row)` when the first field of `Row`
 in the code is a `string`.
 
 A model does not say whether a struct and one of its fields stand at the same place. It also stops where the address of a struct in a variable becomes a number.
+
+## A library that is not there
+
+A program can use a library whose file is not beside it. The code of the program says enough about it to go on:
+
+- A call into that library is an answer that nobody knows, and the name of the method stands in it: `m.unknown (BitVec 32) "int Shop.Prices.Of(string)" name`.
+- An enum is a number with 64 bits, since the code does not say how large it is. Any other struct is a number too, and the same value has the same one. Where the program reads a field of such a struct, the model stops.
+- An object has the fields that the code names, at numbers that no other class uses. What class stands above its own one, nobody knows, so a question like `it is Exception` has an answer that nobody knows either.
+
+The same program with the file beside it can have another model. A claim about the model without it does not become one about the other.
+
+## The condition of a catch
+
+.NET asks the condition of `catch (E e) when (c)` before any `finally` block runs that lies between the `throw` and the `catch`. A model asks it at that time as well. Where the exception comes out of a call that may have run such a block, and the condition
+looks at what the block may have changed, its answer is one that nobody knows.
 
 ## What the model assumes
 
@@ -92,6 +110,7 @@ Of what happens beside the call, by conditions that a theorem has to name:
 - `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended.
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it.
+- `Dotnet.OperandsKept`: .NET leaves out no operand of `Math.Max` or `Math.Min` that does something.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
 

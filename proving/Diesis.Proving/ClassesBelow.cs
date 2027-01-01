@@ -71,15 +71,23 @@ internal sealed class ClassesBelow
         {
             try
             {
-                return [.. MemoryTranslator.AllAbove(one, _assembly).Select(a => (a.Home, new Way(one, a.Type, a.Variance)))];
+                return [.. Above(one).Select(a => (a.Home, new Way(one, a.Type, a.Variance)))];
             }
             catch (NotModeledException)
             {
-                // Something above it is in an assembly that is not there. So nothing is said of the class, and nobody loses anything: a call asks for those that are known, and says of any other class that it is not known.
+                // Nobody knows what is above it. So nothing is said of the class, and nobody loses anything: a call asks for those that are known, and says of any other class that it is not known.
                 _isWhole = false;
                 return [];
             }
         }
+    }
+
+    private IReadOnlyList<TypeAbove> Above(CilType type)
+    {
+        IReadOnlyList<TypeAbove> above = MemoryTranslator.AllAbove(type, _assembly);
+        // What a type of an assembly that is not there is derived from, nobody knows.
+        if (above.Any(static a => a.Home.Assembly.IsMissing)) _isWhole = false;
+        return above;
     }
 
     /// <summary>A <c>ref struct</c> is never an object.</summary>
@@ -133,7 +141,7 @@ internal sealed class ClassesBelow
                 if (!isTakenOn && !CodeTypes.IsForOthers(type, isNetOne: false)) continue;
                 try
                 {
-                    found.UnionWith(MemoryTranslator.AllAbove(type, _assembly).Select(static a => a.Home));
+                    found.UnionWith(Above(type).Select(static a => a.Home));
                 }
                 catch (NotModeledException)
                 {
@@ -154,7 +162,7 @@ internal sealed class ClassesBelow
 
     private CilType[]? FindAll(CilType type)
     {
-        if (CodeTypes.IsForOthers(type, isNetOne: false)) return null;
+        if (_assembly.IsMissing || CodeTypes.IsForOthers(type, isNetOne: false)) return null;
         (CodeAssembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
         if (OpenOnes.Contains(home) || NamesA("TypeBuilder", "DispatchProxy")) return null;
         // A type with `in` or `out` can stand for another one of its declaration.

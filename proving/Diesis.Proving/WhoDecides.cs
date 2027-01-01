@@ -363,7 +363,7 @@ internal sealed partial class WhoDecides
     {
         if (call.Unknown is not null)
         {
-            if (kind == NodeKind.Returned && call.IsNew && call.Asked is null) found.Add(Once((@in, call), () => new Thing { IsObject = true, Classes = [(Put(MemoryCode.TypeOf(call.Method), @in), null)], Blank = Named(call.Unknown) }));
+            if (kind == NodeKind.Returned && call.IsNew && call.Asked is null) found.Add(Once((@in, call), () => new Thing { IsObject = true, Classes = [(Put(MemoryCode.TypeOf(call.Method), @in), null)], Blank = Named(NameOf(call)) }));
             else if (call.KeepsAll && kind == NodeKind.Returned) found.Add(s_anyNumber);
             else found.UnionWith(Ask(new Node(NodeKind.Runs, @in, call)));
             return;
@@ -425,7 +425,9 @@ internal sealed partial class WhoDecides
                 found.UnionWith(Ask(new Node(NodeKind.Value, @in, value, 0, leaf)));
                 return;
             case "next" or "top":
-                foreach (ModelValue change in @in.Summary.MadeAt((name, value.Arguments[0])))
+                IReadOnlyList<ModelValue> all = @in.Summary.MadeAt((name, value.Arguments[0]));
+                if (all.Count == 0) found.Add(Lost("a new object of which nobody says what it is"));
+                foreach (ModelValue change in all)
                 {
                     // A copy is taken for the object itself, as it has the same class and the same in it.
                     if (ModelSummary.NameOf(change) == "addCopy") Collect(@in, change.Arguments[1], 0, found);
@@ -439,11 +441,27 @@ internal sealed partial class WhoDecides
             case "onceSet":
                 FromOthers(@in, value, Holder.Statics, found);
                 return;
-            case "literal" or "givenText":
-                found.Add(Elsewhere(_library.Load("System.Private.CoreLib").Types.GetPrimitiveType(PrimitiveTypeCode.String)));
+            case "literal" or "givenText" or "madeText" or "emptyText" or "numberText" or "keptNumber" or "enumText" or "keptName":
+                found.Add(Elsewhere(Text));
+                return;
+            case "currentCulture":
+                // Somebody can have a class of their own for it.
+                found.Add(Named("System.Globalization.CultureInfo.get_CurrentCulture"));
+                return;
+            case "numbersOf" or "currentNumbers" or "invariantNumbers":
+                found.Add(Elsewhere(OfNet("System.Globalization.NumberFormatInfo")));
+                return;
+            case "datesOf" or "invariantDates":
+                found.Add(Elsewhere(OfNet("System.Globalization.DateTimeFormatInfo")));
+                return;
+            case "lettersOf":
+                found.Add(Elsewhere(OfNet("System.Globalization.TextInfo")));
+                return;
+            case "orderOf":
+                found.Add(Elsewhere(OfNet("System.Globalization.CompareInfo")));
                 return;
             case "typeOf" or "typeGives":
-                found.Add(Elsewhere(TypeOfTypes));
+                found.Add(Elsewhere(OfNet("System.RuntimeType")));
                 return;
             case "read8" or "read16" or "read32" or "read64" or "read128" or "length" or "addressOf" or "answer64" or "newHandle" or "bitsOfDouble" or "dataOf":
                 found.Add(s_anyNumber);
@@ -454,15 +472,14 @@ internal sealed partial class WhoDecides
         }
     }
 
-    private CilType TypeOfTypes
+    private CilType Text => _library.Load("System.Private.CoreLib").Types.GetPrimitiveType(PrimitiveTypeCode.String);
+
+    /// <summary>A class of .NET by its name. No other class is derived from it.</summary>
+    private CilType OfNet(string name)
     {
-        get
-        {
-            if (field is not null) return field;
-            CodeAssembly core = _library.Load("System.Private.CoreLib");
-            if (!core.TryFindType("System.RuntimeType", out TypeDefinitionHandle type)) throw new NotModeledException("the type System.RuntimeType");
-            return field = CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, (byte)SignatureTypeKind.Class));
-        }
+        CodeAssembly core = _library.Load("System.Private.CoreLib");
+        if (!core.TryFindType(name, out TypeDefinitionHandle type)) throw new NotModeledException($"the type {name}");
+        return CodeTypes.AsInSignature(core.Types.GetTypeFromDefinition(core.Metadata, type, (byte)SignatureTypeKind.Class));
     }
 
     private static string TextOf(Instance @in, ModelValue name)
@@ -472,10 +489,17 @@ internal sealed partial class WhoDecides
     private Thing MadeBy(Instance @in, ModelValue change) => Once((@in, change), () =>
     {
         string name = ModelSummary.NameOf(change);
-        if (name is "addBlankText" or "giveText") return new Thing { IsObject = true, Classes = [(_library.Load("System.Private.CoreLib").Types.GetPrimitiveType(PrimitiveTypeCode.String), null)] };
-        if (name is not ("addObject" or "addNumbers" or "addArray" or "addThrown" or "addDelegate") || !@in.Summary.Model.Notes!.Types.TryGetValue(change.Arguments[1], out CilType? type)) return new Thing { IsObject = true };
+        if (name is "addBlankText" or "giveText" or "addText") return new Thing { IsObject = true, Classes = [(Text, null)] };
+        if (name is "addBytes" or "addUnits") return new Thing { IsObject = true, Classes = [(Numbers(name == "addBytes" ? PrimitiveTypeCode.Byte : PrimitiveTypeCode.Char), null)] };
+        if (name is not ("addObject" or "addObjectFrom" or "addNumbers" or "addArray" or "addThrown" or "addDelegate") || !@in.Summary.Model.Notes!.Types.TryGetValue(change.Arguments[1], out CilType? type)) return new Thing { IsObject = true };
         type = Put(type, @in);
         return new Thing { IsObject = true, Classes = [(type, name == "addDelegate" ? @in.Summary.Model.Notes.Methods.GetValueOrDefault(change.Arguments[3]) : null)], Blank = name == "addThrown" ? Lost($"what .NET has put into {type.Text}") : null };
+
+        CilType Numbers(PrimitiveTypeCode of)
+        {
+            CilTypeReader types = _library.Load("System.Private.CoreLib").Types;
+            return types.GetSZArrayType(types.GetPrimitiveType(of));
+        }
     });
 
     /// <summary>What a value can be, with what the callers of its method hand over.</summary>
@@ -652,7 +676,7 @@ internal sealed partial class WhoDecides
         string name = ModelSummary.NameOf(change);
         switch (name)
         {
-            case "writeObject":
+            case "writeObject" or "learnObject":
                 Put(Things(@in, change.Arguments[1]), Things(@in, change.Arguments[2]), 0, Things(@in, change.Arguments[3]));
                 return;
             case "writePlace":
@@ -745,18 +769,26 @@ internal sealed partial class WhoDecides
     /// <param name="Other">What else can run that the model does not say.</param>
     private readonly record struct Answerers(bool IsOutside, IReadOnlyCollection<string> Names, string? Other);
 
+    /// <summary>The name of a call that is named after a method, or that runs the one that a class has.</summary>
+    private static string NameOf(MemoryCallStep call, CilType? of = null)
+        => of is not null ? $"{of.Text}.{call.Method.Name}{NotThere}" : call.Method.Assembly.IsMissing ? call.Unknown + NotThere : call.Unknown!;
+
+    /// <summary>What the name of a method ends with that is in a library whose file is not there.</summary>
+    public const string NotThere = ", whose file is not there";
+
     /// <summary>Goes through the objects that come to an unknown call.</summary>
     private Answerers Receivers(Instance @in, MemoryCallStep call)
     {
         if (call.IsRest) return new Answerers(false, [], call.Unknown);
         if (IsNewOfAny(@in, call)) return new Answerers(true, [], null);
-        if (call is { Asked: null, IsByAddress: false }) return new Answerers(false, [call.Unknown!], null);
+        if (call is { Asked: null, IsByAddress: false }) return new Answerers(false, [NameOf(call)], null);
         bool isOutside = false;
         string? other = null;
         var names = new SortedSet<string>(StringComparer.Ordinal);
         if (call.Asked is { } of && call.Method.IsStatic)
         {
             CilType type = Put(of.Type, @in);
+            if (MissingLibrary.Has(type)) return new Answerers(false, [NameOf(call, type)], null);
             return type.Kind == CilTypeKind.AnyClass ? new Answerers(true, [], null) : new Answerers(false, [], $"what {type.Text} has for {call.Method.Display}");
         }
         foreach (Thing one in Things(@in, call.IsByAddress ? call.Arguments[^1] : call.Arguments[1 + call.Types.Count]))
@@ -783,7 +815,9 @@ internal sealed partial class WhoDecides
                     {
                         if (runs is null || !asked.Codes.Contains(runs)) Note(runs is null ? $"a {type.Text} of a method that nobody knows" : $"a {type.Text} that runs {runs.Display}");
                     }
-                    else if (!asked.Classes.Any(c => CodeLibrary.IsOne(Put(c, @in), type))) Note($"an object of {type.Text}");
+                    else if (asked.Classes.Any(c => CodeLibrary.IsOne(Put(c, @in), type))) continue;
+                    else if (MissingLibrary.Has(type)) names.Add(NameOf(call, type));
+                    else Note($"an object of {type.Text}");
                 }
             }
         }

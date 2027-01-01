@@ -42,6 +42,7 @@ public sealed class WhoDecidesTests : IDisposable
     [InlineData("OfBoth", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("OfOwnArray", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
     [InlineData("OfOwnList", "an object of Diesis.Samples.Calls.WhoDecidesSamples.Named")]
+    [InlineData("OfMadeText", "an object of string")]
     public void A_class_that_the_model_does_not_ask_for_is_named(string method, string why)
         => Assert.Contains(CallsOf(nameof(WhoDecidesSamples.ByCode), method), c => c.Why == why);
 

@@ -161,12 +161,12 @@ internal sealed partial class ClassesGiven
             : calls.Taken.Contains((method.Assembly, method.Handle)) ? ", which a delegate calls"
             : method.IsVirtual && IsFromAnother(method) ? ", which others call through its base class or an interface" : null;
 
-    /// <summary>Whether a method is another one of a class or an interface of another assembly, so that code there can call it.</summary>
+    /// <summary>Whether a method is another one of a class or an interface of another assembly, so that code there can call it. Of a type whose file is not there nobody knows which methods it has.</summary>
     private static bool IsFromAnother(CilMethod method)
     {
         string name = ShortNameOf(method.Name);
         foreach ((CodeAssembly assembly, TypeDefinitionHandle type) in MemoryTranslator.AllAbove(MemoryCode.TypeOf(method), method.Assembly).Select(static a => a.Home))
-            if (assembly != method.Assembly && CilMethod.OfType(assembly, type).Any(m => m.IsVirtual && m.Name == name && m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length)) return true;
+            if (assembly.IsMissing || (assembly != method.Assembly && CilMethod.OfType(assembly, type).Any(m => m.IsVirtual && m.Name == name && m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length))) return true;
         return false;
     }
 

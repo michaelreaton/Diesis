@@ -51,7 +51,7 @@ internal interface IShape { int Area(); int Twice() => 2 * Area(); }
 internal sealed class Square(int side) : IShape { public int Side = side; public int Area() => Side * Side; }
 internal struct Strip : IShape { public int Length, Width; public int Area() { Length++; return Length * Width; } }
 
-internal class Pause { public virtual int Take() => 0; }
+public class Pause { public virtual int Take() => 0; }
 
 /// <summary>Nobody knows how long this takes, and what other threads do meanwhile.</summary>
 internal sealed class RealPause : Pause { public override int Take() { System.Threading.Thread.Sleep(0); return 1; } }

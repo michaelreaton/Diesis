@@ -33,6 +33,7 @@ internal sealed partial class ModelValues
     public ModelValue TextOf(ModelValue units)
     {
         Require(units.Type == ModelType.ArrayOf(ModelType.Bits16));
+        if (units is { Operation: ModelOperation.Units, Arguments: [{ Operation: ModelOperation.Text, Name: not null } text] }) return text;
         return Make(ModelOperation.TextOf, ModelType.Characters, 0, units);
     }
 

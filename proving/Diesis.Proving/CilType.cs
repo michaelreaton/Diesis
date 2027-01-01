@@ -159,7 +159,7 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
 
     public CilType GetPinnedType(CilType elementType) => Other("pinned " + elementType.Text, elementType);
 
-    /// <summary>The text of every type of a function pointer.</summary>
+    /// <summary>The text of every type of a function pointer. What it takes and gives is in <see cref="CilType.Called"/>.</summary>
     public const string FunctionPointer = "function pointer";
 
     public CilType GetFunctionPointerType(MethodSignature<CilType> signature)

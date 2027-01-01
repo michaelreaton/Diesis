@@ -7,6 +7,8 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Diesis.Proving;
 
@@ -21,6 +23,12 @@ internal sealed class RunObject(string type, uint length, object?[] cells)
     public uint Length { get; } = length;
 
     public object?[] Cells { get; } = cells;
+
+    /// <summary>The number of its first cell. It is another one than 0 for the object of a class that is derived from one whose file is not there.</summary>
+    public ulong Begin { get; init; }
+
+    /// <summary>Where a cell stands in <see cref="Cells"/>. Behind the last one for a cell that it does not have.</summary>
+    public int Place(ulong cell) => cell >= Begin && cell - Begin < (ulong)Cells.Length ? (int)(cell - Begin) : Cells.Length;
 
     /// <summary>For an array with several dimensions, how many elements each of them has, and its first index.</summary>
     public (uint Count, uint First)[] Dimensions { get; init; } = [];
@@ -54,6 +62,62 @@ internal interface IRunWorld
 
     /// <summary>The number of a text in the code of an assembly.</summary>
     ulong Literal(string assembly, string text);
+
+    /// <summary>The number of the text that .NET keeps for a small number.</summary>
+    ulong KeptNumber(ulong number);
+
+    /// <summary>The number of the culture that the thread has.</summary>
+    ulong CurrentCulture { get; }
+
+    /// <summary>The number of an object that a culture has: how it writes numbers and dates, which letters are small and large, and the order of texts.</summary>
+    /// <param name="culture">The number of the culture.</param>
+    /// <param name="property">The property of <c>CultureInfo</c>.</param>
+    ulong PartOf(ulong culture, string property);
+
+    /// <summary>What the system says of the letters of a text in a culture, which is given by its <c>TextInfo</c>. Null for the invariant one.</summary>
+    string InCase(ulong? letters, bool isLarge, string text);
+
+    /// <summary>Whether the program runs without the library of the system for cultures.</summary>
+    bool HasNoCultures { get; }
+
+    /// <summary>Whether a culture, which is given by its <c>TextInfo</c>, has the letters of ASCII as the invariant one has them.</summary>
+    bool HasPlainLetters(ulong letters);
+
+    /// <summary>What the tables say that go by the numbers of the characters.</summary>
+    string OrdinalInCase(bool isLarge, string text);
+
+    /// <summary>What the tables say that are a part of .NET.</summary>
+    uint UnicodeLetter(bool isLarge, uint letter);
+
+    /// <summary>What the system says of two texts in a culture, which is given by its <c>CompareInfo</c>.</summary>
+    int CompareTexts(ulong order, uint options, string a, string b);
+
+    /// <summary>The place of a text in another one.</summary>
+    /// <param name="order">The number of the <c>CompareInfo</c>.</param>
+    /// <param name="options">The <c>CompareOptions</c>.</param>
+    /// <param name="fromEnd">Whether the last place is wanted.</param>
+    /// <param name="isAtEdge">Whether it has to be the beginning, or the end.</param>
+    /// <param name="a">The text in which it is looked for.</param>
+    /// <param name="b">The other one.</param>
+    /// <returns>-1 when it is nowhere.</returns>
+    (int Index, int Length) IndexInCulture(ulong order, uint options, bool fromEnd, bool isAtEdge, string a, string b);
+
+    /// <summary>The same for the invariant culture, as its own property gives it.</summary>
+    ulong InvariantFormat(bool isForDates);
+
+    /// <summary>How far the clock of the machine is from UTC at a point in time, in ticks.</summary>
+    long LocalZone(ulong time);
+
+    /// <summary>What .NET writes for a point in time with a <c>DateTimeFormatInfo</c>.</summary>
+    /// <param name="dates">The number of that object.</param>
+    /// <param name="format">The format. It can be empty.</param>
+    /// <param name="time">The bits of a <c>DateTime</c>.</param>
+    /// <param name="zone">How far the clock is from UTC in ticks. The smallest number when the time has none of its own.</param>
+    /// <returns>A status and the text. 1 is a format that is none, and 2 a day that the calendar does not have.</returns>
+    (uint Status, string Text) DateInCulture(ulong dates, string format, ulong time, long zone);
+
+    /// <summary>The text that .NET keeps for a name of an enum.</summary>
+    ulong KeptName(string type, string name);
 
     /// <summary>The number of the object that bytes in the file of an assembly are.</summary>
     ulong DataOf(string name);
@@ -122,6 +186,9 @@ internal sealed class RunMemory
     /// <summary>The type of a text of which nobody knows what it says. In the memory of a model it is a <c>string</c>.</summary>
     public const string UnknownText = "a text of .NET";
 
+    /// <summary>The assembly in which the text without a character is.</summary>
+    public const string CoreLibrary = "System.Private.CoreLib";
+
     /// <summary>The number of an object of which nobody knows anything.</summary>
     private const ulong NoObject = 1UL << 62;
 
@@ -160,7 +227,8 @@ internal sealed class RunMemory
     {
         public override Change Do(Store store)
         {
-            Span<byte> at = ((byte[])store.Objects[Number]!.Cells[Cell]!).AsSpan(Offset, Bytes.Length);
+            RunObject one = store.Objects[Number]!;
+            Span<byte> at = ((byte[])one.Cells[one.Place(Cell)]!).AsSpan(Offset, Bytes.Length);
             byte[] before = at.ToArray();
             Bytes.CopyTo(at);
             return new NewBytes(Number, Cell, Offset, before);
@@ -171,7 +239,8 @@ internal sealed class RunMemory
     {
         public override Change Do(Store store)
         {
-            Span<object?> at = store.Objects[Number]!.Cells.AsSpan((int)First, Cells.Length);
+            RunObject one = store.Objects[Number]!;
+            Span<object?> at = one.Cells.AsSpan(one.Place(First), Cells.Length);
             object?[] before = at.ToArray();
             Cells.CopyTo(at);
             return new NewCells(Number, First, before);
@@ -255,7 +324,7 @@ internal sealed class RunMemory
     {
         if (before.Find(number) is not { } was) return true;
         (string type, uint length, object?[] cells) = (was.Type, was.Length, [.. was.Cells.Select(Own)]);
-        if (Find(number) is not { } now || now.Type != type || now.Length != length) return false;
+        if (Find(number) is not { } now || now.Type != type || now.Length != length || now.Begin != was.Begin) return false;
         for (int i = first; i < (count is { } some ? first + some : Math.Min(cells.Length, now.Cells.Length)); i++)
             if (cells[i] is not null && !(cells[i] is byte[] bytes ? now.Cells[i] is byte[] others && bytes.AsSpan().SequenceEqual(others) : cells[i]!.Equals(now.Cells[i]))) return false;
         return true;
@@ -276,7 +345,7 @@ internal sealed class RunMemory
         return _store.Find(number);
     }
 
-    private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && cell < (ulong)found.Cells.Length ? found.Cells[cell] : null;
+    private object? CellAt(ulong number, ulong cell) => Find(number) is { } found && found.Place(cell) is var at && at < found.Cells.Length ? found.Cells[at] : null;
 
     private Span<byte> BytesAt(ulong number, ulong cell, ulong offset, ulong size)
         => CellAt(number, cell) is byte[] all && offset <= (ulong)all.Length && size <= (ulong)all.Length - offset ? all.AsSpan((int)offset, (int)size)
@@ -354,7 +423,7 @@ internal sealed class RunMemory
                 return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
             case "forgetKept":
                 // An object that nobody knows has a number that no object has. What asks for it finds nothing.
-                return With(new NewCells(U(0), 0, [.. Find(U(0))!.Cells.Select((c, i) => c switch
+                return With(new NewCells(U(0), Find(U(0))!.Begin, [.. Find(U(0))!.Cells.Select((c, i) => c switch
                 {
                     ulong => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject,
                     byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
@@ -365,7 +434,19 @@ internal sealed class RunMemory
             case "says": return _store.World.Says((string)a[0], Asked);
             case "answer64": return (UInt128)_store.World.Answer((string)a[0], Asked);
             case "addressOf": return (UInt128)(U(0) == 0 ? 0 : _store.World.AddressOf(U(0), U(1)));
-            case "forgetCells": return With(new NewCells(U(0), U(1), new object?[Math.Min(U(2), (ulong)Find(U(0))!.Cells.Length - U(1))]));
+            case "forgetCells":
+            {
+                // Of cells that the object does not have, or that nobody knows, there is nothing to forget.
+                RunObject forgotten = Find(U(0))!;
+                ulong from = Math.Max(U(1), forgotten.Begin), end = Math.Min(U(1) + U(2), forgotten.Begin + (ulong)forgotten.Cells.Length);
+                return from >= end ? this : With(new NewCells(U(0), from, new object?[end - from]));
+            }
+            case "learnObject" or "learnNumber":
+            {
+                if (CellAt(U(0), U(1)) is not null) return this;
+                if (Find(U(0)) is not { } learned || learned.Place(U(1)) == learned.Cells.Length) throw new NotSupportedException("a field of a class whose file is not there");
+                return With(new NewCells(U(0), U(1), [function == "learnObject" ? U(2) : BitConverter.GetBytes(U(3))[..(int)U(2)]]));
+            }
             case "copy" when U(6) == 0: return this;
             case "clear" when U(3) == 0: return this;
             case "sameBytes" when U(6) == 0: return true;
@@ -416,11 +497,57 @@ internal sealed class RunMemory
             case "top": return (UInt128)Top;
             case "givenText": return (UInt128)Next;
             case "giveText": return Add(new RunObject(UnknownText, 0, []));
+            case "addText": return Add(TextOf((string)a[0]));
+            case "madeText": return (UInt128)(Units(0).Length == 0 ? _store.World.Literal(CoreLibrary, "") : Next);
+            case "makeText": return Units(0).Length == 0 ? this : Add(TextOf(Units(0)));
+            case "unitsOf": return U(0) == 0 ? [] : UnitsAt(Find(U(0)) ?? throw Outside("a text"));
+            case "unitsAt" when U(3) == 0: return Array.Empty<object>();
+            case "unitsAt": return UnitsIn(BytesAt(U(0), U(1), U(2), 2 * U(3)));
+            case "bytesAt" when U(3) == 0: return Array.Empty<object>();
+            case "bytesAt": return BytesAt(U(0), U(1), U(2), U(3)).ToArray().Select(static b => (object)(UInt128)b).ToArray();
+            case "writeBytes" when ((object[])a[3]).Length == 0: return this;
+            case "writeBytes": return With(new NewBytes(U(0), U(1), (int)U(2), BytesIn(3)));
+            case "addBytes": return Add(new RunObject("byte[]", (uint)BytesIn(0).Length, [BytesIn(0)]));
+            case "addUnits": return Add(new RunObject("char[]", (uint)Units(0).Length, [MemoryMarshal.AsBytes(Units(0).AsSpan()).ToArray()]));
+            case "writeUnits" when Units(3).Length == 0: return this;
+            case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
+            case "unknownText": throw new NotSupportedException("a text of .NET");
+            case "withText" when U(0) == 0: throw Outside("a text");
+            case "withText": return this;
+            case "keptName": return (UInt128)_store.World.KeptName((string)a[0], Units(1));
+            case "enumText": return (UInt128)(Rows(1).FirstOrDefault(r => r.Value == U(4)).Name is { } kept ? _store.World.KeptName((string)a[0], kept) : (bool)a[3] && U(4) == 0 ? _store.World.Literal(CoreLibrary, "0")
+                : EnumNames.Of(Rows(1), (bool)a[3], U(4)) is null && U(5) < 300 ? _store.World.KeptNumber(U(5)) : Next);
+            case "makeEnumText" when Rows(1).Any(r => r.Value == U(4)): return With(null, asked: Asked + 1);
+            case "makeEnumText": return ((bool)a[3] && U(4) == 0) || (EnumNames.Of(Rows(1), (bool)a[3], U(4)) is null && U(5) < 300) ? this : Add(TextOf(Units(6)));
+            case "makeWrittenNumber": return U(0) < 300 ? this : Add(TextOf(Units(1)));
+            case "numberText": return (UInt128)(U(0) < 300 ? _store.World.KeptNumber(U(0)) : Next);
+            case "makeNumberText": return U(0) < 300 ? this : Add(TextOf(U(0).ToString(CultureInfo.InvariantCulture)));
+            case "currentCulture": return (UInt128)_store.World.CurrentCulture;
+            case "currentNumbers": return (UInt128)_store.World.PartOf(_store.World.CurrentCulture, "NumberFormat");
+            case "numbersOf": return (UInt128)_store.World.PartOf(U(0), "NumberFormat");
+            case "datesOf": return (UInt128)_store.World.PartOf(U(0), "DateTimeFormat");
+            case "localZone": return (UInt128)(ulong)_store.World.LocalZone(U(0));
+            case "dateInCulture":
+            {
+                (uint status, string text) = _store.World.DateInCulture(U(0), Units(1), U(2), (long)U(3));
+                return new object[] { (UInt128)status, ModelRunner.UnitsOf(text) };
+            }
+            case "lettersOf": return (UInt128)_store.World.PartOf(U(0), "TextInfo");
+            case "orderOf": return (UInt128)_store.World.PartOf(U(0), "CompareInfo");
+            case "inCase": return UnitsOfText(_store.World.InCase(U(0), (bool)a[1], Units(2)));
+            case "hasPlainLetters": return _store.World.HasPlainLetters(U(0));
+            case "isInCase": return Units(2) is var units && (units.Length == 0 || ((_store.World.HasNoCultures || (Ascii.IsValid(units) && _store.World.HasPlainLetters(U(0)))) && _store.World.InCase(U(0), (bool)a[1], units) == units));
+            case "letterInCase": return (UInt128)_store.World.InCase(U(0), (bool)a[1], ((char)U(2)).ToString())[0];
+            case "compareTexts": return (UInt128)(uint)_store.World.CompareTexts(U(0), (uint)U(1), Units(2), Units(3));
+            case "beginsWith": return _store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: true, Units(3), Units(4)).Index >= 0;
+            case "indexInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[2], isAtEdge: false, Units(3), Units(4)).Index;
+            case "lengthInCulture": return (UInt128)(uint)_store.World.IndexInCulture(U(0), (uint)U(1), (bool)a[3], (bool)a[2], Units(4), Units(5)).Length;
             case "addBlankText": return Add(new RunObject("string", (uint)U(0), [new byte[Bounded(2 * (U(0) + 1))]]));
             case "addObject": return Add(new RunObject((string)a[0], 0, Cells((string)a[1])));
             case "addNumbers": return Add(new RunObject((string)a[0], (uint)U(2), [new byte[Bounded(U(1) * (uint)U(2))]]));
             case "addArray": return Add(ArrayOf());
             case "pushArray": return With(new NewObject(Top, ArrayOf()), top: Top - 1);
+            case "addObjectFrom": return Add(new RunObject((string)a[0], 0, Cells((string)a[2])) { Begin = U(1) });
             case "addThrown": return Add(new RunObject((string)a[0], 0, new object?[64]));
             case "push": return With(new NewObject(Top, new RunObject("variables", 0, Cells((string)a[0]))), top: Top - 1);
             case "pushBytes": return With(new NewObject(Top, new RunObject("variables", 0, [new byte[Bounded(U(0))]])), top: Top - 1);
@@ -431,14 +558,14 @@ internal sealed class RunMemory
                 return With(new Several([.. _store.Objects.Where(o => o.Value is not null && o.Key > Top && o.Key <= last).Select(static o => new NewObject(o.Key, null))]));
             }
             case "withData": return With(new NewObject(_store.World.DataOf((string)a[0]), new RunObject("a table in a file", 0, Cells((string)a[1]))));
-            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions }) : throw Outside("a copy");
+            case "addCopy": return Find(U(0)) is { } copied ? Add(new RunObject(copied.Type, copied.Length, [.. copied.Cells.Select(Own)]) { Dimensions = copied.Dimensions, Begin = copied.Begin }) : throw Outside("a copy");
             case "setDimension":
             {
                 RunObject grown = Find(U(0)) ?? throw Outside("an array");
                 (uint, uint)[] dimensions = [.. grown.Dimensions];
                 Array.Resize(ref dimensions, Math.Max(dimensions.Length, (int)U(1) + 1));
                 dimensions[(int)U(1)] = ((uint)U(2), 0);
-                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions }));
+                return With(new NewObject(U(0), new RunObject(grown.Type, grown.Length, grown.Cells) { Dimensions = dimensions, Begin = grown.Begin }));
             }
             // The run of the model and that of the method are on one thread.
             case "threadNumber": return (UInt128)(uint)Environment.CurrentManagedThreadId;
@@ -469,6 +596,22 @@ internal sealed class RunMemory
         }
 
         ulong U(int i) => (ulong)(UInt128)a[i];
+        static object[] UnitsOfText(string text) => [.. text.Select(static c => (object)(UInt128)c)];
+        (ulong Value, string Name)[] Rows(int i) => EnumNames.Rows(Units(i), a[i + 1]);
+
+        byte[] BytesIn(int i) => [.. ((object[])a[i]).Select(static b => (byte)(UInt128)b)];
+
+        string Units(int i) => new([.. ((object[])a[i]).Select(static c => (char)(UInt128)c)]);
+
+        static RunObject TextOf(string text)
+        {
+            var bytes = new byte[2 * (text.Length + 1)];
+            MemoryMarshal.AsBytes(text.AsSpan()).CopyTo(bytes);
+            return new RunObject("string", (uint)text.Length, [bytes]);
+        }
+
+        static object[] UnitsAt(RunObject text) => text.Type == UnknownText ? throw new NotSupportedException("the characters of a text of .NET") : UnitsIn(Characters(text));
+        static object[] UnitsIn(Span<byte> bytes) => [.. MemoryMarshal.Cast<byte, char>(bytes).ToArray().Select(static c => (object)(UInt128)c)];
 
         // Of a type, with so many elements that have these cells.
         RunObject ArrayOf()
@@ -506,7 +649,7 @@ internal sealed class RunMemory
     private static string TypeOf(RunObject one) => one.Type == UnknownText ? "string" : one.Type;
 
     private Span<object?> CellsAt(ulong number, ulong first, ulong count)
-        => Find(number) is { } found && (UInt128)first + count <= (UInt128)found.Cells.Length ? found.Cells.AsSpan((int)first, (int)count) : throw new InvalidOperationException($"The model reads or writes {count} cells at {number}:{first}, where they are not, and has not asked.");
+        => Find(number) is { Begin: 0 } found && (UInt128)first + count <= (UInt128)found.Cells.Length ? found.Cells.AsSpan((int)first, (int)count) : throw new InvalidOperationException($"The model reads or writes {count} cells at {number}:{first}, where they are not, and has not asked.");
 
     /// <summary>What a cell has as a value of a model.</summary>
     public static object[] Parts(RunPlace place) => [(UInt128)place.Object, (UInt128)place.Cell, (UInt128)place.Offset];

@@ -15,9 +15,10 @@ internal sealed class ModelSummary
     [
         "write8", "write16", "write32", "write64", "write128", "writeDouble", "writeSingle", "forget", "overlaid", "copy", "clear", "clearCells", "fill", "ask", "askUnless", "tellNumber", "tellWide", "tellDouble", "tellSingle", "tellName", "tellMemory",
         "push", "pushBytes", "pushArray", "pop", "drop", "addObject", "addNumbers", "addArray", "addThrown", "addCopy", "addBlankText", "giveText", "withData", "enter", "exit", "setHandle", "freeHandle", "setDimension",
+        "addObjectFrom", "addText", "addBytes", "addUnits", "makeText", "makeNumberText", "makeWrittenNumber", "makeEnumText", "withText", "writeUnits", "writeBytes", "learnNumber",
     ];
 
-    private static readonly HashSet<string> s_making = ["addObject", "addNumbers", "addArray", "addThrown", "addCopy", "addDelegate", "addBlankText", "giveText"];
+    private static readonly HashSet<string> s_making = ["addObject", "addNumbers", "addArray", "addThrown", "addCopy", "addDelegate", "addBlankText", "giveText", "addObjectFrom", "addText", "addBytes", "addUnits"];
 
     private readonly Dictionary<(string Kind, ModelValue Memory), List<ModelValue>> _made = [];
 

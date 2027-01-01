@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 
 namespace Diesis.Samples.Calls;
@@ -133,6 +135,9 @@ internal static class WhoDecidesSamples
     /// <summary>The object that decides came from outside.</summary>
     internal static class ByCaller
     {
+        /// <summary>The hash of a text is made by .NET, with a number that it draws once.</summary>
+        public static int OfNames(Dictionary<string, IShape> shapes) => shapes["a"].Corners();
+
         public static int OfArgument(IShape shape) => shape.Corners();
 
         public static int OfAnotherMethod(IShape shape) => Loop(shape, 3);
@@ -196,18 +201,22 @@ internal static class WhoDecidesSamples
     /// <summary>It is a method of .NET that decides, or the object comes from one.</summary>
     internal static class ByName
     {
-        public static bool OfField(Reader reader) => reader.AreOne("a", "A");
-
-        public static string OfNumber(int number) => string.Concat((object)number, "!");
-
-        /// <summary>The hash of a text is made by .NET, with a number that it draws once.</summary>
-        public static int OfNames(Dictionary<string, IShape> shapes) => shapes["a"].Corners();
+        public static bool OfFile(string path) => File.Exists(path);
 
         private static T Newly<T>()
             where T : new() => new();
 
         /// <summary>.NET makes the object, and the type parameter says of which class.</summary>
         public static int OfNewByType() => Newly<Triangle>().Corners();
+
+        private sealed class Keeper(IShape shape)
+        {
+            private readonly IShape _shape = shape;
+
+            public int Corners() => _shape.Corners();
+        }
+
+        public static int OfField() => new Keeper(Newly<Triangle>()).Corners();
     }
 
     internal static class Counting
@@ -240,11 +249,22 @@ internal static class WhoDecidesSamples
         public static string OfWhatItMade(Album album) => album.First;
 
         public static int OfRound() => Counting.Most(new Round());
+
+        /// <summary>Some texts are made character by character, and one is made by the first call of a method that keeps it.</summary>
+        public static int OfMadeText(int number)
+        {
+            object[] all = [$"number {number}", number.ToString(CultureInfo.InvariantCulture), string.Concat("a", number > 3 ? "b" : "")];
+            return all[number & 1].ToString()!.Length + all[2].ToString()!.Length;
+        }
     }
 
     /// <summary>No way leads to the call.</summary>
     internal static class ByNobody
     {
+        public static bool OfComparer(Reader reader) => reader.AreOne("a", "A");
+
+        public static string OfNumber(int number) => string.Concat((object)number, "!");
+
         public static string OfOwnObject(string name) => string.Concat(new Named(name), "!");
 
         public static string OfNull() => string.Concat((object?)null, "!");

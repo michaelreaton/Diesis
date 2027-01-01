@@ -23,6 +23,9 @@ internal sealed partial class MemoryCode
     /// <summary>The question whether the object on the stack is exactly of the type that is noted for the instruction.</summary>
     public const long AskForClass = -9;
 
+    /// <summary>The object on the stack is exactly of the type that is noted for the instruction. It was asked before.</summary>
+    public const long IsOfThatClass = -18;
+
     /// <summary>The calls that run only for an object of one class. When such a method has no model, nobody knows what the call does for that class.</summary>
     private readonly HashSet<int> _forOneClass = [];
 
@@ -98,7 +101,16 @@ internal sealed partial class MemoryCode
         for (int k = 0; k < classes.Length; k++)
         {
             KnownClass one = classes[k];
-            if (!isOnlyOne) _code[ways[k]] = _code[ways[k]] with { Operand = _next };
+            if (!isOnlyOne)
+            {
+                _code[ways[k]] = _code[ways[k]] with { Operand = _next };
+                if (!CodeTypes.IsStruct(one.Class))
+                {
+                    Write(origin, ILOpCode.Ldloc, self);
+                    _typesAt.Add(_next, one.Class);
+                    Write(origin, ILOpCode.Ckfinite, IsOfThatClass);
+                }
+            }
             Write(origin, ILOpCode.Ldloc, self);
             if (CodeTypes.IsStruct(one.Class))
             {
@@ -209,6 +221,9 @@ internal sealed partial class MemoryCode
         => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && (exact.Kind is CilTypeKind.Named or CilTypeKind.Generic || exact.Kind == CilTypeKind.Primitive) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)
             && AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) ? runs : null;
 
+    /// <summary>The method that runs when a virtual one is called on an object of exactly this class. Null when nobody knows what it does.</summary>
+    public CilMethod? MethodFor(CilMethod called, CilType exact) => AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) && !IsUnknown(runs) ? runs : null;
+
     private static void AddAssemblies(CilType type, HashSet<CodeAssembly> assemblies)
     {
         if (type.Kind == CilTypeKind.Named && type.Assembly is { } from) assemblies.Add(from.Resolve(type.Handle).Assembly);
@@ -239,7 +254,7 @@ internal sealed partial class MemoryCode
             if (CodeTypes.IsStruct(type)) return CilMethod.InsteadOf(called, type);
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
             CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
-            CilMethod? found = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.InsteadOf(assembly, handle, type.Arguments, wanted) : VirtualMethods.On(assembly, handle, type.Arguments, wanted);
+            CilMethod? found = CodeTypes.IsInterface(called.Assembly, called.DeclaringType) ? CilMethod.InsteadOf(assembly, handle, type.Arguments, wanted) ?? CilMethod.OfInterfaceFor(wanted, type) : VirtualMethods.On(assembly, handle, type.Arguments, wanted);
             if (found is null || found.IsAbstract) return null;
             return called.TypeArguments.Count == 0 ? found : new CilMethod(found.Assembly, found.Handle, found.Context with { OfMethod = called.TypeArguments });
         }
@@ -289,6 +304,13 @@ internal sealed partial class MemoryCode
         {
             // To print or to compare something of which nobody says the type is most often to do so with a text.
             yield return core.Types.GetPrimitiveType(PrimitiveTypeCode.String);
+        }
+        else if (on.Text is "System.Globalization.CultureInfo" or "System.IFormatProvider")
+        {
+            yield return NamedOfNet(core, "System.Globalization.CultureInfo");
+            if (on.Text != "System.IFormatProvider") yield break;
+            yield return NamedOfNet(core, "System.Globalization.NumberFormatInfo");
+            yield return NamedOfNet(core, "System.Globalization.DateTimeFormatInfo");
         }
         else if (on.Text == "System.Text.Encoding")
         {
@@ -398,11 +420,19 @@ internal sealed partial class MemoryCode
         for (int k = 0; k < known.Length; k++)
         {
             _code[ways[k]] = _code[ways[k]] with { Operand = _next };
-            if (!known[k].IsStatic)
+            if (!known[k].IsStatic || HasFirstArgument(known[k], count))
             {
+                CilType target = known[k].IsStatic ? known[k].Signature.ParameterTypes[0] : TypeOf(known[k]);
+                bool isStruct = CodeTypes.IsStruct(target);
                 Write(origin, ILOpCode.Ldloc, self);
-                _typesAt.Add(_next, TypeOf(known[k]));
+                _typesAt.Add(_next, isStruct ? origin.Method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object) : target);
                 Write(origin, ILOpCode.Ckfinite, TargetOf);
+                if (isStruct)
+                {
+                    // A delegate has a struct in an object, and the method works on what is in there.
+                    _typesAt.Add(_next, target);
+                    Write(origin, ILOpCode.Unbox, 0);
+                }
             }
             for (int i = 0; i < count; i++) Write(origin, ILOpCode.Ldloc, first + i);
             _forOneClass.Add(_next);
@@ -415,8 +445,17 @@ internal sealed partial class MemoryCode
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         Write(origin, ILOpCode.Nop, 0);
 
-        bool IsReadable(CilMethod method) => method.Signature.ParameterTypes.Length == count && !method.IsOpen && !GrowingTypes.Grows(Method, method) && (method.IsStatic || !CodeTypes.IsStruct(method.Assembly, method.DeclaringType));
+        bool IsReadable(CilMethod method) => (method.Signature.ParameterTypes.Length == count || HasFirstArgument(method, count)) && !method.IsOpen && !GrowingTypes.Grows(Method, method);
     }
+
+    /// <summary>How many parameters the calls of a delegate have.</summary>
+    /// <param name="constructor">The constructor of its type.</param>
+    /// <returns>Null when the file with the type is not there, and nobody calls one.</returns>
+    public static int? ParametersOfDelegate(CilMethod constructor) => CilMethod.OfType(constructor.Assembly, constructor.DeclaringType).SingleOrDefault(static m => m.Name == "Invoke")?.Signature.ParameterTypes.Length;
+
+    /// <summary>Whether a delegate that is called with so many arguments has the first one of a static method itself, as C# makes it of an extension method. This has to be an object.</summary>
+    public static bool HasFirstArgument(CilMethod method, int count)
+        => method.IsStatic && method.Signature.ParameterTypes is [var first, ..] all && all.Length == count + 1 && !first.IsPlace && !first.Text.EndsWith('*') && !CodeTypes.IsStruct(first);
 
     private static List<CilMethod> MethodsGivenTo(CilType type, CodeOrigin origin)
     {
@@ -459,6 +498,8 @@ internal sealed partial class MemoryCode
             // `D : B` and `B : IComparable<B>`: by the `in` of the interface, `D` has `IComparable<D>` as well.
             all.Add((byItself, own));
         }
+        // Nobody knows whether it is an enum.
+        if (MissingLibrary.Has(type) && CodeTypes.IsStruct(type)) all.Add((NamedOfNet(core, space + "Enum" + kind, type), NamedOfNet(core, "System.Enum")));
         all.Add((type.Element?.Text == "System.Nullable`1" ? NamedOfNet(core, space + "Nullable" + kind, type.Arguments[0])
             : NamedOfNet(core, space + (type.Kind != CilTypeKind.Primitive && CodeTypes.Underlying(type).Kind == CilTypeKind.Primitive ? "Enum" : "Object") + kind, type), null));
         return all;

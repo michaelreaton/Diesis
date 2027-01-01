@@ -183,7 +183,10 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>For an unknown call, whether it is no call of the code but all that comes from there on. It is given all that the method has then.</summary>
     public bool IsRest { get; init; }
 
-    /// <summary>For an unknown call, whether it runs the code at an address. Then the step has the method with the call, whose parameters are not those of the code.</summary>
+    /// <summary>For an unknown call, whether it runs code that is no method: the code at an address, or the condition of a <c>catch</c>. Then the step has the method with it, whose parameters are not those of the code.</summary>
+    public bool IsOfNoMethod { get; init; }
+
+    /// <summary>For an unknown call, whether it runs the code at an address. This is the last thing that it is given.</summary>
     public bool IsByAddress { get; init; }
 
     /// <summary>For an unknown call, whether it only calculates: nobody knows what comes out, but all objects stay as they are.</summary>

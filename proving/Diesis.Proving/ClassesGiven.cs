@@ -445,6 +445,8 @@ internal sealed partial class ClassesGiven
 
     private Writers WhoWrites(CodeAssembly assembly, FieldDefinitionHandle handle)
     {
+        // What a library does to its fields whose file is not there, nobody sees.
+        if (assembly.IsMissing) return Writers.Anybody;
         MetadataReader metadata = assembly.Metadata;
         FieldDefinition field = metadata.GetFieldDefinition(handle);
         TypeDefinition type = metadata.GetTypeDefinition(field.GetDeclaringType());
