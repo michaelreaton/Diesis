@@ -50,7 +50,7 @@ internal sealed partial class ClassesGiven
         public ImmutableArray<CilMethod> Codes { get; private init; } = [];
 
         /// <summary>What is left of it behind a cast.</summary>
-        public Answer Below(CilType type) => Classes.All(c => MemoryTranslator.MayBeBelow(c, type)) ? this : this with { Classes = [.. Classes.Where(c => MemoryTranslator.MayBeBelow(c, type))] };
+        public Answer Below(CilType type) => Classes.All(c => MemoryTranslator.CanBe(c, type)) ? this : this with { Classes = [.. Classes.Where(c => MemoryTranslator.CanBe(c, type))] };
 
         /// <summary>Whether there were more classes than are counted. Then there are none here any more.</summary>
         private bool IsFull { get; init; }

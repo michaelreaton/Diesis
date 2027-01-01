@@ -135,6 +135,7 @@ internal sealed class CodeModels
             KeepsOperands = all.Any(static m => m.KeepsOperands),
             HasLongVectors = all.Any(static m => m.HasLongVectors),
             AsksCulture = all.Any(static m => m.AsksCulture),
+            AsksForInterfaces = all.Any(static m => m.AsksForInterfaces),
             StartedTypes = StartedTypesOf(model.Method),
         };
     }

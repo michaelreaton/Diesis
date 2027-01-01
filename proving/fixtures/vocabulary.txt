@@ -204,6 +204,7 @@ Dotnet.Instruction.carryless
 Dotnet.Instruction.distances
 Dotnet.Instruction.sumsOfBytes
 Dotnet.Instruction.sumsOfWords
+Dotnet.InterfacesByClass
 Dotnet.LongVectors
 Dotnet.Memory
 Dotnet.Memory.addArray

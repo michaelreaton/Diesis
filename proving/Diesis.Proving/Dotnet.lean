@@ -3090,4 +3090,8 @@ def Memory.addArrayOf (m : Memory) (type : BitVec 64) (length : BitVec 32) : Mem
 def Memory.finishText (m : Memory) (text : BitVec 64) : Memory :=
   { m with objects := fun o => if o = text && decide ((m.objects o).type = "a text that is being made") then { m.objects o with type := "string" } else m.objects o }
 
+/-- In every call that a theorem speaks about, the class of an object says which interfaces it has. In .NET an object can also say it itself, by `IDynamicInterfaceCastable`, or ask COM, and then it need not say the same each time. A model has this in its name `.when` where it asks an object for an interface
+and does not know its class. Nothing can prove it. -/
+opaque InterfacesByClass : Prop
+
 end Dotnet

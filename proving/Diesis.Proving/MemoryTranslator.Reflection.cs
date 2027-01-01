@@ -109,7 +109,11 @@ internal sealed partial class MemoryTranslator
         ("IsInstanceOfType", 1) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) =>
         {
             if (t.TypeIn(c, 0, s, ref at) is not { } type) return;
-            ModelValue number = c.Given[1].Single, of = t.ExactOf(number, s) is { } exact ? t.ObjectOfType(exact, c.Instruction) : t.Of("typeOf", WithoutWrites(s.Memory), number);
+            ModelValue number = c.Given[1].Single;
+            CilType? exact = t.ExactOf(number, s);
+            // What can be assigned goes by the class alone. What an object is, it can say itself.
+            if (!number.IsLiteral) t.AskWhoSaysInterfaces(exact, t.NamedType(type) is not { } named || CanBeInterface(named), c.Instruction);
+            ModelValue of = exact is not null ? t.ObjectOfType(exact, c.Instruction) : t.Of("typeOf", WithoutWrites(s.Memory), number);
             t.PushBool(s, t._values.And(t._values.Not(t.IsNull(number)), t.SaysOf(type, "IsAssignableFrom", of)));
         },
         ("get_Assembly", 0) => static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? at) => t.PushOfType("Assembly", "System.Reflection.RuntimeAssembly", c, s, ref at),

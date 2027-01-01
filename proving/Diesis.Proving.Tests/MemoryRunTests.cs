@@ -22,7 +22,11 @@ public class MemoryRunTests
     {
         // The model asks that the static constructor has ended, and this one never does.
         ["Ends.OfUnready(bool)"] = "Diesis.Samples.Memory.Unready, whose static constructor does not come to its end",
-        // Nobody knows what .NET does with an object that is not of the class that its place says.
+        // .NET calls a method of the object for it.
+        ["InterfacesAsked.OfItself(bool)"] = SaysItself,
+        ["InterfacesAsked.CallOfItself(bool)"] = SaysItself,
+        ["InterfacesAsked.InstanceOfItself(bool)"] = SaysItself,
+        ["InterfacesAsked.OfOneOfTwo(bool, bool)"] = SaysItself,
         // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
         ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
         ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
@@ -49,7 +53,7 @@ public class MemoryRunTests
         ["Written.NumberByAProvider(int)"] = "string string.Format(System.IFormatProvider, string, object) as string.Create does it does.",
     };
 
-    private const string IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
+    private const string SaysItself = "an object that says itself which interfaces it has", IsLost = "the model is lost", ByAFormat = "string string.Format(System.IFormatProvider, string, object) does.";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
@@ -59,7 +63,7 @@ public class MemoryRunTests
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
             foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
-                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
             foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
@@ -98,6 +102,29 @@ public class MemoryRunTests
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         // Most inputs lead to something that can be compared.
         Assert.InRange(compared, 60, int.MaxValue);
+    }
+
+    /// <summary>A caller can hand in an object that says itself which interfaces it has, and that can say something else each time. So a theorem has to speak of the others only, and here .NET shows why.</summary>
+    [Fact]
+    public void Whoever_asks_an_object_of_an_unknown_class_for_an_interface_says_that_the_class_decides()
+    {
+        const string Samples = "Diesis.Samples.Memory.";
+        WithSamples("Diesis.Samples.Memory", optimized: true, (library, assembly, loaded) =>
+        {
+            CilMethod[] methods = MethodsOf(assembly, Samples + "InterfacesAsked");
+            Assert.Equal(["InstanceOfAny", "Kept", "OfAny", "Put"], methods.Where(static m => CodeModels.WithConditionsOf(CodeModels.InMemoryOf(m)).AsksForInterfaces).Select(static m => m.Name).Order(StringComparer.Ordinal));
+            var models = new CodeModels();
+            models.AddInMemory(methods.Single(static m => m.Name == "OfAny"));
+            Assert.Contains(": Dotnet.InterfacesByClass)", models.Write(), StringComparison.Ordinal);
+
+            Type itself = loaded.GetType(Samples + "SaysItself", throwOnError: true)!, asked = loaded.GetType(Samples + "IGives", throwOnError: true)!;
+            MethodInfo ofAny = loaded.GetType(Samples + "InterfacesAsked", throwOnError: true)!.GetMethod("OfAny")!;
+            Assert.False(asked.IsAssignableFrom(itself));
+            Assert.True(Answer(true));
+            Assert.False(Answer(false));
+
+            bool Answer(bool isOne) => (bool)ofAny.Invoke(null, [Activator.CreateInstance(itself, [isOne])])!;
+        });
     }
 
     /// <summary>With the methods that it calls in the place of their calls, this one has far more instructions than the translator takes. Then it has its own instructions, and the calls stay calls.</summary>

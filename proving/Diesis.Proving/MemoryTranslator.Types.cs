@@ -100,7 +100,14 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Notes the class of an object that was made on this way, and for a delegate what it calls.</summary>
-    private static void IsOfClass(ModelValue number, CilType type, MemoryState state, CilMethod? runs = null) => state.Classes = state.Classes.SetItem(number, new KnownClass(type, runs));
+    private void IsOfClass(ModelValue number, CilType type, MemoryState state, CilMethod? runs = null)
+    {
+        if (!_begin.HasFlag(Beginning.MakesOneThatSaysItself) && _looked.Add(type) && AnswersItself(type)) throw new NeedsBegin(Beginning.MakesOneThatSaysItself);
+        state.Classes = state.Classes.SetItem(number, new KnownClass(type, runs));
+    }
+
+    /// <summary>The classes of objects that the method makes, as far as it was looked whether they say themselves which interfaces they have.</summary>
+    private readonly HashSet<CilType> _looked = [];
 
     /// <summary>
     /// Notes what class the object in the static field behind <c>EqualityComparer&lt;T&gt;.Default</c>, <c>Comparer&lt;T&gt;.Default</c> or <c>ArrayPool&lt;T&gt;.Shared</c> has. .NET has made it before anybody can ask, and nothing writes there
@@ -126,15 +133,17 @@ internal sealed partial class MemoryTranslator
     private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
         if (type.Is(PrimitiveTypeCode.Object)) return _values.True;
-        if (ExactOf(number, state) is { Kind: CilTypeKind.Named or CilTypeKind.Generic } exact && type.Kind is CilTypeKind.Named or CilTypeKind.Generic)
+        CilType? exact = ExactOf(number, state);
+        if (exact is { Kind: CilTypeKind.Named or CilTypeKind.Generic } && type.Kind is CilTypeKind.Named or CilTypeKind.Generic)
         {
             if (IsBelow(exact, type)) return _values.True;
-            if (!MayBeBelow(exact, type)) return _values.False;
+            if (!CanBe(exact, type)) return _values.False;
         }
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);
         if (CodeTypes.IsStruct(type) || IsSealed(type)) return Of("isOf", memory, number, name);
+        AskWhoSaysInterfaces(exact, CanBeInterface(type), instruction);
         CilType exception = CoreType("System.Exception");
         bool isException = type.Kind == CilTypeKind.Named && IsBelow(type, exception);
         // C# throws nothing else, and .NET puts anything else into such an exception. So a `catch` of it takes all.
@@ -149,6 +158,39 @@ internal sealed partial class MemoryTranslator
         }
         return Of("isKind", memory, number, name, _values.Names(yes), _values.Names(no));
     }
+
+    /// <summary>What a model does not follow: such an object is asked again for each cast.</summary>
+    public const string SaysItself = "an object that says itself which interfaces it has";
+
+    /// <summary>Looks who says whether an object has an interface. Only when its class is known, and is none of those whose objects answer themselves, the class does. For any other object a theorem has to say it.</summary>
+    /// <param name="exact">The class of the object, when it is known.</param>
+    /// <param name="canBeInterface">Whether it is asked for what can be an interface. Nothing else is ever a question for the object itself.</param>
+    /// <param name="instruction">The instruction.</param>
+    private void AskWhoSaysInterfaces(CilType? exact, bool canBeInterface, CilInstruction instruction)
+    {
+        if (!canBeInterface || (exact is not null && !HasUnknownAbove(exact) && !AnswersItself(exact))) return;
+        // What is asked can be the object that the method itself has made. Then no theorem could say that there is none.
+        if (_begin.HasFlag(Beginning.MakesOneThatSaysItself) || (exact is not null && AnswersItself(exact))) throw Refuse(SaysItself, instruction);
+        _conditions.Add(ConditionKind.InterfacesByClass);
+    }
+
+    /// <summary>Whether a type is an interface, or stands for one that nobody knows here.</summary>
+    private static bool CanBeInterface(CilType type)
+    {
+        if (type.Kind == CilTypeKind.AnyClass) return true;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return false;
+        (CodeAssembly home, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!);
+        return home.IsMissing || CodeTypes.IsInterface(home, handle);
+    }
+
+    /// <summary>Whether .NET asks an object of a class itself which interfaces it has, by <c>IDynamicInterfaceCastable</c>, or asks COM.</summary>
+    private static bool AnswersItself(CilType type)
+        => (type.Assembly ?? type.Element?.Assembly) is { } assembly && AllAbove(type, assembly).Any(static a => a.Home.Assembly.Metadata.GetTypeDefinition(a.Home.Type).Attributes is var has
+            && ((has & (TypeAttributes.Import | TypeAttributes.Interface)) == TypeAttributes.Import
+                || ((has & TypeAttributes.Interface) != 0 && a.Home.Assembly.IsPartOfDotnet && a.Home.Assembly.NameOf(a.Home.Type) == "System.Runtime.InteropServices.IDynamicInterfaceCastable")));
+
+    /// <summary>Whether an object of exactly this class can be of a type, also because it says so itself. Only when it cannot is it known that it is not.</summary>
+    public static bool CanBe(CilType exact, CilType type) => MayBeBelow(exact, type) || (CanBeInterface(type) && AnswersItself(exact));
 
     /// <summary>The numbers of exceptions with which calls have ended.</summary>
     private readonly HashSet<ModelValue> _exceptions = [];
@@ -183,7 +225,7 @@ internal sealed partial class MemoryTranslator
     public static bool IsBelow(CilType type, CilType above)
         => IsNamed(type, above) ? SameAbove(type, above).Any(t => CodeLibrary.AreOne(t.Type.Arguments, above.Arguments)) : above.Is(PrimitiveTypeCode.Object) || CodeLibrary.IsOne(type, above);
 
-    /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. Only when it cannot is it known that an object of the one is none of the other.</summary>
+    /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. What an object of the class can be is asked with <see cref="CanBe"/>.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
         // What .NET says of an array is more than what the code has.
         => type.Kind is CilTypeKind.AnyClass or CilTypeKind.Array || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());

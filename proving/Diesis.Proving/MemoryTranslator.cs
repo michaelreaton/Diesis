@@ -239,6 +239,9 @@ internal sealed partial class MemoryTranslator
 
         /// <summary>Every answer depends on it, and on what the method is given.</summary>
         IsTold = 2,
+
+        /// <summary>Nothing. But the method makes an object that says itself which interfaces it has, so for an object of an unknown class nobody can rule that out.</summary>
+        MakesOneThatSaysItself = 4,
     }
 
     /// <summary>The ways that lead to a block cannot be brought together there. The method is followed again then, and each of them ends there.</summary>
@@ -422,7 +425,7 @@ internal sealed partial class MemoryTranslator
             }
             catch (NeedsBegin need)
             {
-                if (begin.HasFlag(need.What)) throw new InvalidOperationException("The memory at the beginning is known.");
+                if (begin.HasFlag(need.What)) throw new InvalidOperationException("This is known at the beginning.");
                 begin |= need.What;
             }
             if (now._moreTurns.Overlaps(turns) || now._moreRows.Overlaps(rows) || now._morePlaces.Overlaps(homes)) throw new InvalidOperationException("A reference that changes is handed on, and a variable that stands in memory has a place there.");
@@ -517,7 +520,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), HasLongVectors = _conditions.Contains(ConditionKind.LongVectors), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), StartedTypes = _started, Notes = _notes };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), HasLongVectors = _conditions.Contains(ConditionKind.LongVectors), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), AsksForInterfaces = _conditions.Contains(ConditionKind.InterfacesByClass), StartedTypes = _started, Notes = _notes };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)

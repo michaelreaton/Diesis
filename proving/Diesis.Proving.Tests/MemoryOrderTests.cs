@@ -153,6 +153,8 @@ public sealed class MemoryOrderTests : IDisposable
     [InlineData(nameof(MemoryOrderSamples.EqualsBehindAStatement))]
     [InlineData(nameof(MemoryOrderSamples.EqualsAfterAChoiceThatFails))]
     [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatTwoArraysHave))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsOfWhatAChoiceGives))]
+    [InlineData(nameof(MemoryOrderSamples.EqualsOfAChoiceThatFails))]
     public void A_model_goes_on_where_nobody_can_see_the_order(string name)
     {
         string rests = string.Join(Environment.NewLine, RestsOf(name).Select(static c => c.Unknown));
