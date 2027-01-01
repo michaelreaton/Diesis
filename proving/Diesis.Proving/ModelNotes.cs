@@ -41,6 +41,11 @@ internal sealed class ModelNotes
     /// <summary>For such a delegate, the methods that it can call. There are no others.</summary>
     public Dictionary<ModelValue, ImmutableArray<CilMethod>> Codes { get; } = [];
 
+    /// <summary>
+    /// What the code knows of the class of an object where it hands it on: as after a cast, or after a question for its class. Such a place is the step of a call, the memory after it was written somewhere, or the end of the method.
+    /// </summary>
+    public Dictionary<(object Place, ModelValue Object), (CilType Type, bool IsExactly)> Seen { get; } = [];
+
     /// <summary>For the name of the method that an object of an unknown class has for a virtual one, which a delegate is made of.</summary>
     public Dictionary<ModelValue, VirtualCodeNote> Virtual { get; } = [];
 }

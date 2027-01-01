@@ -156,6 +156,9 @@ internal sealed partial class MemoryTranslator
             _ => FormatSource.Unknown,
         };
 
+    /// <summary>Whether it is a class of .NET that only has the signs and the names with which numbers and dates are written.</summary>
+    public static bool IsFormatOfNet(CilType type) => type is { Kind: CilTypeKind.Named, Text: ClassOfCultures or ClassOfNumberFormats or ClassOfDateFormats, Assembly: { } from } && CilMethod.DefinitionOf(type, from).Assembly.IsPartOfDotnet;
+
     private bool IsInvariantCulture(ModelValue number) => IsOnceSet(number, ClassOfCultures, "s_InvariantCultureInfo");
 
     /// <summary>Whether this is the object that stands in a field of a class of .NET from the beginning.</summary>
@@ -584,11 +587,11 @@ internal sealed partial class MemoryTranslator
         if (type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1", Arguments: [var element] } && element.Is(PrimitiveTypeCode.Char)) return UnitsOfSpan(value, call, state);
         ModelValue number = value.Kind == StackKind.Object ? value.Single : BoxOf(type, value, call.Instruction, state, ref at);
         if (number.IsLiteral && number.Literal == 0 && isOfMachine) return NoCharacters;
-        if (ExactOf(number, state) is { } exact) return isOfMachine ? UnitsOfObject(number, exact, format, provider, call, state, ref at) : UnitsByCall(number, null, format, provider, call, state, ref at);
+        if (ExactOf(number, state) is { } exact) return isOfMachine ? UnitsOfObject(number, exact, format, provider, call, state, ref at) : UnitsByCall(number, null, type, format, provider, call, state, ref at);
         // Of a class that no other is derived from, all but null is known.
         if (ExactOrNull(number, state) is { } known) type = known;
         if (isOfMachine && type.Is(PrimitiveTypeCode.String)) return UnitsOf(number, state);
-        if (!isOfMachine || !IsSealed(type)) return UnitsByCall(number, null, format, provider, call, state, ref at);
+        if (!isOfMachine || !IsSealed(type)) return UnitsByCall(number, null, type, format, provider, call, state, ref at);
         return Either(IsNull(number), state, ref at, (MemoryState _, ref StepPlace? _) => NoCharacters, (MemoryState s, ref StepPlace? there) => UnitsOfObject(number, type, format, provider, call, s, ref there));
     }
 
@@ -611,7 +614,7 @@ internal sealed partial class MemoryTranslator
             _decidesItself |= IsBelow(exact, CoreType("System.ISpanFormattable")) && CilMethod.DefinitionOf(exact, _method.Assembly).Assembly.Name != RunMemory.CoreLibrary;
             return AskForText(number, exact, asked, runs, format, provider, call, state, ref at) is { } text ? UnitsOf(text, state) : null;
         }
-        return UnitsByCall(number, exact, format, provider, call, state, ref at);
+        return UnitsByCall(number, exact, exact, format, provider, call, state, ref at);
     }
 
     /// <summary>The text that an object gives when it is asked for one.</summary>
@@ -642,13 +645,14 @@ internal sealed partial class MemoryTranslator
     /// </summary>
     /// <param name="number">The object.</param>
     /// <param name="exact">Its class. Null when it can be any.</param>
+    /// <param name="type">The type behind which it stands.</param>
     /// <param name="format">The format, or null when the code has none.</param>
     /// <param name="provider">Who says how a number is written.</param>
     /// <param name="call">The call that is looked at.</param>
     /// <param name="state">What there is.</param>
     /// <param name="at">Where steps are written.</param>
     /// <returns>Null when the way ends here.</returns>
-    private ModelValue? UnitsByCall(ModelValue number, CilType? exact, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
+    private ModelValue? UnitsByCall(ModelValue number, CilType? exact, CilType type, string? format, ModelValue provider, MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         _decidesItself = true;
         CodeAssembly core = _method.Assembly.Library.Load(RunMemory.CoreLibrary);
@@ -658,7 +662,9 @@ internal sealed partial class MemoryTranslator
         MemorySlot hole = OnObject(TypeOfText, LiteralOf(core, format is null or "" ? "{0}" : $"{{0:{format}}}"));
         // A handler looks for the formatter of a provider in its own way.
         string name = (exact is null or { Kind: CilTypeKind.AnyClass } ? "virtual " : "") + ProgramBorder.NameOf(one, isNew: false, isOfAnyClass: false) + (SourceOf(provider, state) == FormatSource.Unknown && call.Method.TypeName == Interpolation ? " as string.Create does it" : "");
-        CallUnknown(name, one, [OnObject(one.Signature.ParameterTypes[0], provider), hole, OnObject(any, number)], call.Instruction, state, ref at);
+        // Of an object of a known class it is code that is there, and the model does not follow it.
+        (int, CilType?)[]? decidedBy = ExactOrNull(number, state) is not null ? null : SourceOf(provider, state) == FormatSource.Unknown ? [(0, one.Signature.ParameterTypes[0]), (2, type)] : [(2, type)];
+        CallUnknown(name, one, [OnObject(one.Signature.ParameterTypes[0], provider), hole, OnObject(any, number)], call.Instruction, state, ref at, decidedBy: decidedBy);
         return at is null ? null : UnitsOf(PopObject(state, call.Instruction), state);
     }
 

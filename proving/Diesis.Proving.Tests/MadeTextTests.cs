@@ -102,7 +102,11 @@ public sealed class MadeTextTests : IDisposable
     public void No_meaning_stands_for_a_method_that_a_class_can_replace()
     {
         CodeAssembly core = _library.Load("System.Private.CoreLib");
-        string[] replaced = [.. core.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(core, t)).Where(static m => m.IsOverridable && MemoryTranslator.HasMeaning(m) && !MemoryTranslator.IsForOneClass(m)).Select(static m => m.Display)];
+        CilMethod[] replaceable = [.. core.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(core, t)).Where(static m => m.IsOverridable && MemoryTranslator.HasMeaning(m) && !MemoryTranslator.IsForOneClass(m))];
+        // Before .NET 11 a delegate has two classes above it. Each delegate has the second one, and no other class can be derived from them. What that one replaces has the same meaning there.
+        Assert.True(core.TryFindType("System.MulticastDelegate", out TypeDefinitionHandle each));
+        Assert.All(CilMethod.OfType(core, each).Where(m => replaceable.Any(r => r.TypeName == "System.Delegate" && r.Name == m.Name && r.Signature.ParameterTypes.Length == m.Signature.ParameterTypes.Length)), static m => Assert.True(MemoryTranslator.HasMeaning(m), m.Display));
+        string[] replaced = [.. replaceable.Where(static m => m.TypeName != "System.Delegate").Select(static m => m.Display)];
         // Those of a type ask themselves for the class that .NET has for it, and no enum has methods of its own.
         Assert.True(Array.TrueForAll(replaced, static name => name.StartsWith("System.Type.", StringComparison.Ordinal) || name.StartsWith("System.Enum.", StringComparison.Ordinal) || name.StartsWith("System.Reflection.MemberInfo.", StringComparison.Ordinal)), string.Join('\n', replaced));
     }

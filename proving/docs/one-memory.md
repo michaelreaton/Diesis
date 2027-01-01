@@ -82,7 +82,7 @@ let v1 : Array (BitVec 16) := (Dotnet.Text.of #[45#16] /- "-" -/).units
 
 Whether .NET makes a new text or gives one that is there is a part of it: `a + null` is `a` itself, and `7.ToString()` gives the same object twice.
 
-A hole with an object runs the `ToString()` of its class, when that is known, and is a call that nobody knows otherwise.
+A hole with an object runs the `ToString()` of its class, when that is known, and is a call that nobody knows otherwise. After a cast to a `sealed` class it is known.
 
 **The culture.** How a negative number begins, what separates the parts of a date, and how letters and the order of texts go in a culture is not in the code. The model reads the sign of a number from the object that .NET has for the culture of the thread,
 and asks an opaque function for what the library of the system says. `CultureInfo.InvariantCulture` is known where no such library is asked. A model that asks the culture of the thread has the condition `Dotnet.PlainCulture`.
@@ -123,7 +123,7 @@ A model does not say whether a struct and one of its fields stand at the same pl
 
 ## A library that is not there
 
-A program can use a library whose file is not beside it. The code of the program says enough about it to go on:
+A program can use a library whose file is not beside it. A model with places has no way to say that nobody knows the library, so it is refused. With one memory, the code of the program says enough about it to go on:
 
 - A call into that library is an answer that nobody knows, and the name of the method stands in it: `m.unknown (BitVec 32) "int Shop.Prices.Of(string)" name`.
 - An enum is a number with 64 bits, since the code does not say how large it is. Any other struct is a number too, and the same value has the same one. Where the program reads a field of such a struct, the model stops.
@@ -141,6 +141,7 @@ looks at what the block may have changed, its answer is one that nobody knows.
 Of the memory at the beginning:
 
 - It is one that .NET can have: each field and element has a value of its type in it, or null, and an object of .NET itself is one that .NET has made.
+- **A private field has in it what the code puts there.** When only its own class can write to a field, the model knows which classes the objects in it have, and so which method a virtual call on one of them runs. Reflection and `Unsafe` could put something else there, and no model speaks about that.
 - The program runs on a computer with 64 bits that has the lowest byte first, with the `System.Private.CoreLib` that Diesis has read. Its own code is a part of the models, so another version of .NET can give another model, and a proof is checked again then.
 - **The static constructors have run.** .NET runs one at the first use of a type. Where the code does not tell that it ends, and that nobody else sees what it does, the condition `Dotnet.StartedType "Shop.Prices"` says that it has.
 - A pointer that the method is given leads into an object, or right behind it, or is null.
@@ -148,12 +149,13 @@ Of the memory at the beginning:
 
 Of what happens beside the call, by conditions that a theorem has to name:
 
-- `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended.
+- `Dotnet.OneThread`: where the code has `lock`, `volatile` or `Interlocked`, no other thread writes to what the method reads, or reads what it writes. So no lock has to wait. A thread that the method starts begins when the method has ended.
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it.
 - `Dotnet.OperandsKept`: .NET leaves out no operand of `Math.Max` or `Math.Min` that does something.
+- `Dotnet.InterfacesByClass`: the class of an object says which interfaces it has. .NET asks an object itself when its class is an `IDynamicInterfaceCastable` or belongs to COM, and such an object can say something else the next time. Code that asks an
+  object of an unknown class for an interface has this condition, and so has code that puts such an object into an array of an interface. Where a method makes such an object itself, its model ends at the question.
 - `Dotnet.PlainCulture`: the culture of the thread is one of .NET and not of a class that somebody has derived from `CultureInfo`, and what .NET keeps of a culture was asked for before.
-- `Dotnet.InterfacesByClass`: the class of an object says which interfaces it has. An object with `IDynamicInterfaceCastable` can say it itself.
 - `Dotnet.LongVectors`: a `Vector<T>` has 32 bytes.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
@@ -163,7 +165,7 @@ A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes the
 - The order in which the collector moves objects. Which of two references into different objects is the lower one, and how far apart they are, is an answer that nobody knows. Whether they are the same is known where both lead to a value.
 - How long anything takes, and what other programs see.
 - How .NET searches for the text of one of its own messages, and what it notes meanwhile in the static fields of `System.SR`.
-- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it.
+- Which assembly has a type or a method, as long as only one has it. Where two have the same full name, the model writes the assembly behind it. In Lean, a hidden type of a library with a name that .NET or another library can have as well, as `System.Collections.HashHelpers` or what the compiler writes for itself, always has its library in the name of the model: `Compiled.System.Collections.HashHelpers.GetPrime.«in Shop».inMemory`.
 
 ## How it is tested
 

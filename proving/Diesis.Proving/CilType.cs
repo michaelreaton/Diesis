@@ -109,8 +109,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
             CilTypeKind.Named => Assembly is null ? ("name", Text) : ("type", Assembly.IdentityOf(Handle)),
             CilTypeKind.Array => ("array", ""),
             CilTypeKind.Generic => ("generic", ""),
-            // What it takes and gives is not in the text, so nobody can tell two of them apart.
-            _ when Text == CilTypeReader.FunctionPointer => throw new NotModeledException("a type that is told from others by a function pointer"),
+            _ when Called.Length > 0 => ("code", IsUnmanaged ? "unmanaged" : ""),
             _ when Dimensions > 0 => ("dimensions", Dimensions.ToString(CultureInfo.InvariantCulture)),
             _ when IsPlace => ("place", ""),
             _ => ("other", Text),
@@ -119,6 +118,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
         text.Append(CultureInfo.InvariantCulture, $"({kind} {own.Length}:{own}");
         Element?.WriteKey(text);
         foreach (CilType argument in Arguments) argument.WriteKey(text);
+        foreach (CilType given in Called) given.WriteKey(text);
         if (Modifier is { } mark)
         {
             text.Append(mark.IsRequired ? " has to know " : " may know ");

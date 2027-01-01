@@ -306,21 +306,21 @@ internal static partial class WhoDecidesSamples
     /// <summary>The list is made by .NET, in one of many ways, and each of them makes the same class.</summary>
     public sealed class Gathered(IEnumerable<int> all)
     {
-        private readonly IReadOnlyList<int> _all = all.ToList();
+        public IReadOnlyList<int> All { get; } = all.ToList();
 
-        private readonly IReadOnlyList<IGrouping<int, int>> _groups = all.Where(static n => n > 0).GroupBy(static n => n % 3).ToList();
+        public IReadOnlyList<IGrouping<int, int>> Kinds { get; } = all.Where(static n => n > 0).GroupBy(static n => n % 3).ToList();
 
-        public int Count => _all.Count;
+        public int Count => All.Count;
 
-        public int Groups => _groups.Count;
+        public int Groups => Kinds.Count;
     }
 
     /// <summary>The same for what anybody chooses.</summary>
     public sealed class GatheredOf<T>(IEnumerable<T> all) where T : class
     {
-        private readonly IReadOnlyList<T> _all = all.ToList();
+        public IReadOnlyList<T> All { get; } = all.ToList();
 
-        public int Count => _all.Count;
+        public int Count => All.Count;
     }
 
     /// <summary>What is a list already is not copied.</summary>

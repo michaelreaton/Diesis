@@ -84,6 +84,17 @@ internal sealed partial class MemoryTranslator
             state.Classes = state.Classes.SetItem(value.Single, new KnownClass(type, OrNull: true));
     }
 
+    /// <summary>Notes what is known of the class of an object where the code hands it on. Whoever gets it may have another type for it.</summary>
+    /// <param name="place">See <see cref="ModelNotes.Seen"/>.</param>
+    /// <param name="value">The object.</param>
+    /// <param name="state">What there is.</param>
+    private void NoteSeen(object place, MemorySlot value, MemoryState state)
+    {
+        if (value is not { Kind: StackKind.Object, Leaves: [{ IsLiteral: false } number] } || _new.Contains(number)) return;
+        if (ExactOrNull(number, state) is { } exact) _notes.Seen[(place, number)] = (exact, true);
+        else if (value.Layout?.Type is { } type && !CodeTypes.IsStruct(type) && !CodeTypes.IsOfCallers(type)) _notes.Seen[(place, number)] = (type, false);
+    }
+
     /// <summary>Whether an object is exactly of a class.</summary>
     private ModelValue IsExactly(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
@@ -354,7 +365,10 @@ internal sealed partial class MemoryTranslator
     {
         ModelValue number = PopObject(state, instruction);
         ModelValue fits = _values.Or(_values.Not(IsNotZero(OnObject(type, number), instruction)), IsKind(state, number, type, instruction));
-        if (Fails(_values.Not(fits), "System.InvalidCastException", state, ref at)) Push(state, OnObject(type, number));
+        if (!Fails(_values.Not(fits), "System.InvalidCastException", state, ref at)) return;
+        Push(state, OnObject(type, number));
+        // The code can have it as an object of any class again.
+        NoteSealed(state.Stack[^1], state);
     }
 
     /// <summary>A number or a struct as an object.</summary>

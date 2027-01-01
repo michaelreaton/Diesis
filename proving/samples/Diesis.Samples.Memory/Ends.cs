@@ -28,6 +28,8 @@ internal static class Ends
     public static int Leaves(int[] all) { for (int i = 0; ; i++) { try { if (i >= all.Length) break; if (all[i] == 3) continue; if (all[i] == 4) return i; } finally { all[0]++; if (i > 20) Fail(); } } return -1; }
     private static void Fail() => throw new ArgumentException(null, nameof(Fail));
     public static bool OfMany(Exception[]? all) => new AggregateException(all!).InnerExceptions is not null;
+    /// <summary>The constructor throws another exception than the one that the code names.</summary>
+    public static int ThrowsOneWithoutAList(int a) => a > 5 ? a : throw new AggregateException((IEnumerable<Exception>)null!);
     public static string? OfOneThatKeepsAName(string? name) => new System.Globalization.CultureNotFoundException(nameof(name), name, "not there").InvalidCultureName;
     public static long OfOneThatKeepsATime(string? text, long ticks) => new System.Text.RegularExpressions.RegexMatchTimeoutException(text!, "a+", new TimeSpan(ticks)) is { Input: var input } it && input == text ? it.MatchTimeout.Ticks : -1;
     public static int ThrowsOneThatKeepsATime(string? text, int a) => a > 5 ? a : throw new System.Text.RegularExpressions.RegexMatchTimeoutException(text!, "a+", new TimeSpan(a));

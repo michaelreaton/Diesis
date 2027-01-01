@@ -127,6 +127,7 @@ internal sealed partial class MemoryTranslator
     private void Return(MemoryState state, CilInstruction instruction, StepPlace at)
     {
         ModelValue? value = null;
+        MemorySlot? given = null;
         if (!_returns.Type.Is(PrimitiveTypeCode.Void))
         {
             StepPlace? there = at;
@@ -135,10 +136,13 @@ internal sealed partial class MemoryTranslator
             if (MemoryCode.MakesText(_method) && returned.Kind == StackKind.Object) FinishText(returned.Single, state);
             if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), state, instruction)]);
             PassOn(returned, _returns);
+            given = returned;
         }
         if (state.Stack.Count > 0) throw Refuse("values that are left on the stack", instruction);
         LeaveOwnLock(state, ref at);
-        at.Step = new ReturnStep(_values.EndValue(_result, value, WithoutFrame(state.Memory, state)));
+        ModelValue end = _values.EndValue(_result, value, WithoutFrame(state.Memory, state));
+        if (given is not null) NoteSeen(end, given, state);
+        at.Step = new ReturnStep(end);
     }
 
     /// <summary>The parts of a value that goes to somebody else. A part that .NET has not cleared and nobody has written is whatever was there, and the variable with it gets a place in memory.</summary>
@@ -695,6 +699,7 @@ internal sealed partial class MemoryTranslator
         if (For(layout, value, state, ref at) is not { } sure) return;
         ModelValue?[] leaves = Narrow(sure, layout, instruction);
         if (!Write(state, place, layout, leaves, value.Source, instruction, ref at)) at = null;
+        else if (place.Variable is null) NoteSeen(state.Memory, value, state);
     }
 
     // ---- arrays ---------------------------------------------------------------------------
@@ -1195,6 +1200,7 @@ internal sealed partial class MemoryTranslator
         if (!AskForRoom(array.Single, array.Layout?.Type is { Kind: CilTypeKind.Array } type ? type : null, value.Single, instruction, state, ref at)) return;
         KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
+        NoteSeen(state.Memory, value, state);
         // From here on somebody can find the one that is written.
         state.Forget([value.Single]);
         if (!state.Filled.TryGetValue(array.Single, out ImmutableDictionary<ulong, ModelValue>? filled)) return;

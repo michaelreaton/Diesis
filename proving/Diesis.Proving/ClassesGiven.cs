@@ -897,8 +897,9 @@ internal sealed partial class ClassesGiven
         if (_isForOrigins && IsAlwaysEmpty(assembly, asked.Field)) return Answer.Null;
         string name = $"an array in {assembly.NameOf(assembly.Metadata.GetFieldDefinition(asked.Field).GetDeclaringType())}.{assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(asked.Field).Name)}";
         if (WhoWrites(assembly, asked.Field) != Writers.Here || !IsHidden(assembly, asked.Field) || (assembly.Name == "System.Private.CoreLib" && !_isForOrigins) || MentionsIn(assembly) is not { } mentions) return Answer.NotFollowed(name);
-        // When two objects can have one array, what is done to the one is done to the other.
-        Ways? kept = asked.Made is { } made && WaysFrom(made) is { GoesTo: null } its && !CanBeShared(assembly, asked.Field, mentions) ? its : null;
+        // When two objects can have one array, what is done to the one is done to the other. Then it does not matter who made this one.
+        Maker? made = asked.Made is null || CanBeShared(assembly, asked.Field, mentions) ? null : asked.Made;
+        Ways? kept = made is not null && WaysFrom(made) is { GoesTo: null } its ? its : null;
         Answer found = Answer.None;
         foreach (MethodDefinitionHandle handle in mentions.By[asked.Field])
         {
@@ -925,7 +926,7 @@ internal sealed partial class ClassesGiven
             }
             if (IsEnd(found)) return found;
 
-            Maker? MakerIn(CilMethod writer, Origin[] on) => IsThis(writer, shape, on) ? asked.Made : null;
+            Maker? MakerIn(CilMethod writer, Origin[] on) => IsThis(writer, shape, on) ? made : null;
 
             (CilMethod Writer, Follower By)? FollowerFor(EntityHandle token, Origin[] on, bool isIn)
             {
@@ -942,13 +943,15 @@ internal sealed partial class ClassesGiven
     {
         foreach (MethodDefinitionHandle handle in mentions.Writers[field])
         {
-            if (ShapeIn(new CilMethod(assembly, handle)) is not { } shape) return true;
-            var seen = new HashSet<Origin>();
-            foreach ((EntityHandle token, _, Origin[] value) in shape.Stores)
+            var writer = new CilMethod(assembly, handle);
+            if (ShapeIn(writer) is not { } shape) return true;
+            foreach ((EntityHandle token, Origin[] on, Origin[] value) in shape.Stores)
             {
                 if (CodeTypes.FieldOf(assembly, token) != (assembly, field)) continue;
-                foreach (Origin one in shape.Ends(value))
-                    if (one.Kind != From.Null && (!seen.Add(one) || (one.Kind == From.Field && CodeTypes.FieldOf(assembly, shape.Fields[one.Number].Token) == (assembly, field)))) return true;
+                Origin[] arrays = [.. shape.Ends(value).Where(static o => o.Kind != From.Null)];
+                // To its own object, a method can write an array that it has made as often as it likes. In a loop, one instruction can write it to many others.
+                if (arrays.Length > 0 && !IsThis(writer, shape, on)) return true;
+                if (Array.Exists(arrays, o => o.Kind == From.Field && CodeTypes.FieldOf(assembly, shape.Fields[o.Number].Token) == (assembly, field))) return true;
             }
         }
         return false;
