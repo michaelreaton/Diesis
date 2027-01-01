@@ -147,6 +147,17 @@ internal sealed partial class ReplacedTest
         return read._uses.Values;
     }
 
+    /// <summary>The fields and the types of the project that methods of a test assembly name. They ran, whoever has called them, and so which methods they call is known already.</summary>
+    /// <param name="own">The assembly of the test.</param>
+    /// <param name="ran">The methods.</param>
+    /// <param name="isProject">Whether an assembly, by its simple name, is part of the project and neither .NET nor a package.</param>
+    public static IEnumerable<CodeUse> ReadRan(CodeAssembly own, IEnumerable<MethodDefinitionHandle> ran, Func<string, bool> isProject)
+    {
+        var read = new ReplacedTest(own, isProject, []);
+        foreach (MethodDefinitionHandle method in ran) read.Follow(new CilMethod(own, method), false);
+        return read._uses.Values.Where(static u => u is { Method: null, Refusal: null });
+    }
+
     private MetadataReader Metadata => _own.Metadata;
 
     /// <summary>Begins with a test. Its class can inherit it from a generic one, and says then for which types.</summary>
@@ -310,7 +321,8 @@ internal sealed partial class ReplacedTest
 
     private bool IsOfProject(EntityHandle type) => _isProject(AssemblyOf(_own, type));
 
-    private static string AssemblyOf(CodeAssembly from, EntityHandle type)
+    /// <summary>The name of the assembly in which a type is looked for.</summary>
+    public static string AssemblyOf(CodeAssembly from, EntityHandle type)
     {
         while (type.Kind == HandleKind.TypeReference)
         {

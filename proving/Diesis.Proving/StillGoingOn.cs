@@ -19,7 +19,7 @@ internal sealed class StillGoingOn : EventListener
     // How often to look before there is no answer.
     private const int Tries = 1000;
 
-    private const EventKeywords Operations = (EventKeywords)0x8, Threads = (EventKeywords)0x80010000;
+    private const EventKeywords Operations = (EventKeywords)0x8;
 
     private readonly Func<bool> _mark;
     private readonly ConcurrentDictionary<int, string> _open = [];
@@ -29,8 +29,9 @@ internal sealed class StillGoingOn : EventListener
     private int _threads;
     private int _others;
 
+    /// <param name="dotnet">Who is told the events of .NET itself. Only one can ask for them.</param>
     /// <param name="mark">Waits until the events are here of all that has happened by now, and says whether they are.</param>
-    public StillGoingOn(Func<bool> mark)
+    public StillGoingOn(EventListener dotnet, Func<bool> mark)
     {
         _mark = mark;
         Thread own = Thread.CurrentThread;
@@ -44,11 +45,9 @@ internal sealed class StillGoingOn : EventListener
         using (new Timer(static _ => { }, null, TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan))
         {
         }
+        dotnet.EventWritten += (_, written) => OnEventWritten(written);
         foreach (EventSource source in EventSource.GetSources())
-        {
-            if (source.Name == "Microsoft-Windows-DotNETRuntime") EnableEvents(source, EventLevel.Informational, Threads);
             if (source.Name == "System.Threading.Tasks.TplEventSource") EnableEvents(source, EventLevel.Informational, Operations);
-        }
     }
 
     /// <summary>Makes sure that .NET tells everything. What begins from now on is of the test.</summary>

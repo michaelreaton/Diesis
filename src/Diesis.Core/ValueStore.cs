@@ -3487,16 +3487,6 @@ internal partial class ValueStore
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int AllocSpine(ReadOnlySpan<uint> args)
-    {
-        int start = SpinePoolCount;
-        // The caller reserved this slice before allocating its value id.
-        args.CopyTo(SpinePool.AsSpan(start, args.Length));
-        SpinePoolCount = start + args.Length;
-        return start;
-    }
-
     private void GrowValTable()
     {
         int oldLen = _valSlots.Length;

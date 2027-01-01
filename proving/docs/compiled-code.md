@@ -80,6 +80,8 @@ For a generic method, or one of a generic type, .NET does not say with which typ
 
 **`CheckByRunning` gives the old test a process of its own.** It starts the same .NET with the same assemblies, and nothing but this test runs there. .NET compiles each method when it is first called, and says so, for the methods
 of your project, of packages and of .NET itself. So it does not matter who calls a method and how it was found. Diesis counts: when .NET has compiled one method more than it has told, there is no answer.
+A field, a constant, an attribute or the names of an `enum` can be found by a name, and then no method runs. But .NET loads the type, and says so. A type of your project that was loaded, and that no code names which ran, is in the message.
+Where something ran that can read a field by its name, such as `FieldInfo.GetValue`, `Type.InvokeMember`, a serializer or an `[UnsafeAccessor]`, nobody knows which field it was. Then each type with fields that was loaded has to be in the theorem or in `ApartTypes`.
 One call for a small test took 1.6 to 2.9 seconds on a busy machine, and 0.1 before, with .NET 10 and with .NET 11. The process used 1.1 seconds of processor time and up to 470 MB of memory.
 
 What nobody can see there is refused. The message names it, and often says what to write:
@@ -96,11 +98,12 @@ What nobody can see there is refused. The message names it, and often says what 
 | starts a program, talks to one through a socket or a pipe, or calls a native library or a function by its address | nothing: it stays a test |
 | gives .NET or the system something to call at another time, such as `ProcessExit`, `RegisterWaitForSingleObject` or `PosixSignalRegistration` | nothing: it stays a test |
 | loads an assembly from bytes | `Assembly.LoadFrom` with its file |
+| loads a second file of one of your libraries, or unloads one | nothing: it stays a test |
 | asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
 
 The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. When it has ended, Diesis lets its finalizers run and looks at what .NET says: what goes on, and what has begun
-since. What ends by itself is seen like the rest of the test. Two things it does not see. One is what the test would do only after another test, since here it runs alone. The other is a program that runs already: through a file, a shared
-memory or a named lock, a test can make it do something.
+since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test, since here it runs alone. One is a program that runs already: through a file, a shared
+memory or a named lock, a test can make it do something. And one is what the test asks about the code itself: a resource or the version of an assembly, or the names of the members of a type that its code uses.
 
 `Verify` and `Check` do not run the test. They look only at the lambda in `Otherwise` itself, and refuse one that calls an `async void` method, or that throws away what C# can wait for or puts it into a variable that it never reads.
 

@@ -63,6 +63,7 @@ internal static class WatchedTest
         var around = new AroundATest(test, m => all.Contains((m.Module.FullyQualifiedName, m.MetadataToken)), code);
         // Only to look at what ran. It brings nothing in by name.
         using var library = new CodeLibrary(static _ => null);
+        var found = new FoundByName();
         foreach (IGrouping<int, OldTestMethod> part in answer.Ran.GroupBy(static m => m.Module))
         {
             OldTestModule module = answer.Modules[part.Key];
@@ -70,8 +71,8 @@ internal static class WatchedTest
             RequireNone(part.Where(m => isOfDotnet ? s_native.Any(n => m.Name.StartsWith(n, StringComparison.Ordinal)) : m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
             if (isOfDotnet) RequireNone(part.Select(static m => m.Name).Where(static m => s_later.Any(l => m.StartsWith(l, StringComparison.Ordinal))), Later);
             if (module.IsDynamic) continue;
-            if (!File.Exists(module.Path)) throw new CodeNotReadException($"The old test runs {part.First().Name}, which does not come from a file that is there{(module.Path.Length == 0 ? "" : ": " + module.Path)}. {Nobody}");
-            CodeAssembly read = library.Open(module.Path);
+            RequireFile(module.Path, $"runs {part.First().Name}");
+            CodeAssembly read = OpenOnce(module.Path);
             MethodDefinitionHandle[] compiled = [.. part.Where(static m => !m.IsNative).Select(static m => (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.Token))];
             CilMethod[] ran = isOfDotnet && !WaysOut.Contains(read.Name) ? [] : [.. compiled.Select(m => new CilMethod(read, m))];
             bool isOfTests = read.ModuleId == tests.ManifestModule.ModuleVersionId, isOfProject = project.Contains(read.Name);
@@ -79,11 +80,29 @@ internal static class WatchedTest
             if (isOfDotnet) RequireNone(compiled.SelectMany(m => CalledLater(read, m)), Later);
             if ((isOfTests || isOfProject) && ran.Select(AskedFor).FirstOrDefault(static a => a is not null) is { } asked)
                 throw new CodeNotReadException($"The old test {asked}. That can be something else when it runs with other tests, and then the test can run something else.");
+            // The core library itself reads the fields of others only to compare two objects, to fill an attribute, and here.
+            if (read.Name != "System.Private.CoreLib") foreach (MethodDefinitionHandle method in compiled) found.LookForReader(read, method);
+            else if (part.Any(static m => m.Name == "System.RuntimeType.InvokeMember")) found.Reader = "System.Type.InvokeMember";
+            if (isOfTests || isOfProject) foreach (MethodDefinitionHandle method in compiled) found.Note(read, method);
+            // One that the test has found by its name has not been read yet.
+            if (isOfTests) uses.AddRange(ReplacedTest.ReadRan(code.Read(tests), compiled, project.Contains));
             if (isOfProject) uses.AddRange(ran.Where(m => !around.OnlyMakesTheObject(m)).Select(m => code.UseOf(m, context)).OfType<CodeUse>());
         }
         // Everything above is about what ran. This is about what did not.
         around.RequireNothing();
+        foreach (OldTestType type in answer.Types) RequireFile(type.Path, $"loads {type.Name}");
+        OldTestType[] types = [.. answer.Types.Where(t => t.Path == tests.Location || project.Contains(Path.GetFileNameWithoutExtension(t.Path)))];
+        foreach (IGrouping<string, string> copies in types.Select(static t => t.Path).Distinct().GroupBy(static p => Path.GetFileName(p)))
+            if (copies.Count() > 1) throw new CodeNotReadException($"The old test loads two files of one library: {string.Join(" and ", copies)}. A claim can be about one of them only.");
+        uses.AddRange(found.Among([.. types.Select(t => (OpenOnce(t.Path), (TypeDefinitionHandle)MetadataTokens.EntityHandle(t.Token)))], project.Contains));
         return uses;
+
+        CodeAssembly OpenOnce(string path) => library.All.FirstOrDefault(a => a.Path == path) ?? library.Open(path);
+    }
+
+    private static void RequireFile(string path, string does)
+    {
+        if (!File.Exists(path)) throw new CodeNotReadException($"The old test {does}, which does not come from a file that is there{(path.Length == 0 ? "" : ": " + path)}. {Nobody}");
     }
 
     private static void RequireNone(IEnumerable<string> ways, string does)

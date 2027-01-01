@@ -1926,10 +1926,6 @@ internal sealed partial class ValueChecker
         return MkSort(_lv.Succ(ev));
     }
 
-    [MethodImpl(NativeCode.InlineOnlyThere)]
-    private uint EvalArgSlow(ExprId arg, uint envId, uint subId)
-        => Eval(arg, envId, subId);
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalPartialTelescope(int teleIndex, int teleStart, int i, int teleArity, ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch)
     {
