@@ -133,7 +133,16 @@ internal sealed partial class ClaimSearch
             case ModelTypeKind.Optional:
                 return new ModelRunner.Perhaps(_random.Next(4) == 0 ? null : Any(type.Element!, Math.Min(size, 4), -1, null));
             case ModelTypeKind.Record or ModelTypeKind.Tuple:
+            {
+                // Two that are equal, or differ in one part only. With several parts, chance alone seldom makes them.
+                if (before is not null && number > 0 && before.Take(number).Where((_, i) => _claim.Inputs[i].Type == type).OfType<object[]>().ToArray() is { Length: > 0 } others && _random.Next(3) == 0)
+                {
+                    object[] like = [.. others[_random.Next(others.Length)]];
+                    if (like.Length > 0 && _random.Next(2) == 0 && _random.Next(like.Length) is var at) like[at] = Any(type.Parts[at].Type, Math.Min(size, 4), -1, null);
+                    return like;
+                }
                 return type.Parts.Select(p => Any(p.Type, Math.Min(size, 4), -1, null)).ToArray();
+            }
             case ModelTypeKind.Bits:
                 return Bits(type.Width, number, before);
             case ModelTypeKind.Characters:

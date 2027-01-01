@@ -40,7 +40,8 @@ known. We and our reviewers found the others beside them, and no user has report
   itself, which can fail.
 
 **`diesis --propose` finds more examples with texts** ([263](https://github.com/michaelreaton/Diesis/issues/263)). It puts characters in front of the texts that the code names, and joins two of them. So it finds
-`"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`.
+`"/.invoice.pdf"` against the claim that a name that ends in `.invoice.pdf` has no `/`. It also tries two records
+that are equal, or differ in one part only.
 
 **A request when it finds a bug.** Beneath the first example against a claim about your code, `diesis --propose` prints one more line. It asks you to name Diesis where you report or repair the bug, so that the maintainers can repeat what you found
 and others learn that their code can be checked, too. [It is a request and not a condition](../README.md#credit), and the licence is the same as before.
