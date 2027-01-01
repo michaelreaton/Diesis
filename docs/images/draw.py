@@ -36,8 +36,8 @@ ROWS = 5  # versions in one picture
 
 
 def methods(row):
-    """All methods of a library or of the kernel: each one has one answer, and its kinds are the numbers of the row."""
-    return sum(n for n in row.values() if type(n) is int)
+    """All methods of a library or of the kernel: each one has one of these answers."""
+    return row["model"] + row["condition"] + row["generic"] + row["refused"]
 
 
 def day(date):

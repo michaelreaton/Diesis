@@ -4,6 +4,7 @@ import json
 import re
 import runpy
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,10 +67,9 @@ class ReportTests(unittest.TestCase):
             row = next(row for row in data["libraries"].values() if row["refused"])
             row["model"], row["refused"] = row["model"] + 1, row["refused"] - 1
             data["reasons"][max(data["reasons"], key=data["reasons"].get)] -= 1
-            for noted in data["by hand"]["numbers in sentences"]:
+            for noted in data["by hand"]["sentences"]:
                 if noted["models"] == data["history"][-1]["models"]:
                     noted["models"] += 1
-                    noted["numbers"] += [n + by for n in noted["numbers"] for by in (-1, 1)]
             data["history"][-1]["models"] += 1
 
         self.change_count(one_more)
@@ -102,6 +102,32 @@ class ReportTests(unittest.TestCase):
         wrong = self.wrong(release=True)
         for name, word in ((reports["PROGRESS"], "counted"), (reports["BUGS"], "looked"), (reports["DRAW"], "picture")):
             self.assertTrue(any(w.startswith(name) and word in w and VERSION in w for w in wrong), (name, wrong))
+
+    def git(self, *command):
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=a", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false", *command], check=True, capture_output=True)
+
+    def test_a_release_has_the_sources_that_were_counted(self):
+        count = runpy.run_path(str(ROOT / "proving/scripts/count-models.py"))
+        said = lambda: [w for w in self.wrong(release=True) if w.startswith(reports["COUNT"])]
+        self.assertIn("nobody can say", said()[0])
+        for name in (*count["INPUTS"], "scripts/check-lean-profiles.sh"):
+            path = self.root / name
+            if (ROOT / name).is_dir():
+                path = path / "Code.cs"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                shutil.copy(ROOT / name, path) if (ROOT / name).is_file() else path.write_text("code", encoding="utf-8")
+        self.git("init", "-q")
+        for content in ("code", "a repair"):
+            (self.root / "src/Code.cs").write_text(content, encoding="utf-8")
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", content)
+            if content == "code":
+                self.change_count(lambda data: data.update({"counted from": count["counted_from"](self.root)}))
+                self.assertEqual(said(), [])
+        self.assertEqual(said(), [f"{reports['COUNT']}: src is another than the one that was counted. The workflow publish-count.yml counts again"])
+        # Between two releases the sources go on, and the numbers are those of the last one.
+        self.assertEqual([w for w in self.wrong() if w.startswith(reports["COUNT"])], [])
 
     def test_a_figure_of_the_arena_cannot_be_changed_by_hand(self):
         figures = json.loads((self.root / update["ARENA"]).read_text(encoding="utf-8"))

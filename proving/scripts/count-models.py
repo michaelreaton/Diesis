@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Counts how many methods of public .NET libraries, and of Diesis's own kernel, have a model, and writes that into the progress report, the README and the pictures.
 
-  python3 proving/scripts/count-models.py             Counts for the version in the project files. It needs the .NET SDK, about 400 MB of downloads, and some minutes on many cores.
+  python3 proving/scripts/count-models.py             Counts for the version in the project files, as it is committed. It needs the .NET SDK, about 400 MB of downloads, and some minutes on many cores.
   python3 proving/scripts/count-models.py --again     The same for a version that has its numbers already. They are replaced.
+  python3 proving/scripts/count-models.py --due       Says what is another now than it was for the last count, such as the kernel, and counts nothing.
   python3 proving/scripts/count-models.py --offline   Writes the pages again from proving/docs/progress.json, after a change of the words below.
   python3 proving/scripts/count-models.py --pin       For whoever changes proving/libraries.json: asks NuGet what each library needs, and writes that and the SHA-256 of each download into the list.
 
@@ -17,9 +18,13 @@ The workflow publish-count.yml does it in parts, on several machines:
 proving/libraries.json names the libraries, with the file that is counted, what it needs beside it, and the SHA-256 of everything that is downloaded. All of it comes from nuget.org and from one
 public release on GitHub. It is unpacked and read, and nothing in it is ever run: the program that counts opens each library as a file, and ends with an error if one was loaded.
 
-The figures are in proving/docs/progress.json, and the words around them are here. What a person wrote about a version stands in the pages outside of the marks, and stays. But each number in it
-has to be one that the figures have, or that "by hand" in progress.json names together with the count that it belongs to. Otherwise nothing is written, and the exit status is 1.
-A method for which the translator ends with an error is a fault of ours. It is named, the others are counted all the same, and then nothing is written either."""
+The figures are in proving/docs/progress.json, and the words around them are here. With them stands what was counted: the version of Lean, and the state in git of all that the program, the kernel and
+the list are made of. Parts of a count that do not agree in that are no count, and check-reports.py --release lets no version out whose sources are others than the counted ones.
+
+What a person wrote about a version stands in the pages outside of the marks, and stays. But each number in it has to be one that the figures have, or stand in words that "by hand" in progress.json has
+together with the count that they are true for. Otherwise nothing is written, and the exit status is 1. That does not see everything: a number that the figures have for something else passes, and so
+does one that is spelled out.
+A method for which the translator ends with an error is a fault of ours, and so is a library that cannot be read. It is named, the others are counted all the same, and then nothing is written either."""
 import argparse
 import hashlib
 import io
@@ -37,18 +42,21 @@ import zipfile
 import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST, DATA, PAGE, README, DRAW = "proving/libraries.json", "proving/docs/progress.json", "proving/docs/progress.md", "README.md", "docs/images/draw.py"
 PROJECT, PROGRAM = "proving/Diesis.Proving/Diesis.Proving.csproj", "proving/Diesis.Proving.Agreement"
+# All that decides the numbers: what the kernel and the program that counts are built from, the list, and this script, which puts the libraries into their folders and the reasons into groups.
+SHARED = [f"proving/Diesis.Proving.Tests/{name}.cs" for name in ("CompiledCodeSupport", "SameObjects", "SteadyObject")]
+INPUTS = ("src", "proving/Diesis.Proving", PROGRAM, *SHARED, LIST, "proving/scripts/count-models.py", "Directory.Build.props", "global.json")
 KERNEL = "Diesis.Core"
 NUGET = "https://api.nuget.org/v3-flatcontainer/{0}/{1}/{0}.{1}.nupkg"
 OUTCOMES = {"Model": "model", "Condition": "condition", "Generic": "generic", "Refused": "refused"}
-WITH_MODEL = ("model", "condition")
+KINDS, WITH_MODEL = tuple(OUTCOMES.values()), ("model", "condition")
 BYTES_IN_A_PART = 400_000  # of a library, so that the largest ones do not hold up the others
-VERSION, DAY, SHA = r"\d+\.\d+\.\d+", r"\d{4}-\d\d-\d\d", r"[0-9a-f]{64}"
+VERSION, DAY = r"\d+\.\d+\.\d+", r"\d{4}-\d\d-\d\d"
 WORDS = "no one two three four five six seven eight nine ten eleven twelve".split()
 BEGIN, END = "<!-- {}: written by proving/scripts/count-models.py -->\n", "<!-- end of {} -->\n"
 # What stops a method, in groups that a reader understands. The first one that fits counts.
@@ -67,14 +75,47 @@ REASONS = (
 )
 
 
+# The form of the data, down to the last key: a text has a pattern, a list has one form for all that is in it, and a pair stands for any number of keys with a pattern. The pages take all of it word for word.
+COUNTS = {kind: int for kind in KINDS}
+FROM = {"lean": r"\d+\.\d+\.\d+(-rc\d+)?", **{name: r"[0-9a-f]{40}" for name in INPUTS}}
+LIBRARY = r"[A-Za-z0-9][\w.-]{0,80}"
+FORM = {
+    "version": VERSION, "counted": DAY, "counted from": FROM, "libraries": (LIBRARY, {"version": r"(\.NET )?\d+(\.\d+){1,3}", **COUNTS}), "reasons": {key: int for key, *_ in REASONS}, "kernel": COUNTS,
+    "history": [{"version": VERSION, "date": DAY, "models": int}],
+    "by hand": {
+        "proofs about the kernel": {"proofs": int, "methods": int, "date": DAY},
+        "runs beside .NET": {"version": VERSION, "libraries": int, "runs": [{"dotnet": r"\d+", "methods": int, "inputs": int, "different": int}]},
+        "sentences": [{"version": VERSION, "models": int, "words": r"[^\x00-\x1f]+"}],
+    },
+}
+TALLY = {"counted from": FROM, "pieces": [{"library": LIBRARY, "part": int, "of": int, **COUNTS, "refused": ("|".join(key for key, *_ in REASONS), int)}]}
+
+
 class Unfit(Exception):
     """Something is not as the count or the words expect it, so a person has to look."""
 
 
 def held(pattern, value):
-    if not re.fullmatch(pattern, str(value)):
+    if type(value) is not str or not re.fullmatch(pattern, value, re.ASCII):
         raise Unfit(f"{str(value)[:80]!r} has another form than {pattern}")
-    return str(value)
+    return value
+
+
+def fits(form, value, at):
+    """Whether something from a file has the form that it should."""
+    if form is int:
+        if type(value) is not int or not 0 <= value < 10**9:
+            raise Unfit(f"{at} is {str(value)[:80]!r}, and no count")
+    elif type(form) is str:
+        held(form, value)
+    elif type(value) is not (list if type(form) is list else dict) or type(form) is dict and set(value) != set(form):
+        raise Unfit(f"{at} has other parts than it should")
+    else:
+        for key, part in enumerate(value) if type(form) is list else value.items():
+            if type(form) is tuple:
+                held(form[0], key)
+            fits(form[0] if type(form) is list else form[1] if type(form) is tuple else form[key], part, f"{at}, {key}")
+    return value
 
 
 def spelled(n):
@@ -82,12 +123,46 @@ def spelled(n):
 
 
 def day(text):
-    d = datetime.strptime(text, "%Y-%m-%d")
+    try:
+        d = date.fromisoformat(held(DAY, text))
+    except ValueError as fault:
+        raise Unfit(f"{text} is no day") from fault
     return f"{d.day} {d:%B} {d.year}"
 
 
 def share(part, whole, digits=0):
     return f"{100 * part / max(1, whole):.{digits}f} %"
+
+
+# What is counted
+
+def version_of(root):
+    found = re.findall(r"<Version>(.*?)</Version>", (root / PROJECT).read_text(encoding="utf-8"))
+    return held(VERSION, " and ".join(found))
+
+
+def newest_lean(root):
+    return json.loads(subprocess.run(["bash", str(root / "scripts/check-lean-profiles.sh"), "list"], check=True, capture_output=True, text=True).stdout)[-1]
+
+
+def counted_from(root):
+    """The version of Lean, and the state in git of everything that decides the numbers. Two counts with the same one have the same numbers."""
+    git = lambda *command: subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True, text=True).stdout.splitlines()
+    if changed := git("status", "--porcelain", "--untracked-files=all", "--", *INPUTS):
+        raise Unfit(f"nobody could say later what was counted. Commit this first: {', '.join(line[3:] for line in changed)}")
+    found = {name: state.split()[2] for state, name in (line.split("\t") for line in git("ls-tree", "HEAD", "--", *INPUTS))}
+    # MSBuild and NuGet read such a file without being told.
+    more = [name for name in git("ls-tree", "--name-only", "HEAD", "./", "proving/") if re.search(r"(?i)(^|/)(directory\..*\.(props|targets|rsp)|nuget\.config|global\.json)$", name) and name not in INPUTS]
+    if more or set(found) != set(INPUTS):
+        raise Unfit(f"INPUTS in count-models.py does not fit the repository any more: {', '.join([*more, *sorted(set(INPUTS) - set(found))])}")
+    return fits(FROM, {"lean": newest_lean(root), **{name: found[name] for name in INPUTS}}, "what is counted")
+
+
+def due(root, data):
+    """What is another now than it was for the count, in words. Nothing when the numbers are those of what is here."""
+    now, then = counted_from(root), data["counted from"]
+    found = [f"this is version {version_of(root)}, and the count is of {data['version']}"] if version_of(root) != data["version"] else []
+    return found + [f"{'the version of Lean' if name == 'lean' else name} is another than the one that was counted" for name in now if now[name] != then[name]]
 
 
 # The files that are counted
@@ -163,14 +238,15 @@ def lay_out(listed, folder, cache, names):
         got = dict(zip(keys, pool.map(lambda key: download(key, listed["sha256"][key], cache), keys)))
     archives = {key: zipfile.ZipFile(io.BytesIO(data)) for key, data in got.items()}
     dotnet = {version: folder / f"dotnet-{version}" for version in listed["dotnet"]}
+    runtime_of = {key: dotnet[version] for version, key in listed["dotnet"].items()}
     for version, key in listed["dotnet"].items():
         own = [name for name in archives[key].namelist() if name.startswith("runtimes/") and name.endswith(".dll")]
         unpack(((name, archives[key].read(name)) for name in own), dotnet[version])
     places = {KERNEL: (folder / KERNEL / f"{KERNEL}.dll", dotnet["11.0"])}
     for library in wanted:
         source, file = library["from"], library["file"]
-        if source in listed["dotnet"].values():  # a part of .NET, with all of it beside it
-            places[library["name"]] = (dotnet["10.0"] / file.rsplit("/", 1)[1], dotnet["10.0"])
+        if source in runtime_of:  # a part of .NET, with all of it beside it
+            places[library["name"]] = (runtime_of[source] / file.rsplit("/", 1)[1], runtime_of[source])
         elif "!" in file:  # in a program that brings its own .NET
             program, file = file.split("!")
             own = folder / re.sub(r"\W+", "-", source.rsplit("/", 1)[1])
@@ -228,13 +304,9 @@ def pin(listed, cache):
 
 # The count
 
-def newest_lean():
-    return json.loads(subprocess.run(["bash", str(ROOT / "scripts/check-lean-profiles.sh"), "list"], check=True, capture_output=True, text=True).stdout)[-1]
-
-
-def build():
-    """The program that counts, and with it the kernel that is counted, for the newest Lean."""
-    lean = f"-p:LeanVersion={newest_lean()}"
+def build(lean):
+    """The program that counts, and with it the kernel that is counted."""
+    lean = f"-p:LeanVersion={lean}"
     # CI builds it with the analyzers. They change nothing in it, and take longer than the rest.
     subprocess.run(["dotnet", "build", str(ROOT / PROGRAM), "-c", "Release", lean, "-p:RunAnalyzers=false", "--nologo", "-v:q"], check=True)
     return Path(subprocess.run(["dotnet", "msbuild", str(ROOT / PROGRAM), "-p:Configuration=Release", lean, "-getProperty:TargetPath"], check=True, capture_output=True, text=True).stdout.strip())
@@ -250,20 +322,25 @@ def group(reason):
 
 
 def sums(report):
-    """How many methods of a report have each answer, and which have none."""
-    counted, begun, faults = {kind: 0 for kind in OUTCOMES.values()} | {"refused": Counter()}, 0, []
-    for line in report.read_text(encoding="utf-8", errors="replace").splitlines():
-        cells = line.split("\t")
-        if cells[0] == "begin":
-            begun += 1
-        elif cells[0] == "Refused":
-            counted["refused"][group(cells[4])] += 1
-        elif cells[0] in OUTCOMES:
-            counted[OUTCOMES[cells[0]]] += 1
-        elif cells[0] != "about":
-            faults.append(f"{report.stem}: {' '.join(cells[1:2] + cells[4:])[:400]}")
-    ended = counted["model"] + counted["condition"] + counted["generic"] + counted["refused"].total() + len(faults)
-    return counted, faults if begun == ended else [*faults, f"{report.stem}: {begun} methods were begun, and {ended} have an answer"]
+    """How many methods of a report have each answer, and what is wrong with it. Each method begins once, and its one answer stands behind that."""
+    counted, seen, begun, faults = {kind: 0 for kind in KINDS} | {"refused": Counter()}, set(), None, []
+    first, *lines = report.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
+    if not first.startswith("about\t") or lines[-1:] != [""]:
+        return counted, [f"{report.stem}: it does not say what it is about, or ends in the middle of a line"]
+    for line in lines[:-1]:
+        kind, method, *cells = [*line.split("\t"), ""]
+        begins = kind == "begin"
+        if len(cells) != (1 if begins else 4) or (begun is not None or method in seen if begins else method != begun):
+            return counted, [*faults, f"{report.stem}: a method has not one start and one answer behind that, at {line[:200]!r}"]
+        begun = method if begins else None
+        seen.add(method)
+        if kind == "Refused":
+            counted["refused"][group(cells[2])] += 1
+        elif kind in OUTCOMES:
+            counted[OUTCOMES[kind]] += 1
+        elif not begins:
+            faults.append(f"{report.stem}: {method} {cells[2]}"[:400].rstrip())
+    return counted, faults if begun is None else [*faults, f"{report.stem}: {begun} has no answer"]
 
 
 def ask(program, place, report, number, of):
@@ -282,14 +359,17 @@ def ask(program, place, report, number, of):
 
 
 def count(listed, part, parts, cache, reports, jobs):
-    """Counts every one of `parts` pieces, beginning with `part`, and gives back the sums of each."""
-    program = build()
+    """Counts every one of `parts` pieces, beginning with `part`, and gives back the sums of each, with what was counted."""
+    made_from = counted_from(ROOT)
+    program = build(made_from["lean"])
     with tempfile.TemporaryDirectory(prefix="diesis-count-") as folder:
         places = lay_out(listed, Path(folder), cache, {library["name"] for library in listed["libraries"]})
         places[KERNEL][0].parent.mkdir()
         shutil.copy(program.with_name(f"{KERNEL}.dll"), places[KERNEL][0])
         # A build in the meantime would change the program under the processes that count.
         program = shutil.copytree(program.parent, Path(folder) / "program") / program.name
+        if counted_from(ROOT) != made_from:
+            raise Unfit("the sources were changed while the program was built. Count again")
         pieces = []
         for name, place in places.items():
             size = place[0].stat().st_size
@@ -302,20 +382,24 @@ def count(listed, part, parts, cache, reports, jobs):
             answers = list(pool.map(lambda piece: ask(program, places[piece[1]], reports / f"{piece[1]}.{piece[2] + 1}-of-{piece[3]}.tsv", piece[2], piece[3]), pieces))
     if faults := [fault for _, found in answers for fault in found]:
         raise Unfit("the translator gave no answer, which is a fault of ours and no method without a model:\n  " + "\n  ".join(faults))
-    return [{"library": name, "part": number + 1, "of": of, **counted} for (_, name, number, of), (counted, _) in zip(pieces, answers)]
+    return {"counted from": made_from, "pieces": [{"library": name, "part": number + 1, "of": of, **counted} for (_, name, number, of), (counted, _) in zip(pieces, answers)]}
 
 
-def together(pieces, listed):
-    """The sums of each library from those of its parts. Each part is there once."""
+def together(tallies, listed, now):
+    """The sums of each library from those of its parts. Each part is there once, and all are of what is here now."""
     found, whole = defaultdict(list), {}
-    for piece in pieces:
-        found[piece["library"]].append(piece)
+    for tally in tallies:
+        fits(TALLY, tally, "the sums of a part")
+        if others := [name for name in now if tally["counted from"][name] != now[name]]:
+            raise Unfit(f"a part was not counted from what is here now. Another one is: {', '.join(others)}")
+        for piece in tally["pieces"]:
+            found[piece["library"]].append(piece)
     for name in [*(library["name"] for library in listed["libraries"]), KERNEL]:
         parts = found.pop(name, [])
         if not parts or sorted(piece["part"] for piece in parts) != list(range(1, parts[0]["of"] + 1)) or len({piece["of"] for piece in parts}) != 1:
             raise Unfit(f"{name} was not counted once as a whole")
         refused = sum((Counter(piece["refused"]) for piece in parts), Counter())
-        whole[name] = {kind: sum(piece[kind] for piece in parts) for kind in ("model", "condition", "generic")} | {"refused": dict(sorted(refused.items()))}
+        whole[name] = {kind: sum(piece[kind] for piece in parts) for kind in KINDS if kind != "refused"} | {"refused": dict(sorted(refused.items()))}
     if found:
         raise Unfit(f"{LIST} does not have {', '.join(found)}")
     return whole
@@ -332,15 +416,15 @@ def methods(row):
 
 
 def total(data):
-    return {kind: sum(row[kind] for row in data["libraries"].values()) for kind in ("model", "condition", "generic", "refused")}
+    return {kind: sum(row[kind] for row in data["libraries"].values()) for kind in KINDS}
 
 
-def keep(whole, listed, before, version, counted, lean):
+def keep(whole, listed, before, version, counted, made_from):
     reasons = sum((Counter(row["refused"]) for name, row in whole.items() if name != KERNEL), Counter())
     flat = {name: {**row, "refused": sum(row["refused"].values())} for name, row in whole.items()}
     versions = {library["name"]: library["version"] if "version" in library else library["from"].split()[1] for library in listed["libraries"]}
-    new = {"version": version, "counted": counted, "libraries": {name: {"version": versions[name], **flat[name]} for name in versions}, "reasons": {key: reasons[key] for key, *_ in REASONS},
-           "kernel": {"lean": lean, **flat[KERNEL]}}
+    new = {"version": version, "counted": counted, "counted from": made_from, "libraries": {name: {"version": versions[name], **flat[name]} for name in versions}, "reasons": {key: reasons[key] for key, *_ in REASONS},
+           "kernel": flat[KERNEL]}
     number = models(total(new))
     earlier = [row for row in before["history"] if row["version"] != version]
     return {**new, "history": [*earlier, {"version": version, "date": counted, "models": number}], "by hand": before["by hand"]}
@@ -348,29 +432,17 @@ def keep(whole, listed, before, version, counted, lean):
 
 def checked(data, before=None):
     """The data, when it has the form that the pages need and its numbers fit together. With `before`, also when nothing was changed but the count."""
-    whole = lambda row, *kinds: all(type(row[kind]) is int and 0 <= row[kind] < 10**7 for kind in kinds)
-    kinds = ("model", "condition", "generic", "refused")
-    if set(data) != {"version", "counted", "libraries", "reasons", "kernel", "history", "by hand"} or list(data["reasons"]) != [key for key, *_ in REASONS]:
-        raise Unfit(f"{DATA} has other parts than it should")
-    held(VERSION, data["version"])
-    held(DAY, data["counted"])
-    held(r"[0-9a-z.-]{5,20}", data["kernel"]["lean"])
-    for name, row in data["libraries"].items():
-        held(r"[A-Za-z0-9][\w.-]{0,80}", name)
-        held(r"(\.NET )?\d+(\.\d+){1,3}", row["version"])
-    if not all(set(row) == {"version", *kinds} and whole(row, *kinds) for row in data["libraries"].values()) or set(data["kernel"]) != {"lean", *kinds} or not whole(data["kernel"], *kinds):
-        raise Unfit(f"{DATA} has other numbers for a library or for the kernel than it should")
+    fits(FORM, data, DATA)
+    if not data["libraries"] or not data["history"]:
+        raise Unfit(f"{DATA} has no library or no version")
+    for text in (data["counted"], data["by hand"]["proofs about the kernel"]["date"], *(row["date"] for row in data["history"])):
+        day(text)
     sums, last = total(data), data["history"][-1]
-    if not whole(data["reasons"], *data["reasons"]) or sum(data["reasons"].values()) != sums["refused"]:
+    if sum(data["reasons"].values()) != sums["refused"]:
         raise Unfit(f"the reasons add up to {sum(data['reasons'].values()):,}, and {sums['refused']:,} methods are refused")
-    for row in data["history"]:
-        held(VERSION, row["version"])
-        held(DAY, row["date"])
-        if set(row) != {"version", "date", "models"} or not whole(row, "models"):
-            raise Unfit(f"{DATA} has something else for version {row['version']} than it should")
     order = [tuple(int(n) for n in row["version"].split(".")) for row in data["history"]]
-    if order != sorted(set(order)) or (last["version"], last["models"]) != (data["version"], models(sums)):
-        raise Unfit(f"the history ends with {last['models']:,} models for {last['version']}, and the libraries of {data['version']} have {models(sums):,}")
+    if order != sorted(set(order)) or last != {"version": data["version"], "date": data["counted"], "models": models(sums)}:
+        raise Unfit(f"the history ends with {last['models']:,} models for {last['version']} on {last['date']}, and the libraries of {data['version']} have {models(sums):,}, counted on {data['counted']}")
     if before is not None:
         if data["by hand"] != before["by hand"] or [row for row in before["history"] if row["version"] != data["version"]] != data["history"][:-1]:
             raise Unfit("a count changes nothing that a person wrote, and no earlier version")
@@ -396,8 +468,8 @@ def in_page(data, picture):
 """ + "".join(f"| {row['version']} | {day(row['date'])} | {row['models']:,} | {share(row['models'], whole, 1)} | {share(row['models'], whole - generic, 1)} |\n" for row in data["history"]) + f"""
 Last counted for version {data['version']}, on {day(data['counted'])}.
 
-- {generic:,} of the methods have no model because they are generic, such as `Max<T>`. Diesis reads these for one concrete type at a time, such as `Max<int>`, and the count
-  asks for none. They count as not read, and the last column leaves them out.
+- {generic:,} of the methods are generic: they or their type have a type parameter, as `Max<T>` has. Diesis reads these for one concrete type at a time, such as `Max<int>`, and
+  the count asks for none. They count as not read, and the last column leaves them out.
 - {sums['condition']:,} of the {with_model:,} have a model under a condition that Diesis names, such as that two arrays are not the same one.
 """
     proofs = hand["proofs about the kernel"]
@@ -412,7 +484,7 @@ Last counted for version {data['version']}, on {day(data['counted'])}.
 | Have a model | {models(kernel):,} | {day(data['counted'])} |
 | Have a proof about their answers | {proofs['methods']:,} | {day(proofs['date'])} |
 
-The count is for the kernel of version {data['version']}, built for Lean {kernel['lean']}. {kernel['condition']:,} of the {models(kernel):,} have a model under a condition. The {spelled(proofs['methods'])} are in
+The count is for the kernel of version {data['version']}, built for Lean {data['counted from']['lean']}. {kernel['condition']:,} of the {models(kernel):,} have a model under a condition. The {spelled(proofs['methods'])} are in
 [{spelled(proofs['proofs'])} proofs about Diesis itself](../kernel/README.md).
 """
     titles = {key: title for key, title, _ in REASONS}
@@ -456,24 +528,40 @@ def once(name, text, pattern, new):
 
 
 def numbers_by_a_person(text):
-    """The numbers in what a person wrote: outside of the marks, and no part of a version, a date, a link, a name or code."""
-    for pattern in (r"(?s)<!-- ([^:\n]+): written by proving/scripts/count-models\.py -->.*?<!-- end of \1 -->", r"`[^`]*`", r"(?s)<[^>]*>", r"\[\d+\]\([^)]*\)", r"\]\([^)]*\)",
-                    r"\b\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December)( 20\d\d)?", r"\b\d+(\.\d+){2,}", r"\.NET \d+(\.\d+)?", r"\bLean \d+(\.\d+)*", r"\bSHA-\d+"):
+    """The numbers in what a person wrote, on one line: outside of the marks, and no part of a version, a date, a link, a name or code."""
+    for pattern in (r"`[^`]*`", r"<[^>]*>", r"\[\d+\]\([^)]*\)", r"\]\([^)]*\)", r"\b\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December)( 20\d\d)?",
+                    r"\b\d+(\.\d+){2,}", r"\.NET \d+(\.\d+)?", r"\bLean \d+(\.\d+)*", r"\bSHA-\d+"):
         text = re.sub(pattern, " ", text)
     return re.findall(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?: %)?", text)
 
 
+def by_a_person(text):
+    """What a person wrote on a page, on one line."""
+    return re.sub(r"<!-- ([^:]+): written by proving/scripts/count-models\.py -->.*?<!-- end of \1 -->", " ", " ".join(text.split()))
+
+
 def true_numbers(data):
-    """Every number that a sentence of a person may name."""
+    """Every number that the figures have, so that a sentence of a person may name it."""
     sums, history, kernel, hand = total(data), data["history"], data["kernel"], data["by hand"]
-    known = {*sums.values(), models(sums), methods(sums), methods(sums) - sums["generic"], sums["refused"], len(data["libraries"]), *data["reasons"].values(),
-             *(kernel[kind] for kind in sums), models(kernel), methods(kernel), hand["proofs about the kernel"]["methods"], hand["proofs about the kernel"]["proofs"]}
+    known = {*sums.values(), models(sums), methods(sums), methods(sums) - sums["generic"], len(data["libraries"]), *data["reasons"].values(),
+             *kernel.values(), models(kernel), methods(kernel), hand["proofs about the kernel"]["methods"], hand["proofs about the kernel"]["proofs"]}
     known |= {row["models"] for row in history} | {abs(a["models"] - b["models"]) for a, b in zip(history, history[1:])}
-    for noted in hand["numbers in sentences"]:
-        # Somebody counted these for one version. They go with the count that it had then.
-        if any(row["version"] == noted["version"] and row["models"] == noted["models"] for row in history):
-            known |= set(noted["numbers"])
     return {f"{n:,}" for n in known}
+
+
+def check_sentences(data, texts):
+    """Whether each number of a person is true. `texts` has what a person wrote on each page."""
+    for noted in data["by hand"]["sentences"]:
+        # Somebody counted this for one version, and wrote down the words. They are true as long as that count stands, and only these words are.
+        if {"version": noted["version"], "models": noted["models"]} not in [{"version": row["version"], "models": row["models"]} for row in data["history"]]:
+            continue
+        if sum(text.count(noted["words"]) for text in texts.values()) != 1:
+            raise Unfit(f"{DATA} has the words {noted['words']!r} for version {noted['version']}, and no page has them once. Change them there too")
+        texts = {name: text.replace(noted["words"], " ") for name, text in texts.items()}
+    known = true_numbers(data)
+    for name, text in texts.items():
+        if unknown := [n for n in numbers_by_a_person(text) if n not in known]:
+            raise Unfit(f"{name}: a sentence that a person wrote names {', '.join(unknown)}, and the count does not have that any more. Change the sentence, or write its words into 'by hand' in {DATA}, with the count that they are true for")
 
 
 def pages(root, data):
@@ -491,10 +579,7 @@ def pages(root, data):
     readme = once(README, readme, r"This is how far we are, in \d+ public \.NET libraries:", f"This is how far we are, in {len(data['libraries'])} public .NET libraries:")
     readme = once(README, readme, r"\[\w+ small calculations\]\(proving/kernel/README\.md\) in \w+ methods", f"[{spelled(proofs['proofs'])} small calculations](proving/kernel/README.md) in {spelled(proofs['methods'])} methods")
     about = readme[readme.index('<a id="what-it-can-read"></a>'):readme.index('<a id="bugs-found-with-diesis"></a>')] + readme[readme.index('<a id="know-thyself"></a>'):readme.index("## Check a Lean project")]
-    known = true_numbers(data)
-    for name, text in ((PAGE, page), (README, about)):
-        if unknown := [n for n in numbers_by_a_person(text) if n not in known]:
-            raise Unfit(f"{name}: a sentence that a person wrote names {', '.join(unknown)}, and the count does not have that any more. Change the sentence, or write into 'by hand' in {DATA} for which count the number holds")
+    check_sentences(data, {PAGE: by_a_person(page), README: by_a_person(about)})
     yield PAGE, page
     yield README, readme
 
@@ -514,6 +599,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--offline", action="store_true", help="count nothing")
     parser.add_argument("--again", action="store_true", help="replace the numbers of this version")
+    parser.add_argument("--due", action="store_true", help="only say whether this was counted")
     parser.add_argument("--pin", action="store_true", help="bring proving/libraries.json up to date")
     parser.add_argument("--part", default="1/1", help="count only a part, such as 2/4")
     parser.add_argument("--tally", type=Path, help="write only the sums of the part into this file")
@@ -534,19 +620,22 @@ def main():
             given.tally.write_text(json.dumps(count(listed, part, parts, given.cache, given.reports, given.jobs), indent=1) + "\n", encoding="utf-8")
             return 0
         data = json.loads((ROOT / DATA).read_text(encoding="utf-8"))
+        if given.due:
+            print("\n".join(due(ROOT, checked(data))) or "This was counted.")
+            return 0
         if given.take:
             data = checked(json.loads(given.take.read_text(encoding="utf-8")), data)
+            if others := due(ROOT, data):
+                raise Unfit(f"{given.take} is no count of what is here: {'; '.join(others)}")
         elif not given.offline:
-            version = held(VERSION, re.search(r"<Version>(.*?)</Version>", (ROOT / PROJECT).read_text(encoding="utf-8")).group(1))
+            version = version_of(ROOT)
             if version == data["version"] and not given.again:
                 raise Unfit(f"{version} has its numbers already. Give the project files the next version first, or say --again to replace them")
             if parts != 1:
                 raise Unfit("a part alone is no count. Write its sums with --tally")
-            if given.tallies:
-                pieces = [piece for file in given.tallies for piece in json.loads(file.read_text(encoding="utf-8"))]
-            else:
-                pieces = count(listed, 1, 1, given.cache, given.reports, given.jobs)
-            data = checked(keep(together(pieces, listed), listed, data, version, date.today().isoformat(), newest_lean()), data)
+            tallies = [json.loads(file.read_text(encoding="utf-8")) for file in given.tallies] if given.tallies else [count(listed, 1, 1, given.cache, given.reports, given.jobs)]
+            now = counted_from(ROOT)
+            data = checked(keep(together(tallies, listed, now), listed, data, version, date.today().isoformat(), now), data)
         if given.data:
             given.data.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
             return 0

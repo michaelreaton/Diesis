@@ -1,12 +1,13 @@
 name: Publish the count of models
 
-# How many methods of public .NET libraries, and of Diesis's own kernel, have a model. It runs for a release branch as soon as the project files
-# name a version that has no numbers yet, and by hand. proving/scripts/count-models.py counts, and writes the progress report, the README and the
-# pictures. Nobody copies a number.
+# How many methods of public .NET libraries, and of Diesis's own kernel, have a model. It runs by hand, and for a release branch as soon as it has
+# another version than the one that was counted, or other sources. proving/scripts/count-models.py counts, and writes the progress report, the README
+# and the pictures. Nobody copies a number.
 #
 # The libraries are strangers' code. They are checked against the SHA-256 in proving/libraries.json and only read, never run, and the jobs that read
-# them have no right to write anything. The job that commits takes one file of numbers from them. It checks that the file has the right form and
-# changes nothing but the count, writes the pages itself, and commits only the files that are named below. No pull request starts this.
+# them have no right to write anything. The job that commits takes one file of numbers from them. It checks that the file has the right form, was
+# counted from this very state of the sources and changes nothing but the count. It writes the pages itself, and commits only the files that are
+# named below. No pull request starts this.
 
 on:
   push:
@@ -25,7 +26,7 @@ env:
 
 jobs:
   look:
-    name: Ask whether this version was counted
+    name: Ask whether this was counted
     if: github.repository == 'michaelreaton/Diesis'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -38,16 +39,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compare the version of the project files with the one that has numbers
+      - name: Compare the version and the sources with those that have numbers
         id: look
         env:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' proving/Diesis.Proving/Diesis.Proving.csproj)"
-          known="$(jq -r .version proving/docs/progress.json)"
-          echo "this is $version, and the numbers are those of $known"
-          if [[ "$EVENT" == workflow_dispatch || "$version" != "$known" ]]; then echo "count=true" >> "$GITHUB_OUTPUT"; fi
+          said="$(python3 -B proving/scripts/count-models.py --due)"
+          echo "$said"
+          if [[ "$EVENT" == workflow_dispatch || "$said" != "This was counted." ]]; then echo "count=true" >> "$GITHUB_OUTPUT"; fi
 
   count:
     name: Count, part ${{ matrix.part }} of 4
@@ -119,14 +119,11 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/sums
 
+      # A version can have numbers of an earlier state of its branch. They are replaced.
       - name: Make the new file of numbers
-        env:
-          EVENT: ${{ github.event_name }}
         run: |
           mkdir "$RUNNER_TEMP/count"
-          again=()
-          if [[ "$EVENT" == workflow_dispatch ]]; then again=(--again); fi
-          python3 -B proving/scripts/count-models.py "${again[@]}" --tallies "$RUNNER_TEMP"/sums/*.json --data "$RUNNER_TEMP/count/progress.json"
+          python3 -B proving/scripts/count-models.py --again --tallies "$RUNNER_TEMP"/sums/*.json --data "$RUNNER_TEMP/count/progress.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
