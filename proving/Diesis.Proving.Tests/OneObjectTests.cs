@@ -216,7 +216,7 @@ public sealed class OneObjectTests
     /// <summary>The samples, to be read and to be run.</summary>
     private sealed class Loaded : IDisposable
     {
-        private readonly System.Runtime.Loader.AssemblyLoadContext _context = new("one-object");
+        private readonly System.Runtime.Loader.AssemblyLoadContext _context = LoadedCopies.New("one-object");
         private readonly CodeLibrary _library;
         private readonly CodeAssembly _samples;
 

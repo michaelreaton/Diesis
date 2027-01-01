@@ -7,8 +7,8 @@ using System.Runtime.Loader;
 namespace Diesis.Proving.Tests;
 
 /// <summary>
-/// Where the tests load an assembly once more. Such a copy stays until the process ends. .NET 10 and 11 can crash when one is unloaded while another test throws an exception in a copy of its own
-/// (dotnet/runtime#140074). The whole run ends with it, and nothing says which test it was.
+/// Where the tests load an assembly once more. Such a copy stays until the process ends. .NET 10 and 11 can crash when one is unloaded while other tests run (dotnet/runtime#140074 and #135588). The
+/// whole run ends with it, and nothing says which test it was.
 /// </summary>
 internal static class LoadedCopies
 {

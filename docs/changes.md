@@ -4,9 +4,10 @@ The newest come first. Lines about speed are explained in [performance](performa
 
 ## Changes in 2.4.0
 
-- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET 10 and 11 can end the whole process when a copy of an assembly is unloaded
-  while other tests throw exceptions in copies of their own ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074)). Two of our own test runs on .NET 10 ended in the middle, and
-  this is the most likely cause. Now nothing is unloaded, so each call of `CheckByRunning` keeps the memory of one copy of your project's assemblies until the tests end.
+- **`CheckByRunning` keeps the copies in which it runs old tests** ([276](https://github.com/michaelreaton/Diesis/issues/276)). .NET can end the whole process after a copy of an assembly is unloaded
+  while other tests run ([dotnet/runtime#140074](https://github.com/dotnet/runtime/issues/140074) and [135588](https://github.com/dotnet/runtime/issues/135588)). Two of our own test runs on .NET 10 ended in
+  the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
+  end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
 
 ## Changes in 2.3.0
 

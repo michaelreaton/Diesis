@@ -28,8 +28,8 @@ internal static class WatchedTest
     private static readonly TimeSpan s_patience = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// The copies of all old tests, which stay until the process ends. .NET 10 and 11 can crash when one is unloaded while other tests throw exceptions in copies of their own
-    /// (dotnet/runtime#140074). An old test that ends the process is worse than one that keeps memory.
+    /// The copies of all old tests, which stay until the process ends. .NET 10 and 11 can crash when one is unloaded while other tests run (dotnet/runtime#140074 and #135588). An old test that ends the
+    /// process is worse than one that keeps memory.
     /// </summary>
     private static readonly ConcurrentBag<AssemblyLoadContext> s_kept = [];
 
