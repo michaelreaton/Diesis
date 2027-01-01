@@ -48,13 +48,13 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
   Shop.Pricing.Discounted(int, int)
 ```
 
-So a proof about an example that somebody copied from the product is not taken for one about the product, and nobody can leave a method out without a trace. What
+So a proof about an example that somebody copied from the product is not taken for one about the product, and a method that the test calls is not left out without a trace, as long as the code of the test says which one it is. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
 What the compiler writes by itself, for a property without a body, an event or a record, needs no mention when the theorem speaks about the object: then it speaks about the fields behind that, too. It says nothing about a `static` field, about one that the structure of the object leaves out,
-or about an object of another type. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
+or about an object of another type. That also holds for a call by way of an interface, and for an object that the test gets from a method, as in `Shop.Newest().ToString()`. When `Newest` gives back an interface, nobody can read off which class the object has, and `Check` can miss its method ([a gap that we know](https://github.com/michaelreaton/Diesis/issues/271)). So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
 base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
 read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
-For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and only `Check` tells them apart.
+For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
 When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
 
 **Code in the test project counts as a part of the test.** A condition that stands beside the test is fine, and the theorem can speak about it. But if the product itself is in the same project as its tests,
@@ -376,7 +376,7 @@ in which the two are one**, and Diesis does not look for such calls: a method th
 the same method or by one that gives a new one, and goes into this one field; and what is in the field is never given back, put into another field, an array, a struct or a lambda, handed to code that may keep it, or reached by a reference
 to the field. Then no other field can have the same array, and no array of a caller can be it, so a model says nothing about them. `diesis --model` finds this out by itself. If a condition about such a field is still there, look for
 the place that hands the array out: a property that gives it, `Array.Resize(ref _items, n)`, `_items.AsSpan()` or a LINQ query is enough. The same field of two objects is still asked for, unless one of the two objects is itself in such a field.
-Reflection, `Unsafe` and an `UnsafeAccessor` in another assembly can break this rule as they can break every other one of C#. An attribute can invite them: a field with one that is not for the compiler or for tools, such as `[JsonInclude]`, does not
+Reflection and `Unsafe` can break this rule as they can break every other one of C#. An `[UnsafeAccessor]` can too, and Diesis looks for one in the whole program. An attribute can invite them: a field with one that is not for the compiler or for tools, such as `[JsonInclude]`, does not
 count, and neither do the fields of a class that has such an attribute or `[Serializable]`.
 
 ### An object behind an interface
@@ -581,7 +581,7 @@ Also assumed:
 - Nobody calls an `init` setter of an object that is finished, or a constructor by reflection. C# does not allow the first, and reflection and other languages do. Diesis looks for constructors that are called in such a way,
   also through `[UnsafeAccessor]` or with the token of a static constructor, and not for setters.
 - Nobody writes into a `string`. .NET forbids it, and a program can do it all the same, with a reference that `MemoryMarshal` gives or with `unsafe` code.
-- Nobody makes a `ref` to a private field of your program by reflection. Diesis looks for every ordinary `ref` to it in the assembly, and in the whole program for an `[UnsafeAccessor]` with the name of the field.
+- Nobody makes a `ref` to a private field of your program by reflection. Diesis looks for every ordinary `ref` to it in the assembly, and in the whole program for an `[UnsafeAccessor]` with the name of the field. When a library of the program has the attribute `IgnoresAccessChecksTo`, no field counts as private.
 
 **4. The checker.** It is the kernel of Diesis with its known limits, as for every other proof: see [the design](https://github.com/michaelreaton/Diesis/blob/main/docs/design.md). The proof may rest on
 Lean's three axioms `propext`, `Quot.sound` and `Classical.choice`, and on nothing else. A proof with `sorry` or another axiom is not
