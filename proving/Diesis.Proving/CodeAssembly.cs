@@ -187,30 +187,22 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
-    /// <summary>For each type that a type here names as its base class or interface, wherever it is defined, the types that do so.</summary>
-    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow => field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+    /// <summary>For each type, wherever it is defined, the types here that have it somewhere above them.</summary>
+    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> AnywhereBelow => field ??= Metadata.TypeDefinitions
+        .SelectMany(t => TypesAbove.Of(this, t, null).Select(static a => (a.Assembly, a.Type)).Distinct().Select(a => (Above: a, Type: t))).ToLookup(static b => b.Above, static b => b.Type);
 
-    private IEnumerable<((CodeAssembly, TypeDefinitionHandle) Above, TypeDefinitionHandle Type)> FindDirectlyBelow()
+    /// <summary>What the methods here do with objects.</summary>
+    public ObjectsInCode ObjectsInCode => field ??= new ObjectsInCode(this);
+
+    private readonly Dictionary<string, MethodsOfObjects> _methodsOfObjects = [];
+
+    /// <summary>Which methods the objects of a program have, of which this is the last assembly.</summary>
+    /// <param name="below">The others.</param>
+    public MethodsOfObjects MethodsWith(IReadOnlyList<CodeAssembly> below)
     {
-        foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
-        {
-            TypeDefinition definition = Metadata.GetTypeDefinition(type);
-            foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => Metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
-            {
-                if (above.IsNil) continue;
-                (CodeAssembly, TypeDefinitionHandle) found;
-                try
-                {
-                    found = Locate(ReplacedTest.GenericOf(this, above));
-                }
-                catch (NotModeledException)
-                {
-                    // The library is not there, and .NET loads no type without what is above it.
-                    continue;
-                }
-                yield return (found, type);
-            }
-        }
+        string names = string.Join(", ", below.Select(static b => b.Name));
+        if (!_methodsOfObjects.TryGetValue(names, out MethodsOfObjects? known)) _methodsOfObjects.Add(names, known = new MethodsOfObjects([.. below, this]));
+        return known;
     }
 
     /// <summary>The assemblies in the same folder that this one refers to. One that cannot be read as such is left out.</summary>
@@ -406,7 +398,7 @@ internal sealed partial class CodeAssembly : IDisposable
     private static NotModeledException OneOfTwo(string name) => new($"{OneOf}types with the name {name}");
 
     /// <summary>The same, also for one of two types whose names are written in one way: <c>N.A</c> in a namespace and <c>N.A</c> in a class.</summary>
-    private (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
+    public (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
     {
         if (type.Kind == HandleKind.TypeDefinition) return (this, (TypeDefinitionHandle)type);
         if (type.Kind != HandleKind.TypeReference) throw new NotModeledException("a constructed type");

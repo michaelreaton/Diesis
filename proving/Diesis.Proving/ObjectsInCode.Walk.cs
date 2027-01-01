@@ -1,0 +1,308 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Metadata;
+using Births = System.Collections.Immutable.ImmutableHashSet<Diesis.Proving.Birth>;
+
+namespace Diesis.Proving;
+
+internal sealed partial class ObjectsInCode
+{
+    /// <summary>Goes through the code of a method that is called with some objects.</summary>
+    private sealed class Walk(ObjectsInCode around, CilMethod method, Births[] begins) : CodeWalk<Birth>(method)
+    {
+        private readonly CodeAssembly _assembly = method.Assembly;
+        private readonly Dictionary<int, Births[]> _calls = [];
+        private readonly Dictionary<FieldDefinitionHandle, Births> _kept = [];
+        private readonly Dictionary<int, CilType> _types = [];
+
+        /// <summary>For each array that only the variables of this method have, what it has put there. An element is null before.</summary>
+        private readonly Dictionary<int, Births> _inArrays = [];
+
+        /// <summary>The arrays that somebody else has as well, who can put anything there.</summary>
+        private readonly HashSet<int> _givenAway = [];
+
+        private CilType[] _ofVariables = [];
+        private Births _result = [];
+        private Births _made = [];
+        private bool _hasChanged;
+
+        public MethodObjects Run()
+        {
+            _ofVariables = [.. begins.Select((_, i) => i == 0 && !Method.IsStatic ? TypeOfThis(Method) : Method.Signature.ParameterTypes[Method.IsStatic ? i : i - 1]), .. Locals];
+            for (int i = 0; i < _ofVariables.Length; i++) _ofVariables[i] = Plain(_ofVariables[i]);
+            do
+            {
+                _hasChanged = false;
+                // A local variable begins with null.
+                Go([.. begins, .. Enumerable.Repeat<Births>([], Locals.Length)]);
+            }
+            // What is found for an array late can have been asked for before.
+            while (_hasChanged);
+            return new MethodObjects(_calls, _result, _kept, _made);
+        }
+
+        protected override bool ChangesVariables(CilInstruction instruction) => CilStack.IsStore(instruction.Operation);
+
+        protected override Births ExceptionIn(ExceptionRegion region) => region.Kind == ExceptionRegionKind.Catch ? [Birth.Elsewhere(TypeAt(region.CatchType))] : Birth.Unknown;
+
+        private CilType TypeAt(EntityHandle token)
+        {
+            int key = System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(token);
+            if (!_types.TryGetValue(key, out CilType? type)) _types.Add(key, type = Plain(CilMethod.TypeAt(_assembly, token, Method.Context)));
+            return type;
+        }
+
+        protected override void Do(CilInstruction instruction, int number, CodeState<Birth> state)
+        {
+            ILOpCode operation = instruction.Operation;
+            switch (operation)
+            {
+                case ILOpCode.Dup:
+                    state.Stack.Add(state.Stack.Count > 0 ? state.Stack[^1] : throw new BadImageFormatException("The evaluation stack is empty."));
+                    return;
+                case ILOpCode.Ldnull:
+                    state.Stack.Add([]);
+                    return;
+                case ILOpCode.Ldstr:
+                    state.Stack.Add([Birth.Made(_assembly.Types.GetPrimitiveType(PrimitiveTypeCode.String))]);
+                    return;
+                case ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s:
+                    state.Stack.Add([Birth.Elsewhere(_assembly.Types.GetByReferenceType(_ofVariables[VariableOf(instruction)!.Value]))]);
+                    return;
+                case (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldloc_3) or ILOpCode.Ldarg or ILOpCode.Ldarg_s or ILOpCode.Ldloc or ILOpCode.Ldloc_s:
+                    int read = VariableOf(instruction)!.Value;
+                    state.Stack.Add(Referred.Contains(read) || !IsObject(_ofVariables[read]) ? [Birth.Elsewhere(_ofVariables[read])] : state.Variables[read]);
+                    return;
+                case var store when CilStack.IsStore(store):
+                    int written = VariableOf(instruction)!.Value;
+                    // Whoever has a reference to the variable can take out what is there.
+                    if (Referred.Contains(written)) GiveAway(state.Pop());
+                    else state.Variables[written] = state.Pop();
+                    return;
+                case ILOpCode.Newarr:
+                    state.Pop();
+                    CilType ofElements = TypeAt(CilStack.TokenOf(instruction)), ofArray = _assembly.Types.GetSZArrayType(ofElements);
+                    state.Stack.Add([_givenAway.Contains(instruction.Offset) || IsValue(ofElements) != false ? Birth.Made(ofArray) : Birth.Made(ofArray, instruction.Offset)]);
+                    return;
+                case ILOpCode.Ldelem_ref or ILOpCode.Ldelem:
+                    state.Pop();
+                    state.Stack.Add(ElementsOf(state.Pop(), operation == ILOpCode.Ldelem ? TypeAt(CilStack.TokenOf(instruction)) : null));
+                    return;
+                case ILOpCode.Stelem_ref or ILOpCode.Stelem:
+                    Births element = GiveAway(state.Pop());
+                    state.Pop();
+                    foreach (Birth array in state.Pop())
+                        if (array.At is { } at) Change(_inArrays, at, element);
+                    return;
+                case ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Unbox_any:
+                    state.Stack.Add(As(state.Pop(), TypeAt(CilStack.TokenOf(instruction))));
+                    return;
+                case ILOpCode.Box:
+                    state.Stack.Add(InABox(state.Pop(), TypeAt(CilStack.TokenOf(instruction))));
+                    return;
+                case ILOpCode.Ldobj:
+                    state.Pop();
+                    state.Stack.Add([Birth.Elsewhere(TypeAt(CilStack.TokenOf(instruction)))]);
+                    return;
+                case ILOpCode.Ldind_ref:
+                    state.Stack.Add([.. GiveAway(state.Pop()).Select(static p => Birth.Elsewhere(p.Type is { IsPlace: true } place ? place.Element : null))]);
+                    return;
+                case ILOpCode.Unbox or ILOpCode.Refanyval:
+                    GiveAway(state.Pop());
+                    state.Stack.Add(PlaceOf(TypeAt(CilStack.TokenOf(instruction))));
+                    return;
+                case ILOpCode.Ldelema:
+                    state.Pop();
+                    GiveAway(state.Pop());
+                    state.Stack.Add(PlaceOf(TypeAt(CilStack.TokenOf(instruction))));
+                    return;
+                case ILOpCode.Ldfld or ILOpCode.Ldflda:
+                    GiveAway(state.Pop());
+                    state.Stack.Add(InField(CilStack.TokenOf(instruction), operation == ILOpCode.Ldflda));
+                    return;
+                case ILOpCode.Ldsfld or ILOpCode.Ldsflda:
+                    state.Stack.Add(InField(CilStack.TokenOf(instruction), operation == ILOpCode.Ldsflda));
+                    return;
+                case ILOpCode.Stfld or ILOpCode.Stsfld:
+                    Births value = GiveAway(state.Pop());
+                    if (operation == ILOpCode.Stfld) GiveAway(state.Pop());
+                    if (CodeTypes.OwnFieldOf(_assembly, CilStack.TokenOf(instruction)) is { } field) Change(_kept, field, value);
+                    return;
+                case ILOpCode.Ldftn or ILOpCode.Ldtoken:
+                    state.Stack.Add(Birth.Unknown);
+                    return;
+                case ILOpCode.Ldvirtftn:
+                    Note(instruction, [GiveAway(state.Pop())]);
+                    state.Stack.Add(Birth.Unknown);
+                    return;
+                case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
+                    Call(instruction, state);
+                    return;
+                case ILOpCode.Jmp:
+                    Note(instruction, [.. state.Variables.Take(Arguments).Select((v, i) => Referred.Contains(i) || !IsObject(_ofVariables[i]) ? [Birth.Elsewhere(_ofVariables[i])] : GiveAway(v))]);
+                    return;
+                case ILOpCode.Ret:
+                    if (!Method.Signature.ReturnType.Is(PrimitiveTypeCode.Void)) _result = _result.Union(GiveAway(state.Pop()));
+                    return;
+                case ILOpCode.Calli or ILOpCode.Arglist:
+                    throw new NotModeledException("a call that does not say what it calls", Method.Display, instruction.Offset);
+            }
+            (int takes, int puts) = CilStack.Of(_assembly, instruction);
+            for (int i = 0; i < takes; i++)
+            {
+                Births value = state.Pop();
+                if (!OnlyLooks(instruction)) GiveAway(value);
+            }
+            for (int i = 0; i < puts; i++) state.Stack.Add(Birth.Unknown);
+        }
+
+        /// <summary>Whether an instruction only asks for the length, whether something is null, or whether two are the same.</summary>
+        private static bool OnlyLooks(CilInstruction instruction)
+            => instruction.IsBranch || instruction.Operation is ILOpCode.Pop or ILOpCode.Ldlen or ILOpCode.Ceq or ILOpCode.Cgt_un || (instruction.Operation is >= ILOpCode.Ldelem_i1 and <= ILOpCode.Ldelem_r8);
+
+        private static Births PlaceOf(CilType type) => [Birth.Elsewhere(new CilType(CilTypeKind.Other, type.Text + "&") { Element = type, IsPlace = true })];
+
+        // ---- arrays ---------------------------------------------------------------------------------
+
+        /// <summary>Says that others have an object as well. What an array has is not known any more.</summary>
+        private Births GiveAway(Births value)
+        {
+            if (!value.Any(static o => o.At is not null)) return value;
+            foreach (Birth array in value)
+                if (array.At is { } at) _hasChanged |= _givenAway.Add(at);
+            return [.. value.Select(static o => o.At is null ? o : Birth.Made(o.Type!))];
+        }
+
+        private void Change<TKey>(Dictionary<TKey, Births> all, TKey key, Births value) where TKey : notnull
+        {
+            Births before = all.GetValueOrDefault(key) ?? [], after = before.Union(value);
+            _hasChanged |= after.Count != before.Count;
+            all[key] = after;
+        }
+
+        /// <param name="arrays">The arrays.</param>
+        /// <param name="named">The type of the element, if the instruction says it.</param>
+        private Births ElementsOf(Births arrays, CilType? named)
+        {
+            Births all = [];
+            foreach (Birth array in arrays)
+                all = all.Union(array.At is { } at && !_givenAway.Contains(at) ? _inArrays.GetValueOrDefault(at) ?? [] : [Birth.Elsewhere(named ?? (array.Type is { Kind: CilTypeKind.Array } type ? type.Element : null))]);
+            return all;
+        }
+
+        // ---- types ----------------------------------------------------------------------------------
+
+        /// <summary>Whether a type that an instruction names is a struct, a number or an enum. Null when nobody can tell: for a type parameter, or when a library is missing.</summary>
+        private static bool? IsValue(CilType type)
+        {
+            if (type.Kind == CilTypeKind.Primitive) return !(type.Is(PrimitiveTypeCode.Object) || type.Is(PrimitiveTypeCode.String));
+            if (type.Kind == CilTypeKind.Array || type.Dimensions > 0) return false;
+            if (type.Kind == CilTypeKind.Other) return null;
+            try
+            {
+                CilType named = CodeTypes.AsInSignature(type.Element ?? type);
+                return named.Kind == CilTypeKind.Primitive ? IsValue(named) : named.IsValueType;
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>The object that stands for a value of some type where an object has to be. What has a class already stays as it is.</summary>
+        private Births InABox(Births value, CilType type)
+        {
+            if (IsValue(type) != true) return type.Kind == CilTypeKind.Other ? [Birth.Elsewhere(type)] : value;
+            // .NET puts the value of an `int?` into a box of its own, or gives null.
+            bool isNullable = type is { Kind: CilTypeKind.Generic, Element.Text: "System.Nullable`1" } && type.Element.Assembly!.IsOfCoreLib(type.Element.Handle);
+            Births made = [Birth.Made(isNullable ? type.Arguments[0] : type)];
+            _made = _made.Union(made);
+            return made;
+        }
+
+        /// <summary>The same objects, after .NET has asked each whether it is of some type. Another one is null then, or an exception comes.</summary>
+        private static Births As(Births value, CilType type)
+        {
+            if (IsValue(type) == true) return [Birth.Elsewhere(type)];
+            return [.. value.Select(one => one.Kind switch
+            {
+                BirthKind.Made => one,
+                BirthKind.Kept => Birth.Kept(one.Field, type),
+                // The type that says more about the object is the one to keep.
+                _ => one.Type is { } known && TypesAbove.IsAtOrBelow(known, type) ? one : Birth.Elsewhere(type),
+            })];
+        }
+
+        // ---- fields ---------------------------------------------------------------------------------
+
+        private Births InField(EntityHandle token, bool isPlace)
+        {
+            CilType type = Plain(token.Kind == HandleKind.FieldDefinition
+                ? _assembly.Metadata.GetFieldDefinition((FieldDefinitionHandle)token).DecodeSignature(_assembly.Types, Method.Context)
+                : OfMember((MemberReferenceHandle)token));
+            if (isPlace) return PlaceOf(type);
+            return IsTold(type) && CodeTypes.OwnFieldOf(_assembly, token) is { } field ? [Birth.Kept(field, type)] : [Birth.Elsewhere(type)];
+
+            CilType OfMember(MemberReferenceHandle handle)
+            {
+                MemberReference reference = _assembly.Metadata.GetMemberReference(handle);
+                return reference.DecodeFieldSignature(_assembly.Types, new CilContext(TypeAt(reference.Parent).Arguments, []));
+            }
+        }
+
+        // ---- calls ----------------------------------------------------------------------------------
+
+        private void Call(CilInstruction instruction, CodeState<Birth> state)
+        {
+            (CilType? owner, MethodSignature<CilType> called) = SignatureAt(CilStack.TokenOf(instruction), Method.Context);
+            bool isNew = instruction.Operation == ILOpCode.Newobj, hasThis = called.Header.IsInstance;
+            var given = new Births[called.ParameterTypes.Length + (hasThis ? 1 : 0)];
+            for (int i = given.Length - 1; i >= (isNew ? 1 : 0); i--) given[i] = GiveAway(state.Pop());
+            if (isNew)
+            {
+                CilType type = owner ?? TypeOfThis(new CilMethod(_assembly, (MethodDefinitionHandle)CilStack.TokenOf(instruction)));
+                Births made = [IsValue(type) switch { true => Birth.Elsewhere(type), false => Birth.Made(type), _ => Birth.Elsewhere(type) }];
+                if (given.Length > 0) given[0] = made;
+                _made = _made.Union(made.Where(static o => o.Kind == BirthKind.Made));
+                Note(instruction, given);
+                state.Stack.Add(made);
+                return;
+            }
+            Note(instruction, given);
+            if (called.ReturnType.Is(PrimitiveTypeCode.Void)) return;
+            CilType gives = Plain(called.ReturnType);
+            state.Stack.Add((IsTold(gives) ? around.GivenBy(instruction, Method, given) : null) ?? [Birth.Elsewhere(gives)]);
+        }
+
+        /// <summary>The signature of a method that an instruction names, with what stands for the type parameters, and its type where the token says it.</summary>
+        private (CilType? Owner, MethodSignature<CilType> Signature) SignatureAt(EntityHandle token, CilContext context, ImmutableArray<CilType> ofMethod = default)
+        {
+            switch (token.Kind)
+            {
+                case HandleKind.MethodSpecification:
+                    MethodSpecification generic = _assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token);
+                    return SignatureAt(generic.Method, context, generic.DecodeSignature(_assembly.Types, context));
+                case HandleKind.MethodDefinition:
+                    return (null, _assembly.Metadata.GetMethodDefinition((MethodDefinitionHandle)token).DecodeSignature(_assembly.Types, new CilContext(context.OfType, ofMethod.IsDefault ? [] : ofMethod)));
+                case HandleKind.MemberReference:
+                    MemberReference reference = _assembly.Metadata.GetMemberReference((MemberReferenceHandle)token);
+                    CilType? owner = reference.Parent.Kind == HandleKind.MethodDefinition ? null : TypeAt(reference.Parent);
+                    return (owner, reference.DecodeMethodSignature(_assembly.Types, new CilContext(owner?.Arguments ?? [], ofMethod.IsDefault ? [] : ofMethod)));
+                default:
+                    throw new BadImageFormatException("A call names no method.");
+            }
+        }
+
+        private void Note(CilInstruction instruction, Births[] given)
+        {
+            if (!_calls.TryGetValue(instruction.Offset, out Births[]? before)) _calls.Add(instruction.Offset, given);
+            else for (int i = 0; i < given.Length; i++) before[i] = before[i].Union(given[i]);
+        }
+    }
+}
