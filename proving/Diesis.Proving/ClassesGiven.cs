@@ -572,7 +572,9 @@ internal sealed partial class ClassesGiven
             // `Unsafe.As<T>(object)` gives what it is given.
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Runtime.CompilerServices.Unsafe", Name: "As", TypeArguments.Count: 1 }) return OfAll(site.Given[0]);
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Object", Name: "MemberwiseClone" }) return OfAll(site.Given[0]);
-            if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Object", Name: "GetType" } or { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Type", Name: "GetTypeFromHandle" }) return Answer.Of(all.TypeOfTypes(called.Assembly));
+            if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Object", Name: "GetType" }) return Answer.Of(all.TypeOfTypes(called.Assembly));
+            // For the handle of no type, as `default` is one, there is no object. `typeof` has the name of a type.
+            if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Type", Name: "GetTypeFromHandle" }) return Answer.Of(all.TypeOfTypes(called.Assembly)) with { OrNull = !Array.TrueForAll(site.Given[0], static o => o.Kind == From.Token) };
             // What was written to a text or a file is given back from there, and who has written it nobody knows.
             if (called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Runtime.Serialization.SerializationInfo", Name: "GetValue" or "GetValueNoThrow" }) return Answer.Outside;
             if (called is { Assembly.Name: "System.Private.CoreLib", Name: "get_Default", Context.OfType: [var compared] } && !IsOpen(compared) && called.Assembly.NameOf(called.DeclaringType) is "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.Comparer`1")

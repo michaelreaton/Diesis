@@ -479,4 +479,24 @@ internal static class ClassesGivenSamples
     }
 
     private static int FirstOf(in Pair pair) => pair[0].Number;
+
+    /// <summary>The handle that stands for no type.</summary>
+    public static bool IsNoType(int number) => TypeOf(default, number) is null;
+
+    public static bool IsSomeType(int number) => TypeOf(typeof(string).TypeHandle, number) is null;
+
+    public static bool IsOwnType() => OfText() is null;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Type OfText() => typeof(string);
+
+    public static string NameOfNoType(int number) => TypeOf(default, number)!.Name;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Type? TypeOf(RuntimeTypeHandle handle, int number)
+    {
+        int sum = number;
+        for (int i = 0; i < 3; i++) sum = (sum * 31) ^ i;
+        return sum == 0 ? Type.GetTypeFromHandle(handle) : Type.GetTypeFromHandle(handle);
+    }
 }
