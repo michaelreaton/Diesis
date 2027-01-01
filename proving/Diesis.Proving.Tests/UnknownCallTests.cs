@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata.Ecma335;
 using Diesis.Samples.Calls;
 using Xunit;
@@ -56,6 +57,18 @@ public sealed class UnknownCallTests : IDisposable
         Assert.Equal(wanted.Calls.Order(StringComparer.Ordinal), calls.Select(static c => c.Unknown!).Order(StringComparer.Ordinal));
         Assert.All(calls, c => Assert.Equal(wanted.OnlyCalculates, c.KeepsAll));
         Assert.Equal(wanted.Keeps, calls.Min(static c => c.Untouched.Count(static u => u.Count is null)));
+    }
+
+    /// <summary>.NET makes such methods itself, as for a compiled <c>Regex</c>. They belong to no type and have no name that a model could say.</summary>
+    [Fact]
+    public void A_run_says_of_a_delegate_for_a_method_made_at_run_time_that_no_model_knows_it()
+    {
+        var made = new DynamicMethod("Same", typeof(int), [typeof(int)]);
+        ILGenerator code = made.GetILGenerator();
+        code.Emit(OpCodes.Ldarg_0);
+        code.Emit(OpCodes.Ret);
+        var world = new RealMemory(_library, _loaded);
+        Assert.Equal([null, null], new RunMemory(world).Find(world.NumberOf(made.CreateDelegate<Func<int, int>>()))!.Cells);
     }
 
     [Fact]

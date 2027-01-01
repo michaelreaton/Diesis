@@ -107,7 +107,7 @@ internal sealed partial class RealMemory
     /// <param name="roots">The numbers of the objects. A zero is none.</param>
     /// <param name="most">How many objects are read at most.</param>
     /// <returns>The objects that were found.</returns>
-    public IReadOnlyCollection<ulong> LookAt(RunMemory memory, IEnumerable<ulong> roots, int most)
+    public static IReadOnlyCollection<ulong> LookAt(RunMemory memory, IEnumerable<ulong> roots, int most)
     {
         var open = new Queue<ulong>(roots.Where(static n => n != 0).Distinct());
         var seen = new HashSet<ulong>(open);
@@ -118,7 +118,7 @@ internal sealed partial class RealMemory
             {
                 found = memory.Find(next);
             }
-            catch (NotSupportedException)
+            catch (Exception problem) when (problem is NotSupportedException or NotModeledException)
             {
                 // The model may not need it.
                 continue;
