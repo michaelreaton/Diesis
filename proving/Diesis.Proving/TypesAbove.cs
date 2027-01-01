@@ -1,6 +1,7 @@
 // Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection.Metadata;
@@ -10,8 +11,8 @@ namespace Diesis.Proving;
 /// <summary>What stands above a type: its base class, its interfaces, and what stands above those.</summary>
 internal static class TypesAbove
 {
-    /// <summary>No type that .NET loads has more one above the other.</summary>
-    private const int Highest = 100;
+    /// <summary>How many types can stand one in another for a type parameter before nobody asks any more which they are. Damaged code can have a type above itself with one more each time.</summary>
+    private const int Highest = 6;
 
     /// <summary>Each type above another one, in whatever library it is, once for each choice of its type arguments. These are null when nobody can tell.</summary>
     /// <param name="assembly">Where the type is defined.</param>
@@ -20,10 +21,9 @@ internal static class TypesAbove
     public static IEnumerable<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)> Of(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType>? arguments)
     {
         var seen = new HashSet<(CodeAssembly, TypeDefinitionHandle, string?)>();
-        var open = new Stack<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments, int Height)>([(assembly, type, arguments ?? [], 0)]);
-        while (open.TryPop(out (CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments, int Height) at))
+        var open = new Stack<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments)>([(assembly, type, arguments ?? [])]);
+        while (open.TryPop(out (CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments) at))
         {
-            if (at.Height == Highest) continue;
             foreach ((EntityHandle name, IReadOnlyList<CilType>? given) in DirectlyAbove(at.Assembly, at.Type, new CilContext(at.Arguments ?? [], [])))
             {
                 CodeAssembly home;
@@ -37,11 +37,26 @@ internal static class TypesAbove
                     // The library is not there, and .NET loads no type without what is above it.
                     continue;
                 }
-                IReadOnlyList<CilType>? known = at.Arguments is null ? null : given;
-                if (!seen.Add((home, found, known is null ? null : CilContext.TextOf(known)))) continue;
+                IReadOnlyList<CilType>? known = at.Arguments is null || given?.Any(static t => ReplacedTest.HeightOf(t) > Highest) == true ? null : given;
+                if (!seen.Add((home, found, known is null ? null : KeyOf(known)))) continue;
                 yield return (home, found, known);
-                open.Push((home, found, known, at.Height + 1));
+                open.Push((home, found, known));
             }
+        }
+    }
+
+    /// <summary>What tells these types from others. Two can be written in one way, as <c>int</c> and a class <c>@int</c>.</summary>
+    private static string KeyOf(IReadOnlyList<CilType> types)
+    {
+        if (types.Count == 0) return "";
+        try
+        {
+            return CilContext.KeyOf(types);
+        }
+        catch (NotModeledException)
+        {
+            // Nobody can tell which types these are. At worst the same type comes twice.
+            return Guid.NewGuid().ToString();
         }
     }
 

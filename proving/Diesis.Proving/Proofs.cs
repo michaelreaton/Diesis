@@ -17,6 +17,7 @@ public static class Proofs
 
     /// <inheritdoc cref="CodeProofs.Verify"/>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     public static ClaimResult Verify(CodeClaim claim, [CallerMemberName] string test = "") => s_file.Verify(claim, test);
 
     /// <inheritdoc cref="CodeProofs.CheckByRunning"/>

@@ -869,12 +869,14 @@ public class CodeProofsTests
 
     [Theory]
     [InlineData("SignAndMidpoint", "Diesis.Samples.Integers.Midpoint(int, int)")]
-    [InlineData("ThroughInterface", Shelf + ".Put(int)", Shelf + ".get_Free()", Shelf + ".new(int)", Shelf + ".set_Label(int)")]
-    [InlineData("ThroughUnknownObject", "Diesis.Samples.IShelf.Put(int)")]
+    // The object comes out of an array. Of such a one only the type counts, and .NET has had it, too.
+    [InlineData("ThroughInterface", "Diesis.Samples.IShelf.Put(int)", "Diesis.Samples.IShelf.get_Free()", Shelf + ".CompareTo(Diesis.Samples.Shelf)", Shelf + ".Put(int)", Shelf + ".ToString()", Shelf + ".get_Free()", Shelf + ".new(int)", Shelf + ".set_Label(int)")]
+    [InlineData("ThroughUnknownObject", "Diesis.Samples.IShelf.Put(int)", Shelf + ".Put(int)")]
     [InlineData("ThroughBaseType", Shelf + ".ToString()", Shelf + ".new(int)")]
     [InlineData("Fields", "Diesis.Samples.Counter.new()", "the field Diesis.Samples.Counter.Count", "the field Diesis.Samples.Shelf.Largest")]
     [InlineData("GenericCode", "Diesis.Samples.Drawer<int>.Add(int)", "Diesis.Samples.Drawer<int>.get_Count()", "Diesis.Samples.Drawer<int>.new()")]
-    [InlineData("Reflected", "System.Reflection.MethodBase.Invoke(object, object[]), which can run any method of the project", "typeof(Diesis.Samples.Integers)")]
+    [InlineData("Reflected", "System.Reflection.MethodBase.Invoke(object, object[]), which can run any method of the project", "System.Type.GetMethod(string, System.Reflection.BindingFlags), which can run any method of the project",
+        "an object that the test does not make, of the type System.Reflection.MethodInfo", "typeof(Diesis.Samples.Integers)")]
     [InlineData("WithObjectOfTheClass", "Diesis.Samples.Counter.Next()", "Diesis.Samples.Counter.new()")]
     // The test stands in the class above, and what is left out is called by the constructor of the class of the object.
     [InlineData("SignAfterMidpoint", "Diesis.Samples.Integers.Midpoint(int, int)")]
@@ -883,7 +885,7 @@ public class CodeProofsTests
     [InlineData("SignThroughAnInheritedMethod", "Diesis.Samples.Integers.Midpoint(int, int)")]
     [InlineData("SignThroughATypeOfTheProject", "Diesis.Samples.InterfaceCalls.MakesOne.Make(int)", "Diesis.Samples.InterfaceCalls.MakesStruct.Make(int)")]
     [InlineData("SignThroughAnInterfaceBelow", ForAType + ".Goes.Go(int)", ForAType + ".IGoesOn.Diesis.Samples.ForATypeParameter.IGoes.Go(int)")]
-    [InlineData("SignThroughAnObjectWithAnInterfaceBelow", ForAType + ".Goes.Come(int)", ForAType + ".IGoesOn.Diesis.Samples.ForATypeParameter.IGoes.Come(int)")]
+    [InlineData("SignThroughAnObjectWithAnInterfaceBelow", ForAType + ".Goes.Come(int)", ForAType + ".IGoes.Come(int)", ForAType + ".IGoesOn.Diesis.Samples.ForATypeParameter.IGoes.Come(int)")]
     // The compiler has written these methods. What they give, or call, is written by a person.
     [InlineData("SignAndAValueOfAType", ForAType + ".StartsInTheMiddle.get_First()")]
     [InlineData("SignAndEqualRecords", ForAType + ".Parity.Equals(Diesis.Samples.ForATypeParameter.Parity)", ForAType + ".Parity.new(int)")]
@@ -894,7 +896,7 @@ public class CodeProofsTests
     [InlineData("SignAndAPropertyOfAnotherType", "Diesis.Samples.Cell.get_Row()")]
     [InlineData("SignAndTwoValuesOfAnotherType", "Diesis.Samples.Cell.Equals(Diesis.Samples.Cell)")]
     // The test keeps an object of its own in a field. Another test has put one of the project there, and this one asks that first. Nobody looks which one it was.
-    [InlineData("SignOfAKeptObject", "Diesis.Samples.Births.IItem.Cost()")]
+    [InlineData("SignOfAKeptObject", "Diesis.Samples.Births.Gift.Cost()", "Diesis.Samples.Births.IItem.Cost()", "Diesis.Samples.Births.Price.Cost()", "Diesis.Samples.Births.Sale.Cost()")]
     public void A_method_that_the_old_test_calls_and_the_theorem_leaves_out_is_named(string oldTest, params string[] left)
         => Assert.Equal(left, LeftOut(Replace(oldTest)));
 
@@ -906,13 +908,26 @@ public class CodeProofsTests
     public void An_old_test_that_calls_nothing_of_the_project_is_not_replaced(string oldTest)
         => Assert.Contains("calls no method of the project", Assert.Throws<CodeProofException>(() => Raise(Replace(oldTest))).Message, StringComparison.Ordinal);
 
+    /// <summary>Reading the code cannot say what such a test runs, and then running it does.</summary>
+    [Fact]
+    public void An_old_test_that_finds_its_method_by_a_text_is_replaced_once_it_has_run()
+    {
+        ClaimResult read = Replace("SignByItsName");
+        Assert.Equal(ClaimStatus.DoesNotReplace, read.Status);
+        Assert.Contains("calls no method of the project. CheckByRunning runs the test once and sees what it calls.", read.Message, StringComparison.Ordinal);
+        ClaimResult ran = WatchedTestTests.Run("SignByItsName");
+        Assert.True(ran.Status == ClaimStatus.Proved, ran.Message);
+    }
+
     private static void Raise(ClaimResult result) => throw new CodeProofException(result.Status == ClaimStatus.DoesNotReplace ? result.Message : "");
 
     [Fact]
     public void What_a_test_needs_only_for_its_input_can_be_named()
     {
         Assert.Equal(ClaimStatus.Proved, Replace("SignAndMidpoint", [Method("Midpoint")]).Status);
-        Assert.Equal(ClaimStatus.Proved, Replace("ThroughInterface", apartTypes: [Sample("Shelf")]).Status);
+        // The test asks the interface, and nobody reads off the code that every object there is a shelf.
+        Assert.Equal(["Diesis.Samples.IShelf.Put(int)", "Diesis.Samples.IShelf.get_Free()"], LeftOut(Replace("ThroughInterface", apartTypes: [Sample("Shelf")])));
+        Assert.Equal(ClaimStatus.Proved, Replace("ThroughInterface", apartTypes: [Sample("Shelf"), Sample("IShelf")]).Status);
         Assert.Equal(ClaimStatus.Proved, Replace("GenericCode", apartTypes: [Sample("Drawer`1")]).Status);
         Assert.NotEmpty(LeftOut(Replace("SignAndMidpoint", [Method("Clamp")], [Sample("Shelf")])));
     }

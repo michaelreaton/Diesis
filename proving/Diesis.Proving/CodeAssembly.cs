@@ -202,6 +202,21 @@ internal sealed partial class CodeAssembly : IDisposable
         return known;
     }
 
+    /// <summary>The names of the libraries in the same folder. A program can load one that no other names.</summary>
+    public IReadOnlyList<string> Beside => field ??= FindBeside();
+
+    private string[] FindBeside()
+    {
+        try
+        {
+            return System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path)) is { } folder ? [.. Directory.EnumerateFiles(folder, "*.dll").Select(static f => System.IO.Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal)] : [];
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>The assemblies in the same folder that this one refers to. One that cannot be read as such is left out.</summary>
     public IEnumerable<CodeAssembly> ReferencesBeside()
     {

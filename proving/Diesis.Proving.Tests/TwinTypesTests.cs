@@ -13,6 +13,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -21,7 +22,7 @@ namespace Diesis.Proving.Tests;
 /// Two types that are written in one way. Two libraries of a program can each have an <c>enum</c> with one name, of which only one can be negative. A type can have the name <c>@int</c>, and <c>A&lt;int&gt;.B</c> is another
 /// type than <c>A.B&lt;int&gt;</c>. What Diesis says about a method must not depend on which of the two it met first.
 /// </summary>
-public sealed class TwinTypesTests
+public sealed partial class TwinTypesTests
 {
     private const MethodAttributes Shared = MethodAttributes.Public | MethodAttributes.Static;
     private const TypeAttributes OnlyShared = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Abstract;
@@ -663,7 +664,7 @@ public sealed class TwinTypesTests
                 CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
                 CilMethod test = Assert.Single(CodeModels.Find(own, "User.Use"));
                 CodeUse use = Assert.Single(ReplacedTest.Read(own, [test.Handle], [], static name => name is "Project" or "Other", []));
-                Assert.Equal(isThere ? "Other.Of(Kind)" : "what Project.<Of>made() calls", use.Text);
+                Assert.Equal((isThere ? "Other.Of(Kind)" : "Other.Of", isThere), (use.Text, use.Refusal is null));
                 // Whoever sets the type `Project` apart does not speak of this one.
                 Assert.NotEqual("Project, Project", use.Owner);
             }
@@ -728,8 +729,10 @@ public sealed class TwinTypesTests
             using CodeLibrary library = Open(folder, "Written");
             CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
             CilMethod test = Assert.Single(CodeModels.Find(own, "User.Use"));
-            CodeUse use = Assert.Single(ReplacedTest.Read(own, [test.Handle], [], static name => name == "Project", []));
-            Assert.Equal(named, use.Text);
+            CodeUse[] uses = [.. ReplacedTest.Read(own, [test.Handle], [], static name => name == "Project", [])];
+            // Nobody follows a jump any further.
+            Assert.Equal(kind == "a jump" ? [named, "what Project.<Use>made() calls"] : [named], uses.Select(static u => u.Text));
+            CodeUse use = uses[0];
             CodeAssembly project = library.Open(Path.Combine(folder, "Project.dll"));
             Assert.True(project.TryFindType("Project", out TypeDefinitionHandle found));
             Assert.Equal((isInStructure, isProperty && !isInStructure), (use.IsIn(CodeTypes.RecordOf(project, found, [])), use.HasNoStructure));
@@ -956,41 +959,39 @@ public sealed class TwinTypesTests
 
     /// <summary>
     /// The code of a test names the class of each object that it makes itself. Of one that comes from elsewhere only the declared type is known, and what it has in place of a method can be that of every class below. So a
-    /// method without a body stays in the list, whatever other classes the test names, and a method with one brings those in its place along. Where the test names the class of every object, the method without a body goes.
+    /// method without a body stays in the list, whatever other classes the test names, and a method with one brings those in its place along. An object that has been in a field or in .NET comes from elsewhere, too. So the
+    /// method without a body goes only where the code that makes the object calls it.
     /// </summary>
+    /// <remarks>The constructor of a delegate is not in the list, also when the project has the type: it has no code. And of more than thirty methods nobody reads the names.</remarks>
     [Theory]
-    // The method of the project says itself that it makes a price or a gift. So that of the interface is not needed.
-    [InlineData("OfAMethod", OneGift, NewGift, "Price.Cost()", "Of(int)")]
-    [InlineData("OfAField", Item, OneGift, NewGift, "First")]
-    [InlineData("OfAFieldOfTheTest", Item, OneGift, NewGift)]
-    [InlineData("OfAFieldThatAnotherOneFills", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)")]
-    [InlineData("OfAListThatOthersFill", Item, OneGift, NewGift)]
-    [InlineData("OfAVariable", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)")]
-    [InlineData("OfAnArray", Item, OneGift, NewGift, "Fill(Diesis.Samples.Given.IItem[])")]
-    [InlineData("OfAList", Item, OneGift, NewGift, "Filled(int)")]
-    [InlineData("OfATask", Item, OneGift, NewGift, "Later(int)")]
-    [InlineData("OfADelegate", Item, OneGift, NewGift, "Each(int, System.Action<Diesis.Samples.Given.IItem>)")]
-    [InlineData("OfADelegateOfTheProject", Item, OneGift, NewGift, "Ask(int, Diesis.Samples.Given.Question)", "Question.new(object, nint)")]
-    [InlineData("OfAMethodThatTheProjectCalls", Item, OneGift, NewGift, "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
-    [InlineData("OfACast", Item, OneGift, NewGift, "Anything(int)")]
-    [InlineData("OfAQuestion", Item, OneGift, NewGift, "Anything(int)")]
-    [InlineData("OfAMethodOfNet", Item, OneGift, NewGift, "Anything(int)")]
-    // It gives back what it gets, and that is a gift.
-    [InlineData("OfCodeForEveryType", OneGift, NewGift, "Same<!!0>(!!0)")]
-    // It makes a parcel, and that is the class of the object.
-    [InlineData("OfAnotherTypeArgument", "Parcel<int>.get_Content()", "Packed(int)", "Letter<string>.new(string)", "Parcel<string>.get_Content()")]
-    // LINQ calls the lambda. With what is not in the code.
-    [InlineData("BesideOneForEveryType", "IHolds<string>.get_Content()", "Parcel<int>.get_Content()", "Packed(int)")]
-    [InlineData("ThroughAHelperForEveryType", "IHolds<!!0>.get_Content()", "IHolds<string>.get_Content()")]
+    [InlineData("OfAMethod", Item, OneGift, NewGift, "Of(int)", OnePrice)]
+    [InlineData("OfAField", Item, OneGift, NewGift, "First", OnePrice)]
+    [InlineData("OfAFieldOfTheTest", Item, OneGift, NewGift, OnePrice)]
+    [InlineData("OfAFieldThatAnotherOneFills", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)", OnePrice)]
+    [InlineData("OfAListThatOthersFill", Item, OneGift, NewGift, OnePrice, "Price.ToString()")]
+    [InlineData("OfAVariable", Item, OneGift, NewGift, "Take(int, Diesis.Samples.Given.IItem&)", OnePrice)]
+    [InlineData("OfAnArray", Item, OneGift, NewGift, "Fill(Diesis.Samples.Given.IItem[])", OnePrice, "Price.ToString()")]
+    [InlineData("OfAList", Item, OneGift, NewGift, "Filled(int)", OnePrice)]
+    [InlineData("OfATask", Item, OneGift, NewGift, "Later(int)", OnePrice, "Price.ToString()")]
+    [InlineData("OfADelegate", Item, OneGift, NewGift, "Each(int, System.Action<Diesis.Samples.Given.IItem>)", OnePrice)]
+    [InlineData("OfADelegateOfTheProject", Item, OneGift, NewGift, "Ask(int, Diesis.Samples.Given.Question)", OnePrice)]
+    [InlineData("OfAMethodThatTheProjectCalls", Item, OneGift, NewGift, "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()", OnePrice)]
+    [InlineData("OfACast", Item, OneGift, NewGift, "Anything(int)", OnePrice)]
+    [InlineData("OfAQuestion", Item, OneGift, NewGift, "Anything(int)", OnePrice)]
+    [InlineData("OfAMethodOfNet", Item, OneGift, NewGift, "Anything(int)", OnePrice, "an object that the test does not make, of the type System.Collections.IEnumerable")]
+    [InlineData("OfCodeForEveryType", Item, OneGift, NewGift, "Same<!!0>(!!0)", OnePrice)]
+    [InlineData("OfAnotherTypeArgument", "IHolds<int>.get_Content()", "Packed(int)", "Letter<string>.new(string)", "Parcel<string>.get_Content()", "Parcel<int>.get_Content()", "an object that the test does not make, of the type !0")]
+    [InlineData("BesideOneForEveryType", "IHolds<int>.get_Content()", "Packed(int)", "IHolds<string>.get_Content()", "Parcel<int>.get_Content()", "Parcel<string>.get_Content()", "an object that the test does not make, of the type !0")]
+    [InlineData("ThroughAHelperForEveryType", "IHolds<!!0>.get_Content()", "IHolds<string>.get_Content()", "Parcel<int>.get_Content()", "Parcel<string>.get_Content()", "an object that the test does not make, of the type !0")]
     [InlineData("TextOfOne", "Of(int)", "Price.ToString()")]
-    [InlineData("TextOfTheLast", "Owner.Last()", "Owner.new()", "Seller.Last()", "Seller.new()", "Price.ToString()")]
+    [InlineData("TextOfTheLast", "Owner.Last()", "Owner.new()", "Seller.Last()", "Seller.new()", AnyText, AnyObject)]
     [InlineData("TextOfAnException", "Sell(int)", "SoldOutException.get_Message()")]
     [InlineData("ThroughAnInterfaceOfTheTest", "Fee.Cost()", "Fee.new()")]
-    [InlineData("OfBoth", Item, OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
-    [InlineData("OfAFieldThatTheTestFills", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
-    [InlineData("OfAFieldThatOthersRead", OneGift, NewGift, "Price.Cost()", "Price.new(int)")]
-    [InlineData("OfAnotherTypeArgumentThatFits", "Words.Next()", "Words.new()")]
-    [InlineData("OfAPair", "Coin.Equals(object)", "Coin.new(int)")]
+    [InlineData("OfBoth", OneGift, NewGift, OnePrice, "Price.new(int)", "IItem.Cost()", "Price.ToString()")]
+    [InlineData("OfAFieldThatTheTestFills", OneGift, NewGift, OnePrice, "Price.new(int)", "IItem.Cost()")]
+    [InlineData("OfAFieldThatOthersRead", OneGift, NewGift, OnePrice, "Price.new(int)", "IItem.Cost()")]
+    [InlineData("OfAnotherTypeArgumentThatFits", "ISource<object>.Next()", "Words.Next()", "Words.new()", AnyText, AnyObject)]
+    [InlineData("OfAPair", "Coin.Equals(object)", "Coin.new(int)", "Coin.GetHashCode()")]
     [InlineData("OfACallWithItsOwnObject", "Show(int, Diesis.Samples.Given.Visitor)", "Visitor.new()")]
     public void An_old_test_uses_what_every_object_can_have_that_comes_from_elsewhere(string name, params string[] used)
     {
@@ -1000,8 +1001,8 @@ public sealed class TwinTypesTests
             using CodeLibrary library = CodeLibrary.Beside(tests);
             CodeAssembly own = library.Open(tests);
             MethodDefinitionHandle test = Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.UnknownObjects." + name)).Handle;
-            IEnumerable<string> uses = ReplacedTest.Read(own, [test], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text.Replace("the field ", "", StringComparison.Ordinal));
-            Assert.Equal(used.Select(static u => "Diesis.Samples.Given." + u).Order(StringComparer.Ordinal), uses.Order(StringComparer.Ordinal));
+            IEnumerable<string> uses = ReplacedTest.Read(own, [test], [], static n => n == "Diesis.Samples", []).Select(static u => NumberOfMethods.Replace(u.Text.Replace("the field ", "", StringComparison.Ordinal).Replace("Diesis.Samples.Given.", "", StringComparison.Ordinal), "many"));
+            Assert.Equal(used.Select(static u => u.Replace("Diesis.Samples.Given.", "", StringComparison.Ordinal)).Order(StringComparer.Ordinal), uses.Order(StringComparer.Ordinal));
         }
     }
 
@@ -1012,15 +1013,24 @@ public sealed class TwinTypesTests
         string tests = CompiledCodeSupport.OldTests(true);
         using CodeLibrary library = CodeLibrary.Beside(tests);
         CodeAssembly own = library.Open(tests);
-        string[] uses = [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, "Diesis.Samples.OldTests.BirthsOfObjects.OfRowsWithoutAnEnd")).Handle], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text)];
-        const string Row = "Diesis.Samples.Births.Row";
+        string[] uses = UsesOf("UnknownObjects.OfRows");
+        const string Row = "Diesis.Samples.Given.Row";
         Assert.Contains(Row + "<int>.Rows()", uses);
         Assert.Contains($"{Row}<{Row}<int>>.Count()", uses);
-        Assert.Contains(Row + "`1.Count()", uses);
         Assert.InRange(uses.Length, 3, 30);
+        // A method of the test that calls itself for one more type each time goes further.
+        uses = UsesOf("BirthsOfObjects.OfRowsWithoutAnEnd");
+        Assert.Contains("Diesis.Samples.Births.Row`1.Count()", uses);
+        Assert.InRange(uses.Length, 3, 30);
+
+        string[] UsesOf(string name) => [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, $"Diesis.Samples.OldTests.{name}")).Handle], [], static n => n == "Diesis.Samples", []).Select(static u => u.Text)];
     }
 
-    private const string Item = "IItem.Cost()", OneGift = "Gift.Cost()", NewGift = "Gift.new()";
+    private const string Item = "IItem.Cost()", OneGift = "Gift.Cost()", OnePrice = "Price.Cost()", NewGift = "Gift.new()", AnyObject = "an object that the test does not make, of the type object",
+        AnyText = "System.Object.ToString() of an object that the test does not make, and many methods of the project can run there";
+
+    [GeneratedRegex("(?<=, and )[0-9]+(?= methods )")]
+    private static partial Regex NumberOfMethods { get; }
 
     /// <summary>The same for two type arguments that are written in one way: a theorem about the objects for one of them says nothing about those for the other one.</summary>
     [Fact]

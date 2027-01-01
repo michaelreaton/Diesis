@@ -17,6 +17,7 @@ internal static class TestClasses
     {
         nameof(WithDispose) => WithDispose.Claim,
         nameof(WithDispose) + " used" => WithDispose.Whole,
+        nameof(WorksInDispose) => WorksInDispose.Claim,
         nameof(WithDisposeAsync) => WithDisposeAsync.Claim,
         nameof(WithLifetime) => WithLifetime.Claim,
         nameof(WithLifetime) + " used" => WithLifetime.Whole,
@@ -79,6 +80,18 @@ internal sealed class WithDispose : IDisposable
     }
 
     public void Dispose() => OldTests.Require(_hasRun);
+}
+
+/// <summary>Here another method of the project runs after the test.</summary>
+internal sealed class WorksInDispose : IDisposable
+{
+    public static Action<string> Claim => static _ => new WorksInDispose().Old();
+
+    private readonly int _began = 2;
+
+    private void Old() => OldTests.Require(_began == 2 && Integers.Sign(-5) == -1);
+
+    public void Dispose() => OldTests.Require(Integers.Midpoint(_began, 4) == 3);
 }
 
 internal sealed class Generic<T> : IDisposable

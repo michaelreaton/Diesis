@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -416,6 +418,127 @@ public static class BirthsOfObjects
         return price.Cost();
     }
 
+    // ---- code that runs without a call that names it --------------------------------------------------
+
+    /// <summary>The code that makes the second delegate names the method <c>Invoke</c>, and not what the first one runs.</summary>
+    public static int OfADelegateOfADelegate()
+    {
+        Func<int> rule = Births.Rule();
+        return new Func<int>(rule)();
+    }
+
+    public static int OfTheInvokeOfADelegate()
+    {
+        Func<int> rule = Births.Rule().Invoke;
+        return rule();
+    }
+
+    public static int OfAnArrayOfDelegates()
+    {
+        Func<int>[] rules = [Births.Rule()];
+        return rules[0]();
+    }
+
+    /// <summary>The project gets its own delegate back, and no theorem about the method there says what that one runs.</summary>
+    public static int OfADelegateForTheProject() => Births.Ask(Births.Rule());
+
+    public static void OfAnActionForNet() => Parallel.Invoke(Births.Bell());
+
+    private static class KeptFor<T> where T : Births.IItem, new()
+    {
+        private static Func<int>? s_cost;
+
+        public static void Keep() => s_cost = static () => new T().Cost();
+
+        public static int Cost() => s_cost!();
+    }
+
+    public static void BeforeOfALambdaForEachType() => KeptFor<Births.Price>.Keep();
+
+    /// <summary>The lambda is the same one in the code, and another one for each type.</summary>
+    public static int OfALambdaForEachType()
+    {
+        KeptFor<Births.Gift>.Keep();
+        return KeptFor<Births.Price>.Cost();
+    }
+
+    internal static object OfAnyNew<T>() where T : new() => new T()!;
+
+    /// <summary>The project writes to a variable of the test.</summary>
+    public static int OfASwappedVariable()
+    {
+        Births.IItem item = new Births.Gift();
+        Func<int> cost = () => item.Cost();
+        Births.Swap(cost);
+        return cost();
+    }
+
+    private static class Secret
+    {
+        private static Births.IItem s_item = new Births.Gift();
+
+        public static Births.IItem Item => s_item;
+
+        public static void Reset() => s_item = new Births.Gift();
+    }
+
+    public static void BeforeOfAFieldSetByReflection() => typeof(Secret).GetField("s_item", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, new Births.Price());
+
+    /// <summary>All the code that names the field puts a gift into it.</summary>
+    public static int OfAFieldSetByReflection()
+    {
+        int cost = Secret.Item.Cost();
+        Secret.Reset();
+        return cost;
+    }
+
+    public static object? ByAnInterfaceOfReflection()
+        => ((IReflect)typeof(Births.Price)).InvokeMember("Cost", BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance, null, new Births.Price(), [], null, null, null);
+
+    public static object? ByADescription() => TypeDescriptor.GetProperties(typeof(Births.Sized))["Size"]!.GetValue(new Births.Sized());
+
+    public static object? ByADescriptionOfItsType() => TypeDescriptor.CreateInstance(null, typeof(Births.Sized), null, null);
+
+    public static void ByTheNameOfAnEvent() => typeof(Births).GetEvent("Rung")!.AddEventHandler(null, static () => { });
+
+    public static void ByTheHandleOfAClass() => RuntimeHelpers.RunClassConstructor(typeof(Births.Started).TypeHandle);
+
+    /// <summary>What a class is marked with is made when somebody asks for it.</summary>
+    public static int ByTheMarksOfAClass() => typeof(Births.Marked).GetCustomAttributes(false).Length;
+
+    /// <summary>.NET has the method for a text, and that one calls another one of the same name.</summary>
+    public static void OfAWriter() => new Births.Letters().Write("hi");
+
+    public static void OfSomethingToClose() => Births.Open().Dispose();
+
+    public static int OfWhatALambdaGives() => new[] { 1 }.SelectMany(static IEnumerable<int> (_) => new Births.Week()).Sum();
+
+    public static int OfAStructWithABeginning()
+    {
+        Births.Limit limit = default;
+        return limit.Most;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Cost")]
+    private static extern int CostOf(Births.Price price);
+
+    /// <summary>The accessor says the name of the method, and the class of the object says which one runs.</summary>
+    public static int OfAnAccessorToAVirtualMethod() => CostOf(new Births.Sale());
+
+    /// <summary>The project puts something into a list of .NET that can have anything.</summary>
+    public static string OfAListOfAnything()
+    {
+        var all = new ArrayList();
+        Births.Put(all);
+        return $"{all[0]}";
+    }
+
+    /// <summary>Who runs the test hands over what it wants, also when nothing but this code can call the method.</summary>
+    internal class Repeats
+    {
+        public virtual string Text(object item) => $"{item}";
+    }
+
     /// <summary>The framework makes an object of a class with tests, and can hand it what it likes.</summary>
     internal abstract class Asks(Births.IItem item)
     {
@@ -489,6 +612,41 @@ public static class BirthsOfObjects
         Both both = default;
         both.Any = new Births.Sale();
         return both.Price!.Cost();
+    }
+
+    private struct OneGift
+    {
+        public Births.Gift Item;
+    }
+
+    private struct OnePrice
+    {
+        public Births.Price Item;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct BothInside
+    {
+        [FieldOffset(0)]
+        public OneGift Gift;
+
+        [FieldOffset(0)]
+        public OnePrice Price;
+    }
+
+    public static int OfTwoStructsInOnePlace()
+    {
+        BothInside both = default;
+        both.Gift.Item = new Births.Gift();
+        both.Price.Item = new Births.Price();
+        return both.Gift.Item.Cost();
+    }
+
+    /// <summary>The cast says that a gift is a price, and nobody checks it.</summary>
+    public static int OfAnUncheckedCast()
+    {
+        Func<object, Births.Price> cast = Unsafe.As<Births.Price>;
+        return cast(new Births.Gift())!.Cost();
     }
 
     // ---- the class of the test ----------------------------------------------------------------------

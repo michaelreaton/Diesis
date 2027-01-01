@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using Xunit;
-using Xunit.Sdk;
 
 namespace Diesis.Proving.Tests;
 
@@ -69,6 +68,28 @@ public class AroundATestTests
     {
         ClaimResult result = WatchedTestTests.Run(tests);
         Assert.True(result.Status == ClaimStatus.Proved, result.Message);
+        Assert.DoesNotContain(AroundATest.Around, Read(tests).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Nothing has to run to see that. Where the test names a class, the methods that this has for an interface are followed in any case, and whatever they call is in the list by itself.</summary>
+    [Theory]
+    [MemberData(nameof(Left))]
+    public void What_the_framework_does_around_a_test_is_named_when_the_code_is_only_read(string tests, string left)
+    {
+        ClaimResult result = Read(tests);
+        bool isFollowed = tests is "WithDispose" or "Generic" or "WithLaterFixture" or "WithData half";
+        Assert.Equal(!isFollowed, result.Message.Contains($"\n  {left}{AroundATest.Around}\n", StringComparison.Ordinal));
+        Assert.Equal(!isFollowed, result.Message.Contains(AroundATest.Advice, StringComparison.Ordinal));
+        if (!isFollowed) Assert.Equal(ClaimStatus.DoesNotReplace, result.Status);
+    }
+
+    [Fact]
+    public void What_runs_after_a_test_is_in_its_list() => Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], CodeProofsTests.LeftOut(Read("WorksInDispose")));
+
+    private static ClaimResult Read(string tests)
+    {
+        (string states, string print) = CodeProofsTests.Agreed("Claims.sign_is_one_of_three");
+        return CodeProofsTests.Proofs.Check(new CodeClaim { Theorem = "Claims.sign_is_one_of_three", States = states, Fingerprint = print, About = [CodeProofsTests.Method("Sign")], Otherwise = CodeProofsTests.Old(tests) });
     }
 
     /// <summary>A mark can stand for a whole project. So each of these stands in an assembly of its own, and the marks in another one. A framework is known by its names.</summary>
@@ -88,10 +109,15 @@ public class AroundATestTests
     [InlineData("All.Begin", "NUnit.Framework.OneTimeSetUp", "All.Begin")]
     [InlineData("AboveAll.Begin", "NUnit.Framework.OneTimeSetUp", "AboveAll.Begin")]
     [InlineData("Other.All.Begin", "NUnit.Framework.OneTimeSetUp", null)]
+    // xUnit writes the first one into each test project.
+    [InlineData("assembly", "Xunit.Runner.Common.RegisterRunnerReporter", null)]
+    [InlineData("assembly", "Xunit.Runner.Common.RegisterSomething", "[RegisterSomethingAttribute]")]
+    [InlineData("Shop.Prices.Old", "TUnit.Core.Explicit", null)]
+    [InlineData("Shop.Prices.Old", "TUnit.Core.Retry", "[RetryAttribute]")]
     public void A_mark_counts_where_the_framework_looks_for_it(string at, string mark, string? left)
     {
-        ModuleBuilder package = New("Package").DefineDynamicModule("Package");
-        AssemblyBuilder project = New("Project");
+        ModuleBuilder package = NewAssembly("Package").DefineDynamicModule("Package");
+        AssemblyBuilder project = NewAssembly("Project");
         ModuleBuilder module = project.DefineDynamicModule("Project");
         if (at == "assembly") project.SetCustomAttribute(Mark(mark));
         Type old = Class("Shop.Prices", null, null, "Old", "Begin");
@@ -105,8 +131,6 @@ public class AroundATestTests
         var around = new AroundATest(old.GetMethod("Old")!.CreateDelegate<Action<string>>(), static m => m is ConstructorInfo || m.Name == "Old", code);
         if (left is null) around.RequireNothing();
         else Assert.Contains($"does not run {left}.", Assert.Throws<CodeNotReadException>(around.RequireNothing).Message, StringComparison.Ordinal);
-
-        static AssemblyBuilder New(string name) => AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name), AssemblyBuilderAccess.RunAndCollect);
 
         CustomAttributeBuilder Mark(string name) => new((package.GetType(name + "Attribute") ?? package.DefineType(name + "Attribute", TypeAttributes.Public, typeof(Attribute)).CreateType()).GetConstructor([])!, []);
 
@@ -125,13 +149,58 @@ public class AroundATestTests
         }
     }
 
+    /// <summary>xUnit makes an object of the class that such a mark names, and here that is one of somebody else.</summary>
+    [Fact]
+    public void A_mark_counts_when_it_names_a_class_that_is_not_of_the_framework()
+    {
+        ModuleBuilder package = NewAssembly("Package").DefineDynamicModule("Package");
+        AssemblyBuilder project = NewAssembly("Project");
+        ModuleBuilder module = project.DefineDynamicModule("Project");
+        TypeBuilder mark = package.DefineType("Xunit.Runner.Common.RegisterRunnerReporterAttribute", TypeAttributes.Public, typeof(Attribute));
+        ILGenerator begin = mark.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(Type)]).GetILGenerator();
+        begin.Emit(OpCodes.Ldarg_0);
+        begin.Emit(OpCodes.Call, typeof(Attribute).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, [])!);
+        begin.Emit(OpCodes.Ret);
+        project.SetCustomAttribute(new CustomAttributeBuilder(mark.CreateType().GetConstructor([typeof(Type)])!, [typeof(string)]));
+        TypeBuilder tests = module.DefineType("Tests", TypeAttributes.Public);
+        tests.DefineMethod("Old", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(string)]).GetILGenerator().Emit(OpCodes.Ret);
+        MethodInfo old = tests.CreateType().GetMethod("Old")!;
+        using var code = new LoadedCode();
+        Assert.Equal(["[RegisterRunnerReporterAttribute]"], new AroundATest(old, null, static _ => true, code).Missing());
+    }
+
+    /// <summary>No framework knows an interface of the project. So what the class of a test has for it runs only when somebody calls it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_framework_asks_for_no_interface_of_the_project(bool isProject)
+    {
+        TypeBuilder asked = NewAssembly("Shop").DefineDynamicModule("Shop").DefineType("IItem", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        asked.DefineMethod("Cost", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Abstract | MethodAttributes.NewSlot, typeof(void), []);
+        TypeBuilder tests = NewAssembly("Tests").DefineDynamicModule("Tests").DefineType("Tests", TypeAttributes.Public, null, [asked.CreateType()]);
+        tests.DefineMethod("Cost", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot, typeof(void), []).GetILGenerator().Emit(OpCodes.Ret);
+        tests.DefineMethod("Old", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(string)]).GetILGenerator().Emit(OpCodes.Ret);
+        MethodInfo old = tests.CreateType().GetMethod("Old")!;
+        using var code = new LoadedCode();
+        Assert.Equal(isProject ? [] : ["Tests.Cost"], new AroundATest(old, null, static m => m.Name != "Cost", code, a => isProject && a.GetName().Name == "Shop").Missing());
+    }
+
+    private static AssemblyBuilder NewAssembly(string name) => AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name), AssemblyBuilderAccess.RunAndCollect);
+
     // The next two are about a class that has its test from a class in another project. Here .NET stands for that project, and List<string>.Add for the test.
 
     [Fact]
     public void What_the_framework_does_in_the_project_of_the_object_is_named_too()
     {
+        // The mark stands for all tests of its assembly. So it is in one of its own, and not in this one.
+        TypeBuilder names = NewAssembly("Project").DefineDynamicModule("Project").DefineType("Names", TypeAttributes.Public, typeof(List<string>));
+        names.DefineDefaultConstructor(MethodAttributes.Public);
+        MethodBuilder begin = names.DefineMethod("Begin", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []);
+        begin.GetILGenerator().Emit(OpCodes.Ret);
+        begin.SetCustomAttribute(new CustomAttributeBuilder(NewAssembly("Package").DefineDynamicModule("Package").DefineType("CalledForAllAttribute", TypeAttributes.Public, typeof(Attribute)).CreateType().GetConstructor([])!, []));
         using var code = new LoadedCode();
-        Assert.Contains("does not run Names.Begin.", Assert.Throws<CodeNotReadException>(() => new AroundATest(new Names().Add, static _ => false, code).RequireNothing()).Message, StringComparison.Ordinal);
+        Action<string> test = ((List<string>)Activator.CreateInstance(names.CreateType())!).Add;
+        Assert.Contains("does not run Names.Begin.", Assert.Throws<CodeNotReadException>(() => new AroundATest(test, static _ => false, code).RequireNothing()).Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -149,7 +218,6 @@ public class AroundATestTests
 
     private sealed class Names : List<string>
     {
-        [CalledForAll]
         public static void Begin()
         {
         }
@@ -163,7 +231,4 @@ public class AroundATestTests
     }
 
     private sealed class Other;
-
-    [AttributeUsage(AttributeTargets.Method)]
-    private sealed class CalledForAllAttribute : Attribute, ITraitAttribute;
 }

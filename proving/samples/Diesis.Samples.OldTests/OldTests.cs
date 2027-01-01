@@ -562,6 +562,9 @@ internal sealed class OldTests
 
     public static void Reflected() => Require(typeof(Integers).GetMethod("Sign", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [-3]) is -1);
 
+    /// <summary>Only texts say here which method runs.</summary>
+    public static void SignByItsName() => Require(Type.GetType("Diesis.Samples.Integers, Diesis.Samples", throwOnError: true)!.GetMethod("Sign", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, [-3]) is -1);
+
     public void WithObjectOfTheClass() => Require(_counter.Next() == 1);
 
     public static void Nothing() => Require(Inputs(3).Count() == 3);

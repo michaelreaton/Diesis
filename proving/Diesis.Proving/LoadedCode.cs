@@ -132,11 +132,15 @@ internal sealed class LoadedCode : IDisposable
         return type.IsGenericType ? assembly.Types.GetGenericInstantiation(named, [.. TypesOf(type.GetGenericArguments())]) : named;
     }
 
+    /// <summary>Of methods and classes of tests: whether a framework calls something of them for all tests, see <see cref="AroundATest"/>.</summary>
+    public Dictionary<MemberInfo, bool> CalledForAll { get; } = [];
+
     /// <summary>What an old test uses of the project it belongs to.</summary>
     /// <param name="test">The test, or what calls it.</param>
     /// <param name="project">Which assemblies belong to the project.</param>
     /// <param name="claimed">The methods the claim is about.</param>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     public IReadOnlyCollection<CodeUse> UsedBy(Delegate test, ProjectAssemblies project, IReadOnlyCollection<CilMethod> claimed)
     {
         var uses = new List<CodeUse>();
@@ -144,15 +148,24 @@ internal sealed class LoadedCode : IDisposable
         MethodInfo[] methods = [.. tests.Select(static t => t.Method)];
         // The class of the object may inherit the method, also from another assembly.
         Type[] objects = [.. tests.Where(static t => !t.Method.IsStatic).Select(static t => t.Target?.GetType()).OfType<Type>()];
+        var followed = new HashSet<(Guid, int)>();
         foreach (Assembly part in methods.Select(static m => m.Module.Assembly).Concat(objects.Select(static o => o.Assembly)).Distinct())
         {
             MethodInfo[] here = [.. methods.Where(m => m.Module.Assembly == part)];
             // The method can also be one of the project itself.
             if (project.Contains(part)) uses.AddRange(here.Select(m => ReplacedTest.UseOf(MethodOf(m))));
             else
+            {
+                var own = new List<MethodDefinitionHandle>();
                 uses.AddRange(ReplacedTest.Read(Read(part), here.Select(static m => (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.MetadataToken)),
-                    objects.Where(o => o.Assembly == part).Select(static o => (TypeDefinitionHandle)MetadataTokens.EntityHandle(o.MetadataToken)), project.Contains, claimed));
+                    objects.Where(o => o.Assembly == part).Select(static o => (TypeDefinitionHandle)MetadataTokens.EntityHandle(o.MetadataToken)), project.Contains, claimed, own));
+                followed.UnionWith(own.Select(m => (part.ManifestModule.ModuleVersionId, MetadataTokens.GetToken(m))));
+            }
         }
+        followed.UnionWith(uses.Select(static u => u.Method).OfType<CilMethod>().Select(static m => (m.Assembly.ModuleId, MetadataTokens.GetToken(m.Handle))));
+        foreach (Delegate one in tests.Where(t => !project.Contains(t.Method.Module.Assembly)))
+            uses.AddRange(new AroundATest(one.Method, one.Target?.GetType(), m => followed.Contains((m.Module.ModuleVersionId, m.MetadataToken)), this, project.Contains).Missing()
+                .Select(static m => new CodeUse(m + AroundATest.Around, null, "") { IsUnread = true }));
         return uses;
     }
 

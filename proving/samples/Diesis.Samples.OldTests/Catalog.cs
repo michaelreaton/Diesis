@@ -30,6 +30,7 @@ internal static class Catalog
         nameof(OldTests.SignAndTwoValuesOfAnotherType) => static _ => OldTests.SignAndTwoValuesOfAnotherType(),
         nameof(OldTests.SignAndHiddenProperties) => static _ => OldTests.SignAndHiddenProperties(),
         nameof(OldTests.PaymentsAdd) => static _ => OldTests.PaymentsAdd(),
+        nameof(OldTests.SignByItsName) => static _ => OldTests.SignByItsName(),
         nameof(OldTests.Copied) => static _ => OldTests.Copied(),
         nameof(OldTests.InLambda) => static _ => OldTests.InLambda(),
         nameof(OldTests.AsDelegate) => static _ => OldTests.AsDelegate(),

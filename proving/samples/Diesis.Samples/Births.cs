@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace Diesis.Samples;
@@ -250,5 +253,90 @@ internal static class Births
         private int Open(int more) => Note(_content + more, "Safe.Open(int)");
 
         public static int Opened() => new Safe(1).Open(2);
+    }
+
+    // ---- what runs without a call that names it -----------------------------------------------------
+
+    /// <summary>It runs what it gets, whatever that is.</summary>
+    public static int Ask(Delegate rule) => (int)rule.DynamicInvoke()!;
+
+    public static Action Bell() => static () => Special();
+
+    /// <summary>It puts something else into the first variable of a lambda.</summary>
+    public static void Swap(Func<int> rule) => rule.Target!.GetType().GetFields()[0].SetValue(rule.Target, new Price());
+
+    public static void Put(IList list) => list.Add(new Price());
+
+    /// <summary>.NET writes a text to it letter by letter.</summary>
+    public sealed class Letters : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value) => Note(value, "Letters.Write(char)");
+    }
+
+    public sealed class Week : IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator() => Note(Stock.Inside().GetEnumerator(), "Week.GetEnumerator()");
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>Who ends it does not see what runs then.</summary>
+    public static IDisposable Open()
+    {
+        IEnumerator<int> open = Inner().GetEnumerator();
+        open.MoveNext();
+        return open;
+
+        static IEnumerable<int> Inner()
+        {
+            try
+            {
+                yield return 1;
+            }
+            finally
+            {
+                Special();
+            }
+        }
+    }
+
+    /// <summary>It has something to do before the first one is used.</summary>
+    public readonly struct Limit
+    {
+        static Limit() => Note(0, "Limit..cctor()");
+
+        public int Most { get; }
+    }
+
+    public static class Started
+    {
+        static Started() => Note(0, "Started..cctor()");
+
+        public static int Value => 1;
+    }
+
+    public sealed class Sized
+    {
+        public Sized() => Note(0, "Sized.new()");
+
+        public int Size => Note(4, "Sized.get_Size()");
+    }
+
+    /// <summary>.NET makes an object of it for whoever asks what a class is marked with.</summary>
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class RareAttribute : Attribute
+    {
+        public RareAttribute() => Note(0, "RareAttribute.new()");
+    }
+
+    [Rare]
+    public sealed class Marked;
+
+    public static event Action Rung
+    {
+        add => Note(0, "add_Rung(System.Action)");
+        remove => Note(0, "remove_Rung(System.Action)");
     }
 }

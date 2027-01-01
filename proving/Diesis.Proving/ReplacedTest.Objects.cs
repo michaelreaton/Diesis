@@ -5,57 +5,24 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
 using Births = System.Collections.Immutable.ImmutableHashSet<Diesis.Proving.Birth>;
 
 namespace Diesis.Proving;
 
-/// <summary>Which methods run where a test calls one of an object.</summary>
+/// <summary>Which methods run where a test calls something, or hands something over.</summary>
 /// <remarks>
-/// A call that names a method of an interface or of a base class runs the one of the object. Where the code that is read shows that the object was made, its class is known, and so is the method. Of every other object only a
-/// type is known that it has, see <see cref="ObjectsInCode"/>. Then all counts that the types below that one have in its place. A method without a body stays in the list, as it stands for one that nobody knows.
+/// A call that names a method of an interface or of a base class runs the one of the object. Where the code makes the object, its class is known, and so is the method. Of every other object only a type is known that it has. Then all
+/// counts that the types below that one have in its place. A method without a body stays in the list, as it stands for one that nobody knows.
 /// </remarks>
 internal sealed partial class ReplacedTest
 {
-    /// <summary>The methods without a body that are called of an object that nobody knows.</summary>
-    private readonly HashSet<CilMethod> _unknown = [];
-
-    /// <summary>The objects that the code of the test makes.</summary>
-    private readonly HashSet<Birth> _madeObjects = [];
-
-    /// <summary>The methods of .NET and of packages that are called with an object of which not even a type is known, each with the number of its parameters.</summary>
-    private readonly HashSet<(string Name, int Parameters)> _givenAsObject = [];
-
-    /// <summary>The delegates that are called, or given to others.</summary>
-    private readonly HashSet<Birth> _delegates = [];
-    private readonly HashSet<Birth> _ranDelegates = [];
-
-    private readonly HashSet<(CilMethod, Birth)> _asked = [];
-    private readonly HashSet<(string, int, Birth)> _askedByName = [];
-
-    /// <summary>When more methods of the project than these can take the place of one of .NET, the list has only that one.</summary>
-    private const int MostListed = 12;
+    /// <summary>When more methods of the project than these can run for one object, the list has one line for all.</summary>
+    private const int MostListed = 30;
 
     private MethodsOfObjects Runs => field ??= _own.MethodsWith(FindProject());
-
-    /// <summary>Begins with a test. Its object is of one of the classes, when there is one for each test.</summary>
-    private void ReachTest(MethodDefinitionHandle test, TypeDefinitionHandle[] classes, int tests)
-    {
-        var method = new CilMethod(_own, test);
-        (CilContext Context, Birth This)?[] objects = [.. classes.Select(ThisOf)];
-        bool isKnown = !method.IsStatic && objects.Length == tests && objects.All(static o => o is not null) && objects.Select(o => CilContext.TextOf(o!.Value.Context.OfType)).Distinct().Count() == 1;
-        if (!isKnown) Reach(test);
-        else Reach(new CilMethod(_own, test, objects[0]!.Value.Context), [[.. objects.Select(static o => o!.Value.This)], .. method.Signature.ParameterTypes.Select(static _ => Birth.Unknown)]);
-
-        // The class can inherit the test from a generic one, and says then for which types.
-        (CilContext, Birth)? ThisOf(TypeDefinitionHandle type)
-        {
-            if (ObjectOf(type) is not { Kind: BirthKind.Made } made) return null;
-            if (type == method.DeclaringType) return (CilContext.None, made);
-            return TypesAbove.Of(_own, type, []).Where(a => a.Assembly == _own && a.Type == method.DeclaringType).ToArray() is [{ Arguments: { } arguments }] ? (ContextOf(arguments), made) : null;
-        }
-    }
 
     /// <summary>The assemblies of the project: those that the test refers to, those that they refer to, and the others that lie beside the test. A program can find one of these at run time.</summary>
     private List<CodeAssembly> FindProject()
@@ -81,84 +48,234 @@ internal sealed partial class ReplacedTest
     }
 
     /// <summary>Notes a method that runs: one of the test is followed, and one of the project is listed.</summary>
-    /// <param name="method">The method.</param>
-    /// <param name="given">What it is called with. Null when nobody knows.</param>
-    /// <param name="from">Where the call stands.</param>
-    private void Run(CilMethod method, IReadOnlyList<Births>? given, CodeAssembly from)
+    private void Run(CilMethod method, bool isPerhaps)
     {
-        // What is in a field is only known where the field is.
-        if (method.Assembly != from) given = given?.Select(Runs.ObjectsIn(from).WithoutFields).ToArray();
-        if (method.Assembly == _own) Reach(method, given);
-        else if (!_isProject(method.Assembly.Name)) return;
-        // What the compiler makes of a method with `yield` has other parameters than the method.
-        else foreach (CilMethod written in method.Assembly.Written(method)) Use(written, written == method ? given : null);
+        if (method.Assembly == _own) Reach(method, false);
+        else if (_isProject(method.Assembly.Name)) Use(method, isPerhaps);
     }
 
-    /// <summary>Notes what runs when a method is called of some objects.</summary>
+    /// <summary>Notes everything that a method calls or hands over.</summary>
+    private void CallAll(TestWalk walk, CilMethod caller, bool isPerhaps)
+    {
+        for (int i = 0; i < walk.Instructions.Count; i++)
+        {
+            CilInstruction instruction = walk.Instructions[i];
+            if (walk.Handed.TryGetValue(instruction.Offset, out Births? handed)) Give(handed);
+            if (walk.Shown.TryGetValue(instruction.Offset, out Births? shown)) Show(shown);
+            bool isNamed = instruction.Operation == ILOpCode.Ldtoken && CilStack.TokenOf(instruction).Kind is HandleKind.MethodDefinition or HandleKind.MemberReference or HandleKind.MethodSpecification;
+            if (!walk.Calls.TryGetValue(instruction.Offset, out Births[]? given) && !isNamed) continue;
+            EntityHandle token = CilStack.TokenOf(instruction);
+            CilType? constrained = CilStack.TypeBefore(walk.Instructions, i) is { } before ? walk.TypeAt(CilStack.TokenOf(before)) : null;
+            if (walk.CalledAt(token) is not { } called) CallByName(caller.Assembly, token, given ?? []);
+            else if (isNamed) Name(called);
+            else if (instruction.Operation == ILOpCode.Newobj && CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)) CallLater(walk, walk.Instructions[i - 1], given![1]);
+            else Call(called, instruction.Operation, constrained, given!, isPerhaps, () => caller.Assembly != _own || caller.Context == CilContext.None ? called : CilMethod.Resolve(_own, token, CilContext.None));
+        }
+    }
+
+    /// <summary>Notes what a delegate has beside its method, where the code makes one. The method gets it with each call, and another delegate runs then.</summary>
+    private void CallLater(TestWalk walk, CilInstruction address, Births target)
+    {
+        // For a virtual method it has been looked at where the address was taken.
+        if (address.Operation == ILOpCode.Ldvirtftn) return;
+        CilMethod? runs = walk.CalledAt(CilStack.TokenOf(address));
+        if (runs is null || !Runs.IsHome(runs.Assembly) || CodeTypes.IsDelegate(runs.Assembly, runs.DeclaringType)) Give(target);
+        else if (runs.Assembly != _own) Show(target);
+    }
+
+    /// <summary>Notes a method that an expression tree names. What is done with it is up to the code that gets the tree.</summary>
+    private void Name(CilMethod called)
+    {
+        if (called.IsOverridable) CallOn(called, called, Birth.Unknown, false, out _);
+        else if (Runs.IsHome(called.Assembly)) Run(called, false);
+    }
+
+    /// <summary>Notes what a call runs.</summary>
+    /// <param name="called">The method that it names.</param>
+    /// <param name="operation">The instruction. It can also take the address of the method, for a delegate that somebody calls with anything.</param>
+    /// <param name="constrained">The type that the code says beside the method, for a static one or for an object behind an address.</param>
+    /// <param name="given">What is handed over, <c>this</c> first.</param>
+    /// <param name="isPerhaps">Whether it only may be that the call runs.</param>
+    /// <param name="inCode">The method as the code names it. A theorem is about the type arguments that stand there.</param>
+    private void Call(CilMethod called, ILOpCode operation, CilType? constrained, Births[] given, bool isPerhaps, Func<CilMethod> inCode)
+    {
+        bool isAddress = operation is ILOpCode.Ldftn or ILOpCode.Ldvirtftn, isHome = Runs.IsHome(called.Assembly);
+        ImmutableArray<CilType> parameters = called.Signature.ParameterTypes;
+        if (CodeTypes.IsDelegate(called.Assembly, called.DeclaringType))
+        {
+            // What its method runs has been noted where the delegate was made, and there it was asked with what anybody can call it.
+            if (called.Name == "Invoke") Give(given is [var runs, ..] ? runs : []);
+            else AddUnread(called);
+            return;
+        }
+        foreach (CilType made in NewIn(called)) CallNew(made);
+        if (isAddress)
+        {
+            // Whoever has the delegate can give anything to the method, and gets what the method gives.
+            foreach (CilType type in isHome ? parameters.Where(static p => p.IsPlace).Append(called.Signature.ReturnType) : parameters)
+                if (!type.Is(PrimitiveTypeCode.Void) && called.Assembly != _own && (isHome || Runs.Outside(called) != OutsideCall.RunsNothing)) Give(Runs.From(type, false), type);
+        }
+        else if (isHome)
+        {
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                // What goes into the project is a matter of the method there. But it can write something of its own to a place of the test.
+                Births one = given[i + (called.IsStatic ? 0 : 1)];
+                if (called.Assembly != _own) Show(one);
+                if (called.Assembly != _own ? parameters[i].IsPlace && !Runs.IsOfProgram(parameters[i].Element!) : !Runs.IsOfProgram(parameters[i])) Give(called.Assembly == _own ? one : [Birth.Elsewhere(parameters[i])]);
+            }
+        }
+        bool runsOutside = !isHome;
+        if (called is { IsStatic: true, IsVirtual: true } && constrained is not null) runsOutside = CallStatic(called, constrained, isPerhaps);
+        else if (called.IsOverridable && (constrained is not null || operation is ILOpCode.Callvirt or ILOpCode.Ldvirtftn)) CallOn(called, called.Assembly == _own ? called : inCode(), given[0], isPerhaps, out runsOutside);
+        else if (isHome) CallExactly();
+        else if (!called.IsStatic && operation != ILOpCode.Newobj && !isAddress && !IsOfObject(called)) Give(given[0]);
+        if (!runsOutside) return;
+        OutsideCall kind = Runs.Outside(called);
+        if (kind == OutsideCall.Unknown) AddUnread(called);
+        if (kind == OutsideCall.RunsNothing) return;
+        foreach (Births one in given.Skip(called.IsStatic ? 0 : 1)) Give(one);
+        foreach ((Reachable found, CilType type) in Runs.ByTypes(called)) Give(found, type);
+
+        void CallExactly()
+        {
+            // What the compiler writes for arrays in structs gives a reference to one of them, or a span of all.
+            if (called.Assembly == _own && _own.IsForInlineArrays(called.DeclaringType) && called.TypeArguments.Count > 0) return;
+            if (called.Assembly == _own) Reach(called, !isAddress);
+            else Use(inCode(), isPerhaps);
+            if (operation == ILOpCode.Newobj) foreach (CilMethod last in CilMethod.OfType(called.Assembly, called.DeclaringType, "Finalize").Where(static m => m.IsVirtual)) Run(last, true);
+        }
+    }
+
+    private static bool IsOfObject(CilMethod called) => called.Assembly.NameOf(called.DeclaringType) == "System.Object" && called.Assembly.IsPartOfDotnet;
+
+    /// <summary>Notes what runs when a virtual method is called of some objects.</summary>
     /// <param name="called">The method that the call names.</param>
     /// <param name="named">The same as it is to stand in the list.</param>
     /// <param name="objects">The objects.</param>
-    /// <param name="given">What the method is called with. Null when nobody knows.</param>
-    /// <param name="from">Where the call stands.</param>
-    private void CallOn(CilMethod called, CilMethod named, Births objects, IReadOnlyList<Births>? given, CodeAssembly from)
+    /// <param name="isPerhaps">Whether it only may be that the call runs.</param>
+    /// <param name="runsOutside">Whether a method can run that is not of the program.</param>
+    private void CallOn(CilMethod called, CilMethod named, Births objects, bool isPerhaps, out bool runsOutside)
     {
-        // Null alone says that no method runs, or that the code was not understood.
-        foreach (Birth one in Runs.ObjectsIn(from).WithoutFields(objects) is { IsEmpty: false } known ? known : Birth.Unknown)
+        runsOutside = false;
+        // Where the code shows nothing but null, the type of the method still says what there could be.
+        foreach (Birth one in objects.IsEmpty ? [Birth.Elsewhere(TestWalk.TypeOfThis(called))] : objects)
         {
-            if (one.Kind == BirthKind.OfDotnet) continue;
-            if (given is not null) given = [[one], .. given.Skip(1)];
-            if (one.Kind == BirthKind.Made)
+            if (one.Kind is BirthKind.Known)
             {
-                foreach (CilMethod method in Runs.On(one.Type!, called)) Run(method, given, from);
+                runsOutside = true;
                 continue;
             }
-            MethodsOfObjects.Answer answer = Runs.Below(one.Type, called);
-            int count = answer.Below.Count(m => m.Assembly != _own);
-            bool isOpen = count > MostListed && !_isProject(called.Assembly.Name) && called.Assembly != _own;
-            // Nobody reads a list of every `ToString` of a project, or proves something about each.
-            if (isOpen) Add(UseOf(called) with { Text = $"{called.Display} of an object that the test does not make, and {count} methods of the project can run there" });
-            foreach (CilMethod method in answer.Named)
+            bool isOfProgram = one.Type is { } type && Runs.IsOfProgram(type), isWhole;
+            if (one.Kind == BirthKind.Made)
             {
-                isOpen |= method.Address == 0 && method.Assembly != _own;
-                Run(method.Equals(called) ? named : method, given, from);
+                IReadOnlyList<CilMethod> runs = Runs.On(one.Type!, called);
+                foreach (CilMethod method in runs) Run(method.Equals(called) ? named : method, isPerhaps);
+                isWhole = runs.Count > 0;
             }
-            if (isOpen) _unknown.Add(called);
-            foreach (TypeDefinitionHandle type in answer.OwnTypes) Mention(type, [], false);
-            // The one without a body stands for all that the project has.
-            foreach (CilMethod method in answer.Below)
-                if (!isOpen || method.Assembly == _own) Run(method, given, from);
+            else
+            {
+                MethodsOfObjects.Answer answer = Runs.Below(one.Type, called);
+                int count = answer.Below.Count(m => m.Assembly != _own);
+                bool isOpen = count > MostListed && !Runs.IsHome(called.Assembly);
+                // Nobody reads a list of every `ToString` of a project, or proves something about each.
+                if (isOpen) Add(UseOf(called) with { Text = $"{called.Display} of an object that the test does not make, and {count} methods of the project can run there", IsUnread = true });
+                foreach (CilMethod method in answer.Named) Run(method.Equals(called) ? named : method, isPerhaps || !answer.IsCertain);
+                foreach (TypeDefinitionHandle below in answer.OwnTypes) Mention(below, [], false);
+                foreach (CilMethod method in answer.Below)
+                    if (!isOpen || method.Assembly == _own) Run(method, true);
+                isWhole = isOfProgram && answer.IsWhole;
+            }
+            if (isWhole) continue;
+            // A class that has no method of its own for it has that of .NET. What `object` does itself asks nobody, but a struct compares its fields.
+            if (isOfProgram && IsOfObject(called) && !(one.Type!.Kind is CilTypeKind.Named or CilTypeKind.Generic && MethodsOfObjects.IsValue(one.Type))) continue;
+            runsOutside = true;
+            Give([one]);
         }
     }
 
-    /// <summary>Notes the delegates that a call runs, or hands to code that is not followed. That does not say whether it runs them, so it counts as if it did.</summary>
-    /// <param name="called">The method.</param>
-    /// <param name="given">What it is called with. Null when nobody knows.</param>
-    private void CallDelegates(CilMethod called, IReadOnlyList<Births>? given)
+    /// <summary>Notes what runs when a static method of an interface is called for a type.</summary>
+    /// <returns>Whether that can be a method which is not of the program.</returns>
+    private bool CallStatic(CilMethod called, CilType type, bool isPerhaps)
     {
-        if (given is null) return;
-        int ofObject = called.IsStatic ? 0 : 1;
-        if (ofObject > 0 && called.Name == "Invoke" && CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)) Note(given[0], null);
-        if (called.Assembly == _own && called.Address != 0) return;
-        // What takes an object of any type does not know that it can run it. So `Assert.Same` and a list of delegates do not count.
-        ImmutableArray<CilType> declared = new CilMethod(called.Assembly, called.Handle).Signature.ParameterTypes;
-        for (int i = ofObject; i < given.Count; i++)
-            if (ObjectsInCode.IsDelegate(declared[i - ofObject])) Note(given[i], called.Signature.ParameterTypes[i - ofObject]);
+        IReadOnlyList<CilMethod> runs = type.Kind == CilTypeKind.Other ? [] : Runs.On(type, called);
+        foreach (CilMethod method in runs) Run(method, isPerhaps);
+        if (runs.Count == 0 && !Runs.HoldsNothing(type)) AddUnread(called);
+        return false;
+    }
 
-        void Note(Births delegates, CilType? type)
-        {
-            foreach (Birth one in Runs.ObjectsIn(_own).WithoutFields(delegates))
-            {
-                // The code that makes a delegate says what it runs, and that has been noted there. Here one can come from another test.
-                if (one.Method is not null) _delegates.Add(one);
-                else if (one.Kind != BirthKind.Made) AddUnknown(one.Type ?? type);
-            }
-        }
+    /// <summary>A call of a method that nobody can tell from others, or that an array has.</summary>
+    private void CallByName(CodeAssembly from, EntityHandle token, Births[] given)
+    {
+        foreach (Births one in given) Give(one);
+        EntityHandle declared = token.Kind == HandleKind.MethodSpecification ? from.Metadata.GetMethodSpecification((MethodSpecificationHandle)token).Method : token;
+        EntityHandle around = declared.Kind == HandleKind.MemberReference ? from.Metadata.GetMemberReference((MemberReferenceHandle)declared).Parent : from.Metadata.GetMethodDefinition((MethodDefinitionHandle)declared).GetDeclaringType();
+        EntityHandle type = around.Kind == HandleKind.MethodDefinition ? default : GenericOf(from, around);
+        // What an array has for its elements is in .NET.
+        if (type.IsNil && around.Kind == HandleKind.TypeSpecification && CilMethod.TypeAt(from, around, CilContext.None).Dimensions > 0) return;
+        string name = from.NameOfMethod(declared), owner = type.IsNil ? "" : from.NameOf(type);
+        bool isOfProject = !type.IsNil && _isProject(AssemblyOf(from, type));
+        Add(new CodeUse($"{owner}.{(name == ".ctor" ? "new" : name)}", null, type.IsNil ? "" : $"{AssemblyOf(from, type)}, {owner}") { Refusal = "a method that nobody can tell from others", IsUnread = !isOfProject });
+    }
 
-        void AddUnknown(CilType? type)
+    // ---- what goes to others ----------------------------------------------------------------------
+
+    /// <summary>Notes what .NET or a package can run of the objects that it gets.</summary>
+    private void Give(Births objects)
+    {
+        foreach (Birth one in objects) Give(Runs.From(one), one.Type);
+    }
+
+    /// <summary>Notes what the project can put into something that the test hands to it. A delegate that is not made here runs code that no theorem about the method there names.</summary>
+    private void Show(Births objects)
+    {
+        foreach (Birth one in objects)
         {
-            CilType? named = type?.Element ?? type;
-            Add(new CodeUse($"a delegate that the test does not make{(type is null ? "" : $", of the type {type.Text}")}", null, named is { Kind: CilTypeKind.Named, Assembly: { } home } && home.Resolve(named.Handle) is var (assembly, found) ? OwnerOf(assembly, found) : "") { IsUnread = true });
+            if (one is { Kind: BirthKind.Elsewhere, Type: { } type } && Runs.IsOfDelegates(type)) Give([one]);
+            else Give(Runs.PutInto(one), one.Type);
         }
+    }
+
+    private void Give(Reachable reached, CilType? type)
+    {
+        int count = reached.Methods.Count(m => m.Assembly != _own);
+        if (count > MostListed) Add(new CodeUse($"{type?.Text ?? "an object"} for .NET or a package, and {count} methods of the project can run there", null, OwnerOf(type)) { IsUnread = true });
+        foreach (CilMethod method in reached.Methods)
+            if (count <= MostListed || method.Assembly == _own) Run(method, true);
+        foreach (CilType? unknown in reached.Unknown)
+        {
+            string kind = unknown is not null && CodeTypes.IsDelegate(unknown) ? "a delegate" : "an object";
+            Add(new CodeUse($"{kind} that the test does not make{(unknown is null ? "" : $", of the type {unknown.Text}")}", null, OwnerOf(unknown)) { IsUnread = true });
+        }
+    }
+
+    private static string OwnerOf(CilType? type)
+        => (type?.Element ?? type) is { Kind: CilTypeKind.Named, Assembly: { } home } named && home.Resolve(named.Handle) is var (assembly, found) ? OwnerOf(assembly, found) : type?.Is(PrimitiveTypeCode.Object) == true ? "System.Private.CoreLib, System.Object" : "";
+
+    /// <summary>Notes a method of which nobody has looked at what it runs.</summary>
+    private void AddUnread(CilMethod called, string why = "which can run any method of the project")
+        => Add(new CodeUse($"{called.Display}, {why}", null, OwnerOf(called.Assembly, called.DeclaringType)) { IsUnread = true });
+
+    /// <summary>The types of which a generic method makes objects: those for a type parameter with <c>new()</c>.</summary>
+    private static IEnumerable<CilType> NewIn(CilMethod called)
+    {
+        if (called.Context == CilContext.None) return [];
+        MetadataReader metadata = called.Assembly.Metadata;
+        bool isActivator = called.Name == "CreateInstance" && called.Assembly.IsPartOfDotnet && called.Assembly.NameOf(called.DeclaringType) == "System.Activator";
+        return In(metadata.GetTypeDefinition(called.DeclaringType).GetGenericParameters(), called.Context.OfType).Concat(In(metadata.GetMethodDefinition(called.Handle).GetGenericParameters(), called.TypeArguments));
+
+        IEnumerable<CilType> In(GenericParameterHandleCollection parameters, IReadOnlyList<CilType> arguments) => parameters.Zip(arguments)
+            .Where(p => isActivator || (metadata.GetGenericParameter(p.First).Attributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0).Select(static p => CodeTypes.AsInSignature(TestWalk.Plain(p.Second)));
+    }
+
+    /// <summary>Notes the constructor that <c>new T()</c> calls.</summary>
+    private void CallNew(CilType type)
+    {
+        if (Runs.HoldsNothing(type) || type.Is(PrimitiveTypeCode.Object)) return;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) Add(new CodeUse($"new {type.Text}(), which can run any method of the project", null, "") { IsUnread = true });
+        else if (Runs.IsOfProgram(type) && CilMethod.DefinitionOf(type, _own) is var (home, found))
+            foreach (CilMethod method in CilMethod.OfType(home, found, ".ctor").Where(static m => m.Signature.ParameterTypes.IsEmpty)) Run(new CilMethod(home, method.Handle, ContextOf(type.Arguments)), false);
+        else if (!Runs.CanBeKnown(type)) Add(new CodeUse($"new {type.Text}(), which can run any method of the project", null, OwnerOf(type)) { IsUnread = true });
     }
 
     /// <summary>Notes what a method with <c>[UnsafeAccessor]</c> calls. It has no code, and its first parameter has the type with the method that it names, which can be private.</summary>
@@ -170,11 +287,14 @@ internal sealed partial class ReplacedTest
         if (type is { IsPlace: true, Element: { } element }) type = element;
         if (kind is null || name is null || type is not { Kind: CilTypeKind.Named or CilTypeKind.Generic }) throw new NotModeledException("a method with `UnsafeAccessor` that does not say what it calls", accessor.Display);
         (CodeAssembly home, TypeDefinitionHandle owner) = CilMethod.DefinitionOf(type, (type.Element ?? type).Assembly!);
-        if (home != _own && !_isProject(home.Name)) return;
+        // What it gives, or writes to, is looked at nowhere else.
+        if (home == _own || !_isProject(home.Name)) AddUnread(accessor);
+        Give(Runs.From(accessor.Signature.ReturnType, false), accessor.Signature.ReturnType);
+        if (!_isProject(home.Name)) return;
         TypeDefinition declared = home.Metadata.GetTypeDefinition(owner);
         if (kind is UnsafeAccessorKind.Field or UnsafeAccessorKind.StaticField)
         {
-            if (home != _own) AddField(home, owner, name, type.Arguments, declared.GetFields().FirstOrDefault(f => home.Metadata.StringComparer.Equals(home.Metadata.GetFieldDefinition(f).Name, name)));
+            AddField(home, owner, name, type.Arguments, declared.GetFields().FirstOrDefault(f => home.Metadata.StringComparer.Equals(home.Metadata.GetFieldDefinition(f).Name, name)));
             return;
         }
         string called = isNew ? ".ctor" : name;
@@ -183,146 +303,8 @@ internal sealed partial class ReplacedTest
         {
             var method = new CilMethod(home, handle, ContextOf(type.Arguments));
             if (method.Signature.ParameterTypes.Length != count) continue;
-            if (method.IsOverridable) CallOn(method, method, [Birth.Elsewhere(type)], null, _own);
-            else Run(method, null, _own);
+            if (method.IsOverridable) CallOn(method, method, [Birth.Elsewhere(type)], false, out _);
+            else Run(method, false);
         }
-    }
-
-    /// <summary>Notes the constructor that <c>new T()</c> calls.</summary>
-    private void CallNew(CilType type)
-    {
-        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return;
-        (CodeAssembly home, TypeDefinitionHandle found) = CilMethod.DefinitionOf(type, (type.Element ?? type).Assembly!);
-        if (home != _own && !_isProject(home.Name)) return;
-        foreach (CilMethod method in CilMethod.OfType(home, found).Where(static m => m is { IsConstructor: true, IsStatic: false } && m.Signature.ParameterTypes.IsEmpty)) Run(new CilMethod(home, method.Handle, ContextOf(type.Arguments)), null, _own);
-    }
-
-    /// <summary>Whether a method of .NET runs what it finds by a name, or starts a program. Nobody can read off the code what that is.</summary>
-    private static bool CanRunAnything(CilMethod called) => IsOneOf(s_runAnything, called);
-
-    /// <summary>Whether a method of .NET reads or writes a field that it finds by a name.</summary>
-    private static bool CanReadAnything(CilMethod called) => IsOneOf(s_readAnything, called);
-
-    private static bool IsOneOf(HashSet<string> names, CilMethod called)
-    {
-        if (!called.Assembly.IsPartOfDotnet || called.TypeArguments.Count > 0) return false;
-        string type = called.Assembly.NameOf(called.DeclaringType);
-        return names.Contains(type) || names.Contains($"{type}.{called.Name}");
-    }
-
-    private static readonly HashSet<string> s_readAnything =
-    [
-        "System.Reflection.FieldInfo.GetRawConstantValue", "System.Reflection.FieldInfo.GetValue", "System.Reflection.FieldInfo.GetValueDirect", "System.Reflection.FieldInfo.SetValue", "System.Reflection.FieldInfo.SetValueDirect",
-    ];
-
-    private static readonly HashSet<string> s_runAnything =
-    [
-        // All methods of these classes: C# writes them for `dynamic`, and Visual Basic for an object without a type.
-        "Microsoft.CSharp.RuntimeBinder.Binder", "Microsoft.VisualBasic.CompilerServices.LateBinding", "Microsoft.VisualBasic.CompilerServices.NewLateBinding",
-        "Microsoft.VisualBasic.CompilerServices.Versioned.CallByName", "Microsoft.VisualBasic.Interaction.CallByName", "System.Activator.CreateInstance", "System.Activator.CreateInstanceFrom", "System.AppDomain.CreateInstance",
-        "System.AppDomain.CreateInstanceAndUnwrap", "System.AppDomain.CreateInstanceFrom", "System.AppDomain.CreateInstanceFromAndUnwrap", "System.AppDomain.ExecuteAssembly", "System.AppDomain.ExecuteAssemblyByName",
-        "System.ComponentModel.Design.Serialization.InstanceDescriptor.Invoke", "System.ComponentModel.EventDescriptor.AddEventHandler", "System.ComponentModel.EventDescriptor.RemoveEventHandler",
-        "System.ComponentModel.PropertyDescriptor.CanResetValue", "System.ComponentModel.PropertyDescriptor.GetValue", "System.ComponentModel.PropertyDescriptor.ResetValue", "System.ComponentModel.PropertyDescriptor.SetValue",
-        "System.ComponentModel.PropertyDescriptor.ShouldSerializeValue", "System.ComponentModel.TypeDescriptor.CreateInstance", "System.Delegate.DynamicInvoke", "System.Diagnostics.Process.Start",
-        "System.Reflection.Assembly.CreateInstance", "System.Reflection.ConstructorInfo.Invoke", "System.Reflection.ConstructorInvoker.Invoke", "System.Reflection.EventInfo.AddEventHandler",
-        "System.Reflection.EventInfo.RemoveEventHandler", "System.Reflection.IReflect.InvokeMember", "System.Reflection.MethodBase.Invoke", "System.Reflection.MethodInvoker.Invoke", "System.Reflection.PropertyInfo.GetValue",
-        "System.Reflection.PropertyInfo.SetValue", "System.Reflection.TypeDelegator.InvokeMember", "System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor",
-        "System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor", "System.Type.InvokeMember",
-    ];
-
-    /// <summary>
-    /// Notes what a method of .NET or a package runs with its own name on an object that the test gives to it: the <c>Equals</c> of a pair asks its parts, and <c>Convert.ToString(object)</c> the object. Everything else that it calls
-    /// cannot be seen here. What the object is counts as far as the type says it, or the test makes it.
-    /// </summary>
-    /// <param name="called">The method.</param>
-    /// <param name="given">What it is called with. Null when nobody knows.</param>
-    private void GiveToOthers(CilMethod called, IReadOnlyList<Births>? given)
-    {
-        if (called.Assembly == _own || _isProject(called.Assembly.Name)) return;
-        int ofObject = called.IsStatic ? 0 : 1;
-        if (ofObject > 0 && called.Name != ".ctor")
-        {
-            foreach (Birth one in given is null ? Birth.Unknown : Runs.ObjectsIn(_own).WithoutFields(given[0]))
-                if (one.Kind != BirthKind.OfDotnet) foreach (CilMethod method in Runs.ByItself(one.Type, one.Kind == BirthKind.Made, called)) Run(method, null, _own);
-        }
-        (string Name, int Parameters) named = (called.Name, called.Signature.ParameterTypes.Length);
-        if (!Runs.MayRunByOthers(named.Name, named.Parameters)) return;
-        foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments)) Give(type, false);
-        if (given is null) foreach (CilType type in called.Signature.ParameterTypes) Give(type, false, true);
-        // What runs on the object of the call itself is known. But it can be a pair of others.
-        foreach (Birth one in given?.Take(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
-            foreach (CilType argument in one.Type?.Arguments ?? []) Give(argument, false);
-        for (int i = ofObject; i < given?.Count; i++)
-            foreach (Birth one in Runs.ObjectsIn(_own).WithoutFields(given[i]))
-                if (one.Kind != BirthKind.OfDotnet) Give(one.Type ?? called.Signature.ParameterTypes[i - ofObject], one.Kind == BirthKind.Made, true);
-
-        void Give(CilType? type, bool isExactly, bool isItself = false)
-        {
-            if (type is null || type.Is(PrimitiveTypeCode.Object) || (type.Kind == CilTypeKind.Other && type.Element is null))
-            {
-                _givenAsObject.Add(named);
-                // Nobody knows anything of the object then, and each method of the project with the name can be its own. A method that hands a call on to one of its arguments has an argument less for that, or a null in its place as `Convert` does.
-                if (isItself) GiveAny([.. Runs.ByOthers(null, false, named.Name, named.Parameters).Where(m => called.IsStatic || m.Signature.ParameterTypes.Length < named.Parameters)]);
-                return;
-            }
-            foreach (CilType argument in type.Arguments) Give(argument, false);
-            if (type is { Kind: not CilTypeKind.Generic, Element: { } element }) Give(element, false);
-            else foreach (CilMethod method in Runs.ByOthers(type, isExactly, named.Name, named.Parameters)) Run(method, null, _own);
-        }
-
-        void GiveAny(IReadOnlyList<CilMethod> all)
-        {
-            int count = all.Count(m => m.Assembly != _own);
-            if (count > MostListed) Add(UseOf(called) with { Text = $"{called.Display} for an object that the test does not make, and {count} methods of the project can run there" });
-            foreach (CilMethod method in all)
-                if (count <= MostListed || method.Assembly == _own) Run(method, null, _own);
-        }
-    }
-
-    private void NoteMade(Births made) => _madeObjects.UnionWith(made);
-
-    /// <summary>
-    /// Lists beside a method of an unknown object what the objects have that the test makes itself. It is no more than a hint for the one who reads the list. The same for what .NET calls with the same name, where that is all that
-    /// can be said.
-    /// </summary>
-    /// <returns>Whether anything was found that can lead to more.</returns>
-    private bool FindMade()
-    {
-        bool hasFound = false;
-        foreach (Birth made in _delegates.ToArray())
-        {
-            if (!_ranDelegates.Add(made)) continue;
-            CilMethod runs = made.Method!;
-            if (runs.Context.OfType.Concat(runs.TypeArguments).Any(static t => t.Text.Contains('!')))
-            {
-                // For a lambda in code for every type, the compiler keeps the delegate where nobody else can put one. Where the lambda was read, the types were known.
-                if (runs.Assembly == _own && _followed.Contains(runs.Handle) && _own.IsMadeByCompiler(runs.DeclaringType)) continue;
-                runs = new CilMethod(runs.Assembly, runs.Handle);
-            }
-            hasFound = true;
-            Run(runs, null, _own);
-        }
-        foreach ((string name, int parameters) in _givenAsObject.ToArray())
-        {
-            foreach (Birth made in _madeObjects.ToArray())
-            {
-                if (!_askedByName.Add((name, parameters, made))) continue;
-                foreach (CilMethod method in Runs.ByOthers(made.Type!, true, name, parameters))
-                {
-                    hasFound = true;
-                    Run(method, null, _own);
-                }
-            }
-        }
-        foreach (CilMethod called in _unknown.ToArray())
-        {
-            foreach (Birth made in _madeObjects.ToArray())
-            {
-                if (!_asked.Add((called, made)) || !MethodsOfObjects.MayBeOf(made.Type!, called)) continue;
-                hasFound = true;
-                foreach (CilMethod method in Runs.On(made.Type!, called)) Run(method, null, _own);
-            }
-        }
-        return hasFound;
     }
 }
