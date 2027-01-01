@@ -9,6 +9,18 @@ The newest come first. Lines about speed are explained in [performance](performa
   the middle. One of these faults can be the cause, and we do not know whether it was. Now nothing is unloaded. So each call of `CheckByRunning` keeps one copy of your project's assemblies until the tests
   end, with what their `static` fields hold, and other tests find these copies in `AppDomain.GetAssemblies()`. A copy of two small assemblies takes about 1 MB.
 
+**Methods that have a model now:**
+
+- More of LINQ: `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Last`, `Single` and their relatives with `OrDefault`
+  ([142](https://github.com/michaelreaton/Diesis/issues/142)), `Max` and `Min` for all whole numbers up to 64 bits and for `char`, and LINQ over the characters of a
+  `string`, as in `s.All(char.IsAsciiDigit)` and `string.Concat(s.Reverse())`. We compared .NET 10 and 11 call by call, also with the smaller LINQ that a trimmed
+  program gets. Where they call the lambdas for different elements, a lambda that can fail or that changes something is refused.
+- `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Order`, `OrderDescending` and `Reverse` of LINQ, by numbers, enums, `char` and `bool`, and `Array.Sort`,
+  `List.Sort` and `Sort` of a span for whole numbers, enums, `char` and `bool`. With LINQ, equal ones stay as they were. For `double` and `float`, `Array.Sort` and the
+  other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
+  sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
+  ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as

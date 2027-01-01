@@ -2502,7 +2502,7 @@ internal sealed partial class MethodTranslator
             // What is put together for a text is nowhere read as a value.
             if (value == _opaque && _localTypes[number].Text == Interpolation) return true;
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
-            bool isQuery = value.Pipeline is not null && CodeTypes.ElementOfList(_localTypes[number]) is not null;
+            bool isQuery = value.Pipeline is not null && ElementOfQuery(_localTypes[number]) is not null;
             bool isException = (value.Type.Kind == ModelTypeKind.Exception && _localTypes[number].IsReference)
                 || (value == _null && IsExceptionType(_localTypes[number]));
             state.Locals[number] = isQuery || isException || IsNewOfAnotherClass(value, _localTypes[number], state) ? value : Narrow(state, value, _localTypes[number], instruction);

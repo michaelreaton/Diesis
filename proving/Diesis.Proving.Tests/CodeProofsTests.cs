@@ -619,6 +619,8 @@ public class CodeProofsTests
     [InlineData("Claims.in_dollars_has_that_currency", "Texts", ClaimStatus.Proved, "is proved")]
     [InlineData("Claims.few_refuses_null", "Texts", ClaimStatus.Proved, "is proved")]
     [InlineData("Claims.a_dollar_is_a_dollar", "Texts", ClaimStatus.CodeChanged, "`bool Diesis.Samples.Texts.IsDollar(string a)` is not the code that the proof is about.")]
+    // What LINQ gives for an order is a definition with lemmas of its own.
+    [InlineData("Claims.smallest_come_first", "QueriesInOrder", ClaimStatus.Proved, "is proved")]
     // A table in a static field is compared like the code.
     [InlineData("Claims.no_month_is_longer", "StaticFields", ClaimStatus.Proved, "is proved")]
     [InlineData("Claims.the_table_has_nine", "StaticFields", ClaimStatus.CodeChanged, "`static readonly int[] Diesis.Samples.StaticFields.Two` is not the code that the proof is about.\n  in the proof: (7#32 :: 9#32 :: ")]
