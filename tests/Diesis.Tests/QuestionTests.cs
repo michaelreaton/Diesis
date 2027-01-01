@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
+using System.Threading;
 using Diesis.Kernel;
 using Xunit;
 
@@ -135,6 +138,105 @@ public sealed class QuestionTests : IDisposable
         Assert.Equal(CheckVerdict.Accepted, result.Verdict);
         Assert.False(result.Declarations["rests"].IsProved);
         Assert.Equal(["assumed"], result.Axioms.Select(a => a.Name));
+    }
+
+    [Fact]
+    public void A_structure_is_made_and_read()
+    {
+        ProofSession session = OnPrelude();
+        var question = new Question();
+        Term point = question.Structure("Point", ("x", Nat), ("next", Term.Arrow(Nat, Nat)), ("y", Nat)), make = Term.Constant("Point.mk");
+        Term empty = question.Structure("Empty.One");
+        question.Theorem("one", Term.Pi("a", empty, a => Equal(empty, a, Term.Constant("Empty.One.mk"))), Term.Lambda("a", empty, a => Refl(empty, a)));
+        Term known = make[Zero, Succ, Succ[Zero]];
+        question.Theorem("x", Equal(Nat, Term.Constant("Point.x")[known], Zero), Refl(Nat, Zero));
+        question.Theorem("y", Equal(Nat, Term.Constant("Point.next")[known, Term.Constant("Point.y")[known]], Term.Number(2)), Refl(Nat, Term.Number(2)));
+        // An object is what its fields make, and the recursor gives the fields to a function.
+        question.Theorem("whole", Term.Pi("p", point, p => Equal(point, make[Term.Constant("Point.x")[p], Term.Constant("Point.next")[p], Term.Constant("Point.y")[p]], p)), Term.Lambda("p", point, p => Refl(point, p)));
+        Term read = Term.Constant("Point.rec", 1)[Term.Lambda("_", point, _ => Nat), Term.Lambda("x", Nat, x => Term.Lambda("next", Term.Arrow(Nat, Nat), next => Term.Lambda("y", Nat, y => next[y])))];
+        question.Theorem("rec", Equal(Nat, read[known], Term.Number(2)), Refl(Nat, Term.Number(2)));
+        Proved(session, question, "rec");
+
+        // A value of another type, and a wrong value.
+        void Refused(Action<Question> add, string name)
+        {
+            var wrong = new Question();
+            wrong.Structure("Point", ("x", Nat), ("y", Nat));
+            add(wrong);
+            CheckResult result = session.Check(wrong);
+            Assert.Equal((CheckVerdict.Rejected, name), (result.Verdict, result.FailedDeclaration));
+        }
+        Refused(wrong => wrong.Theorem("t", Equal(Nat, Term.Constant("Point.x")[make[Zero, Succ]], Zero), Refl(Nat, Zero)), "t");
+        Refused(wrong => wrong.Theorem("t", Equal(Nat, Term.Constant("Point.x")[make[Succ[Zero], Zero]], Zero), Refl(Nat, Zero)), "t");
+    }
+
+    /// <summary>The kernel makes the recursor itself and compares, so a structure that is not one is refused.</summary>
+    [Fact]
+    public void A_structure_that_uses_itself_or_is_too_large_is_refused()
+    {
+        ProofSession session = OnPrelude();
+        foreach (Term field in new[] { Term.Constant("Loop"), Term.Arrow(Term.Constant("Loop"), Nat), Term.Type, Term.Number(1) })
+        {
+            var question = new Question();
+            question.Structure("Loop", ("field", field));
+            Assert.Equal((CheckVerdict.Rejected, "Loop"), (session.Check(question).Verdict, session.Check(question).FailedDeclaration));
+        }
+        var twice = new Question();
+        Assert.Throws<ArgumentException>(() => twice.Structure("Two", ("a..b", Nat)));
+    }
+
+    /// <summary>
+    /// The runtime calls this handler at every exception, so also in the middle of a check, when the question has declared something and not
+    /// taken it back yet. What is asked there is a question of its own.
+    /// </summary>
+    [Fact]
+    public void A_question_in_the_middle_of_another_one_changes_neither()
+    {
+        ProofSession session = OnPrelude();
+        static Question Ask(Action<Question> add)
+        {
+            var question = new Question();
+            add(question);
+            return question;
+        }
+        Question Claim(string name, int a, int b) => Ask(question => question.Theorem(name, Equal(Nat, Term.Number(a), Term.Number(b)), Refl(Nat, Term.Number(b))));
+        Question outer = Ask(question =>
+        {
+            question.Structure("Point", ("x", Nat));
+            question.Theorem("first", Equal(Nat, Zero, Zero), Refl(Nat, Zero));
+            question.Theorem("wrong", Equal(Nat, Zero, Succ[Zero]), Refl(Nat, Zero));
+        });
+        // The check runs on a thread of its own, which takes this mark with it. Other tests throw exceptions too.
+        var isHere = new AsyncLocal<bool>();
+        var inside = new List<(CheckVerdict, string?)>();
+        void Handler(object? sender, FirstChanceExceptionEventArgs thrown)
+        {
+            if (!isHere.Value || inside.Count > 0) return;
+            isHere.Value = false;
+            foreach (Question question in new[] { Claim("first", 2, 2), Claim("wrong", 2, 3), Ask(static q => q.Theorem("uses", Equal(Nat, Zero, Zero), Term.Constant("first"))), Ask(static q => q.Structure("Point")) })
+            {
+                CheckResult answer = session.Check(question);
+                inside.Add((answer.Verdict, answer.FailedDeclaration));
+            }
+            isHere.Value = true;
+        }
+
+        CheckResult result;
+        AppDomain.CurrentDomain.FirstChanceException += Handler;
+        try
+        {
+            isHere.Value = true;
+            result = session.Check(outer);
+        }
+        finally
+        {
+            isHere.Value = false;
+            AppDomain.CurrentDomain.FirstChanceException -= Handler;
+        }
+        Assert.Equal((CheckVerdict.Rejected, "wrong"), (result.Verdict, result.FailedDeclaration));
+        Assert.Equal([(CheckVerdict.Accepted, null), (CheckVerdict.Rejected, "wrong"), (CheckVerdict.Rejected, "uses"), (CheckVerdict.Accepted, null)], inside);
+        Proved(session, Claim("wrong", 4, 4), "wrong");
+        Assert.Equal(CheckVerdict.Rejected, session.Check(Claim("first", 4, 5)).Verdict);
     }
 
     [Fact]

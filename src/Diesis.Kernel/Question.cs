@@ -18,7 +18,7 @@ namespace Diesis.Kernel;
 /// </summary>
 /// <remarks>
 /// A question is written as an export and read like any other, so it takes no way of its own
-/// into the kernel. A new inductive type has to come from Lean.
+/// into the kernel. Of the inductive types it can have <see cref="Structure"/>. All others have to come from Lean.
 /// </remarks>
 public sealed class Question
 {
@@ -81,6 +81,51 @@ public sealed class Question
         int type = Closed(statement, nameof(statement));
         Line($"{{\"axiom\":{{\"isUnsafe\":false,\"levelParams\":[{parameters}],\"name\":{n},\"type\":{type}}}}}");
         return Term.Constant(name);
+    }
+
+    /// <summary>
+    /// Adds a structure without parameters: a type with one constructor, <c>name.mk</c>, which takes the fields, and for each field a function <c>name.field</c> that reads it.
+    /// </summary>
+    /// <param name="name">Its name, which the library must not have.</param>
+    /// <param name="fields">The name and the type of each field. A type can use neither another field nor the structure itself.</param>
+    /// <returns>The structure as a term for what follows.</returns>
+    public Term Structure(string name, params (string Name, Term Type)[] fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        int n = Declared(name, [], out _), maker = Name(name + ".mk"), recursor = Name(name + ".rec"), level = Name("u");
+        Term self = Term.Constant(name), made = Term.Constant(name + ".mk");
+        Term Motive(Func<Term, Term> body, bool asType)
+        {
+            Term type = Term.Pi("t", self, static _ => Term.Sort(Universe.Parameter("u")));
+            return asType ? Term.Pi("motive", type, body, TermBinder.Implicit) : Term.Lambda("motive", type, body, TermBinder.Implicit);
+        }
+        // What the recursor asks for: the motive for each object that the constructor makes.
+        Term Case(Term motive) => WithFields(asType: true, 0, [], values => motive[made[values]]);
+
+        int type = Closed(Term.Type, nameof(fields)), makes = Closed(WithFields(asType: true, 0, [], _ => self), nameof(fields));
+        int eliminates = Closed(Motive(motive => Term.Pi("mk", Case(motive), _ => Term.Pi("t", self, t => motive[t])), asType: true), nameof(fields));
+        int rule = Closed(Motive(motive => Term.Lambda("mk", Case(motive), mk => WithFields(asType: false, 0, [], values => mk[values])), asType: false), nameof(fields));
+        string flags = LeanProfile.Renovated
+            ? "\"hasEta\":true,\"hasLargeElim\":true,\"hasProjections\":true,\"isImpredicative\":false,\"isK\":false,\"isRec\":false"
+            : "\"isRec\":false,\"isReflexive\":false";
+        Line($"{{\"inductive\":{{\"ctors\":[{{\"cidx\":0,\"induct\":{n},\"isUnsafe\":false,\"levelParams\":[],\"name\":{maker},\"numFields\":{fields.Length},\"numParams\":0,\"type\":{makes}}}],"
+            + $"\"recs\":[{{\"all\":[{n}],\"isUnsafe\":false,\"k\":false,\"levelParams\":[{level}],\"name\":{recursor},\"numIndices\":0,\"numMinors\":1,\"numMotives\":1,\"numParams\":0,"
+            + $"\"rules\":[{{\"ctor\":{maker},\"nfields\":{fields.Length},\"rhs\":{rule}}}],\"type\":{eliminates}}}],"
+            + $"\"types\":[{{\"all\":[{n}],\"ctors\":[{maker}],{flags},\"isUnsafe\":false,\"levelParams\":[],\"name\":{n},\"numIndices\":0,\"numNested\":0,\"numParams\":0,\"type\":{type}}}]}}}}");
+        for (int i = 0; i < fields.Length; i++)
+        {
+            int field = i;
+            Definition($"{name}.{fields[i].Name}", Term.Pi("self", self, _ => fields[field].Type), Term.Lambda("self", self, of => Term.Projection(name, field, of)));
+        }
+        return self;
+
+        Term WithFields(bool asType, int from, Term[] values, Func<Term[], Term> body)
+        {
+            if (from == fields.Length) return body(values);
+            Term Rest(Term value) => WithFields(asType, from + 1, [.. values, value], body);
+            (string of, Term type) = fields[from];
+            return asType ? Term.Pi(of, type, Rest) : Term.Lambda(of, type, Rest);
+        }
     }
 
     /// <summary>The question as an export, which every version of <c>lean4export</c>'s format reader can read on top of the library.</summary>

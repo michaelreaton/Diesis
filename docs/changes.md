@@ -51,6 +51,9 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 
+**A question to a session can declare a structure.** `question.Structure("Point", ("x", nat), ("y", nat))` adds the type, `Point.mk`, `Point.x`, `Point.y` and the recursor
+([guide](library.md#ask-many-questions-about-one-library)). All other inductive types still have to come from Lean.
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as
