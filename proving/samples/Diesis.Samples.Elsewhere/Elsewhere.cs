@@ -123,7 +123,7 @@ public static class Tools
 /// <summary>A reference to a place, kept in a struct.</summary>
 public ref struct Held
 {
-    public ref int At;
+    internal ref int At;
 }
 
 public interface IShift
