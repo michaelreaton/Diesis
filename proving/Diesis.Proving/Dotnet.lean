@@ -3074,7 +3074,7 @@ end Instruction
 opaque nameOfType (type : BitVec 64) : String
 
 /-- What an element of an array is that is no object: so many bytes, or these cells, without a value. -/
-opaque elementOf (type : BitVec 64) : BitVec 64 ⊕ List Cell
+opaque elementOf (type : BitVec 64) : BitVec 64 ⊕ List Cell := .inl 0#64
 
 /-- `Array.CreateInstance` for a type and a length. Every element is null, or a struct or an address in which everything is zero. -/
 def Memory.addArrayOf (m : Memory) (type : BitVec 64) (length : BitVec 32) : Memory :=
