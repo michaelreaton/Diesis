@@ -196,13 +196,13 @@ internal sealed class UntouchedObjects
         {
             "Dotnet.Memory.write8" or "Dotnet.Memory.write16" or "Dotnet.Memory.write32" or "Dotnet.Memory.write64" or "Dotnet.Memory.write128" or "Dotnet.Memory.writeObject" or "Dotnet.Memory.writePlace" or "Dotnet.Memory.writeDouble" or "Dotnet.Memory.writeSingle" => 1,
             "Dotnet.Memory.forget" or "Dotnet.Memory.forgetCells" or "Dotnet.Memory.learnObject" or "Dotnet.Memory.learnNumber" or "Dotnet.Memory.clear" or "Dotnet.Memory.clearCells" or "Dotnet.Memory.fill" or "Dotnet.Memory.addCopy" or "Dotnet.Memory.freeBlock" => 1,
-            "Dotnet.Memory.copy" or "Dotnet.Memory.copyCells" or "Dotnet.Memory.overlaid" => 1,
+            "Dotnet.Memory.copy" or "Dotnet.Memory.copyCells" or "Dotnet.Memory.overlaid" or "Dotnet.Memory.overlaidCells" => 1,
             _ => 0,
         };
         for (int i = 1; i < change.Arguments.Count; i++)
         {
             // What a copy reads from stands in the middle.
-            if (i == spared || (i == 4 && name is "Dotnet.Memory.copy" or "Dotnet.Memory.overlaid") || (i == 3 && name == "Dotnet.Memory.copyCells")) continue;
+            if (i == spared || (i == 4 && name is "Dotnet.Memory.copy" or "Dotnet.Memory.overlaid") || (i == 3 && name is "Dotnet.Memory.copyCells" or "Dotnet.Memory.overlaidCells")) continue;
             own = own.RemoveRange(NamedIn(change.Arguments[i], own));
         }
         switch (name)

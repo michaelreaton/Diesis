@@ -425,6 +425,21 @@ internal sealed class RunMemory
         return With(new NewBytes(number, cell, (int)offset, unknown), asked: Asked + 1);
     }
 
+    /// <summary>Each cell still has something of its kind. An object that nobody knows has a number that no object has: what asks for it finds nothing.</summary>
+    private RunMemory ForgetSome(ulong number, ulong first, ulong count)
+    {
+        if (count == 0) return With(null, asked: Asked + 1);
+        return With(new NewCells(number, first, [.. CellsAt(number, first, count).ToArray().Select((c, i) => c switch
+        {
+            ulong => Left(i),
+            RunPlace => new RunPlace(Left(i), 0, 0),
+            byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
+            _ => c,
+        })]), asked: Asked + 1);
+
+        ulong Left(int i) => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject;
+    }
+
     private static object?[] Cells(string cells)
         => [.. cells.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(static c => c switch { "o" => (object?)0UL, "p" => default(RunPlace), _ => BytesOf(c) })];
 
@@ -487,14 +502,13 @@ internal sealed class RunMemory
                 if (U(0) != U(3) || U(1) != U(4) || U(2) == U(5)) return this;
                 (ulong after, ulong before) = (U(2) - U(5), U(5) - U(2));
                 return after < U(6) ? Forget(U(0), U(1), U(2) + after, U(6) - after) : before < U(6) ? Forget(U(0), U(1), U(2), U(6) - before) : this;
-            case "forgetKept":
-                // An object that nobody knows has a number that no object has. What asks for it finds nothing.
-                return With(new NewCells(U(0), Find(U(0))!.Begin, [.. Find(U(0))!.Cells.Select((c, i) => c switch
-                {
-                    ulong => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject,
-                    byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
-                    _ => c,
-                })]), asked: Asked + 1);
+            case "overlaidCells":
+            {
+                if (U(0) != U(2) || U(1) == U(3)) return this;
+                (ulong behind, ulong ahead) = (U(1) - U(3), U(3) - U(1));
+                return behind < U(4) ? ForgetSome(U(0), U(1) + behind, U(4) - behind) : ahead < U(4) ? ForgetSome(U(0), U(1), U(4) - ahead) : this;
+            }
+            case "forgetKept": return ForgetSome(U(0), Find(U(0))!.Begin, (ulong)Find(U(0))!.Cells.Length);
             case "ask": return With(null, asked: Asked + 1);
             case "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory":
             {

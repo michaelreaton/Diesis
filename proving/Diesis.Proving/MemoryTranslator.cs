@@ -875,25 +875,28 @@ internal sealed partial class MemoryTranslator
     /// <summary>
     /// Notes that a struct was copied from one place to another that may lie partly over it. .NET copies it in pieces then, and not as a whole as the instructions say.
     /// </summary>
-    /// <remarks>Only bytes can lie so: a struct with references stands in cells of its own.</remarks>
+    /// <remarks>
+    /// A struct with references stands in whole cells. It can lie partly over another one only where the code has taken a reference for one of another type, as with a part of an array in a struct. A reference that the method is given is taken for
+    /// what its type says, when there are references behind it.
+    /// </remarks>
     private void Overlay(MemoryState state, MemorySlot into, ValueSource? source, MemoryLayout layout)
     {
         if (source == ValueSource.Own || !IsCopiedInPieces(layout)) return;
         if (into.Slot == layout && source?.Slot == layout)
         {
-            if (source.Place is not { } given || !(into.IsSlotGiven || given.IsSlotGiven)) return;
+            if (source.Place is not { } given || !layout.IsBytes || !(into.IsSlotGiven || given.IsSlotGiven)) return;
         }
         // Who reads a variable, or a place that may be one, takes the value from where it was before.
         else if (source?.Place is not { } from || !from.IsInObject || (!into.IsInObject && source.Slot != layout))
         {
             _conditions.Add(ConditionKind.StructsApart);
         }
-        if (source?.Place is not { } first || first.Leaves[0] == state.Frame || into.Leaves[0] == state.Frame) return;
+        if (source?.Place is not { } first || (first.Leaves[0] == state.Frame) != (into.Leaves[0] == state.Frame)) return;
         ModelValue[] to = [.. into.Leaves.Select(static l => l!)], of = [.. first.Leaves.Select(static l => l!)];
         // Two cells of one object, or one place.
-        if (to[1].Operation == ModelOperation.CellNumber && of[1].Operation == ModelOperation.CellNumber && to[1].Literal != of[1].Literal) return;
+        if (to[1].Operation == ModelOperation.CellNumber && of[1].Operation == ModelOperation.CellNumber && to[1].Literal != of[1].Literal && (layout.IsBytes || UInt128.Max(to[1].Literal, of[1].Literal) - UInt128.Min(to[1].Literal, of[1].Literal) >= (UInt128)layout.Cells.Length)) return;
         if (to[1] == of[1] && to[2] == of[2]) return;
-        state.Memory = Of("overlaid", [state.Memory, .. to, .. of, Number((ulong)layout.Size)]);
+        state.Memory = layout.IsBytes ? Of("overlaid", [state.Memory, .. to, .. of, Number((ulong)layout.Size)]) : Of("overlaidCells", state.Memory, to[0], to[1], of[0], of[1], Number((ulong)layout.Cells.Length));
     }
 
     /// <summary>Notes that a value goes on to somebody who takes it for one that had a place of its own, or stood where .NET keeps one of its type. The same for a reference to such a value.</summary>
@@ -933,7 +936,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>A number goes through one register, and so do 128 bits of a vector.</summary>
     private static bool IsCopiedInPieces(MemoryLayout layout)
-        => layout is { IsStruct: true, IsBytes: true } && (!layout.HasLeaves || layout.Leaves.Length > 1 || layout.Size > 8) && layout.Type.Element?.Text is not "System.Runtime.Intrinsics.Vector128`1";
+        => layout.IsStruct && (layout.IsBytes ? (!layout.HasLeaves || layout.Leaves.Length > 1 || layout.Size > 8) && layout.Type.Element?.Text is not "System.Runtime.Intrinsics.Vector128`1" : layout.Cells.Length > 1);
 
     /// <summary>Asks whether a value of a type stands at a place, unless it is known.</summary>
     /// <returns>False when the way ends here.</returns>

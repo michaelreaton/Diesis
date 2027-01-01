@@ -62,7 +62,7 @@ public class MemoryRunTests
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
             foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
-                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "TakenForAnother", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "TakenForAnother", "TornWords", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
             foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
@@ -287,6 +287,18 @@ public class MemoryRunTests
             Assert.Contains("overlaid", models.Write(), StringComparison.Ordinal);
             Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
         });
+
+    /// <summary>.NET copies a struct in pieces, also one with references. A place that is read after it was written to has something else in it than before.</summary>
+    [Fact]
+    public void Nobody_knows_what_a_struct_with_references_has_after_a_copy_partly_over_itself()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            Assert.Contains("overlaidCells", OwnTextOf(MethodsOf(assembly, "Diesis.Samples.Memory.TornWord").Single()), StringComparison.Ordinal);
+            Assert.DoesNotContain("overlaidCells", OwnTextOf(MethodsOf(assembly, "Diesis.Samples.Memory.TornWords").Single(static m => m.Name == "Whole")), StringComparison.Ordinal);
+        });
+
+    /// <summary>The model of a method in Lean, without what it calls.</summary>
+    private static string OwnTextOf(CilMethod method) => string.Concat(ModelWriter.Write(CodeModels.InMemoryOf(method)).Select(static d => d.Write()));
 
     /// <summary>.NET puts an object that is no exception into an exception of its own, when the assembly says so, and that is what a <c>catch</c> gets. No code of C# throws one.</summary>
     [Fact]

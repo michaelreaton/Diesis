@@ -81,7 +81,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
     private void Change()
     {
         ulong next = _memory.Next, top = _memory.Top;
-        switch (random.Next(38))
+        switch (random.Next(39))
         {
             case 0: Do("addNumbers", "int[]", 4UL, (uint)random.Next(5)); break;
             case 1: Do("addNumbers", "byte[]", 1UL, (uint)random.Next(20)); break;
@@ -183,6 +183,26 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 ulong number = Of(RunMemory.TextBeingMade) is [_, ..] begun && random.Next(5) > 0 ? Pick(begun) : Pick(_made).Number;
                 Do("finishText", number);
                 _made[_made.FindIndex(m => m.Number == number)] = (number, _memory.Find(number)!.Type);
+                break;
+            }
+            // The same for cells with objects: the ones that nobody knows are null here, and no other one is.
+            case 36:
+            {
+                const ulong Count = 8;
+                (RunMemory begun, LeanTerm begin, ulong on) = (_memory, _term, _memory.Next);
+                Do("addArray", "X.Words[]", new Cells("o"), (uint)Count);
+                for (ulong i = 0; i < Count; i++) Do("writeObject", on, i, i + 1);
+                (RunMemory known, LeanTerm term) = (_memory, _term);
+                for (int i = 0; i < 4; i++)
+                {
+                    int to = random.Next((int)Count), from = random.Next((int)Count);
+                    object[] places = [on, (ulong)to, random.Next(6) == 0 ? on + 1 : on, (ulong)from, (ulong)random.Next(1, (int)Count - Math.Max(from, to) + 1)];
+                    Do("overlaidCells", places);
+                    ulong[] unknown = [.. Enumerable.Range(0, (int)Count).Select(static i => (ulong)i).Where(i => (UInt128)_memory.Calculate("readObject", Plain([on, i])) == 0)];
+                    _answers.Add(new MemoryAnswer($"overlaidCells {string.Join(' ', places)}", _term, unknown.Length == 0 ? term : TermOf(term, "forgetSome", [on, unknown[0], (ulong)unknown.Length])));
+                    (_memory, _term) = (known, term);
+                }
+                (_memory, _term) = (begun, begin);
                 break;
             }
             default:

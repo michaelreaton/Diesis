@@ -3150,4 +3150,23 @@ def Memory.finishText (m : Memory) (text : BitVec 64) : Memory :=
 and does not know its class. Nothing can prove it. -/
 opaque InterfacesByClass : Prop
 
+/-- The memory when nobody knows what some cells of an object have in them. Each still has something of its kind. -/
+def Memory.forgetSome (m : Memory) (object first count : BitVec 64) : Memory :=
+  { m.ask with objects := fun o => if o = object then { m.objects o with cells := fun c =>
+      if (c - first).toNat < count.toNat then
+        match (m.objects o).cells c with
+        | .bytes size _ => .bytes size (BitVec.ofNat (8 * size) (m.leftover o c 0#64)).toNat
+        | .object _ => .object (m.leftObject o c)
+        | .place _ _ _ => .place (m.leftObject o c) (BitVec.ofNat 64 (m.leftover o c 0#64)) (BitVec.ofNat 64 (m.leftover o c 1#64))
+        | other => other
+      else (m.objects o).cells c } else m.objects o }
+
+/-- `overlaid` for a struct with references in it, which has `count` whole cells. Nobody knows what the copy has where it was read from cells that belong to both places. -/
+def Memory.overlaidCells (m : Memory) (object cell source cell' count : BitVec 64) : Memory :=
+  if object = source ∧ cell ≠ cell' then
+    if (cell - cell').ult count then m.forgetSome object (cell + (cell - cell')) (count - (cell - cell'))
+    else if (cell' - cell).ult count then m.forgetSome object cell (count - (cell' - cell))
+    else m
+  else m
+
 end Dotnet
