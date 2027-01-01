@@ -191,9 +191,6 @@ internal sealed partial class CodeAssembly : IDisposable
     public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> AnywhereBelow => field ??= Metadata.TypeDefinitions
         .SelectMany(t => TypesAbove.Of(this, t, null).Select(static a => (a.Assembly, a.Type)).Distinct().Select(a => (Above: a, Type: t))).ToLookup(static b => b.Above, static b => b.Type);
 
-    /// <summary>What the methods here do with objects.</summary>
-    public ObjectsInCode ObjectsInCode => field ??= new ObjectsInCode(this);
-
     private readonly Dictionary<string, MethodsOfObjects> _methodsOfObjects = [];
 
     /// <summary>Which methods the objects of a program have, of which this is the last assembly.</summary>

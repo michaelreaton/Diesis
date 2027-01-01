@@ -49,7 +49,7 @@ internal static class ObjectsOfDotnet
             case "System.Array" when called.Name == "GetEnumerator":
                 return [Birth.OfDotnet];
             case "System.Linq.Enumerable" when OfSequences.Contains(called.Name):
-                return [Birth.OfDotnet, .. given.SelectMany(static g => g)];
+                return [Birth.OfDotnet, .. given.Where((_, i) => MayBeSequence(called.Signature.ParameterTypes[i])).SelectMany(static g => g)];
             case "System.Linq.Enumerable" when OfOrdered.Contains(called.Name) && given[0].All(static o => o.Kind == BirthKind.OfDotnet):
                 return [Birth.OfDotnet];
             case "System.Linq.Enumerable" when OfLists.Contains(called.Name):
@@ -62,6 +62,12 @@ internal static class ObjectsOfDotnet
     /// <summary>What a virtual method gives when it is called of some object. Null when nobody can tell.</summary>
     public static ImmutableHashSet<Birth>? GivenBy(CilMethod called, Birth one)
         => called.Name == "GetEnumerator" && called.Assembly.IsPartOfDotnet && (one.Kind == BirthKind.OfDotnet || one.Type?.Kind == CilTypeKind.Array || (one.Kind == BirthKind.Made && IsCollection(one.Type!))) ? [Birth.OfDotnet] : null;
+
+    /// <summary>A number, a delegate and a comparer are none.</summary>
+    private static bool MayBeSequence(CilType type) => ObjectsInCode.IsTold(type) && type.Element?.Text is not ("System.Collections.Generic.IComparer`1" or "System.Collections.Generic.IEqualityComparer`1");
+
+    /// <summary>Whether the compiler has made a class for a list in brackets where the code asks for an interface. It hands everything on to an array or a <c>List&lt;T&gt;</c> that nobody else has.</summary>
+    public static bool IsListInBrackets(CodeAssembly assembly, System.Reflection.Metadata.TypeDefinitionHandle type) => assembly.IsMadeByCompiler(type) && assembly.NameOf(type).StartsWith("<>z__ReadOnly", System.StringComparison.Ordinal);
 
     private static bool IsCollection(CilType type)
     {

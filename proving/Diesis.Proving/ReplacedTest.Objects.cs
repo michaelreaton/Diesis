@@ -45,21 +45,20 @@ internal sealed partial class ReplacedTest
         // The class can inherit the test from a generic one, and says then for which types.
         (CilContext, Birth)? ThisOf(TypeDefinitionHandle type)
         {
-            if (Metadata.GetTypeDefinition(type).GetGenericParameters().Count > 0) return null;
-            Birth made = Birth.Made(_own.Types.GetTypeFromDefinition(Metadata, type, 0));
+            if (ObjectOf(type) is not { Kind: BirthKind.Made } made) return null;
             if (type == method.DeclaringType) return (CilContext.None, made);
             return TypesAbove.Of(_own, type, []).Where(a => a.Assembly == _own && a.Type == method.DeclaringType).ToArray() is [{ Arguments: { } arguments }] ? (ContextOf(arguments), made) : null;
         }
     }
 
-    /// <summary>The assemblies of the project that the test refers to, and those that they refer to.</summary>
+    /// <summary>The assemblies of the project: those that the test refers to, those that they refer to, and the others that lie beside the test. A program can find one of these at run time.</summary>
     private List<CodeAssembly> FindProject()
     {
         var found = new List<CodeAssembly>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _own.Name };
         for (int i = -1; i < found.Count; i++)
         {
-            foreach (string name in (i < 0 ? _own : found[i]).References)
+            foreach (string name in i < 0 ? _own.References.Concat(_own.Beside) : found[i].References)
             {
                 if (!_isProject(name) || !seen.Add(name)) continue;
                 try
@@ -82,9 +81,11 @@ internal sealed partial class ReplacedTest
     private void Run(CilMethod method, IReadOnlyList<Births>? given, CodeAssembly from)
     {
         // What is in a field is only known where the field is.
-        if (method.Assembly != from) given = given?.Select(from.ObjectsInCode.WithoutFields).ToArray();
+        if (method.Assembly != from) given = given?.Select(Runs.ObjectsIn(from).WithoutFields).ToArray();
         if (method.Assembly == _own) Reach(method, given);
-        else if (_isProject(method.Assembly.Name)) Use(method, given);
+        else if (!_isProject(method.Assembly.Name)) return;
+        // What the compiler makes of a method with `yield` has other parameters than the method.
+        else foreach (CilMethod written in method.Assembly.Written(method)) Use(written, written == method ? given : null);
     }
 
     /// <summary>Notes what runs when a method is called of some objects.</summary>
@@ -96,7 +97,7 @@ internal sealed partial class ReplacedTest
     private void CallOn(CilMethod called, CilMethod named, Births objects, IReadOnlyList<Births>? given, CodeAssembly from)
     {
         // Null alone says that no method runs, or that the code was not understood.
-        foreach (Birth one in from.ObjectsInCode.WithoutFields(objects) is { IsEmpty: false } known ? known : Birth.Unknown)
+        foreach (Birth one in Runs.ObjectsIn(from).WithoutFields(objects) is { IsEmpty: false } known ? known : Birth.Unknown)
         {
             if (one.Kind == BirthKind.OfDotnet) continue;
             if (given is not null) given = [[one], .. given.Skip(1)];
@@ -116,7 +117,7 @@ internal sealed partial class ReplacedTest
                 Run(method.Equals(called) ? named : method, given, from);
             }
             if (isOpen) _unknown.Add(called);
-            foreach (TypeDefinitionHandle type in answer.OwnTypes) Mention(type, []);
+            foreach (TypeDefinitionHandle type in answer.OwnTypes) Mention(type, [], false);
             // The one without a body stands for all that the project has.
             foreach (CilMethod method in answer.Below)
                 if (!isOpen || method.Assembly == _own) Run(method, given, from);
@@ -134,7 +135,11 @@ internal sealed partial class ReplacedTest
         (string Name, int Parameters) named = (called.Name, called.Signature.ParameterTypes.Length);
         if (called.Assembly == _own || _isProject(called.Assembly.Name) || !Runs.MayRunByOthers(named.Name, named.Parameters)) return;
         foreach (CilType type in called.Context.OfType.Concat(called.TypeArguments).Concat(given is null ? called.Signature.ParameterTypes : [])) Give(type, false);
-        foreach (Birth one in given?.SelectMany(_own.ObjectsInCode.WithoutFields) ?? [])
+        int ofObject = called.IsStatic ? 0 : 1;
+        // What runs on the object of the call itself is known. But it can be a pair of others.
+        foreach (Birth one in given?.Take(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
+            foreach (CilType argument in one.Type?.Arguments ?? []) Give(argument, false);
+        foreach (Birth one in given?.Skip(ofObject).SelectMany(Runs.ObjectsIn(_own).WithoutFields) ?? [])
             if (one.Kind != BirthKind.OfDotnet) Give(one.Type, one.Kind == BirthKind.Made);
 
         void Give(CilType? type, bool isExactly)

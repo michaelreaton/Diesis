@@ -21,7 +21,37 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
     /// <param name="OwnTypes">Those of these types that stand in the last assembly.</param>
     public sealed record Answer(IReadOnlyList<CilMethod> Named, IReadOnlyList<CilMethod> Below, IReadOnlyList<TypeDefinitionHandle> OwnTypes);
 
+    private readonly Dictionary<CodeAssembly, ObjectsInCode> _objects = [];
+
     private bool IsHome(CodeAssembly assembly) => homes.Contains(assembly);
+
+    /// <summary>What the methods of an assembly of the program do with objects.</summary>
+    public ObjectsInCode ObjectsIn(CodeAssembly assembly)
+    {
+        if (!_objects.TryGetValue(assembly, out ObjectsInCode? known)) _objects.Add(assembly, known = new ObjectsInCode(assembly, this));
+        return known;
+    }
+
+    /// <summary>Whether one assembly of the program stands before another one, and so never asks it anything. What it refers to stands before an assembly.</summary>
+    public bool IsBefore(CodeAssembly one, CodeAssembly other) => Places.TryGetValue(one, out int first) && Places.TryGetValue(other, out int second) && first < second;
+
+    private Dictionary<CodeAssembly, int> Places => field ??= FindPlaces();
+
+    private Dictionary<CodeAssembly, int> FindPlaces()
+    {
+        var places = new Dictionary<CodeAssembly, int>();
+        var begun = new HashSet<CodeAssembly>();
+        foreach (CodeAssembly home in homes) Place(home);
+        return places;
+
+        void Place(CodeAssembly assembly)
+        {
+            if (!begun.Add(assembly)) return;
+            foreach (string name in assembly.References)
+                if (homes.FirstOrDefault(h => h.Name == name) is { } other) Place(other);
+            places.Add(assembly, places.Count);
+        }
+    }
 
     /// <summary>What runs on an object whose class is known.</summary>
     public IReadOnlyList<CilMethod> On(CilType exactly, CilMethod called)
@@ -138,7 +168,7 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         {
             foreach (TypeDefinitionHandle one in MayFill(home, called, at, isInterface))
             {
-                if (CodeTypes.IsInterface(home, one) || IsPartOfAnother(home, one)) continue;
+                if (CodeTypes.IsInterface(home, one) || (IsPartOfAnother(home, one) && !(IsIterator(home, one) && Moves(called, at)))) continue;
                 if (!IsBelow(home, one, at, out IReadOnlyList<CilType>? arguments)) continue;
                 below.AddRange(On(home, one, arguments, called));
                 if (home == homes[^1]) own.Add(one);
@@ -157,13 +187,20 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         return FillersIn(home)[LastPart(called.Name)].Where(all.Contains);
     }
 
+    /// <summary>Whether the code of a method with <c>yield</c> stands in a type. In the last assembly the code is followed where the object is made.</summary>
+    private bool IsIterator(CodeAssembly home, TypeDefinitionHandle type) => home != homes[^1] && home.Iterators.ContainsKey(type);
+
+    /// <summary>Whether a call makes an iterator run its code. What is left of it when somebody does not go to the end runs in <c>Dispose</c>. Of an object that is only known to have a <c>Dispose</c> nobody thinks that it is one.</summary>
+    private static bool Moves(CilMethod called, (CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType>? Arguments) at)
+        => LastPart(called.Name) is "MoveNext" or "MoveNextAsync" || (LastPart(called.Name) is "Dispose" or "DisposeAsync" && (at.Assembly, at.Type) != (called.Assembly, called.DeclaringType));
+
     /// <summary>Whether the compiler has made a type for an iterator, a lambda or a list in brackets. The method around it ran where the object was made, and what is in the type is a part of that.</summary>
     private static bool IsPartOfAnother(CodeAssembly home, TypeDefinitionHandle type) => home.IsMadeByCompiler(type) && home.HasHiddenName(type);
 
     /// <summary>By the last part of a name: the types that have a virtual method with it, or one for the place of such a method.</summary>
     private ILookup<string, TypeDefinitionHandle> FillersIn(CodeAssembly home)
     {
-        if (!_fillers.TryGetValue(home, out ILookup<string, TypeDefinitionHandle>? fillers)) _fillers.Add(home, fillers = home.Metadata.TypeDefinitions.Where(t => !IsPartOfAnother(home, t)).SelectMany(t => NamesIn(home, t).Distinct().Select(n => (Name: n, Type: t))).ToLookup(static f => f.Name, static f => f.Type));
+        if (!_fillers.TryGetValue(home, out ILookup<string, TypeDefinitionHandle>? fillers)) _fillers.Add(home, fillers = home.Metadata.TypeDefinitions.Where(t => !IsPartOfAnother(home, t) || IsIterator(home, t)).SelectMany(t => NamesIn(home, t).Where(n => n is "MoveNext" or "MoveNextAsync" || !IsPartOfAnother(home, t)).Distinct().Select(n => (Name: n, Type: t))).ToLookup(static f => f.Name, static f => f.Type));
         return fillers;
     }
 
@@ -179,10 +216,10 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
     {
         int count = assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count;
         arguments = count == 0 ? [] : null;
-        if (above.Arguments is not { Count: > 0 } wanted || IsVariant(above.Assembly, above.Type)) return true;
+        if (above.Arguments is not { Count: > 0 } wanted) return true;
         IReadOnlyList<CilType>?[] all = [.. TypesAbove.Of(assembly, type, null).Where(a => a.Assembly == above.Assembly && a.Type == above.Type).Select(static a => a.Arguments)
-            .Where(given => given is null || given.Count != wanted.Count || !given.Where((t, i) => Differs(t, wanted[i])).Any())];
-        if (count > 0 && all is [{ } only])
+            .Where(given => given is null || !AreApart(above.Assembly, above.Type, given, wanted))];
+        if (count > 0 && !IsVariant(above.Assembly, above.Type) && all is [{ } only])
         {
             int[] places = [.. Enumerable.Range(0, count).Select(p => only.Select(static t => t.Text).ToList().IndexOf($"!{p}"))];
             if (!places.Contains(-1)) arguments = [.. places.Select(p => wanted[p])];
@@ -190,16 +227,47 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
         return all.Length > 0;
     }
 
-    private static bool Differs(CilType given, CilType wanted)
+    /// <summary>Whether it is certain that an object of a generic type for some type arguments is none of the same type for others.</summary>
+    private static bool AreApart(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> given, IReadOnlyList<CilType> wanted)
     {
-        try
+        GenericParameter[] parameters = [.. assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Select(assembly.Metadata.GetGenericParameter)];
+        if (given.Count != wanted.Count || given.Count != parameters.Length) return false;
+        for (int i = 0; i < parameters.Length; i++)
         {
-            return !given.Text.Contains('!') && !wanted.Text.Contains('!') && !given.SameAs(wanted);
+            try
+            {
+                if (given[i].Text.Contains('!') || wanted[i].Text.Contains('!') || given[i].SameAs(wanted[i])) continue;
+                bool isApart = (parameters[i].Attributes & GenericParameterAttributes.VarianceMask) switch
+                {
+                    GenericParameterAttributes.None => true,
+                    GenericParameterAttributes.Covariant => IsNever(given[i], wanted[i]),
+                    GenericParameterAttributes.Contravariant => IsNever(wanted[i], given[i]),
+                    _ => false,
+                };
+                if (isApart) return true;
+            }
+            catch (NotModeledException)
+            {
+                // Nobody can tell these types apart.
+            }
         }
-        catch (NotModeledException)
-        {
-            return false;
-        }
+        return false;
+    }
+
+    /// <summary>Whether it is certain that no reference to an object of one type is one to an object of the other, which is not the same. A struct or a number is not behind a reference, and stands for no other type.</summary>
+    private static bool IsNever(CilType one, CilType other)
+    {
+        if (ObjectsInCode.IsValue(one) == true || ObjectsInCode.IsValue(other) == true || other.Is(PrimitiveTypeCode.String)) return true;
+        if (other.Is(PrimitiveTypeCode.Object)) return false;
+        if (one.Is(PrimitiveTypeCode.Object)) return true;
+        bool isArray = IsArray(one), isOtherArray = IsArray(other);
+        if (isArray || isOtherArray) return !isArray;
+        if (!TryFind(other, out CodeAssembly? home, out TypeDefinitionHandle type)) return false;
+        // Nothing but interfaces stands above a text.
+        if (one.Is(PrimitiveTypeCode.String)) return !CodeTypes.IsInterface(home, type);
+        return TryFind(one, out CodeAssembly? assembly, out TypeDefinitionHandle found) && (assembly, found) != (home, type) && !TypesAbove.Of(assembly, found, null).Any(a => a.Assembly == home && a.Type == type);
+
+        static bool IsArray(CilType type) => type.Kind == CilTypeKind.Array || type.Dimensions > 0;
     }
 
     /// <summary>Whether an object for some type arguments is also one for others, as with <c>IEnumerable&lt;out T&gt;</c>.</summary>
@@ -224,14 +292,14 @@ internal sealed class MethodsOfObjects(IReadOnlyList<CodeAssembly> homes)
     private static List<CilMethod>? Exactly(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, CilMethod called)
     {
         var all = new List<CilMethod>();
-        bool hasType = false, isInterface = CodeTypes.IsInterface(called.Assembly, called.DeclaringType), isVariant = IsVariant(called.Assembly, called.DeclaringType);
+        bool hasType = false, isInterface = CodeTypes.IsInterface(called.Assembly, called.DeclaringType);
         foreach ((CodeAssembly home, TypeDefinitionHandle above, IReadOnlyList<CilType>? given) in TypesAbove.Of(assembly, type, arguments).Prepend((assembly, type, arguments)))
         {
             if (home != called.Assembly || above != called.DeclaringType) continue;
             if (given is null) return null;
             hasType = true;
             IReadOnlyList<CilType> wanted = called.Context.OfType;
-            if (!isVariant && given.Count == wanted.Count && given.Where((t, i) => Differs(t, wanted[i])).Any()) continue;
+            if (AreApart(home, above, given, wanted)) continue;
             var asked = new CilMethod(home, called.Handle, new CilContext(given, []));
             CilMethod? found = isInterface ? CilMethod.InsteadOf(assembly, type, arguments, asked) : VirtualMethods.On(assembly, type, arguments, asked);
             // Then an interface can have code for it, its own or for one above it.

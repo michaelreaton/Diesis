@@ -30,6 +30,9 @@ internal sealed partial class ObjectsInCode
         /// <summary>The arrays that somebody else has as well, who can put anything there.</summary>
         private readonly HashSet<int> _givenAway = [];
 
+        /// <summary>Whether the compiler has written the method for an array in a struct. It knows what it does.</summary>
+        private readonly bool _isOfCompiler = method.Assembly.NameOf(method.DeclaringType) == "<PrivateImplementationDetails>";
+
         private CilType[] _ofVariables = [];
         private Births _result = [];
         private Births _made = [];
@@ -126,10 +129,10 @@ internal sealed partial class ObjectsInCode
                     return;
                 case ILOpCode.Ldfld or ILOpCode.Ldflda:
                     GiveAway(state.Pop());
-                    state.Stack.Add(InField(CilStack.TokenOf(instruction), operation == ILOpCode.Ldflda));
+                    state.Stack.Add(InField(instruction, operation == ILOpCode.Ldflda));
                     return;
                 case ILOpCode.Ldsfld or ILOpCode.Ldsflda:
-                    state.Stack.Add(InField(CilStack.TokenOf(instruction), operation == ILOpCode.Ldsflda));
+                    state.Stack.Add(InField(instruction, operation == ILOpCode.Ldsflda));
                     return;
                 case ILOpCode.Stfld or ILOpCode.Stsfld:
                     Births value = GiveAway(state.Pop());
@@ -200,23 +203,6 @@ internal sealed partial class ObjectsInCode
 
         // ---- types ----------------------------------------------------------------------------------
 
-        /// <summary>Whether a type that an instruction names is a struct, a number or an enum. Null when nobody can tell: for a type parameter, or when a library is missing.</summary>
-        private static bool? IsValue(CilType type)
-        {
-            if (type.Kind == CilTypeKind.Primitive) return !(type.Is(PrimitiveTypeCode.Object) || type.Is(PrimitiveTypeCode.String));
-            if (type.Kind == CilTypeKind.Array || type.Dimensions > 0) return false;
-            if (type.Kind == CilTypeKind.Other) return null;
-            try
-            {
-                CilType named = CodeTypes.AsInSignature(type.Element ?? type);
-                return named.Kind == CilTypeKind.Primitive ? IsValue(named) : named.IsValueType;
-            }
-            catch (NotModeledException)
-            {
-                return null;
-            }
-        }
-
         /// <summary>The object that stands for a value of some type where an object has to be. What has a class already stays as it is.</summary>
         private Births InABox(Births value, CilType type)
         {
@@ -243,11 +229,13 @@ internal sealed partial class ObjectsInCode
 
         // ---- fields ---------------------------------------------------------------------------------
 
-        private Births InField(EntityHandle token, bool isPlace)
+        private Births InField(CilInstruction instruction, bool isPlace)
         {
+            EntityHandle token = CilStack.TokenOf(instruction);
             CilType type = Plain(token.Kind == HandleKind.FieldDefinition
                 ? _assembly.Metadata.GetFieldDefinition((FieldDefinitionHandle)token).DecodeSignature(_assembly.Types, Method.Context)
                 : OfMember((MemberReferenceHandle)token));
+            if (IsObject(type) && around.CanOverlap(token)) throw new NotModeledException("an object in a type that says where its fields are", Method.Display, instruction.Offset);
             if (isPlace) return PlaceOf(type);
             return IsTold(type) && CodeTypes.OwnFieldOf(_assembly, token) is { } field ? [Birth.Kept(field, type)] : [Birth.Elsewhere(type)];
 
@@ -270,13 +258,19 @@ internal sealed partial class ObjectsInCode
                 _signatures.Add(token, known);
             }
             (CilType? owner, CilType gives, MethodSignature<CilType> called) = known;
+            if (owner?.Text == "System.Runtime.CompilerServices.Unsafe" && !_isOfCompiler && token.Kind == HandleKind.MethodSpecification
+                && _assembly.Metadata.GetMethodSpecification((MethodSpecificationHandle)token).DecodeSignature(_assembly.Types, Method.Context).Any(static t => IsValue(t) != true))
+            {
+                // It says of an object that it is of a class, and nobody checks that.
+                throw new NotModeledException("a call of Unsafe with the type of an object", Method.Display, instruction.Offset);
+            }
             bool isNew = instruction.Operation == ILOpCode.Newobj, hasThis = called.Header.IsInstance;
             var given = new Births[called.ParameterTypes.Length + (hasThis ? 1 : 0)];
             for (int i = given.Length - 1; i >= (isNew ? 1 : 0); i--) given[i] = GiveAway(state.Pop());
             if (isNew)
             {
                 CilType type = owner ?? TypeOfThis(new CilMethod(_assembly, (MethodDefinitionHandle)token));
-                Births made = [IsValue(type) switch { true => Birth.Elsewhere(type), false => Birth.Made(type), _ => Birth.Elsewhere(type) }];
+                Births made = [IsValue(type) != false ? Birth.Elsewhere(type) : (type.Element ?? type) is { Handle: { Kind: HandleKind.TypeDefinition } named } && ObjectsOfDotnet.IsListInBrackets(_assembly, (TypeDefinitionHandle)named) ? Birth.OfDotnet : Birth.Made(type)];
                 if (given.Length > 0) given[0] = made;
                 _made = _made.Union(made.Where(static o => o.Kind == BirthKind.Made));
                 Note(instruction, given);

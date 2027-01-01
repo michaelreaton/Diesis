@@ -102,7 +102,7 @@ internal sealed class MethodObjects(Dictionary<int, Births[]> calls, Births resu
 /// An object goes its way through variables, through the calls of methods of the same assembly that no other one can stand for, and through the fields that only this assembly writes to. An array that only one method has
 /// keeps what the method puts there. What goes into anything else, such as a list, comes out of it as unknown.
 /// </remarks>
-internal sealed partial class ObjectsInCode(CodeAssembly assembly)
+internal sealed partial class ObjectsInCode(CodeAssembly assembly, MethodsOfObjects program)
 {
     private readonly Dictionary<string, (MethodObjects? Objects, NotModeledException? Problem)> _read = [];
     private readonly Dictionary<FieldDefinitionHandle, Births?> _kept = [];
@@ -175,13 +175,13 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
         for (int i = 0; i < begins.Length; i++)
         {
             CilType type = i < ofObject ? TypeOfThis(method) : Plain(method.Signature.ParameterTypes[i - ofObject]);
-            begins[i] = given is null || !IsTold(type) ? [Birth.Elsewhere(type)] : i < ofObject ? ForThis(given[i], type) : given[i];
+            begins[i] = given is null || !IsTold(type) ? [Birth.Elsewhere(type)] : As(given[i], type);
         }
         return begins;
     }
 
-    /// <summary>The object of a method belongs to the type that has the method, also when the caller knows it by another one.</summary>
-    private static Births ForThis(Births given, CilType type)
+    /// <summary>What a method is given is of the type that the method names for it, also when the caller knows it by another one.</summary>
+    private static Births As(Births given, CilType type)
         => given.All(o => o.Kind != BirthKind.Elsewhere || IsKnownAs(o, type)) ? given : [.. given.Select(o => o.Kind != BirthKind.Elsewhere || IsKnownAs(o, type) ? o : Birth.Elsewhere(type))];
 
     private static bool IsKnownAs(Birth one, CilType type) => one.Type is { } known && TypesAbove.IsAtOrBelow(known, type);
@@ -213,7 +213,7 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
     };
 
     /// <summary>Whether it makes a difference which object there is for a type: it has classes below it. An array knows the type of what is in it.</summary>
-    private static bool IsTold(CilType type)
+    public static bool IsTold(CilType type)
     {
         if (!IsObject(type) || type.Kind == CilTypeKind.Array || type.Dimensions > 0) return false;
         if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return !type.Is(PrimitiveTypeCode.String);
@@ -228,7 +228,43 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
         }
     }
 
+    /// <summary>Whether a type is a struct, a number or an enum. Null when nobody can tell: for a type parameter, or when a library is missing.</summary>
+    public static bool? IsValue(CilType type)
+    {
+        if (type.Kind == CilTypeKind.Primitive) return !(type.Is(PrimitiveTypeCode.Object) || type.Is(PrimitiveTypeCode.String));
+        if (type.Kind == CilTypeKind.Array || type.Dimensions > 0) return false;
+        if (type.Kind == CilTypeKind.Other) return null;
+        try
+        {
+            CilType named = CodeTypes.AsInSignature(type.Element ?? type);
+            return named.Kind == CilTypeKind.Primitive ? IsValue(named) : named.IsValueType;
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
+    }
+
     // ---- fields -----------------------------------------------------------------------------------
+
+    private readonly Dictionary<EntityHandle, bool> _overlaps = [];
+
+    /// <summary>Whether two fields of a type can be in one place. Then an object of one class can be in a field for another, and no type says what it is.</summary>
+    private bool CanOverlap(EntityHandle field)
+    {
+        if (_overlaps.TryGetValue(field, out bool known)) return known;
+        try
+        {
+            (CodeAssembly home, FieldDefinitionHandle found) = CodeTypes.FieldOf(assembly, field);
+            known = (home.Metadata.GetTypeDefinition(home.Metadata.GetFieldDefinition(found).GetDeclaringType()).Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout;
+        }
+        catch (NotModeledException)
+        {
+            // Without its library there is no object with the field.
+        }
+        _overlaps.Add(field, known);
+        return known;
+    }
 
     /// <summary>The same objects without a word about fields. An empty set is null, or something that the code does not say.</summary>
     public Births WithoutFields(Births objects)
@@ -339,9 +375,16 @@ internal sealed partial class ObjectsInCode(CodeAssembly assembly)
         return known;
     }
 
-    /// <summary>What a method of this assembly gives. Null when it is another one, or has no code, or calls the one that calls it.</summary>
+    /// <summary>What a method of the program gives. Null when it is another one, or has no code, or calls the one that calls it.</summary>
     private Births? GivenBy(CilMethod called, CilMethod caller, IReadOnlyList<Births> given)
-        => called.Assembly != assembly || called.Address == 0 || IsInACircle(caller.Handle, called.Handle) ? null : In(called, given).Result;
+    {
+        if (called.Address == 0) return null;
+        if (called.Assembly == assembly) return IsInACircle(caller.Handle, called.Handle) ? null : In(called, given).Result;
+        if (!program.IsBefore(called.Assembly, assembly)) return null;
+        // What a field here has can be asked only when all code here is read. And what one there has is known only there.
+        ObjectsInCode there = program.ObjectsIn(called.Assembly);
+        return there.WithoutFields(there.In(called, [.. given.Select(static g => g.Any(static o => o.Kind == BirthKind.Kept) ? g.Select(static o => o.Kind == BirthKind.Kept ? Birth.Elsewhere(o.Type) : o).ToImmutableHashSet() : g)]).Result);
+    }
 
     /// <summary>What a virtual method gives for one of the objects that there can be. Null when nobody can tell.</summary>
     private Births? GivenOn(Birth one, CilMethod called, CilMethod caller, Births[] given)
