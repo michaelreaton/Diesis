@@ -593,7 +593,7 @@ public class CompiledCodeTests
     [Theory]
     [InlineData("SameObject", "a comparison of objects")]
     [InlineData("ByReference", "a comparison of objects")]
-    [InlineData("Compared", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.OrdinalIgnoreCase")]
+    [InlineData("Compared", "the method System.String.Compare(string, string, System.StringComparison) with another comparison than StringComparison.Ordinal or OrdinalIgnoreCase")]
     [InlineData("Shared", "a method that the runtime replaces")]
     [InlineData("Interned", "a method that the runtime replaces")]
     [InlineData("ComparedToo", "the method System.String.CompareTo(string)")]
