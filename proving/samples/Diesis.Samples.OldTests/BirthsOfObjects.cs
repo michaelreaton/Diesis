@@ -294,6 +294,29 @@ public static class BirthsOfObjects
         return cost;
     }
 
+    private static class OfUnknown
+    {
+        private static Func<int> s_cost = Gift;
+
+        public static Func<int> Cost => s_cost;
+
+        public static void Keep(Func<int> cost) => s_cost = cost;
+    }
+
+    public static void BeforeOfADelegateOfAnUnknownObject()
+    {
+        Births.Last = new Births.Price();
+        OfUnknown.Keep(Births.Last.Cost);
+    }
+
+    /// <summary>The code that makes the delegate does not say of which object it is, and this test does not see that code.</summary>
+    public static int OfADelegateOfAnUnknownObject()
+    {
+        int cost = OfUnknown.Cost();
+        OfUnknown.Keep(Gift);
+        return cost;
+    }
+
     public static int OfADelegateOfTheProject() => Births.Rule()();
 
     public static int OfAMethodAsADelegate()
@@ -356,7 +379,7 @@ public static class BirthsOfObjects
         return cost;
     }
 
-    [AttributeUsage(AttributeTargets.Class)]
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
     private sealed class FillsAttribute(string method) : Attribute
     {
         public string Method => method;
@@ -381,6 +404,95 @@ public static class BirthsOfObjects
     {
         int cost = FoundByAnAttribute.Item.Cost();
         FoundByAnAttribute.FillWithAGift();
+        return cost;
+    }
+
+    private static class WithAnAttribute
+    {
+        private static Births.IItem s_item = new Births.Gift();
+
+        public static Births.IItem Item => s_item;
+
+        [Fills("")]
+        public static void TakeIt(Births.IItem item) => s_item = item;
+    }
+
+    /// <summary>A test framework finds its tests in this way, and nobody names them.</summary>
+    public static void BeforeOfAMethodWithAnAttribute()
+        => typeof(WithAnAttribute).GetMethods().Single(static m => m.IsDefined(typeof(FillsAttribute))).Invoke(null, [new Births.Price()]);
+
+    public static int OfAMethodWithAnAttribute()
+    {
+        int cost = WithAnAttribute.Item.Cost();
+        WithAnAttribute.TakeIt(new Births.Gift());
+        return cost;
+    }
+
+    /// <summary>The framework makes an object of a class with tests, and can hand it what it likes.</summary>
+    internal abstract class Asks(Births.IItem item)
+    {
+        protected Births.IItem Item => item;
+
+        [Fills("")]
+        public int Ask() => item.Cost();
+    }
+
+    internal sealed class AsksOne(Births.IItem item) : Asks(item)
+    {
+        public int AskTwice() => Item.Cost() + Item.Cost();
+    }
+
+    public static int AsksAGift() => new AsksOne(new Births.Gift()).AskTwice();
+
+    private interface ITakes
+    {
+        void Take(Births.IItem item);
+    }
+
+    private sealed class Takes : ITakes
+    {
+        private Births.IItem _item = new Births.Gift();
+
+        public static readonly Takes One = new();
+
+        public int Cost() => _item.Cost();
+
+        public void Take(Births.IItem item) => _item = item;
+    }
+
+    public static void BeforeOfAMethodOfAnInterface()
+    {
+        ITakes one = Takes.One;
+        one.Take(new Births.Price());
+    }
+
+    public static int OfAMethodOfAnInterface()
+    {
+        int cost = Takes.One.Cost();
+        Takes.One.Take(new Births.Gift());
+        return cost;
+    }
+
+    private sealed class Closed
+    {
+        private static Births.IItem s_item = new Births.Gift();
+
+        public static Births.IItem Item => s_item;
+
+        private static void PushIt(Births.IItem item) => s_item = item;
+
+        public static void PushAGift() => PushIt(new Births.Gift());
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "PushIt")]
+    private static extern void Push(Closed? closed, Births.IItem item);
+
+    public static void BeforeOfAMethodThatAnAccessorReaches() => Push(null, new Births.Price());
+
+    public static int OfAMethodThatAnAccessorReaches()
+    {
+        int cost = Closed.Item.Cost();
+        Closed.PushAGift();
         return cost;
     }
 

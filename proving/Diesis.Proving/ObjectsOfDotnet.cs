@@ -30,7 +30,7 @@ internal static class ObjectsOfDotnet
     public static readonly ImmutableHashSet<string> OfLists = ["ToDictionary", "ToHashSet", "ToList"];
 
     /// <summary>The classes whose objects go through what they have in them with a class of .NET. One that is made around something else, as <c>ReadOnlyCollection</c> is, asks that.</summary>
-    private static readonly ImmutableHashSet<string> s_collections =
+    public static readonly ImmutableHashSet<string> Collections =
     [
         "System.Collections.ArrayList", "System.Collections.BitArray", "System.Collections.Generic.Dictionary`2", "System.Collections.Generic.HashSet`1", "System.Collections.Generic.LinkedList`1", "System.Collections.Generic.List`1",
         "System.Collections.Generic.Queue`1", "System.Collections.Generic.SortedDictionary`2", "System.Collections.Generic.SortedList`2", "System.Collections.Generic.SortedSet`1", "System.Collections.Generic.Stack`1",
@@ -79,7 +79,7 @@ internal static class ObjectsOfDotnet
         try
         {
             (CodeAssembly home, System.Reflection.Metadata.TypeDefinitionHandle found) = CilMethod.DefinitionOf(type, (type.Element ?? type).Assembly!);
-            return home.IsPartOfDotnet && s_collections.Contains(home.NameOf(found));
+            return home.IsPartOfDotnet && Collections.Contains(home.NameOf(found));
         }
         catch (NotModeledException)
         {

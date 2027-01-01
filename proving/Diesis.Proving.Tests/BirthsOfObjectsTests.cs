@@ -2,11 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
+using System.Threading;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -61,6 +69,7 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnOwnIterator", Cost, OfAGift, NewGift, OfAPrice, NewPrice)]
     // A delegate runs what it was made of, wherever that was.
     [InlineData("OfAKeptDelegate", OfAGift, NewGift, OfAPrice, NewPrice)]
+    [InlineData("OfADelegateOfAnUnknownObject", OfAGift, NewGift, "a delegate that the test does not make, of the type System.Func<int>")]
     [InlineData("OfADelegateOfTheProject", "Rule()", "Special()")]
     [InlineData("OfAMethodAsADelegate", "Best()", OfASale)]
     [InlineData("OfACapturedParameter", OfAGift, NewGift, OfAPrice, NewPrice)]
@@ -72,7 +81,10 @@ public class BirthsOfObjectsTests
     // Somebody calls a method of the test whom the code does not show. So nobody knows what the field has.
     [InlineData("OfAMethodFoundByName", Cost, OfAGift, NewGift)]
     [InlineData("OfAMethodFoundByAnAttribute", Cost, OfAGift, NewGift)]
+    [InlineData("OfAMethodWithAnAttribute", Cost, OfAGift, NewGift)]
     [InlineData("OfAMethodNamedByADelegate", Cost, OfAGift, NewGift)]
+    [InlineData("OfAMethodOfAnInterface", Cost, OfAGift, NewGift)]
+    [InlineData("OfAMethodThatAnAccessorReaches", Cost, OfAGift, NewGift)]
     [InlineData("OfATypeHandedOut", Cost, OfAGift, NewGift)]
     [InlineData("OfACircle", Cost, OfAGift, NewGift)]
     [InlineData("OfAPropertyThatNobodyNames", OfAGift, NewGift, OfAPrice)]
@@ -96,7 +108,7 @@ public class BirthsOfObjectsTests
     private static bool IsOfAnInterface(string use) => use.StartsWith(Project + ".I", StringComparison.Ordinal) && char.IsUpper(use[Project.Length + 2]);
 
     /// <summary>Whether an entry says that nobody can tell what runs.</summary>
-    private static bool IsOfAnything(string use) => use.Contains("which can run any method", StringComparison.Ordinal);
+    private static bool IsOfAnything(string use) => use.Contains("which can run any method", StringComparison.Ordinal) || use.StartsWith("a delegate that the test does not make", StringComparison.Ordinal);
 
     private static string NameOf(string method) => method[..method.LastIndexOf('(')].Split('.')[^1];
 
@@ -114,6 +126,8 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnyPair", "IPair<int, string>.Pair()")]
     // The list ends, and where it does, nobody can tell the type any more.
     [InlineData("OfRowsWithoutAnEnd", "Row<int>.Count()", "Row<int>.Rows()", "Row<int>.new()", Row2 + ".Count()", Row2 + ".Rows()", Row3 + ".Count()", Row3 + ".Rows()", Row4 + ".Count()", Row4 + ".Rows()", "Row`1.Count()", "Row`1.Rows()")]
+    // The framework makes the object of such a class, too, and nobody sees with what.
+    [InlineData("AsksOne.AskTwice", Cost)]
     // LINQ finds the amounts through another class of .NET, and that is not seen.
     [InlineData("OfWhatAListAsks", "Amount.new(int)")]
     public void A_list_has_what_the_code_of_an_old_test_says(string name, params string[] used)
@@ -184,4 +198,243 @@ public class BirthsOfObjectsTests
         context.Unload();
         return methods;
     }
+
+    // ---- assemblies that are written here ---------------------------------------------------------
+
+    private const MethodAttributes Shared = MethodAttributes.Public | MethodAttributes.Static, Hidden = MethodAttributes.Private | MethodAttributes.Static;
+    private const TypeAttributes OnlyShared = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Abstract;
+
+    /// <summary>A method of the test puts an object into a private field. Who can call it is a matter of the whole program, and nobody knows what comes from others.</summary>
+    [Theory]
+    [InlineData("nobody else", "Gift.Cost()", "Gift.new()")]
+    [InlineData("a library beside it", "Gift.Cost()", "Gift.new()", "IItem.Cost()")]
+    [InlineData("a library that can name what is private", "Gift.Cost()", "Gift.new()", "IItem.Cost()")]
+    // The method with which a program begins is private, and no instruction calls it.
+    [InlineData("the program", "Gift.Cost()", "Gift.new()", "Price.Cost()")]
+    public void What_a_field_of_a_test_has_depends_on_who_can_call_its_methods(string who, params string[] used)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, Type gift, Type price) = SaveProject(folder);
+            MethodInfo? keep = null;
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                FieldBuilder kept = type.DefineField("s_item", item, FieldAttributes.Private | FieldAttributes.Static);
+                keep = Method(type, "Keep", who == "a library that can name what is private" ? Hidden : Shared, typeof(void), [item], (OpCodes.Ldarg_0, null), (OpCodes.Stsfld, kept));
+                Method(type, "Use", Shared, typeof(int), [], (OpCodes.Ldsfld, kept), (OpCodes.Callvirt, item.GetMethod("Cost")), (OpCodes.Newobj, gift.GetConstructor([])), (OpCodes.Call, keep));
+                MethodBuilder? main = who != "the program" ? null : Method(type, "Main", Hidden, typeof(void), [], (OpCodes.Newobj, price.GetConstructor([])), (OpCodes.Stsfld, kept));
+                type.CreateType();
+                return main;
+            });
+            Type? mark = null;
+            SaveProgram(folder, "Marks", module =>
+            {
+                TypeBuilder type = module.DefineType("System.Runtime.CompilerServices.IgnoresAccessChecksToAttribute", TypeAttributes.Public, typeof(Attribute));
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                mark = type.CreateType();
+                return null;
+            });
+            if (who.StartsWith("a library", StringComparison.Ordinal)) SaveProgram(folder, "Beside", module =>
+            {
+                if (keep!.IsPrivate) ((AssemblyBuilder)module.Assembly).SetCustomAttribute(mark!.GetConstructor([])!, [1, 0, 0, 0]);
+                TypeBuilder type = module.DefineType("Others", OnlyShared);
+                Method(type, "Before", Shared, typeof(void), [], (OpCodes.Newobj, price.GetConstructor([])), (OpCodes.Call, keep));
+                type.CreateType();
+                return null;
+            });
+            Assert.Equal(used, UsesOf(folder, "Tests.Use", "Project", "Beside"));
+        });
+
+    /// <summary>A program can find a library at run time that no other one names. Its classes can stand for those that the test knows.</summary>
+    [Fact]
+    public void A_library_beside_the_test_can_have_the_class_of_an_object()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            (Type item, _, Type price) = SaveProject(folder);
+            SaveProgram(folder, "Plugin", module =>
+            {
+                TypeBuilder dear = module.DefineType("Dear", TypeAttributes.Public, price);
+                Method(dear, "Cost", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(int), [], (OpCodes.Ldc_I4_7, null));
+                dear.CreateType();
+                return null;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(int), [price], (OpCodes.Ldarg_0, null), (OpCodes.Callvirt, price.GetMethod("Cost")));
+                type.CreateType();
+                return null;
+            });
+            Assert.Equal(["Dear.Cost()", "Price.Cost()"], UsesOf(folder, "Tests.Use", "Project", "Plugin"));
+            Assert.Equal(["Price.Cost()"], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>Each method is read while the one that calls it is. The thread of a test runner has little room for that.</summary>
+    [Fact]
+    public void An_object_can_come_through_thousands_of_methods()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            const int Many = 3000;
+            (Type item, Type gift, _) = SaveProject(folder);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                MethodBuilder next = Method(type, "Make", Hidden, item, [], (OpCodes.Newobj, gift.GetConstructor([])));
+                for (int i = 0; i < Many; i++) next = Method(type, "Make" + i.ToString(CultureInfo.InvariantCulture), Hidden, item, [], (OpCodes.Call, next));
+                Method(type, "Use", Shared, typeof(int), [], (OpCodes.Call, next), (OpCodes.Callvirt, item.GetMethod("Cost")));
+                type.CreateType();
+                return null;
+            });
+            string[] uses = [];
+            var thread = new Thread(() => uses = UsesOf(folder, "Tests.Use", "Project"), maxStackSize: 512 << 10);
+            thread.Start();
+            thread.Join();
+            Assert.Equal(["Gift.Cost()", "Gift.new()"], uses);
+        });
+
+    private static (Type Item, Type Gift, Type Price) SaveProject(string folder)
+    {
+        Type? item = null, gift = null, price = null;
+        SaveProgram(folder, "Project", module =>
+        {
+            TypeBuilder type = module.DefineType("IItem", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+            type.DefineMethod("Cost", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Abstract | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(int), []);
+            item = type.CreateType();
+            gift = Made("Gift");
+            price = Made("Price");
+            return null;
+
+            Type Made(string name)
+            {
+                TypeBuilder made = module.DefineType(name, TypeAttributes.Public);
+                made.AddInterfaceImplementation(item);
+                made.DefineDefaultConstructor(MethodAttributes.Public);
+                Method(made, "Cost", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(int), [], (OpCodes.Ldc_I4_5, null));
+                return made.CreateType();
+            }
+        });
+        return (item!, gift!, price!);
+    }
+
+    private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type result, Type[] parameters, params (OpCode Code, MemberInfo? Member)[] code)
+    {
+        MethodBuilder method = type.DefineMethod(name, attributes, result, parameters);
+        ILGenerator writer = method.GetILGenerator();
+        foreach ((OpCode operation, MemberInfo? member) in code)
+        {
+            switch (member)
+            {
+                case null:
+                    writer.Emit(operation);
+                    break;
+                case FieldInfo field:
+                    writer.Emit(operation, field);
+                    break;
+                case ConstructorInfo constructor:
+                    writer.Emit(operation, constructor);
+                    break;
+                default:
+                    writer.Emit(operation, (MethodInfo)member);
+                    break;
+            }
+        }
+        writer.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    /// <param name="folder">Where the file gets.</param>
+    /// <param name="name">The name of the assembly.</param>
+    /// <param name="write">Writes the types, and gives the method with which the program begins. Null for a library.</param>
+    private static void SaveProgram(string folder, string name, Func<ModuleBuilder, MethodBuilder?> write)
+    {
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName(name), typeof(object).Assembly);
+        MethodBuilder? main = write(assembly.DefineDynamicModule(name));
+        MetadataBuilder metadata = assembly.GenerateMetadata(out BlobBuilder code, out BlobBuilder data);
+        var file = new BlobBuilder();
+        new ManagedPEBuilder(main is null ? PEHeaderBuilder.CreateLibraryHeader() : PEHeaderBuilder.CreateExecutableHeader(), new MetadataRootBuilder(metadata), code, data,
+            entryPoint: main is null ? default : MetadataTokens.MethodDefinitionHandle(main.MetadataToken & 0xFFFFFF)).Serialize(file);
+        File.WriteAllBytes(Path.Combine(folder, name + ".dll"), file.ToArray());
+    }
+
+    private static string[] UsesOf(string folder, string test, params string[] project)
+    {
+        using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+        CodeAssembly own = library.Open(Path.Combine(folder, "Written.dll"));
+        return [.. ReplacedTest.Read(own, [Assert.Single(CodeModels.Find(own, test)).Handle], [], project.Contains, []).Select(static u => u.Text).Order(StringComparer.Ordinal)];
+    }
+
+    // ---- what .NET makes ----------------------------------------------------------------------------
+
+    private sealed class OwnSequence<T> : IEnumerable<T>
+    {
+        public IEnumerator<T> GetEnumerator() => new OwnEnumerator<T>();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class OwnEnumerator<T> : IEnumerator<T>
+    {
+        private bool _isOver;
+
+        public T Current => default!;
+
+        object? IEnumerator.Current => Current;
+
+        public bool MoveNext() => !_isOver && (_isOver = true);
+
+        public void Reset() => _isOver = false;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>
+    /// The list says of these methods that the object is one of .NET, or the one that the method gets. Then nobody looks for a class of the project there. Each is called here with a sequence of a class that .NET does not know.
+    /// </summary>
+    [Fact]
+    public void Linq_gives_an_object_of_its_own_or_the_one_that_it_gets()
+    {
+        string[] names = [.. ObjectsOfDotnet.OfSequences, .. ObjectsOfDotnet.OfOrdered, .. ObjectsOfDotnet.OfLists];
+        ILookup<string, MethodInfo> methods = typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).ToLookup(static m => m.Name);
+        int called = 0;
+        foreach (MethodInfo open in names.SelectMany(n => methods[n]))
+        {
+            MethodInfo method = open.IsGenericMethodDefinition ? open.MakeGenericMethod([.. open.GetGenericArguments().Select(static _ => typeof(int))]) : open;
+            object?[] given = [.. method.GetParameters().Select(static p => Given(p.ParameterType))];
+            object result = method.Invoke(null, given)!;
+            if (ObjectsOfDotnet.OfLists.Contains(open.Name)) Assert.Equal(method.ReturnType, result.GetType());
+            else Assert.True(given.Any(g => ReferenceEquals(g, result)) || (IsOfDotnet(result) && IsOfDotnet(((IEnumerable)result).GetEnumerator())), method.ToString());
+            called++;
+        }
+        // The names are those of .NET 11, and an older one does not have all of them.
+        Assert.True(called >= names.Length, $"{called} of {names.Length}");
+
+        static object? Given(Type type)
+        {
+            if (type == typeof(int)) return 1;
+            if (type == typeof(int[])) return new[] { 1 };
+            if (type == typeof(Range)) return ..1;
+            if (type == typeof(IEnumerable)) return new OwnSequence<object>();
+            if (type.IsSubclassOf(typeof(Delegate))) return Expression.Lambda(type, Expression.Default(type.GetMethod("Invoke")!.ReturnType), type.GetMethod("Invoke")!.GetParameters().Select(static p => Expression.Parameter(p.ParameterType))).Compile();
+            Type made = type.IsGenericType ? type.GetGenericTypeDefinition() : throw new InvalidOperationException(type.ToString());
+            if (made == typeof(IOrderedEnumerable<>)) return new[] { 1 }.Order();
+            return made == typeof(IEnumerable<>) ? Activator.CreateInstance(typeof(OwnSequence<>).MakeGenericType(type.GetGenericArguments())) : null;
+        }
+    }
+
+    /// <summary>Whoever goes through one of these asks a class of .NET, whatever is in it.</summary>
+    [Fact]
+    public void The_collections_of_dotnet_go_through_themselves()
+    {
+        foreach (string name in ObjectsOfDotnet.Collections)
+        {
+            Type type = new[] { typeof(object), typeof(Stack<>), typeof(HashSet<>), typeof(SortedList) }.Select(t => t.Assembly.GetType(name)).First(static t => t is not null)!;
+            if (type.IsGenericTypeDefinition) type = type.MakeGenericType([.. type.GetGenericArguments().Select(static _ => typeof(string))]);
+            object made = type == typeof(string) ? "text" : type == typeof(BitArray) ? new BitArray(1) : Activator.CreateInstance(type)!;
+            Assert.True(IsOfDotnet(((IEnumerable)made).GetEnumerator()), name);
+        }
+    }
+
+    private static bool IsOfDotnet(object one) => one.GetType().Assembly.Location.StartsWith(Path.GetDirectoryName(typeof(object).Assembly.Location)!, StringComparison.Ordinal);
 }
