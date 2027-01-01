@@ -45,7 +45,7 @@ public sealed class UnknownCallTests : IDisposable
             (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(model, call, Make);
             Assert.True(outcome == MemoryRunOutcome.Same, $"{name}: {outcome}, {about}");
         }
-        Assert.True(asked > 0, "no call of this kind has run");
+        Assert.True(asked > 0 != IsKnownHere(method), $"{asked} calls of this kind have run");
     }
 
     [Theory, MemberData(nameof(Names))]
@@ -54,6 +54,11 @@ public sealed class UnknownCallTests : IDisposable
         MethodInfo method = Methods().Single(m => m.Name == name);
         NobodyKnowsAttribute wanted = method.GetCustomAttribute<NobodyKnowsAttribute>()!;
         MemoryCallStep[] calls = UnknownIn(ModelOf(method));
+        if (IsKnownHere(method))
+        {
+            Assert.Empty(calls);
+            return;
+        }
         Assert.Equal(wanted.Calls.Order(StringComparer.Ordinal), calls.Select(static c => c.Unknown!).Order(StringComparer.Ordinal));
         Assert.All(calls, c => Assert.Equal(wanted.OnlyCalculates, c.KeepsAll));
         Assert.Equal(wanted.Keeps, calls.Min(static c => c.Untouched.Count(static u => u.Count is null)));
@@ -123,6 +128,8 @@ public sealed class UnknownCallTests : IDisposable
         (MemoryRunOutcome outcome, string about) = new MemoryRuns(_library, _loaded).Compare(model, new RealCall(method), [7]);
         Assert.True(outcome == MemoryRunOutcome.Same, $"{name}: {outcome}, {about}");
     }
+
+    private static bool IsKnownHere(MethodInfo method) => method.GetCustomAttribute<NobodyKnowsAttribute>()!.From > Environment.Version.Major;
 
     private static MemoryCallStep[] UnknownIn(MethodModel model) => [.. MethodTranslator.EveryPlace(model.Root).Select(static p => p.Step).OfType<MemoryCallStep>().Where(static c => c.Unknown is not null).Distinct()];
 
