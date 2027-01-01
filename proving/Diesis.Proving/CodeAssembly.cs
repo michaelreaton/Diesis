@@ -771,6 +771,11 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             string?[] arguments = [.. type.Arguments.Select(NameOf)];
             return arguments.Contains(null) || NameOfGeneric(type.Element!) is not { } declared ? null : $"{declared}<{string.Join(", ", arguments)}>";
         }
+        if (type.Calling is { } calling)
+        {
+            string?[] parts = [.. type.Arguments.Select(NameOf)];
+            return parts.Contains(null) ? null : $"delegate* {calling.ToString(CultureInfo.InvariantCulture)}<{string.Join(", ", parts)}>";
+        }
         if (type.Element is not { } element) return type.Text;
         return NameOf(element) is { } of && type.Text.StartsWith(element.Text, StringComparison.Ordinal) ? of + type.Text[element.Text.Length..] : null;
     }
@@ -805,7 +810,7 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
         {
             CilTypeKind.Primitive or CilTypeKind.AnyClass => true,
             CilTypeKind.Named => (a.Assembly == b.Assembly && a.Handle == b.Handle) || HaveOneHome(a, b),
-            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null,
+            _ => a.Element is { } first ? b.Element is { } second && IsOne(first, second) && a.Arguments.Length == b.Arguments.Length && a.Arguments.Zip(b.Arguments).All(static p => IsOne(p.First, p.Second)) : b.Element is null && a.Calling == b.Calling && AreOne(a.Arguments, b.Arguments),
         });
 
     /// <summary>Types as keys. See <see cref="IsOne"/>.</summary>
@@ -860,7 +865,12 @@ internal sealed class CodeLibrary(Func<string, string?> find, Action<CodeAssembl
             case CilTypeKind.AnyClass:
                 return type.Text;
             default:
-                // An array with several dimensions, or a pointer. What a function pointer takes and gives is not in the text.
+                if (type.Calling is { } calling)
+                {
+                    string?[] given = [.. type.Arguments.Select(IdentityOf)];
+                    return given.Contains(null) ? null : $"*{calling.ToString(CultureInfo.InvariantCulture)}<{string.Join(' ', given)}>";
+                }
+                // An array with several dimensions, or a pointer.
                 return type.Element is not null && type.Modifier is null && IdentityOf(type.Element) is { } of ? $"{type.Text} ({of})" : null;
         }
     }

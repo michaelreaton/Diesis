@@ -48,7 +48,7 @@ public struct Pair(int number, object? other) : IEquatable<Pair>
 {
     private int _number = number;
 
-    public object? Other = other;
+    internal object? Other = other;
 
     public readonly int Number => _number;
 
@@ -59,6 +59,10 @@ public struct Pair(int number, object? other) : IEquatable<Pair>
     public override readonly bool Equals(object? obj) => obj is Pair other && Equals(other);
 
     public override readonly int GetHashCode() => _number;
+
+    public static bool operator ==(Pair left, Pair right) => left.Equals(right);
+
+    public static bool operator !=(Pair left, Pair right) => !left.Equals(right);
 
     /// <summary>It changes the value.</summary>
     public override string ToString() => (++_number).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -73,7 +77,7 @@ public interface ITake
 
 public class Basket : ITake
 {
-    public int Count;
+    internal int Count;
 
     public static readonly int Most = 12;
 

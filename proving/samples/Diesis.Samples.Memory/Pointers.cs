@@ -7,12 +7,21 @@ using System.Runtime.InteropServices;
 
 namespace Diesis.Samples.Memory;
 
+internal unsafe struct OnePlace { public int* At; }
+
+[InlineArray(4)]
+internal struct FourPlaces { private OnePlace _first; }
+
+/// <summary>It has pointers in it and no objects, so .NET leaves the fields in their order.</summary>
+internal struct Table { public int Count; public FourPlaces Rows; public int Last; }
+
 /// <summary>Pointers and references that go through an array. Where one leads out of it, the model says nothing.</summary>
 internal static unsafe class Pointers
 {
     public static int Sum(int[] all) { int sum = 0; fixed (int* at = all) for (int i = 0; i < all.Length; i++) sum += at[i]; return sum; }
     public static int SumOfPointers(int[] all) { int sum = 0; fixed (int* first = all) { int* last = first + all.Length; for (int* at = first; at < last; at++) sum += *at; } return sum; }
     public static void Fill(byte[] all, byte with) { fixed (byte* at = all) for (nint i = 0; i < all.Length; i++) *(at + i) = with; }
+    public static int Characters(string? text) { int sum = 0; fixed (char* at = text) { if (at == null) return -1; for (char* next = at; *next != 0; next++) sum += *next; } return sum; }
     public static long Distance(int[] all, int i, int j) { fixed (int* at = all) return &at[i] - &at[j]; }
     public static bool IsNull(int[]? all) { fixed (int* at = all) return at == null; }
     public static ulong Eight(byte[] all, int at) { if (at < 0 || at > all.Length - 8) return 0; fixed (byte* first = all) return *(ulong*)(first + at); }
@@ -39,6 +48,19 @@ internal static unsafe class Pointers
     public static void Block(byte[] a, byte with, int count) { if (count > 0 && count <= a.Length) Unsafe.InitBlockUnaligned(ref a[0], with, (uint)count); }
     public static void Overlap(byte[] a, int from, int to, int count) => Buffer.BlockCopy(a, from, a, to, count);
     public static int Pinned(int[] all) { GCHandle handle = GCHandle.Alloc(all, GCHandleType.Pinned); try { return all.Length == 0 ? 0 : *(int*)handle.AddrOfPinnedObject(); } finally { handle.Free(); } }
+    public static int ThroughTable(int value) { Table all = default; all.Rows[0].At = &value; return LastOf(&all, value) + *all.Rows[0].At; }
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int LastOf(Table* at, int value) { at->Last = value; at->Count++; return at->Last + at->Count; }
+    public static nint ToNext(long[] all) { fixed (long* at = all) return -(nint)at & 63; }
+    [SkipLocalsInit] public static int Skips(int n) { int* own = stackalloc int[4]; own[1] = n; return own[1]; }
+
+    /// <summary>The address of a struct that begins with an object is that of the object. As a number it goes to code that is no C#.</summary>
+    public static bool HasOneAddress(string? name, int n) { (string?, int) one = (name, n); return (nint)Unsafe.AsPointer(ref one) == (nint)Unsafe.AsPointer(ref one) && one.Item2 == n; }
+
+    /// <summary>An object is taken for a text. Where it is none, the model says nothing.</summary>
+    public static int LengthOfAny(ref object? it) => Unsafe.As<object?, string?>(ref it)?.Length ?? -1;
+
+    private static int Twice(int n) => 2 * n;
+    public static int AddressesIn(int count) { var all = new delegate*<int, int>[count & 7]; for (int i = 1; i < all.Length; i++) all[i] = &Twice; return all.Length > 0 && all[0] == null ? all.Length : -1; }
     public static bool IsSomewhere(int n) => (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref n) > 4096;
     public static ref int Null() => ref Unsafe.NullRef<int>();
     public static bool IsNullPlace(bool isNull) { int own = 1; ref int at = ref isNull ? ref Null() : ref own; return Unsafe.IsNullRef(ref at); }

@@ -68,11 +68,41 @@ internal sealed partial class MemoryTranslator
         if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
         if (NumberOf(place) is { } number) return number;
         if (!IsPointer(place) && Sure(place, state, ref at) is null) return null;
-        // As a number, nobody would see that it is compared with the address of a field.
-        if (place.Safe is not { IsStruct: false } && IsInStruct(place, state)) throw Refuse("the address of a struct in a variable as a number", _now);
+        // As a number, nobody would see that the address of a struct is compared with the one of a field.
+        if (IsInStruct(place, state) && !IsAloneAsNumber(place)) throw Refuse("the address of a struct in a variable as a number", _now);
         ModelValue address = AddressIn(state, place);
         state.Memory = Of("ask", state.Memory);
         return address;
+    }
+
+    /// <summary>
+    /// Whether the address of a struct in a variable, or of something in one, can be a number. One number has to be right for each struct that begins there and for the field in that cell, and all such numbers of one variable have to come
+    /// from places of one kind, or from fields that are no structs.
+    /// </summary>
+    private bool IsAloneAsNumber(MemorySlot place)
+    {
+        bool isField = place.Safe is { IsStruct: false };
+        if (!IsNumber(place.Leaves[1]!)) return isField;
+        int cell = (int)place.Leaves[1]!.Literal;
+        (int variable, int first) = _homes.Where(h => !_rows.ContainsKey(h.Key) && h.Value <= cell).MaxBy(static h => h.Value);
+        if (!isField && (place.Safe is null || !IsOneAddress(variable, cell, first))) return false;
+        if (!_asNumbers.TryGetValue(variable, out MemoryLayout? earlier)) _asNumbers.Add(variable, earlier = place.Safe!);
+        return isField ? !earlier.IsStruct : MemoryLayouts.StandAlike(earlier, place.Safe!);
+    }
+
+    /// <summary>Whether each struct that begins at a place in a variable has the address of its field in that cell, so that one number is right for both.</summary>
+    private bool IsOneAddress(int variable, int cell, int first)
+    {
+        MemoryLayout at = LayoutOf(variable);
+        cell -= first;
+        while (at is { IsStruct: true, IsApart: true, Times: null })
+        {
+            if (cell == 0 && !at.IsBeginKnown) return false;
+            if (at.Fields.Values.FirstOrDefault(f => f.Cell <= cell && cell < f.Cell + f.Layout.Cells.Length) is not { } field) return false;
+            cell -= field.Cell;
+            at = field.Layout;
+        }
+        return at.Times is null;
     }
 
     /// <summary>The address that a place has now. Who uses it has to ask the memory afterwards, since the collector may move it until the next time.</summary>

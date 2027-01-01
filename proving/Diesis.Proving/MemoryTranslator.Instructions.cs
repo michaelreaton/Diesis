@@ -476,7 +476,8 @@ internal sealed partial class MemoryTranslator
             MemoryLayout all = ObjectLayout(owner, instruction);
             MemoryField field = FieldIn(all, assembly, handle, instruction);
             if (!AskForObject(of.Single, state, ref at)) return null;
-            MemorySlot there = PlaceAt(of.Single, IsText(assembly, definition.GetDeclaringType()) ? Number(0) : _values.CellNumber(all.Begin + (ulong)field.Cell, field.Name), Number(0), field.Layout) with { IsInObject = true };
+            MemorySlot there = PlaceAt(of.Single, IsText(assembly, definition.GetDeclaringType()) ? Number(0) : _values.CellNumber(all.Begin + (ulong)field.Cell, field.Name), Number((ulong)field.Offset), field.Layout) with { IsInObject = true };
+            if (field.IsShared) return AsField(there, field, instruction, state, ref at);
             // What .NET writes into an exception is not in the code, so nobody knows whether something is known about it.
             return !IsWrittenByRuntime(assembly, definition.GetDeclaringType()) || KnowField(of.Single, there, field, instruction, state) ? there : there with { Safe = null };
         }
@@ -498,10 +499,16 @@ internal sealed partial class MemoryTranslator
             Slot = of.Slot is { IsRaw: false } whole && whole == LayoutOf(owner, instruction) ? inside.Layout : null,
             Moved = of.Moved is { } moved ? moved with { Beyond = moved.Beyond + (moved.Array is null ? inside.Offset : inside.Cell) } : null,
         };
-        if (!inside.IsShared || instruction.Operation == ILOpCode.Stfld) return place;
+        return AsField(place, inside, instruction, state, ref at);
+    }
+
+    /// <summary>The place of a field that another one can share with it, once the objects there are of its types. Null when the way ends here.</summary>
+    private MemorySlot? AsField(MemorySlot place, MemoryField field, CilInstruction instruction, MemoryState state, ref StepPlace? at)
+    {
         // To write to it is right in any case.
-        ModelValue?[] now = Read(state, place, inside.Layout, ref at);
-        return at is not null && AskForTypes(now, inside.Layout, instruction, state, ref at) ? place : null;
+        if (!field.IsShared || instruction.Operation == ILOpCode.Stfld) return place;
+        ModelValue?[] now = Read(state, place, field.Layout, ref at);
+        return at is not null && AskForTypes(now, field.Layout, instruction, state, ref at) ? place : null;
     }
 
     /// <summary>Asks whether the objects in a value are of the types that they have in it. .NET does not look, and what it does with an object of another type nobody says.</summary>
@@ -569,6 +576,16 @@ internal sealed partial class MemoryTranslator
     private void LoadField(CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         MemorySlot of = Pop(state, instruction);
+        if (of.Known is LargeValue large)
+        {
+            // It is read where the value stood, in the memory of that time.
+            ModelValue now = state.Memory;
+            state.Memory = large.Memory;
+            if (PlaceOfField(large.Place, instruction, state, ref at) is { } part) Load(part, FieldLayout(instruction), instruction, state, ref at);
+            if (state.Memory != large.Memory) throw Refuse(KnownText(of), instruction);
+            state.Memory = now;
+            return;
+        }
         if (of.Kind == StackKind.Struct)
         {
             (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
@@ -609,12 +626,23 @@ internal sealed partial class MemoryTranslator
             Push(state, OnStack(layout, Zeros(layout), instruction));
             return;
         }
+        if (!layout.HasLeaves)
+        {
+            if (place.Variable is { } variable) throw new NeedsPlace(variable.Variable);
+            if (Ask(state, place, layout, ref at)) Push(state, new MemorySlot(StackKind.Known, []) { Known = new LargeValue(state.Memory, place, layout) });
+            return;
+        }
         ModelValue?[] leaves = Read(state, place, layout, ref at);
         if (at is not null) Push(state, OnStack(layout, leaves, instruction) with { Source = SourceAt(state, place, layout) });
     }
 
     private void Store(MemorySlot place, MemoryLayout layout, MemorySlot value, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
+        if (value.Known is LargeValue large)
+        {
+            if (!WriteLarge(state, place, layout, large, instruction, ref at)) at = null;
+            return;
+        }
         if (For(layout, value, state, ref at) is not { } sure) return;
         ModelValue?[] leaves = Narrow(sure, layout, instruction);
         if (!Write(state, place, layout, leaves, value.Source, instruction, ref at)) at = null;
@@ -810,7 +838,7 @@ internal sealed partial class MemoryTranslator
                 else if (state.Variables[variable] is not { } value) throw Refuse("a variable that is read before it is written", instruction);
                 // .NET does not clear it, as with [SkipLocalsInit]. In memory it has whatever was there. So it is with a vector that is only written where the processor has some instructions, and read where it has them.
                 else if (value.Leaves.Contains(null) && (VectorOf(layout.Type) is not null || value.Kind != StackKind.Struct)) throw new NeedsPlace(variable);
-                else if (value.Kind == StackKind.Place && IsHeld(variable)) Push(state, value with { IsPinned = true });
+                else if (value.Kind is StackKind.Place or StackKind.Object && IsHeld(variable)) Push(state, value with { IsPinned = true });
                 else Push(state, value.Kind is StackKind.Place or StackKind.Known or StackKind.Object ? value : OnStack(layout, value.Leaves, instruction) with { Source = value.Source });
                 return;
             }
@@ -1224,6 +1252,9 @@ internal sealed partial class MemoryTranslator
         }, a.Single, by.Single)));
     }
 
+    /// <summary>The first character of a text stands so many bytes behind the beginning of its object.</summary>
+    private const int TextStart = 12;
+
     private void Convert(CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
         MemorySlot a = Pop(state, instruction);
@@ -1234,6 +1265,14 @@ internal sealed partial class MemoryTranslator
             if ((a.Variable?.Layout ?? a.Safe) is { IsBeginKnown: false }) throw Refuse(OrderOfNet, instruction);
             if (a.Layout?.Type.Element is { } element) AskForKnownBegin(element, instruction);
             if (AsPointer(a, state, ref at) is { } pointer) Push(state, pointer);
+            return;
+        }
+        if (a is { Kind: StackKind.Object, IsPinned: true } && a.Layout?.Type.Is(PrimitiveTypeCode.String) == true && operation is ILOpCode.Conv_u or ILOpCode.Conv_i)
+        {
+            // This is how compilers wrote `fixed` with a text: the address of the object, and then so many bytes more. Null stays null.
+            ModelValue isNull = IsNull(a.Single);
+            ModelValue before = _values.Select(isNull, Number(0), Number(unchecked((ulong)-TextStart)));
+            Push(state, PlaceAt(a.Single, Number(0), before, null) with { IsPinned = true });
             return;
         }
         if (a.Kind == StackKind.Place)

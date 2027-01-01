@@ -758,7 +758,7 @@ internal sealed partial class MemoryTranslator
     private void CallAsItIs(MemoryCall call, MemoryState state, ref StepPlace? at)
     {
         CodeLibrary library = _method.Assembly.Library;
-        if (library.IsOfProgram(_method.Assembly) && !library.IsOfProgram(call.Method.Assembly) && !ProgramBorder.IsKnown(call.Method))
+        if (library.IsOfProgram(_method.Assembly) && (library.IsOfProgram(call.Method.Assembly) ? MemoryCode.HasNoCode(call.Method) : !ProgramBorder.IsKnown(call.Method)))
             CallUnknown(ProgramBorder.NameOf(call.Method, isNew: false, isOfAnyClass: false), call.Method, call.Given, call.Instruction, state, ref at);
         else CallMethod(call.Method, call.Given, call.Instruction, state, ref at);
     }

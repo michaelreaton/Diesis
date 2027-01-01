@@ -136,6 +136,13 @@ internal static class UnknownCallSamples
     [DllImport("diesis-has-no-such-library")]
     private static extern int OfNoLibrary(int n);
 
+    /// <summary>With some advice the system takes the contents of the memory away. Here it is about no memory at all.</summary>
+    [NobodyKnows("int Diesis.Samples.Calls.UnknownCallSamples.madvise(nint, nuint, int)")]
+    public static int Advises(int advice) => madvise(0, 0, advice);
+
+    [DllImport("libc")]
+    private static extern int madvise(nint from, nuint length, int advice);
+
     // ---- what a call can change -----------------------------------------------------------
 
     [NobodyKnows(Action)]

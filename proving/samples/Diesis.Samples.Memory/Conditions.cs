@@ -27,7 +27,7 @@ internal static class Conditions
     public static int OnlyOfIt(int[] all, int at) { try { return ReadAndCount(all, at); } catch (Exception it) when (it is IndexOutOfRangeException or ArgumentException && at > 0) { return all[0]; } }
     public static int Again(int[] all, int at) { try { try { return ReadAndCount(all, at); } catch (IndexOutOfRangeException) { all[1] = 3; throw; } } catch (Exception) when (all[1] == 3) { return all[0]; } }
 
-    [MethodImpl(MethodImplOptions.NoInlining)] private static int Read(int[] all, int at) => all.Length > 2 ? all[at] + all[0] + all[1] : throw new IndexOutOfRangeException();
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int Read(int[] all, int at) => all.Length > 2 ? all[at] + all[0] + all[1] : all[all.Length];
     [MethodImpl(MethodImplOptions.NoInlining)] private static int ReadAndCount(int[] all, int at) { try { return all[at]; } finally { all[0]++; } }
     private static bool Counts(int[] all) => ++all[0] > 2;
     private static int Sum(int[] all) { int sum = 0; foreach (int one in all) sum += one; return sum; }
@@ -39,7 +39,7 @@ internal sealed class Locked
 {
     public int Count;
 
-    [MethodImpl(MethodImplOptions.Synchronized)] public int Add(int n) { if (n < 0) throw new ArgumentOutOfRangeException(nameof(n)); Count += n; return Monitor.IsEntered(this) ? Count : -1; }
+    [MethodImpl(MethodImplOptions.Synchronized)] public int Add(int n) { ArgumentOutOfRangeException.ThrowIfNegative(n); Count += n; return Monitor.IsEntered(this) ? Count : -1; }
     [MethodImpl(MethodImplOptions.Synchronized)] public static bool OfType(object other) => Monitor.IsEntered(typeof(Locked)) && !Monitor.IsEntered(other);
     [MethodImpl(MethodImplOptions.Synchronized)] public int LeavesIt(int n) { Monitor.Exit(this); return n > 5 ? throw new RefusedException(n) : n; }
     [MethodImpl(MethodImplOptions.Synchronized)] public int LeavesAndTakes(int n) { Monitor.Exit(this); try { Count = 100 / n; } finally { Monitor.Enter(this); } return Count; }

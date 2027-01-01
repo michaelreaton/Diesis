@@ -53,6 +53,12 @@ internal sealed record ValueSource(MemorySlot? Place, MemoryLayout? Slot)
     public static ValueSource Own { get; } = new(null, null);
 }
 
+/// <summary>A value with so many parts that the evaluation stack of a model does not have them: what stood at a place at some time. Nobody can change that any more.</summary>
+/// <param name="Memory">The memory at that time.</param>
+/// <param name="Place">Where it stood.</param>
+/// <param name="Layout">Its type.</param>
+internal sealed record LargeValue(ModelValue Memory, MemorySlot Place, MemoryLayout Layout);
+
 /// <summary>A value in a variable or on the evaluation stack.</summary>
 /// <param name="Kind">What it is.</param>
 /// <param name="Leaves">Its parts. Null where nothing was written yet.</param>
@@ -235,6 +241,9 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>For each variable that is an array of its own, which one of them it is. Its cells do not stand among the others.</summary>
     private readonly Dictionary<int, int> _rows = [];
+
+    /// <summary>For each variable of whose address the method makes a number, what stands at that place.</summary>
+    private readonly Dictionary<int, MemoryLayout> _asNumbers = [];
 
     /// <summary>For each block that is still to be followed, the places that lead there.</summary>
     private readonly SortedDictionary<int, List<StepPlace>> _open = [];
@@ -554,6 +563,7 @@ internal sealed partial class MemoryTranslator
     {
         CilType => "a type as a value",
         CilMethod or VirtualCode => "the address of a method",
+        LargeValue => "a value with more than 256 parts",
         _ => "a value of which no model speaks",
     };
 
@@ -733,9 +743,30 @@ internal sealed partial class MemoryTranslator
                     break;
             }
         }
-        // Whether .NET copies what lies between the fields is not said anywhere.
-        foreach ((int gap, int size) in layout.Gaps) state.Memory = Of("forget", state.Memory, on, cell, Plus(offset, Number((ulong)gap)), Number((ulong)size));
+        ForgetGaps(state, place, layout);
         Overlay(state, place, source, layout);
+        return true;
+    }
+
+    /// <summary>Whether .NET copies what lies between the fields is not said anywhere.</summary>
+    private void ForgetGaps(MemoryState state, MemorySlot place, MemoryLayout layout)
+    {
+        foreach ((int cell, int gap, int size) in layout.AllGaps) state.Memory = Of("forget", state.Memory, place.Leaves[0]!, CellAfter(place.Leaves[1]!, cell), Plus(place.Leaves[2]!, Number((ulong)gap)), Number((ulong)size));
+    }
+
+    /// <summary>Writes a value with very many parts to a place.</summary>
+    /// <returns>False when the way ends here.</returns>
+    private bool WriteLarge(MemoryState state, MemorySlot into, MemoryLayout layout, LargeValue value, CilInstruction instruction, ref StepPlace? at)
+    {
+        if (into.Variable is { } variable) throw new NeedsPlace(variable.Variable);
+        if (value.Layout != layout || value.Memory != state.Memory) throw Refuse("a value with more than 256 parts that is written later than it is read", instruction);
+        if (!Ask(state, into, layout, ref at)) return false;
+        (MemorySlot from, ValueSource? source) = (value.Place, SourceAt(state, value.Place, layout));
+        state.Memory = layout.IsBytes
+            ? Of("copy", state.Memory, into.Leaves[0]!, into.Leaves[1]!, into.Leaves[2]!, from.Leaves[0]!, from.Leaves[1]!, from.Leaves[2]!, Number((ulong)layout.Size))
+            : Of("copyCells", state.Memory, into.Leaves[0]!, into.Leaves[1]!, from.Leaves[0]!, from.Leaves[1]!, Number((ulong)layout.Cells.Length));
+        ForgetGaps(state, into, layout);
+        Overlay(state, into, source, layout);
         return true;
     }
 
@@ -800,7 +831,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>A number goes through one register, and so do 128 bits of a vector.</summary>
     private static bool IsCopiedInPieces(MemoryLayout layout)
-        => layout is { IsStruct: true, IsBytes: true } && (layout.Leaves.Length > 1 || layout.Size > 8) && layout.Type.Element?.Text is not "System.Runtime.Intrinsics.Vector128`1";
+        => layout is { IsStruct: true, IsBytes: true } && (!layout.HasLeaves || layout.Leaves.Length > 1 || layout.Size > 8) && layout.Type.Element?.Text is not "System.Runtime.Intrinsics.Vector128`1";
 
     /// <summary>Asks whether a value of a type stands at a place, unless it is known.</summary>
     /// <returns>False when the way ends here.</returns>

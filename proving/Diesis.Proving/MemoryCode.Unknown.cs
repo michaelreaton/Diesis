@@ -36,7 +36,8 @@ internal sealed partial class MemoryCode
         return library.IsOfProgram(called.Assembly) ? HasNoCode(called) : !ProgramBorder.IsKnown(called);
     }
 
-    private static bool HasNoCode(CilMethod method)
+    /// <summary>Whether the code of a method is not in the file: it is the system's, or the runtime has it.</summary>
+    public static bool HasNoCode(CilMethod method)
         => (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall | MethodImplAttributes.Unmanaged)) != 0 || method.Address == 0;
 
     private void WriteUnknown(CilMethod called, ILOpCode operation, bool isOfAnyClass, CodeOrigin origin, CilType? on = null)

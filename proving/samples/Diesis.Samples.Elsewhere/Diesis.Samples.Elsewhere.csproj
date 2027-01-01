@@ -6,4 +6,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- One of its methods reads a field of it. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Diesis.Samples.Borrowed" />
+  </ItemGroup>
+
 </Project>

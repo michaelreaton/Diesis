@@ -291,6 +291,13 @@ internal sealed partial class RealMemory
         {
             int each = field.Layout.Cells.Length, size = RuntimeHelpers.SizeOf(fields[handle].FieldType.TypeHandle);
             int times = type.IsDefined(typeof(InlineArrayAttribute)) ? layout.Cells.Length / each : 1;
+            // Of fields over each other each one has a part of their cell.
+            if (field.Offset != 0 || layout.Cells[field.Cell] != field.Layout.Cells[0])
+            {
+                object? part = cells[first + field.Cell] is byte[] all ? all[field.Offset..(field.Offset + field.Layout.Size)] : null;
+                Store([part], 0, field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle])), fields[handle].FieldType);
+                continue;
+            }
             for (int i = 0; i < times; i++) Store(cells, first + field.Cell + (i * each), field.Layout, ref Unsafe.Add(ref place, OffsetOf(fields[handle]) + (i * size)), fields[handle].FieldType);
         }
     }
