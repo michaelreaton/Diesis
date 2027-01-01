@@ -188,6 +188,8 @@ public sealed class UnknownCallTests : IDisposable
             }
         }
 
+        public static Holder GiveWhatIsKept() => (Holder)(Kept.One = new Holder { Value = 7 });
+
         public static void TakeAway() => (Kept.Array, Kept.One, Kept.Count) = (null, null, -1);
 
         public static void ThrowOne() => throw new InvalidOperationException("one");

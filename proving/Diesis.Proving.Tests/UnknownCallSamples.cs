@@ -237,6 +237,25 @@ internal static class UnknownCallSamples
         return n;
     }
 
+    // ---- what stood there before ------------------------------------------------------------
+
+    [NobodyKnows("virtual Diesis.Proving.Tests.UnknownCallSamples.Holder System.Func<Diesis.Proving.Tests.UnknownCallSamples.Holder>.Invoke()", "virtual void System.Action.Invoke()")]
+    public static int ReadsWhatWasGivenBeforeAndAfter(Func<Holder> give, Action f)
+    {
+        Holder one = give();
+        int before = one.Value;
+        f();
+        return (3 * before) + one.Value;
+    }
+
+    [NobodyKnows("virtual void System.Action.Invoke()")]
+    public static int ReadsAStaticFieldBeforeAndAfter(Action f)
+    {
+        int before = Kept.Count;
+        f();
+        return (3 * before) + Kept.Count;
+    }
+
     // ---- calls that only calculate --------------------------------------------------------
 
     [NobodyKnows("System.Half System.Half.op_Addition(System.Half, System.Half)", OnlyCalculates = true)]

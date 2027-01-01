@@ -75,6 +75,19 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return number;
     }
 
+    /// <summary>The object with the static fields of a type, or null when this run cannot have it.</summary>
+    public ulong? NumberOfStatics(string type)
+    {
+        try
+        {
+            return StaticsOf(type);
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     public ulong OnceSet(string type, ulong cell) => Load(StaticsOf(type))!.Cells[(int)cell] is ulong number ? number : throw new InvalidOperationException($"no object in the cell {cell} of the static fields of {type}");
 
     public ulong Literal(string assembly, string text) => NumberOf(string.Intern(text));
