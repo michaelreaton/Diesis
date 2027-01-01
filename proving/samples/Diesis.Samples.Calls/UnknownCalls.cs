@@ -675,6 +675,14 @@ internal static class KeptPlaceSamples
         return n;
     }
 
+    /// <summary>The call gets none of these arrays, so all of them stay as they are.</summary>
+    public static int LeavesMany(Action act, int n)
+    {
+        int[] first = [n], second = [n, 2], third = [3, n, 1], fourth = [n];
+        act();
+        return first[0] + second[1] + third[2] + fourth[0];
+    }
+
     public static int GivesNoReference(Changer first, Changer change, int n)
     {
         int other = 1;
