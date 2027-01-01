@@ -91,7 +91,7 @@ internal static partial class Surroundings
         ["SystemNative_LowLevelMonitor_Acquire"] = new(Effect.Nothing, LockOfSystem),
         ["SystemNative_LowLevelMonitor_Release"] = new(Effect.Nothing, LockOfSystem),
         ["SystemNative_LowLevelMonitor_Signal_Release"] = new(Effect.Nothing, LockOfSystem),
-        ["CreateEventExW"] = new(Effect.Number, "where the system has a new event"),
+        ["CreateEventExW"] = new(Effect.Number, "where the system has a new event", "reads"),
         ["SetEvent"] = new(Effect.Number, "whether the system takes a signal"),
         ["ResetEvent"] = new(Effect.Number, "whether the system takes a signal back"),
         ["CloseHandle"] = new(Effect.Number, "whether the system takes a handle back"),
