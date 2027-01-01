@@ -1806,6 +1806,20 @@ macro "part_by_part" : tactic => `(tactic|
     (with_reducible refine congrArg BitVec.toNat ?_)))
 /-- For two methods that write to arrays or read from them, with values and places that are calculated in two ways. -/
 macro "by_its_places" : tactic => `(tactic| (way_by_way <;> part_by_part <;> first | by_its_bits | by_its_numbers | (with_reducible refine same_below ‹_› ‹_› ?_; by_its_bits)))
+theorem getD_reversed {α : Type} (a : Array α) (i : Nat) (d : α) : a.reverse.getD i d = if i < a.size then a.getD (a.size - 1 - i) d else d := by
+  simp only [Array.getD_eq_getD_getElem?]
+  split
+  · next h => rw [Array.getElem?_reverse h]
+  · next h => rw [Array.getElem?_eq_none (by simpa using h)]; rfl
+theorem copy_whole {α : Type} (a into : Array α) (n : Nat) (h : n = a.size) (g : into.size = n) : copy a 0 into 0 n = a := by
+  rw [copy_all a 0 n into g]; subst h; simp
+/-- `getD`, kept whole from a tactic that would look inside and find two cases. -/
+@[irreducible] def valueAt {α : Type} (a : Array α) (d : α) (i : Nat) : α := a.getD i d
+theorem getD_is {α : Type} (a : Array α) (i : Nat) (d : α) : a.getD i d = valueAt a d i := by unfold valueAt; rfl
+/-- For arrays that were sorted, turned round or copied: how long they are, and what stands where in one that was turned round. -/
+macro "by_its_order" : tactic => `(tactic|
+  (simp (disch := (simp only [Array.size_replicate, BitVec.toNat_ofNat, Nat.reducePow] <;> omega)) only [size_sortBy, Array.size_reverse, size_copy, Array.size_replicate, getD_reversed, copy_whole, BitVec.reduceToNat] <;>
+    (try simp only [getD_is]) <;> way_by_way <;> first | rfl | numbers | (refine congrArg (valueAt _ _) ?_; numbers)))
 /-- The same with masks, claims of the form "if and only if", and division by unknown numbers. -/
 macro "by_its_quotients" : tactic => `(tactic|
   (way_by_way <;> masks <;> both_ways <;> (try as_numbers) <;> (repeat' split) <;> (try as_numbers) <;> (try omega) <;> ranges <;> unwrap <;> (repeat' split) <;> (try omega) <;>

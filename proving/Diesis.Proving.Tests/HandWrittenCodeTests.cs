@@ -396,6 +396,35 @@ public sealed class HandWrittenCodeTests
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
     private static ModuleBuilder Second(ModuleBuilder module) => new PersistedAssemblyBuilder(new AssemblyName(module.Assembly.GetName().Name!), typeof(object).Assembly).DefineDynamicModule("Written");
 
+    /// <summary>.NET takes the bytes of the array for numbers of the type in the call, and puts these in order.</summary>
+    [Theory]
+    [InlineData(typeof(int), typeof(short), false)]
+    [InlineData(typeof(int), typeof(short), true)]
+    [InlineData(typeof(bool), typeof(byte), false)]
+    [InlineData(typeof(bool), typeof(byte), true)]
+    [InlineData(typeof(double), typeof(long), false)]
+    [InlineData(typeof(long), typeof(double), true)]
+    public void An_array_that_is_sorted_as_one_of_another_type_is_refused(Type elements, Type sorted, bool isOfSpan)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            Type all = typeof(Span<>).MakeGenericType(elements);
+            Method(user, "Use", Shared, typeof(void), [elements.MakeArrayType()], isOfSpan
+                ? [OpCodes.Ldarg_0, (OpCodes.Call, all.GetMethod("op_Implicit", [elements.MakeArrayType()])!), (OpCodes.Call, SortOf(typeof(MemoryExtensions)))]
+                : [OpCodes.Ldarg_0, (OpCodes.Call, SortOf(typeof(Array)))]);
+            user.CreateType();
+
+            MethodInfo SortOf(Type type) => type.GetMethods().Single(static m => m.Name == "Sort" && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 1).MakeGenericMethod(sorted);
+        }, (path, loaded) =>
+        {
+            Assert.Equal("a value of another type than its place", Reason(path, "User.Use"));
+            if (elements != typeof(int) || isOfSpan) return;
+            int[] given = [2, 1, 4, 3];
+            loaded.GetType("User")!.GetMethod("Use")!.Invoke(null, [given]);
+            // The first four of the eight halves.
+            Assert.Equal([0, 0x20001, 4, 3], given);
+        });
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, gives, takes);

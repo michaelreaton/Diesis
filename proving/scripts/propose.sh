@@ -87,7 +87,7 @@ group() ( # NAME
             theorems=(Gcd_same_as_GcdByLoop GcdByLoop_same_as_Gcd Gcd_same_as_GcdTurned QuotientOrZero_same_as_QuotientOrZeroAsked SamePair_same_as_SamePairAsked)
             ;;
         queries)
-            for name in Added AddedPositive HasNegative AllBelow CountAbove Largest Mean; do
+            for name in Added AddedPositive HasNegative AllBelow CountAbove Largest Mean SumOfSome HowManyAfter UntilNegative LastOne LastAbove OnlyOne Different InOrder SomeInOrder LastFirst; do
                 try PROVED "ProposedQueries.$name" "ProposedQueriesAgain.$name" --claim same
                 theorems+=("${name}_same_as_$name")
             done
@@ -209,7 +209,7 @@ group() ( # NAME
             try NO .OldLeakyTank
             for name in Shares WithTheNext LaidFromTheEnd OtherForOneLength OneMore LastCorrected; do try NO "ProposedLoopsThatLookAhead.$name" --claim first-part; done
             for name in Windows MovingSum Records; do try NO "ProposedLoops.$name" "ProposedLoopsAlmost.$name" --claim same; done
-            for name in Added AddedPositive HasNegative AllBelow CountAbove Largest Mean; do try NO "ProposedQueries.$name" "ProposedQueriesAlmost.$name" --claim same; done
+            for name in Added AddedPositive HasNegative AllBelow CountAbove Largest Mean SumOfSome HowManyAfter UntilNegative LastOne LastAbove OnlyOne Different InOrder SomeInOrder LastFirst; do try NO "ProposedQueries.$name" "ProposedQueriesAlmost.$name" --claim same; done
             # The search can miss the one input for which this is false. Then the proof must fail.
             try '\(NO\|OPEN\)' .Up8Simple .Up8Hidden
             ;;

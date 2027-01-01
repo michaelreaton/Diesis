@@ -56,11 +56,12 @@ public class LoopNestsTests
         using (CodeLibrary library = CodeLibrary.Beside(path), asBefore = CodeLibrary.Beside(path))
         {
             library.RoundsMeet = true;
-            CodeAssembly samples = library.Open(path);
+            // Opened once each: the types of a file that is opened again are others.
+            CodeAssembly samples = library.Open(path), samplesBefore = asBefore.Open(path);
             foreach (string type in samples.Metadata.TypeDefinitions.Select(h => samples.NameOf(h)).Distinct())
             {
                 if (!type.StartsWith("Diesis.Samples.", StringComparison.Ordinal)) continue;
-                var plain = CodeModels.Find(asBefore.Open(path), type).ToDictionary(static m => m.Handle);
+                var plain = CodeModels.Find(samplesBefore, type).ToDictionary(static m => m.Handle);
                 foreach (CilMethod method in CodeModels.Find(samples, type))
                 {
                     var models = new CodeModels();

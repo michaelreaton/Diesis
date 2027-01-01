@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Diesis.Samples;
 
@@ -40,6 +41,8 @@ internal static class Lookups
     public static int GivenBack(Dictionary<int, int> given, int x) => Same(given)[x];
     private static Dictionary<int, int> Same(Dictionary<int, int> given) => given;
     public static int ByAProperty(Prices prices) => prices.IsKnown ? 1 : 0;
+    public static int[] OrderedWhileItIsAsked(Dictionary<int, int> prices, int[] articles) => articles.OrderBy(a => { _ = prices.ContainsKey(a); return a; }).ToArray();
+    public static bool AnyThatIsAsked(Dictionary<int, int> prices, int[] articles) => articles.Select(a => prices.ContainsKey(a)).Any();
     public static int OfAnException(Dictionary<int, int> prices, int article) => article > 0 ? article : throw NoPrice.Of(prices, article);
 }
 
