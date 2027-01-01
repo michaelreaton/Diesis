@@ -983,6 +983,7 @@ internal static class LeanNames
         foreach (CodeTypeArgument known in method.KnownTypes)
             name += "_type_" + PlainText(known.Type.Display);
         if (method.On is { } below) name += "_on_" + PlainText(below.Text);
+        if (method.Arrivals is { IsOfUser: false } its) name += "_used_" + its.Name;
         return $"{around}.{Own(name)}";
     }
 

@@ -38,6 +38,9 @@ internal sealed partial class MemoryCode
     private int Depth { get; init; } = MostDepth;
 
     private readonly Func<CilMethod, bool> _hasMeaning;
+
+    /// <summary>Which objects come to the calls, as far as who uses the method says it.</summary>
+    public Arrivals? Arrivals { get; }
     private readonly List<CilInstruction> _code = [];
     private readonly Dictionary<int, CodeOrigin> _origins = [];
     private readonly List<MemoryVariable> _variables = [];
@@ -51,7 +54,9 @@ internal sealed partial class MemoryCode
     private MemoryCode(CilMethod method, Func<CilMethod, bool> hasMeaning)
     {
         _hasMeaning = hasMeaning;
-        Method = method;
+        Arrivals = method.Arrivals;
+        // Its code is the same for each use.
+        Method = method.With(null);
     }
 
     public CilMethod Method { get; }
@@ -128,6 +133,7 @@ internal sealed partial class MemoryCode
     private static MemoryCode Read(CilMethod method, Func<CilMethod, bool> hasMeaning, bool freesHandles, int depth)
     {
         var code = new MemoryCode(method, hasMeaning) { FreesHandles = freesHandles, Depth = depth };
+        method = code.Method;
         code._variables.AddRange(ParametersOf(method));
         code.Parameters = code._variables.Count;
         code.Add(method, 0, code.Parameters, null, [method]);
@@ -485,6 +491,7 @@ internal sealed partial class MemoryCode
                 constrained = null;
                 Write(instruction, instruction.Operation, instruction.Operand);
             }
+            else if (instruction.Operation == ILOpCode.Ldvirtftn && constrained is null && k + 1 < body.Code.Count && body.Code[k + 1] is { Operation: ILOpCode.Newobj } making && !IsJumpedTo(body, making.Offset) && WriteVirtualDelegate(method, instruction, making)) k++;
             else if (NullableAt(method, instruction) is { } maybe) WriteNullable(maybe, instruction.Operation, new CodeOrigin(method, instruction.Offset), body.Around);
             else if (instruction.Operation == ILOpCode.Box && k + 1 < body.Code.Count && body.Code[k + 1].Operation is ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s && IsNeverNull(method, instruction))
             {
@@ -527,10 +534,12 @@ internal sealed partial class MemoryCode
         if (load.Operation is ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s || IsStore(load.Operation)) return null;
         int? variable = CilStack.ArgumentOf(load) is { } argument ? body.Arguments + argument : CilStack.LocalOf(load) is { } local ? body.Locals + local : null;
         // Somebody may jump to the second instruction with another object.
-        if (variable is not { } number || body.Code.Exists(i => (i.IsBranch && i.Operand == load.Next) || i.Targets.Contains(load.Next))) return null;
+        if (variable is not { } number || IsJumpedTo(body, load.Next)) return null;
         CilType type = _variables[number].Type;
         return !type.IsPlace && !CodeTypes.IsStruct(type) && MemoryTranslator.IsSealed(type) ? type : null;
     }
+
+    private static bool IsJumpedTo(Body body, int offset) => body.Code.Exists(i => (i.IsBranch && i.Operand == offset) || i.Targets.Contains(offset));
 
     /// <summary>The operand of a <c>throw</c> of an exception that was thrown before.</summary>
     public const long IsThrownAgain = 1;

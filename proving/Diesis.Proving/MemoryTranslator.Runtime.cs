@@ -21,7 +21,9 @@ internal sealed partial class MemoryTranslator
     {
         if (call.Given is [{ Kind: StackKind.Object } self, { Known: VirtualCode code }] && self.Single == code.Object)
         {
-            Make(self, Of("virtualCode", WithoutWrites(state.Memory), self.Single, NameIn(code.Method, call.Instruction)), null);
+            ModelValue method = Of("virtualCode", WithoutWrites(state.Memory), self.Single, NameIn(code.Method, call.Instruction));
+            _notes.Virtual.TryAdd(method, new VirtualCodeNote(code.Method, code.Origin, code.Asked));
+            Make(self, method, null);
             return;
         }
         if (call.Given is not [{ Kind: StackKind.Object } target, { Known: CilMethod runs }]) throw Refuse("a delegate of a method that is not known", call.Instruction);
@@ -45,7 +47,11 @@ internal sealed partial class MemoryTranslator
         => MemoryCode.HasFirstArgument(method, MemoryCode.ParametersOfDelegate(constructor) ?? method.Signature.ParameterTypes.Length - 1);
 
     /// <summary>What <c>ldvirtftn</c> gives: the method that an object has for a virtual one.</summary>
-    private sealed record VirtualCode(CilMethod Method, ModelValue Object);
+    /// <param name="Method">The virtual method.</param>
+    /// <param name="Object">The object.</param>
+    /// <param name="Origin">Where it is taken.</param>
+    /// <param name="Asked">What was asked for before.</param>
+    private sealed record VirtualCode(CilMethod Method, ModelValue Object, CodeOrigin Origin, AskedFor? Asked);
 
     /// <summary>Whether a delegate calls a method. Nothing changes a delegate, so it does not matter what was written before.</summary>
     private ModelValue IsCode(ModelValue @delegate, CilMethod method, CilInstruction instruction, MemoryState state)

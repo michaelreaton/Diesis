@@ -24,4 +24,12 @@ internal sealed class ModelNotes
 
     /// <summary>For such a delegate, the methods that it can call. There are no others.</summary>
     public Dictionary<ModelValue, ImmutableArray<CilMethod>> Codes { get; } = [];
+
+    /// <summary>For the name of the method that an object of an unknown class has for a virtual one, which a delegate is made of.</summary>
+    public Dictionary<ModelValue, VirtualCodeNote> Virtual { get; } = [];
 }
+
+/// <param name="Method">The virtual method.</param>
+/// <param name="Origin">Where the delegate is made.</param>
+/// <param name="Asked">The classes that the code has asked for before. For each of these there is another delegate.</param>
+internal sealed record VirtualCodeNote(CilMethod Method, CodeOrigin Origin, AskedFor? Asked);

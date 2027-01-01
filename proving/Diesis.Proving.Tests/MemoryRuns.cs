@@ -206,7 +206,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         MethodBase compiled = CompiledOf(method);
         RealCall call = CallOf(compiled);
-        MethodModel model = CodeModels.InMemoryOf(method);
+        MethodModel model = CodeModels.InMemoryOf(CodeModels.Closest(method));
         return Check(inputs, _ =>
         {
             object?[]? given = GivenBy(make, compiled, call);
@@ -224,7 +224,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     {
         MethodBase compiled = CompiledOf(method);
         RealCall call = CallOf(compiled);
-        MethodModel model = CodeModels.InMemoryOf(method);
+        MethodModel model = CodeModels.InMemoryOf(CodeModels.Closest(method));
         return Check(inputs, i => GivenBy(make(i), compiled, call) is null ? null : CompareInPieces(model, call, () => GivenBy(make(i), compiled, call)!));
     }
 

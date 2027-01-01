@@ -418,6 +418,6 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     private static MethodModel ModelOf(CilMethod method)
     {
         CodeModels.InMemoryWithCallees(method);
-        return CodeModels.InMemoryOf(method);
+        return CodeModels.InMemoryOf(CodeModels.Closest(method));
     }
 }
