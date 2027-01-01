@@ -1479,9 +1479,13 @@ internal sealed partial class MemoryTranslator
             if (ways.Any(w => w.Type != ways[0].Type)) throw new NotModeledException("a choice between values of different types", _method.Display);
             ModelValue?[] bools = [.. ways.Select(_values.AsBool)];
             bool isBool = !bools.Contains(null) && ways[0].Type == ModelType.Bits32;
+            ModelValue[] given = isBool ? [.. bools.Select(static b => b!)] : ways;
+            // Two variables that are the same on each way are so behind them. Two references then lead to one object, and nobody has to ask for its address.
+            for (int p = 0; p < join.Parameters.Count; p++)
+                if (Enumerable.Range(0, given.Length).All(i => arguments[i][p] == given[i])) return isBool ? _values.FromBool(join.Parameters[p]) : join.Parameters[p];
             ModelValue parameter = _values.Variable(isBool ? ModelType.Bool : ways[0].Type, name);
             join.Parameters.Add(parameter);
-            for (int i = 0; i < ways.Length; i++) arguments[i].Add(isBool ? bools[i]! : ways[i]);
+            for (int i = 0; i < ways.Length; i++) arguments[i].Add(given[i]);
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
             if (ways.All(_exceptions.Contains)) _exceptions.Add(parameter);

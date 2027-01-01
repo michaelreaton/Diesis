@@ -951,6 +951,12 @@ internal static unsafe class OneMemorySamples
 
     public static int WhereIs(object?[] all, object? one) => Array.IndexOf(all, one);
 
+    public static int PlaceOf(string a, char b) => a.IndexOf(b);
+
+    public static int LastPlaceOf(string a, char b) => a.LastIndexOf(b);
+
+    public static int PlaceOfEither(byte[] a, byte b, byte c) => a.AsSpan().IndexOfAny(b, c);
+
     // ---- texts ----------------------------------------------------------------------------
 
     public static bool StartsWithA(string text) => text.StartsWith('a');

@@ -172,6 +172,18 @@ public sealed class OneMemoryTests : IDisposable
         Assert.DoesNotContain("addressOf", models.Write(), StringComparison.Ordinal);
     }
 
+    /// <summary>A search goes through a text with two references to it, and compares how far they are. Behind a loop the model still knows that both lead to the same text, so where that stands does not matter.</summary>
+    [Theory]
+    [InlineData(nameof(OneMemorySamples.PlaceOf))]
+    [InlineData(nameof(OneMemorySamples.LastPlaceOf))]
+    [InlineData(nameof(OneMemorySamples.PlaceOfEither))]
+    public void A_search_does_not_ask_where_the_text_stands(string name)
+    {
+        var models = new CodeModels();
+        models.AddInMemory(CompiledOf(Methods().Single(m => m.Name == name)));
+        Assert.DoesNotContain("addressOf", models.Write(), StringComparison.Ordinal);
+    }
+
     /// <summary>Two generic structs over each other have one shape only when .NET puts each field of both at the same place.</summary>
     [Fact]
     public void Structs_over_each_other_whose_fields_stand_in_another_order_have_no_model()
