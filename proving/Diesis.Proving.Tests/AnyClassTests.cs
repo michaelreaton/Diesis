@@ -73,7 +73,7 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(NoStructSamples))).Single(m => NameOf(m) == name);
         IReadOnlyList<CilMethod> choices = TypeChoices.Of(Declared(method));
         Assert.NotEmpty(choices);
-        StandInCode.Load(_library);
+        StandInCode.Load(_library, _loaded.GetName().Name!);
         foreach (CilMethod chosen in choices)
         {
             MethodModel model = ModelOf(chosen);

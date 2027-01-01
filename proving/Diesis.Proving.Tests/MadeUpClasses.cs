@@ -5,9 +5,6 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.CompilerServices;
-
-[assembly: InternalsVisibleTo("MadeUp")]
 
 namespace Diesis.Proving.Tests;
 
