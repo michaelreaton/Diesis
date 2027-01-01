@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -13,6 +14,16 @@ namespace Diesis.Proving.Tests;
 internal sealed partial class RealMemory
 {
     public ulong KeptNumber(ulong number) => NumberOf(number.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>What .NET keeps for a type. A collection lets go of it when nobody else has it, and then the names of an enum are new objects.</summary>
+    private static readonly ConcurrentDictionary<Type, object?> s_kept = new();
+
+    public ulong KeptName(string type, string name)
+    {
+        Type of = TypeNamed(type) ?? throw new NotSupportedException($"the names of {type}");
+        s_kept.GetOrAdd(of, static t => t.GetType().GetProperty("Cache", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(t));
+        return NumberOf(Enum.GetNames(of).First(n => n == name));
+    }
 
     public ulong CurrentCulture => NumberOf(RealCultures.Asked(CultureInfo.CurrentCulture));
 

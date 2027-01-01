@@ -388,6 +388,8 @@ internal sealed partial class MemoryTranslator
                 _ => MeaningOfLetters(called, count),
             },
             Interpolation => MeaningOfHandler(called, count),
+            ClassOfEnums => MeaningOfEnum(called, count),
+            "System.Number" => MeaningOfNumbers(called, count),
             "System.MemoryExtensions" when called.Name == "AsSpan" && count == 1 && first!.Is(PrimitiveTypeCode.String) => SpanOfText,
             "System.Char" or ClassOfLetters => MeaningOfLetters(called, count),
             "System.Globalization.Ordinal" => MeaningOfOrdinal(called, count),

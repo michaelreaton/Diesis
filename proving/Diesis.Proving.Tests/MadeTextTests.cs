@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -29,7 +30,7 @@ public sealed class MadeTextTests : IDisposable
 
     private static MethodInfo[] Methods(Type type) => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
 
-    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Select(static m => m.Name)];
+    public static TheoryData<string> Made => [.. Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Select(static m => m.Name)];
 
     public static TheoryData<string> HalfMade => [.. Methods(typeof(HalfMadeTextSamples)).Select(static m => m.Name)];
 
@@ -37,17 +38,17 @@ public sealed class MadeTextTests : IDisposable
     [Theory, MemberData(nameof(Made))]
     public void A_model_says_each_character_of_a_text_that_is_made(string name)
     {
-        CilMethod method = CompiledOf(Methods(typeof(MadeTextSamples)).Single(m => m.Name == name));
+        CilMethod method = CompiledOf(MadeBy(name));
         var models = new CodeModels();
         models.AddInMemory(method);
         string text = models.Write();
         foreach (string gap in new[] { ".unknown ", "unknownText" }) Assert.DoesNotContain(gap, text, StringComparison.Ordinal);
         // The messages of its exceptions .NET has in a table for each language.
-        Assert.Empty(Regex.Matches(text, @"(?<!System\.SR\.[^""]*""\))\.giveText"));
+        Assert.Equal(Regex.Count(text, "tellName \"System\\.SR\\."), Regex.Count(text, "\\.giveText"));
     }
 
     [Theory, MemberData(nameof(Made))]
-    public void A_text_that_is_made_is_that_of_Dotnet_in_each_culture(string name) => Compare(Methods(typeof(MadeTextSamples)).Single(m => m.Name == name));
+    public void A_text_that_is_made_is_that_of_Dotnet_in_each_culture(string name) => Compare(MadeBy(name));
 
     [Theory, MemberData(nameof(HalfMade))]
     public void A_text_that_others_decide_about_is_that_of_Dotnet_in_each_culture(string name) => Compare(Methods(typeof(HalfMadeTextSamples)).Single(m => m.Name == name));
@@ -68,8 +69,8 @@ public sealed class MadeTextTests : IDisposable
     {
         CodeAssembly core = _library.Load("System.Private.CoreLib");
         string[] replaced = [.. core.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(core, t)).Where(static m => m.IsOverridable && MemoryTranslator.HasMeaning(m) && !MemoryTranslator.IsForOneClass(m)).Select(static m => m.Display)];
-        // Those of a type ask themselves for the class that .NET has for it.
-        Assert.True(Array.TrueForAll(replaced, static name => name.StartsWith("System.Type.", StringComparison.Ordinal) || name.StartsWith("System.Reflection.MemberInfo.", StringComparison.Ordinal)), string.Join('\n', replaced));
+        // Those of a type ask themselves for the class that .NET has for it, and no enum has methods of its own.
+        Assert.True(Array.TrueForAll(replaced, static name => name.StartsWith("System.Type.", StringComparison.Ordinal) || name.StartsWith("System.Enum.", StringComparison.Ordinal) || name.StartsWith("System.Reflection.MemberInfo.", StringComparison.Ordinal)), string.Join('\n', replaced));
     }
 
     /// <summary>What <c>string.Format</c> makes of a format, for many made of the characters that say something in it.</summary>
@@ -120,6 +121,33 @@ public sealed class MadeTextTests : IDisposable
         for (int letter = 0; letter <= 0x10FFFF; letter++) Assert.True(said.GetValueOrDefault(letter, letter) == (int)inDotnet((uint)letter), $"{letter:x}");
     }
 
+    /// <summary>The names of all enums in the library of .NET, with the one that it says when a value has some of them.</summary>
+    [Fact]
+    public void A_model_has_the_names_of_an_enum_as_Dotnet_has_them()
+    {
+        CodeAssembly core = _library.Load("System.Private.CoreLib");
+        int checkedOnes = 0;
+        foreach (TypeDefinitionHandle handle in core.Metadata.TypeDefinitions.Skip(1))
+        {
+            Type type = typeof(object).Module.ResolveType(MetadataTokens.GetToken(handle));
+            if (!type.IsEnum || type.ContainsGenericParameters) continue;
+            EnumTable? table = EnumTable.Of(core.Types.GetTypeFromDefinition(core.Metadata, handle, (byte)SignatureTypeKind.ValueType));
+            if (table is null)
+            {
+                Assert.Contains(Type.GetTypeCode(Enum.GetUnderlyingType(type)), new[] { TypeCode.Char, TypeCode.Boolean, TypeCode.Object });
+                continue;
+            }
+            Assert.Equal(type.IsDefined(typeof(FlagsAttribute), inherit: false), table.AreFlags);
+            Assert.Equal(Enum.GetNames(type), table.All.Select(static a => a.Name));
+            foreach ((ulong value, string name) in table.Said(table.AreFlags)) Assert.Equal(Enum.ToObject(type, value).ToString(), name);
+            foreach ((ulong value, string name) in table.Said(asFlags: false)) Assert.Equal(Enum.GetName(type, Enum.ToObject(type, value)), name);
+            checkedOnes++;
+        }
+        Assert.InRange(checkedOnes, 200, int.MaxValue);
+    }
+
+    private static MethodInfo MadeBy(string name) => Methods(typeof(MadeTextSamples)).Concat(Methods(typeof(EnumTextSamples))).Single(m => m.Name == name);
+
     private void Compare(MethodInfo method)
     {
         MethodModel model = ModelOf(method);
@@ -134,7 +162,7 @@ public sealed class MadeTextTests : IDisposable
                 {
                     CultureInfo.CurrentCulture = culture;
                     var make = new Random(seed);
-                    return [.. parameters.Select(p => ValueOf(p.IsByRef ? p.GetElementType()! : p, make))];
+                    return [.. parameters.Select(p => p.IsByRef ? PlaceOf(ValueOf(p.GetElementType()!, make)!) : ValueOf(p, make))];
                 }
                 (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(model, new RealCall(method), Given);
                 Assert.True(outcome == MemoryRunOutcome.Same, $"{method.Name} with {string.Join(", ", Given().Select(static o => o ?? "null"))} in {culture.Name}: {outcome}, {about}");
@@ -142,10 +170,18 @@ public sealed class MadeTextTests : IDisposable
         }
     }
 
+    private static RealPlace PlaceOf(object value)
+    {
+        var one = Array.CreateInstance(value.GetType(), 1);
+        one.SetValue(value, 0);
+        return new RealPlace(one, 0);
+    }
+
     private static IEnumerable<CultureInfo> Cultures() => RealCultures.All.Prepend(RealCultures.Asked(CultureInfo.CurrentCulture)).Distinct();
 
     private static readonly long[] s_numbers = [0, 1, 7, 9, 10, 42, 99, 255, 299, 300, 301, 12345, 65535, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue, -1, -9, -10, -42, -128, -299, -300, -32768];
-    private static readonly string?[] s_texts = [null, "", "a", "xyz", "0", "{0}", "{0,4}|{0:x}", "{1}", "}", "a long text with \u00e9 in it", "A", "XYZ", "aXyZa", "xY", "Stra\u00dfe \u0130\u0131 \u017f", "STRASSE i", "\ud801\udc28x\ud801", "\ud801\udc00X", "two words", "Zwei W\u00d6rter"];
+    private static readonly string?[] s_texts = [null, "", "a", "xyz", "0", "{0}", "{0,4}|{0:x}", "{1}", "}", "a long text with \u00e9 in it", "A", "XYZ", "aXyZa", "xY", "Stra\u00dfe \u0130\u0131 \u017f", "STRASSE i", "\ud801\udc28x\ud801", "\ud801\udc00X", "two words", "Zwei W\u00d6rter",
+        "Red", " blue", "Read, Write", "All,Run ", "HIGH", "Nothing", "Last,First", "Green,", "5", "-1", " +42 ", "256", "-129\0", "2147483648", "-9223372036854775808", "18446744073709551616"];
 
     private static object? ValueOf(Type type, Random random)
     {
@@ -172,6 +208,8 @@ public sealed class MadeTextTests : IDisposable
         if (type == typeof(StringBuilder)) return kind == 0 ? null : new StringBuilder(text, random.Next(1, 20));
         if (type == typeof(MadeTextSamples.ShownNumber)) return kind == 0 ? null : new MadeTextSamples.ShownNumber((int)number);
         if (type == typeof(MadeTextSamples.NamedNumber)) return new MadeTextSamples.NamedNumber { Number = (int)number, Name = text };
+        if (type == typeof(EnumTextSamples.Paint?)) return kind < 2 ? null : (EnumTextSamples.Paint)(number % 9);
+        if (type.IsEnum) return Enum.ToObject(type, kind < 4 ? number % 8 : number);
         if (type == typeof(HalfMadeTextSamples.Counted)) return kind switch { 0 => null, < 4 => new HalfMadeTextSamples.Twice { Count = (int)number }, _ => new HalfMadeTextSamples.Counted { Count = (int)number } };
         if (type == typeof(Action)) return kind < 3 ? s_changes : s_stays;
         if (type == typeof(CultureInfo)) return kind switch { 0 => null, < 3 => RealCultures.Asked(new HalfMadeTextSamples.AskedCulture()), _ => RealCultures.All[random.Next(RealCultures.All.Count)] };

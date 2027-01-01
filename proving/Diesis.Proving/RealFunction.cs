@@ -168,6 +168,11 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         yield return Make("makeText", memory, units);
         yield return Make("unknownText", ModelType.Characters);
         yield return Make("writeUnits", memory, number, number, number, units);
+        yield return Make("withText", memory, number, units);
+        yield return Make("keptName", number, name, units);
+        yield return Make("enumText", number, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number);
+        yield return Make("makeEnumText", memory, name, units, ModelType.ArrayOf(number), ModelType.Bool, number, number, units);
+        yield return Make("makeWrittenNumber", memory, number, units);
         yield return Make("numberText", number, number);
         yield return Make("makeNumberText", memory, number);
         yield return Make("currentCulture", number);
@@ -194,6 +199,10 @@ internal sealed record RealFunction(string Name, ImmutableArray<ModelType> Argum
         ModelType units = ModelType.ArrayOf(ModelType.Bits16);
         yield return new("Dotnet.emptyText", [], ModelType.Bits64, false);
         yield return new("Dotnet.invariantNumbers", [], ModelType.Bits64, false);
+        yield return new("Dotnet.enumUnits", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits64, units], units, false);
+        yield return new("Dotnet.isAmong", [ModelType.ArrayOf(ModelType.Bits64), ModelType.Bits64], ModelType.Bool, false);
+        yield return new("Dotnet.readEnum", [units, ModelType.ArrayOf(ModelType.Bits64), ModelType.Bool, ModelType.Bits32, ModelType.Bool, units], ModelType.TupleOf([ModelType.Bits32, ModelType.Bits64]), false);
+        yield return new("Dotnet.readWhole", [ModelType.Bool, ModelType.Bits32, ModelType.Bool, ModelType.Bits32, ModelType.Bool, ModelType.Bool, units, units, units], ModelType.TupleOf([ModelType.Bits32, ModelType.Bits64, ModelType.Bits32]), false);
         yield return new("Dotnet.invariantDates", [], ModelType.Bits64, false);
         yield return new("Dotnet.decimal", [ModelType.Bits64, ModelType.Bits32], units, false);
         yield return new("Dotnet.hexadecimal", [ModelType.Bits64, ModelType.Bool, ModelType.Bits32], units, false);

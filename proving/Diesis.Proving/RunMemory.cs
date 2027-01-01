@@ -99,6 +99,9 @@ internal interface IRunWorld
     /// <summary>The same for the invariant culture, as its own property gives it.</summary>
     ulong InvariantFormat(bool isForDates);
 
+    /// <summary>The text that .NET keeps for a name of an enum.</summary>
+    ulong KeptName(string type, string name);
+
     /// <summary>The number of the object that bytes in the file of an assembly are.</summary>
     ulong DataOf(string name);
 
@@ -471,6 +474,14 @@ internal sealed class RunMemory
             case "writeUnits" when Units(3).Length == 0: return this;
             case "writeUnits": return With(new NewBytes(U(0), U(1), (int)U(2), MemoryMarshal.AsBytes(Units(3).AsSpan()).ToArray()));
             case "unknownText": throw new NotSupportedException("a text of .NET");
+            case "withText" when U(0) == 0: throw Outside("a text");
+            case "withText": return this;
+            case "keptName": return (UInt128)_store.World.KeptName((string)a[0], Units(1));
+            case "enumText": return (UInt128)(Rows(1).FirstOrDefault(r => r.Value == U(4)).Name is { } kept ? _store.World.KeptName((string)a[0], kept) : (bool)a[3] && U(4) == 0 ? _store.World.Literal(CoreLibrary, "0")
+                : EnumNames.Of(Rows(1), (bool)a[3], U(4)) is null && U(5) < 300 ? _store.World.KeptNumber(U(5)) : Next);
+            case "makeEnumText" when Rows(1).Any(r => r.Value == U(4)): return With(null, asked: Asked + 1);
+            case "makeEnumText": return ((bool)a[3] && U(4) == 0) || (EnumNames.Of(Rows(1), (bool)a[3], U(4)) is null && U(5) < 300) ? this : Add(TextOf(Units(6)));
+            case "makeWrittenNumber": return U(0) < 300 ? this : Add(TextOf(Units(1)));
             case "numberText": return (UInt128)(U(0) < 300 ? _store.World.KeptNumber(U(0)) : Next);
             case "makeNumberText": return U(0) < 300 ? this : Add(TextOf(U(0).ToString(CultureInfo.InvariantCulture)));
             case "currentCulture": return (UInt128)_store.World.CurrentCulture;
@@ -541,6 +552,8 @@ internal sealed class RunMemory
 
         ulong U(int i) => (ulong)(UInt128)a[i];
         static object[] UnitsOfText(string text) => [.. text.Select(static c => (object)(UInt128)c)];
+        (ulong Value, string Name)[] Rows(int i) => EnumNames.Rows(Units(i), a[i + 1]);
+
         string Units(int i) => new([.. ((object[])a[i]).Select(static c => (char)(UInt128)c)]);
 
         static RunObject TextOf(string text)

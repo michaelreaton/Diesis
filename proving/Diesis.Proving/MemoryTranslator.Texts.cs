@@ -57,6 +57,7 @@ internal sealed partial class MemoryTranslator
         ModelOperation.Calculate => RealFunction.All[(int)units.Literal].Name switch
         {
             "Dotnet.decimal" or "Dotnet.hexadecimal" or "Dotnet.binary" or "Dotnet.signed" => true,
+            "Dotnet.enumUnits" => IsSurelyNotEmpty(units.Arguments[4]),
             "Dotnet.aligned" => (units.Arguments[1].IsLiteral && units.Arguments[1].Literal != 0) || IsSurelyNotEmpty(units.Arguments[0]),
             _ => false,
         },
@@ -176,7 +177,7 @@ internal sealed partial class MemoryTranslator
     private static ModelValue WithoutNewObjects(ModelValue memory)
     {
         while (memory.Operation == ModelOperation.Calculate && RealFunction.All[(int)memory.Literal].Name["Dotnet.Memory.".Length..] is var name
-            && (IsQuestion("Dotnet.Memory." + name) || name is "addText" or "makeText" or "makeNumberText" or "giveText" or "addObject" or "addNumbers" or "addArray" or "addThrown" or "addBlankText" or "push" or "pushBytes" or "pushArray"
+            && (IsQuestion("Dotnet.Memory." + name) || name is "addText" or "makeText" or "makeNumberText" or "makeEnumText" or "makeWrittenNumber" or "withText" or "giveText" or "addObject" or "addNumbers" or "addArray" or "addThrown" or "addBlankText" or "push" or "pushBytes" or "pushArray"
                 || (name.StartsWith("write", StringComparison.Ordinal) && IsNext(memory.Arguments[1])))) memory = memory.Arguments[0];
         return memory;
 
@@ -218,9 +219,10 @@ internal sealed partial class MemoryTranslator
         };
     }
 
-    /// <summary>Whether the characters for a value can be said without a call: a text, a character, a <c>bool</c> or a whole number.</summary>
-    private static bool IsWrittenHere(CilType type, string? format)
-        => type.Kind == CilTypeKind.Primitive && (type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Char or PrimitiveTypeCode.Boolean || (IsWholeNumber(type) && WholeFormat(format) is not null));
+    /// <summary>Whether the characters for a value can be said without a call: a text, a character, a <c>bool</c>, a whole number or an enum.</summary>
+    private bool IsWrittenHere(CilType type, string? format)
+        => type.Kind == CilTypeKind.Primitive ? type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Char or PrimitiveTypeCode.Boolean || (IsWholeNumber(type) && WholeFormat(format) is not null)
+            : TableOf(type) is not null && EnumFormat(format) is not null;
 
     /// <summary>The characters for such a value.</summary>
     /// <param name="leaf">The value as a variable of its type has it.</param>
@@ -230,6 +232,7 @@ internal sealed partial class MemoryTranslator
     /// <param name="state">What there is.</param>
     private ModelValue UnitsFor(ModelValue leaf, CilType type, string? format, ModelValue provider, MemoryState state)
     {
+        if (type.Kind != CilTypeKind.Primitive) return UnitsForEnum(leaf, type, format, state)!;
         switch (type.Primitive)
         {
             case PrimitiveTypeCode.String: return UnitsOf(leaf, state);
@@ -856,7 +859,7 @@ internal sealed partial class MemoryTranslator
                 if (there == wanted) return now.Arguments[3];
             }
             // A number is never written over an object.
-            else if (!IsQuestion("Dotnet.Memory." + name) && !name.StartsWith("write", StringComparison.Ordinal) && !(name is "addObject" or "addNumbers" or "addArray" or "addText" or "makeText" or "makeNumberText" or "addThrown" && !(IsNextOf(on) == now.Arguments[0]))) break;
+            else if (!IsQuestion("Dotnet.Memory." + name) && !name.StartsWith("write", StringComparison.Ordinal) && !(name is "addObject" or "addNumbers" or "addArray" or "addText" or "makeText" or "makeNumberText" or "makeEnumText" or "makeWrittenNumber" or "withText" or "addThrown" && !(IsNextOf(on) == now.Arguments[0]))) break;
         }
         return Of("readObject", memory, on, cell);
 

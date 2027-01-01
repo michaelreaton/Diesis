@@ -221,6 +221,7 @@ Dotnet.Memory.dependentOf
 Dotnet.Memory.dimension
 Dotnet.Memory.drop
 Dotnet.Memory.enter
+Dotnet.Memory.enumText
 Dotnet.Memory.exit
 Dotnet.Memory.fill
 Dotnet.Memory.firstIndex
@@ -248,13 +249,16 @@ Dotnet.Memory.isSameType
 Dotnet.Memory.keep
 Dotnet.Memory.keepAll
 Dotnet.Memory.keepCells
+Dotnet.Memory.keptName
 Dotnet.Memory.length
 Dotnet.Memory.lengthInCulture
 Dotnet.Memory.letterInCase
 Dotnet.Memory.lettersOf
 Dotnet.Memory.madeText
+Dotnet.Memory.makeEnumText
 Dotnet.Memory.makeNumberText
 Dotnet.Memory.makeText
+Dotnet.Memory.makeWrittenNumber
 Dotnet.Memory.newHandle
 Dotnet.Memory.next
 Dotnet.Memory.numberText
@@ -294,6 +298,7 @@ Dotnet.Memory.unknown
 Dotnet.Memory.unknownText
 Dotnet.Memory.virtualCode
 Dotnet.Memory.withData
+Dotnet.Memory.withText
 Dotnet.Memory.write128
 Dotnet.Memory.write16
 Dotnet.Memory.write32
@@ -424,6 +429,7 @@ Dotnet.copy
 Dotnet.dataOf
 Dotnet.decimal
 Dotnet.emptyText
+Dotnet.enumUnits
 Dotnet.hexadecimal
 Dotnet.identityHash
 Dotnet.inCase
@@ -432,6 +438,7 @@ Dotnet.indexOfUnits
 Dotnet.instDecidableEqText
 Dotnet.invariantDates
 Dotnet.invariantNumbers
+Dotnet.isAmong
 Dotnet.isInCase
 Dotnet.letterInCase
 Dotnet.literal
@@ -440,6 +447,8 @@ Dotnet.loop
 Dotnet.onceSet
 Dotnet.ordinalInCase
 Dotnet.ordinalLetter
+Dotnet.readEnum
+Dotnet.readWhole
 Dotnet.recursion
 Dotnet.sameLetters
 Dotnet.signed

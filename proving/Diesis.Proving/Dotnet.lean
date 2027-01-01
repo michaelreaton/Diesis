@@ -2393,4 +2393,126 @@ def Memory.currentNumbers (m : Memory) : BitVec 64 := m.numbersOf m.currentCultu
 looked up any more. A model has this in its name `.when` where it asks a culture. Nothing can prove it. -/
 opaque PlainCulture : Prop
 
+/-! Enums. A model has the names of one in a text, with a comma between them, and the values to them. -/
+
+/-- The text that .NET has for a name of an enum. It keeps it, but a collection can let go of it, and then the next call makes another one. So nothing says that two calls give the same object. -/
+opaque Memory.keptName (m : Memory) (type : String) (units : Array (BitVec 16)) : BitVec 64
+
+/-- Takes a text apart at each comma. -/
+def partsOf : List (BitVec 16) → List (List (BitVec 16))
+  | [] => [[]]
+  | c :: rest =>
+    if c = 44#16 then [] :: partsOf rest
+    else match partsOf rest with
+      | [] => [[c]]
+      | part :: more => (c :: part) :: more
+
+def isAmong (values : Array (BitVec 64)) (n : BitVec 64) : Bool := values.contains n
+
+/-- The names that together have all bits of a number. .NET goes from the largest value to the smallest, and so do the rows. None when bits are left over. -/
+def flagsIn : List (List (BitVec 16) × BitVec 64) → BitVec 64 → List (List (BitVec 16)) → Option (List (List (BitVec 16)))
+  | [], n, found => if n = 0#64 then some found else none
+  | (name, value) :: rows, n, found =>
+    if n = 0#64 then some found
+    else if value ≠ 0#64 ∧ n &&& value = value then flagsIn rows (n &&& ~~~value) (name :: found)
+    else flagsIn rows n found
+
+/-- What .NET finds for a number of an enum: its name, or for `[Flags]` the names of its parts. Empty when there is none. The values stand in their order, and each one is there once. -/
+def enumName (names : Array (BitVec 16)) (values : Array (BitVec 64)) (areFlags : Bool) (n : BitVec 64) : Array (BitVec 16) :=
+  let rows := (partsOf names.toList).zip values.toList
+  match rows.find? fun row => row.2 == n with
+  | some row => row.1.toArray
+  | none =>
+    if !areFlags then #[]
+    else if n = 0#64 then #[48#16]
+    else ((flagsIn rows.reverse n []).elim [] fun found => [44#16, 32#16].intercalate found).toArray
+
+/-- The characters that `ToString()` of an enum gives. Without a name it is the number. -/
+def enumUnits (names : Array (BitVec 16)) (values : Array (BitVec 64)) (areFlags : Bool) (n : BitVec 64) (number : Array (BitVec 16)) : Array (BitVec 16) :=
+  let name := enumName names values areFlags n
+  if name.isEmpty then number else name
+
+/-- The object that `ToString()` of an enum gives. The last number is the same one as the type below the enum has it, with its sign. -/
+def Memory.enumText (m : Memory) (type : String) (names : Array (BitVec 16)) (values : Array (BitVec 64)) (areFlags : Bool) (n wide : BitVec 64) : BitVec 64 :=
+  if isAmong values n then m.keptName type (enumName names values areFlags n)
+  else if areFlags && n == 0#64 then literal "System.Private.CoreLib" (.of #[48#16])
+  else if (enumName names values areFlags n).isEmpty then m.numberText wide
+  else m.next
+
+/-- The memory with the text of a number, which has these characters. -/
+def Memory.makeWrittenNumber (m : Memory) (n : BitVec 64) (units : Array (BitVec 16)) : Memory := if n < 300#64 then m.withText (keptNumber n) units else m.addText (.of units)
+
+/-- The memory with the text of an enum, which has these characters. -/
+def Memory.makeEnumText (m : Memory) (type : String) (names : Array (BitVec 16)) (values : Array (BitVec 64)) (areFlags : Bool) (n wide : BitVec 64) (units : Array (BitVec 16)) : Memory :=
+  if isAmong values n then m.ask.withText (m.enumText type names values areFlags n wide) units
+  else if areFlags && n == 0#64 then m.withText (m.enumText type names values areFlags n wide) units
+  else if (enumName names values areFlags n).isEmpty then m.makeWrittenNumber wide units
+  else m.addText (.of units)
+
+/-- A text without the white space in front of it and behind it. -/
+def trimmed (units : List (BitVec 16)) : List (BitVec 16) := ((units.dropWhile Unicode.isWhiteSpace).reverse.dropWhile Unicode.isWhiteSpace).reverse
+
+/-- Looks for the names of an enum in a text, with commas between them. None when one of them is not there, or when nothing stands behind the last comma. -/
+def namesIn (names : Array (BitVec 16)) (values : Array (BitVec 64)) (isAnyCase : Bool) (text : List (BitVec 16)) : Option (BitVec 64) :=
+  let rows := (partsOf names.toList).zip values.toList
+  let parts := partsOf text
+  if parts.length > 1 ∧ parts.getLast? = some [] then none
+  else parts.foldlM (init := 0#64) fun n part =>
+    (rows.find? fun row => if isAnyCase then sameLetters (trimmed part).toArray row.1.toArray else trimmed part == row.1).map fun row => n ||| row.2
+
+/-! Whole numbers out of texts. -/
+
+/-- The white space that can stand around a number. -/
+def isNumberSpace (c : BitVec 16) : Bool := c == 32#16 || 9#16 ≤ c && c ≤ 13#16
+
+def isDigit (c : BitVec 16) : Bool := 48#16 ≤ c && c ≤ 57#16
+
+/-- Whether a text begins with a sign. For .NET 11, two kinds of narrow spaces are like any other one. -/
+def beginsWithSign (isNewer : Bool) (sign units : List (BitVec 16)) : Bool :=
+  let plain := fun (c : BitVec 16) => if isNewer && (c == 160#16 || c == 8239#16) then 32#16 else c
+  !sign.isEmpty && (units.take sign.length).map plain == sign.map plain
+
+/-- The sign in front of a number: how many characters it has, and whether the number is below zero. A culture says which ones there are. `hasPlainSigns` is so when they are `+` and `-`, and `hasHyphen` when `-` can stand for another minus sign.
+.NET 11 takes the longer one of two that fit. -/
+def signOf (isNewer hasPlainSigns hasHyphen : Bool) (plus minus units : List (BitVec 16)) : Nat × Bool :=
+  if hasPlainSigns then match units with
+    | 45#16 :: _ => (1, true)
+    | 43#16 :: _ => (1, false)
+    | _ => (0, false)
+  else
+    let isHyphen := hasHyphen && units.head? == some 45#16
+    let isPlus := beginsWithSign isNewer plus units
+    let below := if beginsWithSign isNewer minus units then minus.length else if isNewer && isHyphen then 1 else 0
+    if !isNewer && isHyphen then (1, true)
+    else if isPlus && (!isNewer || below ≤ plus.length) then (plus.length, false)
+    else if below > 0 then (below, true) else (0, false)
+
+/-- Reads a whole number as .NET does it: 0 with the number and how many characters it has, 1 for a text that is none, 2 for a number that its type has not. Of the styles, 1 and 2 are for white space in front of it and behind it, and 4 is for a
+sign. With the last one of .NET 11, anything can stand behind the number. -/
+def readWhole (isNewer : Bool) (bits : BitVec 32) (isSigned : Bool) (styles : BitVec 32) (hasPlainSigns hasHyphen : Bool) (plus minus text : Array (BitVec 16)) : BitVec 32 × BitVec 64 × BitVec 32 :=
+  let units := if styles.getLsbD 0 then text.toList.dropWhile isNumberSpace else text.toList
+  let (length, isBelow) := if styles.getLsbD 2 then signOf isNewer hasPlainSigns hasHyphen plus.toList minus.toList units else (0, false)
+  let units := units.drop length
+  let digits := units.takeWhile isDigit
+  let rest := units.drop digits.length
+  let rest := if styles.getLsbD 1 then rest.dropWhile isNumberSpace else rest
+  let rest := rest.dropWhile (· == 0#16)
+  let n := digits.foldl (fun n d => 10 * n + (d.toNat - 48)) 0
+  let most := if isSigned then 2 ^ (bits.toNat - 1) - (if isBelow then 0 else 1) else if isBelow then 0 else 2 ^ bits.toNat - 1
+  if digits.isEmpty || !rest.isEmpty && !styles.msb then (1#32, 0#64, 0#32)
+  else if n > most then (2#32, 0#64, 0#32)
+  else (0#32, if isBelow then -(BitVec.ofNat 64 n) else BitVec.ofNat 64 n, BitVec.ofNat 32 (text.size - rest.length))
+
+/-- Reads a number of an enum, from its names or from digits: 0 with the number, 1 for a text that is none, 2 for digits that its type has not. -/
+def readEnum (names : Array (BitVec 16)) (values : Array (BitVec 64)) (isAnyCase : Bool) (bits : BitVec 32) (isSigned : Bool) (text : Array (BitVec 16)) : BitVec 32 × BitVec 64 :=
+  let units := text.toList.dropWhile Unicode.isWhiteSpace
+  let named := (namesIn names values isAnyCase units).elim (1#32, 0#64) fun n => (0#32, n)
+  match units with
+  | [] => (1#32, 0#64)
+  | c :: _ =>
+    if isDigit c || c == 45#16 || c == 43#16 then
+      let (status, n, _) := readWhole true bits isSigned 6#32 true false #[43#16] #[45#16] units.toArray
+      if status = 1#32 then named else (status, n)
+    else named
+
 end Dotnet

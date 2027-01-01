@@ -351,6 +351,11 @@ internal sealed class ModelRunner(CodeModels models)
         "Dotnet.binary" => UnitsOf(Low(a[0]).ToString("B", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[1]), '0')),
         "Dotnet.signed" => (long)Low(a[1]) < 0 ? (object[])[.. (object[])a[0], .. UnitsOf((0 - Low(a[1])).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0'))]
             : UnitsOf(Low(a[1]).ToString("D", CultureInfo.InvariantCulture).PadLeft((int)(uint)Low(a[2]), '0')),
+        "Dotnet.enumUnits" => UnitsOf(EnumNames.Of(EnumNames.Rows(TextOf(a[0]), a[1]), (bool)a[2], Low(a[3])) ?? TextOf(a[4])),
+        "Dotnet.isAmong" => ((object[])a[0]).Any(v => Low(v) == Low(a[1])),
+        "Dotnet.readEnum" => EnumNames.ReadEnum(EnumNames.Rows(TextOf(a[0]), a[1]), (bool)a[2], (int)Low(a[3]), (bool)a[4], TextOf(a[5])) is var (found, n) ? new object[] { (UInt128)(uint)found, (UInt128)n } : throw new InvalidOperationException(),
+        "Dotnet.readWhole" => WholeNumbers.Read((bool)a[0], (int)Low(a[1]), (bool)a[2], (uint)Low(a[3]), new WholeNumbers.Signs((bool)a[4], (bool)a[5], TextOf(a[6]), TextOf(a[7])), TextOf(a[8])) is var (status, n, length)
+            ? new object[] { (UInt128)(uint)status, (UInt128)n, (UInt128)(uint)length } : throw new InvalidOperationException(),
         "Dotnet.inCase" => UnitsOf(InCase((bool)a[0], TextOf(a[1]))),
         "Dotnet.letterInCase" => (UInt128)InCase((bool)a[0], ((char)Low(a[1])).ToString())[0],
         "Dotnet.compareUnits" => (UInt128)(uint)TextOf(a[0]).AsSpan().SequenceCompareTo(TextOf(a[1])),
