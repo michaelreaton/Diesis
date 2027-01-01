@@ -214,6 +214,18 @@ internal sealed class CodeBlocks
     /// <summary>Whether a variable of the code may still be read after the beginning of a block. Arguments come first, then locals, then the places that arguments refer to.</summary>
     public bool IsLive(int block, int variable) => _live[block][variable];
 
+    /// <summary>Whether what a variable has after an instruction may still be read.</summary>
+    public bool IsLiveAfter(int offset, int variable)
+    {
+        int first = _indexAt[offset];
+        while (!_blockAt.ContainsKey(first)) first--;
+        int block = _blockAt[first];
+        if (_liveReferred[variable] || _handlers.GetValueOrDefault(first, []).Any(h => _live[_blockAt[h]][variable])) return true;
+        foreach (CilInstruction instruction in After(offset))
+            if (VariableOf(instruction, _arguments) is var (used, writes) && used == variable) return !writes;
+        return NormalNext(block).Any(next => _live[next][variable]);
+    }
+
     /// <summary>Whether a block is where the rounds of a loop begin.</summary>
     public bool BeginsLoop(int block) => _loops.ContainsKey(block);
 

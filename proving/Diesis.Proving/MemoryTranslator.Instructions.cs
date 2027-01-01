@@ -140,6 +140,7 @@ internal sealed partial class MemoryTranslator
             if (For(_returns, Pop(state, instruction), state, ref there) is not { } returned) return;
             at = there!;
             if (MemoryCode.MakesText(_method) && returned.Kind == StackKind.Object) FinishText(returned.Single, state);
+            if (Holds) returned = Released(returned, null, state.Memory, state);
             if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), state, instruction)]);
             PassOn(returned, _returns);
         }
@@ -732,6 +733,10 @@ internal sealed partial class MemoryTranslator
         return (element.IsBytes ? PlaceAt(array, Number(0), Times(number, (ulong)element.Size), element) : PlaceAt(array, Times(number, (ulong)element.Cells.Length), Number(0), element)) with { IsInObject = true };
     }
 
+    /// <summary>Whether a place is known to be one for numbers, and not for a pointer.</summary>
+    private bool IsForNumbers(MemorySlot place)
+        => (place.Variable?.Layout ?? place.Safe ?? (place.Layout?.Type.Element is { } element && !element.Is(PrimitiveTypeCode.Void) ? _layouts.Of(element) : null)) is { IsBytes: true };
+
     /// <summary>The type of the elements that an instruction has in its own name.</summary>
     private MemoryLayout ElementOf(CilInstruction instruction) => _layouts.Of(_method.Assembly.Types.GetPrimitiveType(instruction.Operation switch
     {
@@ -947,6 +952,7 @@ internal sealed partial class MemoryTranslator
                     return;
                 }
                 MemoryLayout layout = LayoutOf(variable);
+                if (IsHeld(variable)) Release(variable, instruction, state);
                 if (_homes.ContainsKey(variable)) Store(HomeOf(state, variable), layout, value, instruction, state, ref at);
                 // A reference to a variable stays what it is as long as it is only in variables.
                 else if (value.Kind == StackKind.Place && layout.IsPlace) state.Variables[variable] = value with { Layout = layout };
@@ -1086,8 +1092,8 @@ internal sealed partial class MemoryTranslator
                     return;
                 }
                 MemorySlot into = PopPlace(state, instruction);
-                // Of a pointer the instruction says that it is a native number.
-                Store(into, MissingAt(into) is { } missing ? missing : operation == ILOpCode.Stind_i && IsPointer(value) ? _layouts.Of(_method.Assembly.Types.GetPointerType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Void))) : ElementOf(instruction), value, instruction, state, ref at);
+                // Of a pointer the instruction says that it is a native number. It becomes one where the place is for a number.
+                Store(into, MissingAt(into) is { } missing ? missing : operation == ILOpCode.Stind_i && IsPointer(value) && !IsForNumbers(into) ? _layouts.Of(_method.Assembly.Types.GetPointerType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Void))) : ElementOf(instruction), value, instruction, state, ref at);
                 return;
             }
             case ILOpCode.Cpblk or ILOpCode.Initblk:

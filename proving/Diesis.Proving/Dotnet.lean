@@ -3150,6 +3150,10 @@ def Memory.finishText (m : Memory) (text : BitVec 64) : Memory :=
 and does not know its class. Nothing can prove it. -/
 opaque InterfacesByClass : Prop
 
+/-- In every call that a theorem speaks about, an address ends with what makes it good. Who is given a place by `ref` can keep its address, and use it in a later call. Who has a pointer to an object that `fixed` holds can use it after the `fixed`,
+when the collector has moved the object. This says that nobody does either. A model has this in its name `.when` where it gives somebody such a pointer, or says of a place that a later call leaves it as it is. Nothing can prove it. -/
+opaque AddressesEnd : Prop
+
 /-- The memory when nobody knows what some cells of an object have in them. Each still has something of its kind. -/
 def Memory.forgetSome (m : Memory) (object first count : BitVec 64) : Memory :=
   { m.ask with objects := fun o => if o = object then { m.objects o with cells := fun c =>

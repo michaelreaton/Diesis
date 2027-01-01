@@ -521,7 +521,7 @@ internal sealed partial class MemoryTranslator
         MoveWhatStays(_root);
         MethodTranslator.OrderParameters(_root);
         HandNamesOn();
-        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), HasLongVectors = _conditions.Contains(ConditionKind.LongVectors), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), AsksForInterfaces = _conditions.Contains(ConditionKind.InterfacesByClass), VariablesOfFrame = [.. _homes.Where(h => !_rows.ContainsKey(h.Key)).Select(h => (h.Value, LayoutOf(h.Key).Cells.Length))], StartedTypes = _started, Notes = _notes };
+        return new MethodModel(_method, parameters, ModelType.EndOf(_result), _root, [.. parameters.Select(static p => (ModelValue?)p)], [], false, false, [], []) { IsInMemory = true, GivenBackToPool = _givenBack, IsForOneThread = _conditions.Contains(ConditionKind.OneThread), RentsArrays = _conditions.Contains(ConditionKind.ReturnedArrays), PassesStructs = _conditions.Contains(ConditionKind.StructsApart), KeepsOperands = _conditions.Contains(ConditionKind.OperandsKept), HasLongVectors = _conditions.Contains(ConditionKind.LongVectors), AsksCulture = _conditions.Contains(ConditionKind.PlainCulture), AsksForInterfaces = _conditions.Contains(ConditionKind.InterfacesByClass), ShowsAddresses = _conditions.Contains(ConditionKind.AddressesEnd), VariablesOfFrame = [.. _homes.Where(h => !_rows.ContainsKey(h.Key)).Select(h => (h.Value, LayoutOf(h.Key).Cells.Length))], StartedTypes = _started, Notes = _notes };
     }
 
     private NotModeledException Refuse(string construct, CilInstruction instruction)
@@ -765,6 +765,7 @@ internal sealed partial class MemoryTranslator
                 case LeafKind.Place:
                     ModelValue whole = Of("readPlace", memory, on, own);
                     for (int k = 0; k < 3; k++) leaves[i + k] = _values.Part(whole, k);
+                    if (layout.TypeOf(i) is { } type && IsPointer(type)) _readAsPointer.Add(leaves[i]!);
                     i += 2;
                     break;
                 default:
@@ -817,6 +818,7 @@ internal sealed partial class MemoryTranslator
         }
         if (!Ask(state, place, layout, ref at)) return false;
         (ModelValue on, ModelValue cell, ModelValue offset) = (place.Leaves[0]!, place.Leaves[1]!, place.Leaves[2]!);
+        if (Holds || !IsOfMethod(on, state)) AskForEnd(layout, leaves, state);
         for (int i = 0; i < leaves.Length; i++)
         {
             MemoryLeaf leaf = layout.Leaves[i];
@@ -1568,6 +1570,7 @@ internal sealed partial class MemoryTranslator
             for (int i = 0; i < ways.Length; i++) arguments[i].Add(given[i]);
             if (ways.All(IsNew)) _new.Add(parameter);
             if (ways.All(_fixed.Contains)) _fixed.Add(parameter);
+            if (ways[0].Type == ModelType.Bits64 && ways.Select((w, i) => StaysAlways(w, states[i])).All(static s => s)) _readAsPointer.Add(parameter);
             if (ways[0].Type == ModelType.Bits64 && ways.Select((w, i) => IsException(w, states[i])).All(static e => e)) _exceptions.Add(parameter);
             if (OneClass(ways, states) is { } known) classes = classes.SetItem(parameter, isForRounds ? ClosedOf(known) : known);
             return isBool ? _values.FromBool(parameter) : parameter;

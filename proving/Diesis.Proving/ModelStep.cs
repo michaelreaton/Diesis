@@ -201,6 +201,9 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>The types of what the call is given, when these are not the ones of the parameters of its method. A call for a type that is not known is given the place of its struct.</summary>
     public IReadOnlyList<CilType>? GivenTypes { get; init; }
 
+    /// <summary>Whether it is only said of something that the call cannot have changed it because nobody kept its address, when another call was given a reference to it before.</summary>
+    public bool EndsAddresses { get; set; }
+
     /// <summary>What the call cannot have changed, though nobody knows all that it does.</summary>
     public IReadOnlyList<UntouchedCells> Untouched { get; set; } = [];
 

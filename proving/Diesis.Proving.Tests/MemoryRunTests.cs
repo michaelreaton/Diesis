@@ -62,7 +62,7 @@ public class MemoryRunTests
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
             foreach (string type in new[] { "Repeated", "Layouts", "LampOfText", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Machine", "Ends", "Square", "Strip", "Calls", "Conditions", "Locked", "Written",
-                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "TakenForAnother", "TornWords", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+                "Threads", "Tasks", "Asked", "Counter", "DelegatesAsValues", "CastsAndArrays", "InterfacesAsked", "Handles", "LeftToProcessor", "Instructions", "TooLong", "OwnTypes", "Lifetimes", "TakenForAnother", "TornWords", "TakenByType" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         // Such a model is about processors where these vectors have 32 bytes.
         if (System.Numerics.Vector<byte>.Count == 32)
             foreach (bool optimized in new[] { true, false }) data.Add(optimized, "Diesis.Samples.Memory.LongVectors");
@@ -288,6 +288,33 @@ public class MemoryRunTests
             Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
         });
 
+    /// <summary>The collector can move an object as soon as no <c>fixed</c> holds it. Where a pointer to it leads from then on, nobody knows.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Nothing_is_known_of_a_pointer_behind_the_fixed_that_held_its_object(bool optimized)
+        => WithSamples("Diesis.Samples.Memory", optimized, static (library, assembly, _) =>
+        {
+            // It is the address that the object had then.
+            Assert.All(MethodsOf(assembly, "Diesis.Samples.Memory.AfterFixed"), static m => Assert.Contains("addressOf", OwnTextOf(m), StringComparison.Ordinal));
+            Assert.All(MethodsOf(assembly, "Diesis.Samples.Memory.Lifetimes").Where(static m => !m.Name.Contains("Number", StringComparison.Ordinal) && m.Name != "PutAddress"), static m => Assert.DoesNotContain("addressOf", OwnTextOf(m), StringComparison.Ordinal));
+            Assert.All(MethodsOf(assembly, "Diesis.Samples.Memory.NotCleared"), static m => Assert.Contains(EndsIn(m), static e => e.Contains("an array with pointers that .NET does not clear", StringComparison.Ordinal)));
+        });
+
+    /// <summary>Whoever gets a pointer can have it for longer than the object stays where it is. Of a null pointer, a number, and a pointer that somebody had before, the method adds nothing to that.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_method_that_gives_a_pointer_away_asks_that_nobody_uses_it_for_too_long(bool optimized)
+        => WithSamples("Diesis.Samples.Memory", optimized, static (library, assembly, _) =>
+        {
+            string[] asking = [.. MethodsOf(assembly, "Diesis.Samples.Memory.GivenAway").Where(static m => CodeModels.WithConditionsOf(CodeModels.InMemoryOf(m)).ShowsAddresses).Select(static m => m.Name).Order(StringComparer.Ordinal)];
+            Assert.Equal(["Given", "InAField"], asking);
+            var models = new CodeModels();
+            models.AddInMemory(MethodsOf(assembly, "Diesis.Samples.Memory.GivenAway").Single(static m => m.Name == "Given"));
+            Assert.Contains("(_ended : Dotnet.AddressesEnd)", models.Write(), StringComparison.Ordinal);
+        });
+
     /// <summary>.NET copies a struct in pieces, also one with references. A place that is read after it was written to has something else in it than before.</summary>
     [Fact]
     public void Nobody_knows_what_a_struct_with_references_has_after_a_copy_partly_over_itself()
@@ -299,6 +326,9 @@ public class MemoryRunTests
 
     /// <summary>The model of a method in Lean, without what it calls.</summary>
     private static string OwnTextOf(CilMethod method) => string.Concat(ModelWriter.Write(CodeModels.InMemoryOf(method)).Select(static d => d.Write()));
+
+    private static string[] EndsIn(CilMethod method)
+        => [.. CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(m))).Where(static c => c.IsRest).Select(static c => c.Unknown!)];
 
     /// <summary>.NET puts an object that is no exception into an exception of its own, when the assembly says so, and that is what a <c>catch</c> gets. No code of C# throws one.</summary>
     [Fact]

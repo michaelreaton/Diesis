@@ -144,7 +144,8 @@ Of the memory at the beginning:
 - **A private field has in it what the code puts there.** When only its own class can write to a field, the model knows which classes the objects in it have, and so which method a virtual call on one of them runs. Reflection and `Unsafe` could put something else there, and no model speaks about that.
 - The program runs on a computer with 64 bits that has the lowest byte first, with the `System.Private.CoreLib` that Diesis has read. Its own code is a part of the models, so another version of .NET can give another model, and a proof is checked again then.
 - **The static constructors have run.** .NET runs one at the first use of a type. Where the code does not tell that it ends, and that nobody else sees what it does, the condition `Dotnet.StartedType "Shop.Prices"` says that it has.
-- A pointer that the method is given leads into an object, or right behind it, or is null.
+- A pointer that the method is given leads into an object, or right behind it, or is null, and the object stays where it is as long as the method runs.
+- A `ref` to a struct with references in it leads to a place that .NET keeps for such a struct. A struct without references can lie anywhere in the bytes of an object.
 - There is enough memory and enough stack.
 
 Of what happens beside the call, by conditions that a theorem has to name:
@@ -158,6 +159,8 @@ Of what happens beside the call, by conditions that a theorem has to name:
   object of an unknown class for an interface has this condition, and so has code that puts such an object into an array of an interface. Where a method makes such an object itself, its model ends at the question.
 - `Dotnet.PlainCulture`: the culture of the thread is one of .NET and not of a class that somebody has derived from `CultureInfo`, and what .NET keeps of a culture was asked for before.
 - `Dotnet.LongVectors`: a `Vector<T>` has 32 bytes.
+- `Dotnet.AddressesEnd`: an address ends with what makes it good. Whoever is given a place by `ref` does not use its address in a later call, and whoever has a pointer to an object that `fixed` holds does not use it after the `fixed`. A model asks for it
+  where the method puts such a pointer into a field or gives it back, and where it says of a place that a later call leaves it as it is. Where the method itself uses a pointer after the `fixed`, its model ends.
 
 A model with conditions is `Compiled.Shop.Cart.Add.inMemory.when`, and takes them as its last arguments. Nothing can prove them.
 

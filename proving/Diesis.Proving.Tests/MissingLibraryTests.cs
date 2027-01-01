@@ -103,6 +103,14 @@ public class MissingLibraryTests
             Assert.All(calls.Where(static c => c.Who == Decider.Name), static c => Assert.Equal(c.Call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) ? null : $"what {Missing} does, whose file is not there", c.Call.Asks));
         });
 
+    /// <summary>A method that gets a reference can keep the address behind it. That a later call leaves the variable as it is can only be said when nobody does so.</summary>
+    [Theory]
+    [InlineData("Reached.BesideAnother", true)]
+    [InlineData("KeptThere.ByAReference", false)]
+    [InlineData("Reached.ReadTwice", false)]
+    public void What_a_later_call_leaves_as_it_is_asks_that_nobody_kept_an_address(string method, bool isAsked)
+        => WithSamples(optimized: true, isThere: false, (_, assembly, _) => Assert.Equal(isAsked, CodeModels.WithConditionsOf(CodeModels.InMemoryOf(Assert.Single(CodeModels.Find(assembly, Here + "." + method)))).ShowsAddresses));
+
     /// <summary>Such a method can start a thread, whatever it is given.</summary>
     [Theory]
     [InlineData("FromElsewhere.TwiceOf")]

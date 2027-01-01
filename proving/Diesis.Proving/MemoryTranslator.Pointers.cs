@@ -187,8 +187,82 @@ internal sealed partial class MemoryTranslator
         return PointerTo(address, state);
     }
 
+    /// <summary>The objects behind pointers that were read from a place, and what such pointers become behind a choice. Whoever wrote one there had to ask how long it is good.</summary>
+    private readonly HashSet<ModelValue> _readAsPointer = [];
+
+    private bool? _holds;
+
+    /// <summary>Whether the method holds an object with <c>fixed</c> anywhere. Without that, no pointer in it is good for a shorter time than the method runs.</summary>
+    private bool Holds => _holds ??= Enumerable.Range(0, _code.Variables.Count).Any(IsHeld);
+
+    /// <summary>
+    /// Whether it is known that what a pointer leads to stays where it is, however long somebody has the pointer: it leads to nothing, to variables, to a block of the system or to data of a library, it is a number, or it was read from a place.
+    /// Any other can lead to an object that only a <c>fixed</c> holds, here or in a method that calls this one.
+    /// </summary>
+    private bool StaysAlways(ModelValue on, MemoryState state)
+        => (on.IsLiteral && on.Literal == 0) || IsOfMethod(on, state) || _ofSystem.Contains(on) || _readAsPointer.Contains(on) || (on.Operation == ModelOperation.Select && StaysAlways(on.Arguments[1], state) && StaysAlways(on.Arguments[2], state))
+            || (on.Operation == ModelOperation.Calculate && RealFunction.All[(int)on.Literal].Name == "Dotnet.dataOf")
+            || (on is { Operation: ModelOperation.Part, Arguments: [{ Operation: ModelOperation.Calculate } place] } && RealFunction.All[(int)place.Literal].Name == "Dotnet.Memory.placeAt");
+
+    /// <summary>Where the pointers in a value stand among its parts. A reference is none: the collector follows it.</summary>
+    private static IEnumerable<int> PointersIn(MemorySlot value)
+    {
+        if (value.Variable is not null || value.Known is not null) yield break;
+        if (value.Kind == StackKind.Place)
+        {
+            if (IsPointer(value) && value.Leaves[0] is not null) yield return 0;
+            yield break;
+        }
+        if (value.Layout is not { } layout) yield break;
+        for (int i = 0; i < layout.Leaves.Length; i++)
+        {
+            if (layout.Leaves[i].Kind != LeafKind.Place) continue;
+            if (value.Leaves[i] is not null && (layout.TypeOf(i) is not { } type || IsPointer(type))) yield return i;
+            i += 2;
+        }
+    }
+
+    /// <summary>Asks that nobody uses a pointer for too long that is put into an object.</summary>
+    private void AskForEnd(MemoryLayout layout, ModelValue?[] leaves, MemoryState state)
+    {
+        if (!_conditions.Contains(ConditionKind.AddressesEnd) && PointersIn(new MemorySlot(layout.IsPlace ? StackKind.Place : StackKind.Struct, leaves) { Layout = layout }).Any(i => !StaysAlways(leaves[i]!, state))) _conditions.Add(ConditionKind.AddressesEnd);
+    }
+
+    /// <summary>A value behind the end of a <c>fixed</c>. Each pointer to an object that is not held any more is an address from then on, and nobody knows where it leads: the collector may move the object at any time.</summary>
+    /// <param name="value">The value.</param>
+    /// <param name="held">The variable that lets go of its object, or null when all of them do.</param>
+    /// <param name="before">The memory in which the addresses are asked for.</param>
+    /// <param name="state">What there is.</param>
+    private MemorySlot Released(MemorySlot value, int? held, ModelValue before, MemoryState state)
+    {
+        foreach (int i in PointersIn(value))
+        {
+            ModelValue on = value.Leaves[i]!;
+            if (IsStillThere(on)) continue;
+            if (state.Memory == before) state.Memory = Of("ask", before);
+            MemorySlot address = PointerTo(Plus(Of("addressOf", before, on, value.Leaves[i + 1]!), value.Leaves[i + 2]!), state);
+            value = value with { Leaves = [.. value.Leaves[..i], .. address.Leaves, .. value.Leaves[(i + 3)..]], Moved = null, Safe = null };
+        }
+        return value;
+
+        // With an empty array, `fixed` gives a null pointer.
+        bool IsStillThere(ModelValue on)
+            => _fixed.Contains(on) || StaysAlways(on, state) || (on.Operation == ModelOperation.Select && IsStillThere(on.Arguments[1]) && IsStillThere(on.Arguments[2]))
+                || (held is not null && state.Variables.Where((v, k) => k != held && IsHeld(k) && v is { Variable: null, Leaves: [{ } other, ..] } && other == on).Any());
+    }
+
+    /// <summary>The same for everything that the code can still use.</summary>
+    private void Release(int held, CilInstruction instruction, MemoryState state)
+    {
+        if (state.Variables[held] is not { Variable: null, Leaves: [{ } there, ..] } || (there.IsLiteral && there.Literal == 0)) return;
+        ModelValue before = state.Memory;
+        for (int i = 0; i < state.Variables.Length; i++)
+            if (!IsHeld(i) && state.Variables[i] is { } value && PointersIn(value).Any() && _blocks.IsLiveAfter(instruction.Offset, i)) state.Variables[i] = Released(value, held, before, state);
+        for (int i = 0; i < state.Stack.Count; i++) state.Stack[i] = Released(state.Stack[i], held, before, state);
+    }
+
     /// <summary>Whether what a variable leads to stays where it is, as long as the variable has it.</summary>
-    private bool IsHeld(int variable) => _code.Variables[variable].Type.Text.StartsWith("pinned ", System.StringComparison.Ordinal);
+    private bool IsHeld(int variable) => _code.Variables[variable].IsHeld;
 
     // ---- vectors --------------------------------------------------------------------------
 

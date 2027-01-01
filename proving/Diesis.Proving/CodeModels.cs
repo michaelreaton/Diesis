@@ -164,6 +164,7 @@ internal sealed class CodeModels
             HasLongVectors = all.Any(static m => m.HasLongVectors),
             AsksCulture = all.Any(static m => m.AsksCulture),
             AsksForInterfaces = all.Any(static m => m.AsksForInterfaces),
+            ShowsAddresses = all.Any(static m => m.ShowsAddresses || InMemoryCallsOf(m).Any(static c => c.EndsAddresses)),
             StartedTypes = StartedTypesOf(model.Method),
         };
     }

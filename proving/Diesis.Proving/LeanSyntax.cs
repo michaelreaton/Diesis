@@ -766,6 +766,9 @@ internal static class LeanSyntax
     /// <summary>That the class of an object says which interfaces it has.</summary>
     public static LeanTerm InterfacesByClass { get; } = LeanTerm.Const("Dotnet.InterfacesByClass");
 
+    /// <summary>That nobody uses an address longer than what it leads to is sure to be there.</summary>
+    public static LeanTerm AddressesEnd { get; } = LeanTerm.Const("Dotnet.AddressesEnd");
+
     /// <summary>That the static constructor of a type has ended.</summary>
     public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
 
@@ -844,6 +847,7 @@ internal static class LeanSyntax
         yield return LongVectors;
         yield return PlainCulture;
         yield return InterfacesByClass;
+        yield return AddressesEnd;
         yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");

@@ -13,7 +13,11 @@ namespace Diesis.Proving;
 /// <param name="Name">Its name, if the file has one.</param>
 /// <param name="Type">Its type.</param>
 /// <param name="IsZero">Whether .NET clears it before the method begins.</param>
-internal sealed record MemoryVariable(string? Name, CilType Type, bool IsZero);
+internal sealed record MemoryVariable(string? Name, CilType Type, bool IsZero)
+{
+    /// <summary>Whether what the variable leads to stays where it is, as long as the variable has it: C# makes such a one for each <c>fixed</c>.</summary>
+    public bool IsHeld => Type.Text.StartsWith("pinned ", System.StringComparison.Ordinal);
+}
 
 /// <summary>Where an instruction comes from: the method that has it, and its place there.</summary>
 internal readonly record struct CodeOrigin(CilMethod Method, int Offset);
@@ -740,13 +744,26 @@ internal sealed partial class MemoryCode
     private void PutBody(CilMethod called, int first, CodeOrigin origin, List<CilMethod> around)
     {
         var ends = new List<int>();
+        int own = _variables.Count;
         around.Add(called);
-        Add(called, first, _variables.Count, ends, around);
+        Add(called, first, own, ends, around);
         around.RemoveAt(around.Count - 1);
         // A return goes on behind the last instruction. There is always one more, so that something stands there.
         foreach (int jump in ends) _code[jump] = _code[jump] with { Operand = _next };
         if (MakesText(called)) Write(origin, ILOpCode.Ckfinite, GivesText);
         else Write(origin, ILOpCode.Nop, 0);
+        // With the method, its `fixed` ends. C# lets go of the object there itself, but not where a `return` stands in it.
+        for (int i = own; i < _variables.Count; i++)
+        {
+            if (!_variables[i].IsHeld) continue;
+            if (MemoryLayouts.Unmarked(_variables[i].Type).IsPlace)
+            {
+                Write(origin, ILOpCode.Ldc_i4_0, 0);
+                Write(origin, ILOpCode.Conv_u, 0);
+            }
+            else Write(origin, ILOpCode.Ldnull, 0);
+            Write(origin, ILOpCode.Stloc, i);
+        }
     }
 
     /// <summary>The operand with which <c>ckfinite</c> stands for the end of a method of .NET in the place of its call, when it gives back a text that it has made.</summary>
