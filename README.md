@@ -12,6 +12,7 @@
 [![AI and agents welcome](docs/images/badge-agents.svg)](#ai-is-welcome-here)
 [![Sponsor Diesis](docs/images/badge-sponsor.svg)](https://github.com/sponsors/michaelreaton)
 
+**[Proof Driven Development](#proof-driven-development)** ·
 **[Prove a C# method](#prove-a-c-method)** ·
 **[Bugs it found](#bugs-found-with-diesis)** ·
 **[Progress](#what-it-can-read)** ·
@@ -43,6 +44,37 @@ Diesis is two things in one tool: **a prover for C# methods**, and the **indepen
 > [!IMPORTANT]
 > Please update to 2.2.0. Versions 2.0.0 to 2.1.1 can accept a proof of `False` from a large file made for it, [when several workers check it](docs/changes.md#changes-in-220),
 > and some of their models of C# methods did not say what .NET does. Versions before 1.7.4 accept [other invalid files made by hand](docs/changes.md#changes-in-171).
+
+<a id="proof-driven-development"></a>
+
+## Proof Driven Development, for the C# you already have
+
+**Red, green, QED.** In Test Driven Development you write an example, see it fail, and make it pass. In Proof Driven
+Development you write a rule, a machine looks for an input that breaks it, and you are done when there is a proof
+that no such input exists.
+
+| | With tests | With proofs |
+|---|---|---|
+| **Say what is right** | An example: 12 cents become 10 | A rule, in C#: every amount goes to the nearest five cents |
+| **Red** | The example fails | Diesis names an input that breaks the rule: `int.MinValue` |
+| **Green** | The examples pass | A proof for every input, and two kernels have checked it |
+| **Change it later** | Run the examples again | The proof counts only for the compiled code that it was made for, and `dotnet test` notices the change |
+
+The Diesis way of doing it has four rules:
+
+1. **Start with one method.** Your language, your project and `dotnet test` stay as they are. Nothing is rewritten.
+2. **Prove what runs.** The proof is about the compiled method, not about its source or a copy in another language.
+3. **Take nobody's word.** You or an AI agent may write the code, the rule and the proof. Two kernels that share no
+   code check the proof, and a person reads the rule.
+4. **A test leaves last.** Diesis lists the methods of yours that an old test calls, and the test stays until a proof speaks
+   about each of them.
+
+A proof of the wrong rule proves the wrong thing, so read the rule as you would read a test. And Diesis cannot read
+most methods of a large program yet. It says which, and [we count how far we are](#what-it-can-read).
+
+<sub>The name is not ours. Ben Goodspeed [used it in 2015](https://arxiv.org/abs/1512.02102) for programs with dependent types, and
+Microsoft Research [uses it for Rust](https://www.microsoft.com/en-us/research/blog/formally-verifying-agent-written-full-stack-web-apps-with-pdd-kit/)
+since November 2026. This is our way of doing it in C#.</sub>
 
 <a id="is-your-c-method-right-for-every-input"></a>
 
