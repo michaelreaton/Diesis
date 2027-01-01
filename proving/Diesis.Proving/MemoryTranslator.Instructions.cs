@@ -647,9 +647,8 @@ internal sealed partial class MemoryTranslator
     {
         if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] }]) return;
         (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
-        _notes.Fields.TryAdd(number, (assembly, handle, owner));
+        _notes.Add(number, AccessBy(instruction, FieldLayout(instruction), 0));
         ClassesGiven.Answer answer = assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments);
-        if (answer.IsKnown && _notes.Classes.TryAdd(number, answer.Classes) && answer.Codes.Length > 0) _notes.Codes.TryAdd(number, answer.Codes);
         NoteClass(number, answer, [], state);
         NoteSealed(state.Stack[^1], state);
     }
@@ -840,8 +839,12 @@ internal sealed partial class MemoryTranslator
                 return;
 
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
-                PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
+            {
+                ModelValue number = PopObject(state, instruction);
+                CilType type = _code.TypeAt(instruction)!;
+                PushBool(state, type.IsAnyArray ? IsArray(state, number, type, instruction) : IsExactly(state, number, type, instruction));
                 return;
+            }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsOfThatClass:
             {
                 ModelValue number = PopObject(state, instruction);

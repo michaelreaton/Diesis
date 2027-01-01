@@ -49,6 +49,17 @@ internal static class WhoDecidesSamples
         int Size();
     }
 
+    public class Drawn
+    {
+        public int Lines = 1;
+    }
+
+    /// <summary>Anybody can derive from it.</summary>
+    public class Figure : Drawn
+    {
+        public virtual int Sides() => Lines;
+    }
+
     /// <summary>What it is for an object is seen only where the text is made, in .NET.</summary>
     internal sealed class Named(string name)
     {
@@ -185,6 +196,17 @@ internal static class WhoDecidesSamples
         public string Say() => of.Say() + of.Say();
     }
 
+    /// <summary>It has a field of the same name and in the same place as the next one, but always with the same in it.</summary>
+    public sealed class Fixed
+    {
+        internal readonly ISay Of = new Spoken();
+    }
+
+    public sealed class Quoted(ISay of)
+    {
+        internal readonly ISay Of = of;
+    }
+
     /// <summary>A tree, of which only the last branch has something.</summary>
     public sealed class Branch
     {
@@ -298,10 +320,21 @@ internal static class WhoDecidesSamples
     /// <summary>The object that decides came from outside.</summary>
     internal static class ByCaller
     {
+        /// <summary>An object behind the class above can be a figure.</summary>
+        public static int OfClassAbove(Drawn one) => ByNobody.SidesOf(one);
+
+        /// <summary>A figure that a caller has written can be a shape as well.</summary>
+        public static int OfShapeThatIsFigure(IShape one) => ByNobody.SidesOf(one);
+
         /// <summary>The hash of a text is made by .NET, with a number that it draws once.</summary>
         public static int OfNames(Dictionary<string, IShape> shapes) => shapes["a"].Corners();
 
         public static int OfArgument(IShape shape) => shape.Corners();
+
+        /// <summary>The method that is called asks for two classes that have a field of this name, and one of them has always the same in it.</summary>
+        public static string OfFieldOfOneName(Quoted one) => ByNobody.Quote(one);
+
+        public static string OfFieldOfOneNameBack(Quoted one, int which) => ByNobody.QuoteBack(one, which);
 
         public static int OfAnotherMethod(IShape shape) => Loop(shape, 3);
 
@@ -437,12 +470,38 @@ internal static class WhoDecidesSamples
         /// <summary>What is spoken is no echo, for which the other method asks as well, and which would say what somebody else says.</summary>
         public static string OfSealedSaid(Spoken one, int times) => Said(one, times);
 
+        public static string OfFixedQuote(Fixed one) => Quote(one);
+
+        public static string OfFixedQuoteBack(Fixed one, int which) => QuoteBack(one, which);
+
+        /// <summary>A cast gives the object itself, so that what is read from the one field and from the other is one value.</summary>
+        internal static string QuoteBack(object one, int which) => which == 1 ? ((Quoted)one).Of.Say() : which == 2 ? ((Fixed)one).Of.Say() : which == 3 ? ((Quoted)one).Of.Say() + "!" : "";
+
+        internal static string Quote(object one) => one is Fixed fixedOne ? fixedOne.Of.Say() : one is Quoted quoted ? quoted.Of.Say() : "";
+
         internal static string Said(ISay one, int times)
         {
             string all = "";
             for (int i = 0; i < times; i++) all += one.Say();
             return all;
         }
+
+        /// <summary>A <c>uint[]</c> can stand there as well, and it does the same.</summary>
+        public static int OfArray(int[] all) => Total(all);
+
+        /// <summary>A list of a class that a caller has written can have a <c>Count</c> of its own, but it is no figure.</summary>
+        public static int OfOtherClass(List<int> all) => SidesOf(all);
+
+        public static int OfArrayAsObject(int[] all) => SidesOf(all);
+
+        internal static int Total(IEnumerable<int> all)
+        {
+            int sum = 0;
+            foreach (int one in all) sum += one;
+            return sum;
+        }
+
+        internal static int SidesOf(object one) => one is Figure figure ? figure.Sides() : 0;
 
         public static string OfTexts(List<string> texts) => string.Concat((object)texts[0], "!");
 

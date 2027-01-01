@@ -93,6 +93,8 @@ internal static class ArrayAsListSamples
         return ((IList<int>)(object)all)[0] + (int)(all[1] >> 28);
     }
 
+    public static int SumOfOtherSign() => CloserModelsReceivers.Sum((int[])(object)new uint[] { uint.MaxValue, 7, 1 });
+
     /// <summary>An array of whole numbers stands for one of the same numbers with a sign or without. To .NET a <c>bool</c> and a <c>char</c> are none, and a <c>nint</c> is no <c>long</c>.</summary>
     public static int StandsForNumbers()
     {
@@ -116,6 +118,25 @@ internal static class ArrayAsListSamples
     }
 
     public static int CountsAsCollection() => ((ICollection)new string[3]).Count;
+
+    /// <summary>An array with two dimensions has the older interfaces as well.</summary>
+    public static int CountsWithTwoSides()
+    {
+        object all = new int[2, 3];
+        return ((ICollection)all).Count;
+    }
+
+    public static int IsOfWhatWithTwoSides()
+    {
+        object all = new int[2, 3];
+        return (all is ICollection ? 1 : 0) + (all is IList ? 2 : 0) + (all is System.Array ? 4 : 0) + (all is ICollection<int> ? 8 : 0) + (all is int[] ? 16 : 0) + (all is System.ICloneable ? 32 : 0) + (all is string ? 64 : 0);
+    }
+
+    public static int CountsOfOneWithTwoSides(bool isFlat)
+    {
+        object all = isFlat ? new int[4] : new int[2, 3];
+        return all is ICollection some ? some.Count : -1;
+    }
 }
 
 /// <summary>What an array does behind the older interfaces, and what it says of itself. That is in the runtime and not in code that can be read, so a model can only say that it does not know it.</summary>

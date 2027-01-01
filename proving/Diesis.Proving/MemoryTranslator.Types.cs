@@ -129,6 +129,18 @@ internal sealed partial class MemoryTranslator
         }
     }
 
+    /// <summary>Whether an object is an array, whatever it is an array of.</summary>
+    /// <param name="state">What is known here.</param>
+    /// <param name="number">The object.</param>
+    /// <param name="usual">The array that is most often there. For this one the model says itself that it is one.</param>
+    /// <param name="instruction">The instruction.</param>
+    private ModelValue IsArray(MemoryState state, ModelValue number, CilType usual, CilInstruction instruction) => ExactOf(number, state) switch
+    {
+        { IsAnyArray: true } => _values.True,
+        { Kind: CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive } => _values.False,
+        _ => Of("isKind", WithoutWrites(state.Memory), number, NameIn(CoreType("System.Array"), instruction), _values.Names(!AnyClass.IsIn(usual) && _method.Assembly.Library.NameOf(usual) is { } name ? [name] : []), _values.Names([])),
+    };
+
     /// <summary>Whether an object is of a type or of one below it. It is not null.</summary>
     private ModelValue IsKind(MemoryState state, ModelValue number, CilType type, CilInstruction instruction)
     {
@@ -139,7 +151,11 @@ internal sealed partial class MemoryTranslator
             if (IsBelow(exact, type)) return _values.True;
             if (!CanBe(exact, type)) return _values.False;
         }
-        if (ExactOf(number, state) is { } array && IsArrayLike(array, type)) return _values.True;
+        if (exact is { IsAnyArray: true })
+        {
+            if (IsArrayLike(exact, type)) return _values.True;
+            if (type.Kind is CilTypeKind.Named or CilTypeKind.Generic && !CanBe(exact, type)) return _values.False;
+        }
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a cast to a type with a question mark", instruction);
         ModelValue memory = WithoutWrites(state.Memory);
         ModelValue name = NameIn(type, instruction);
@@ -176,7 +192,7 @@ internal sealed partial class MemoryTranslator
     }
 
     /// <summary>Whether a type is an interface, or stands for one that nobody knows here.</summary>
-    private static bool CanBeInterface(CilType type)
+    public static bool CanBeInterface(CilType type)
     {
         if (type.Kind == CilTypeKind.AnyClass) return true;
         if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return false;
@@ -228,18 +244,18 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Whether a class can be another one, or derived from it, or have it as an interface. What an object of the class can be is asked with <see cref="CanBe"/>.</summary>
     public static bool MayBeBelow(CilType type, CilType above)
-        => type.Kind == CilTypeKind.Array ? MayBeArray(above) : type.Kind == CilTypeKind.AnyClass || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
+        => type.IsAnyArray ? MayBeArray(type, above) : type.Kind == CilTypeKind.AnyClass || above.Kind == CilTypeKind.AnyClass || IsBelow(type, above) || HasUnknownAbove(type) || (IsNamed(type, above) && ThatFit(type, above).Any());
 
     /// <summary>
     /// Whether an array can stand behind a type. Each array is derived from <c>System.Array</c> and has its interfaces, and those of the collections with <c>T</c> for its elements, which the code of .NET does not say. It can have them for
-    /// other elements as well, as <c>IList&lt;uint&gt;</c> for an <c>int[]</c>.
+    /// other elements as well, as <c>IList&lt;uint&gt;</c> for an <c>int[]</c>. One with more dimensions has none of the collections with a <c>T</c>.
     /// </summary>
-    private static bool MayBeArray(CilType above) => above switch
+    private static bool MayBeArray(CilType type, CilType above) => above switch
     {
         { Kind: CilTypeKind.Named, Assembly: { } from } => from.Library.Load("System.Private.CoreLib") is var core && core.TryFindType("System.Array", out TypeDefinitionHandle array)
             && from.Resolve(above.Handle) is var (assembly, handle) && (assembly.IsMissing || AllAbove(core.Types.GetTypeFromDefinition(core.Metadata, array, (byte)SignatureTypeKind.Class), core).Any(a => a.Home == (assembly, handle))),
-        { Kind: CilTypeKind.Generic, Element: { } declared } => declared.Text is "System.Collections.Generic.IList`1" or "System.Collections.Generic.ICollection`1" or "System.Collections.Generic.IEnumerable`1"
-            or "System.Collections.Generic.IReadOnlyList`1" or "System.Collections.Generic.IReadOnlyCollection`1" || declared.Assembly!.Resolve(declared.Handle).Assembly.IsMissing,
+        { Kind: CilTypeKind.Generic, Element: { } declared } => (type.Dimensions == 0 && declared.Text is "System.Collections.Generic.IList`1" or "System.Collections.Generic.ICollection`1" or "System.Collections.Generic.IEnumerable`1"
+            or "System.Collections.Generic.IReadOnlyList`1" or "System.Collections.Generic.IReadOnlyCollection`1") || declared.Assembly!.Resolve(declared.Handle).Assembly.IsMissing,
         // `string` and the numbers are none.
         { Kind: CilTypeKind.Primitive } => above.Is(PrimitiveTypeCode.Object),
         _ => true,

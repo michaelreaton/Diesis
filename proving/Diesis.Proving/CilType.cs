@@ -65,6 +65,9 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>For an array that is not of the kind <see cref="CilTypeKind.Array"/>, how many dimensions it has. One is another type than <c>T[]</c>: its numbers may begin anywhere, and C# has no word for it.</summary>
     public int Dimensions { get; init; }
 
+    /// <summary>Whether it is an array, with one dimension or with more.</summary>
+    public bool IsAnyArray => Kind == CilTypeKind.Array || Dimensions > 0;
+
     public ImmutableArray<CilType> Arguments { get; init; } = [];
 
     /// <summary>For a function pointer, what the code behind it takes, and then what it gives. For .NET two of them are one type when these are the same, whatever marks as <c>in</c> say.</summary>
