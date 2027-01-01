@@ -36,7 +36,9 @@ internal static partial class CodeTypes
                     string wish = LeanNames.Own(name);
                     if (ReservedNames.Contains(wish)) throw new NotModeledException("a name that is taken");
                     if (!names.Add(wish) && !names.Add(wish += "_of_" + LeanNames.Part(WithoutNumbers(home.NameOf(type))[(home.NameOf(type).LastIndexOf('.') + 1)..]))) throw new NotModeledException("a name that is taken");
-                    int mark = model.CanBeNull ? MarkFor(home.NullMarkOf(getter), declared) : 0;
+                    int mark = model.CanBeNull ? MarkFor(home.SaidOfNull(getter), declared) : 0;
+                    // Any class can stand behind the interface. So in code that says nothing, there is no reason why it is never null.
+                    if (mark == 0 && model.CanBeNull && declared.Kind != CilTypeKind.Other) mark = 2;
                     fields.Add(new ModelField(wish, mark == 2 ? ModelType.OptionalOf(model) : model, gives) { Getter = (home, getter, CilContext.KeyOf(of)), IsReadOnly = true, IsNeverNull = mark == 1 });
                 }
                 catch (NotModeledException problem)

@@ -71,6 +71,12 @@ The newest come first. Lines about speed are explained in [performance](performa
   `shelf.Books.Position.X = values[i]` and with a `ref` to a field ([dotnet/runtime#125124](https://github.com/dotnet/runtime/issues/125124) and [125343](https://github.com/dotnet/runtime/issues/125343), repaired in
   .NET 11). Such a method is refused now when the object may be null, on every machine and version, and also when its methods, properties or lambdas do the same. [The guide](../proving/docs/compiled-code.md) says how to
   write it so that it has a model. Without null, or when nothing else can fail, nothing changes.
+- **Null in code without `#nullable`: a theorem about such code can need one more case.** Code with `#nullable` switched off does not say what may be null. Up to 2.3.0 a model took every field of it for never null, and the guide
+  said so. So the model of `int Count() => _prices.Length;` gave a number, where .NET throws a `NullReferenceException` for an object that was made with `new Cart(null)`. Now a field of such code may be null, unless the code of its
+  assembly gives a reason that it never is: nobody else can write to it, and every constructor and method writes something that is there, as in `_prices = prices ?? throw new ArgumentNullException();`. A parameter of such code may
+  be null when the code asks about it: `a == null ? -1 : a.Length` had the model `a.size`, and has both answers now. A property of an interface may be null, too. In a model the field or parameter is an `Option` then, with `none`
+  for null. The test `CodeProofs` names the methods that you have to state again, and [the guide](../proving/docs/compiled-code.md#a-field-that-may-be-null) shows how a theorem says that a field is there. Code with `#nullable`
+  switched on does not change.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
@@ -91,9 +97,7 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 - An `out` struct that is filled field by field, as the code for vectors and matrices does it: `result.X = left.X + right.X; result.Y = …`. Where `result` could
   be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
   can be filled like that also in a method with `SkipLocalsInit`.
-- Null in code without `#nullable`. When the code of an assembly shows that a field may be null, because it asks, writes null there, or has a constructor that
-  can end without a write to the field, a model has both cases. The null may come from a method of the same assembly. A call that hands over null, as in `Print(order, null)`, is about a model of the method with a case for it,
-  also where C# says that the parameter is never null.
+- Null in code without `#nullable`, see above. And a call that hands over null, as in `Print(order, null)`, is about a model of the method with a case for it, also where C# says that the parameter is never null.
 
 **Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
 file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,

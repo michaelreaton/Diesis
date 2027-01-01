@@ -452,6 +452,39 @@ the place that hands the array out: a property that gives it, `Array.Resize(ref 
 Reflection and `Unsafe` can break this rule as they can break every other one of C#. An `[UnsafeAccessor]` can too, and Diesis looks for one in the whole program. An attribute can invite them: a field with one that is not for the compiler or for tools, such as `[JsonInclude]`, does not
 count, and neither do the fields of a class that has such an attribute or `[Serializable]`.
 
+### A field that may be null
+
+```csharp
+public class Cart
+{
+    private readonly int[] _prices;
+    public Cart(int[] prices) { _prices = prices; }
+    public int Count() => _prices.Length;
+}
+```
+
+In code without `#nullable`, anybody can write `new Cart(null)`, and then `Count` throws. So the field is an `Option` in the model, and there is a case for null:
+
+```lean
+def Compiled.Shop.Cart.Count (self : Compiled.Shop.Cart) : Dotnet.Outcome (BitVec 32) :=
+  if self._prices.isNone then .throws .nullReference
+  else .value (BitVec.ofNat 32 (self._prices.getD #[]).size)
+```
+
+Up to version 2.3.0 the field was an array in the model, and the theorem was `Cart.Count cart = .value (BitVec.ofNat 32 cart._prices.size)`. Now it says for which carts that is so. It can name what is in the field, or speak about a cart that somebody has made of an array:
+
+```lean
+theorem count_when_there (cart : Cart) (prices : Array (BitVec 32)) (there : cart._prices = some prices) :
+    Cart.Count cart = .value (BitVec.ofNat 32 prices.size) := by
+  simp [Cart.Count, there]
+
+theorem count_of_new (prices : Array (BitVec 32)) :
+    (Cart.new prices).returns fun cart => Cart.Count cart = .value (BitVec.ofNat 32 prices.size) := by
+  simp [Cart.new, Cart.Count]
+```
+
+Or the code says it: with `_prices = prices ?? throw new ArgumentNullException(nameof(prices));` no cart without prices is ever finished, the field is an array in the model, and the first theorem needs no condition. With `#nullable` switched on, C# says it.
+
 ### An object behind an interface
 
 `static long Fee(IRules rules, long amount) => rules.IsSale ? 0 : Math.Min(amount, rules.Limit);` can do anything, because the class behind `IRules` can. What its model has for `rules` is a structure with
@@ -629,18 +662,22 @@ Also assumed:
 **3. What a caller does.** A model speaks about calls like these, and about no others:
 
 - An array, a list or an object that is handed in is not null, except for a parameter that C# writes with a `?` or with `[AllowNull]`: `int[]? values`. A model has both cases for that one, and a theorem has to deal with null. In code without `#nullable` the
-  compiled method does not say which parameters may be null. Then a model speaks about calls without null only, and so it does for a function (`Func<int, int>?`), for `ref` and `out`, and for a parameter without a `?` that a caller gives `null!`.
+  compiled method does not say which parameters may be null. Then a model has the case for null when the code asks about the parameter, as in `a == null`, `a?.Length` or `ArgumentNullException.ThrowIfNull(a)`: in the method itself, in a lambda in it,
+  or in a method of the same assembly to which it hands the parameter. A model without that case speaks about calls without null only. `static int Length(int[] a) => a.Length;` throws a `NullReferenceException` for null, and its model does not say so.
+  It is the same for a function (`Func<int, int>?`), for `ref` and `out`, and for a parameter without a `?` that a caller gives `null!`. And a question is not seen behind a call that may be of another method, or in another library.
   A call inside of the code that hands over null there, or something that may be null, is about another model of the same method, which has a case for null: `Shop.LengthOf_null_at_values`. It is refused where the method keeps the null in a field of which C# says that it has none, or calls itself with it.
 - No element of an array that is an array or an object is null, and no field is, except a field that C# writes with a `?`, one for which `[AllowNull]` or `[MaybeNull]` stands at the field, its property or an accessor,
   and the field of a property whose getter does more with the word `field` than give it, `Rates => field ??= Load()`, or whose setter does not put something new there on each way, `set { if (value.Length > 0) field = value; }` or `set => field = value ?? field`.
   A model has both cases for such a field. In code that has `#nullable` switched on, a field without the `?` counts as never null, and a test of it has the answer that it is there. That is what C# says, but a
   caller can break it with `null!`, and so can code in which `#nullable` is switched off. One case leaves no trace in the compiled file: `[AllowNull]` at a property without a setter, which a constructor may give null. And C# does not warn when a constructor
   calls a method or property that reads a field before the constructor has filled it: `Item = Get(); _other = new();` with `Item Get() => _other`. No model speaks about an object that has null in such a field.
-- A field in code without `#nullable` may be null when the code of its assembly shows it in one of three ways: somewhere it is asked whether it is null, null is written to it, or a constructor can end without having written to it. The null may go through variables, also into a `catch` or a `finally` and out of it, through
-  a parameter for which the assembly hands it over, `Order() : this(null)`, and through what a method of the assembly gives back: `_items = Find(name)` with `return null` in `Find`, or `_items = Same(null)` with `Same(x) => x`. Then a model has both cases. Null is not seen that comes out of an array, another field, a delegate or a struct that nobody has filled,
-  from a method that is called through an interface or overrides another one, through `out` or `ref`, as in `TryFind(name, out _items)`, from `as` or `default(T)`, as in `_items = value as int[]`, from another assembly, or behind a call of a function pointer.
-  A question in another method, `IsMissing(_items)`, is not seen either. For every other field of such code, a model speaks about objects in which it is there.
-  The same holds for private fields of an assembly that has the marks of `#nullable` only for what others can see, as those of .NET do. A question whether what a property of an interface gives is null is refused in such code.
+- A field in code without `#nullable` may be null unless the code of its assembly gives a reason that it never is. There is a reason when no other assembly can write to the field, and every method that does writes something that is there: a new
+  object, a text of the code, `this`, what a question or a use has shown to be there, as in `items ?? throw new ArgumentNullException()`, another such field, an argument when only code of the assembly calls the method and hands over something
+  that is there, or the result of a method that gives only such values. The constructor has to fill the field on every way, and before other code can see the object: before it puts `this` somewhere, hands it on, calls a `virtual` method or a
+  method that reads the field, and when the class has a finalizer, before anything can throw. Everything else is no reason: an element of an array, `as`, `default(T)`, what comes back through `ref`, what a delegate, an interface, a `virtual`
+  method or another library gives. And a field about which the code asks, `_items == null`, may be null whatever the reasons are. A model has both cases for a field that may be null, and [a theorem can say that it is there](#a-field-that-may-be-null).
+  Another assembly can write to what is `public`, to what is `protected` in a class that it can derive from, and with `InternalsVisibleTo` to what is `internal`. Nobody writes null to a field with a reason by reflection or by `unsafe` code.
+  The same holds for private fields of an assembly that has the marks of `#nullable` only for what others can see, as those of .NET do. What a property of an interface in such code gives may always be null.
 - Of some objects C# does not say whether they can be missing: a field whose type is a type parameter (`Pair<Item?>` and `Pair<Item>` are the same type in a compiled file),
   an element of an array or a list. A question whether such an object is there is refused, also when a property, a method, a local function, a `ref`, `in` or `out` or another object hands it on before somebody asks: `x is null`, `x?.Name`, `x ?? y`, `ArgumentNullException.ThrowIfNull(x)`.
   It is refused as well to put one where null has a case of its own: into a field or parameter with a `?`, or beside a `return null`. Without such a question, a model speaks about calls in which the object is there.

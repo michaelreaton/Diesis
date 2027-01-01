@@ -1103,9 +1103,9 @@ public sealed class HandWrittenCodeTests
             // It has a body, and nothing in it.
             other.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator();
             TypeBuilder user = module.DefineType("User");
-            FieldBuilder items = user.DefineField("Items", typeof(int[]), FieldAttributes.Public);
-            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int[])]);
-            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, items), OpCodes.Ret]);
+            FieldBuilder items = user.DefineField("Items", typeof(int[]), FieldAttributes.Private);
+            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Newarr, typeof(int)), (OpCodes.Stfld, items), OpCodes.Ret]);
             // No constructor, whatever its name says.
             Method(user, ".ctor", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []);
             Method(user, "Length", MethodAttributes.Public, typeof(int), [], OpCodes.Ldarg_0, (OpCodes.Ldfld, items), OpCodes.Ldlen, OpCodes.Conv_I4);

@@ -75,7 +75,7 @@ public class CompiledCodeTests
     private const string Texts = "Diesis.Samples.Payment.new Diesis.Samples.Payment.Plus Diesis.Samples.Payment.IsIn Diesis.Samples.Label Diesis.Samples.Named Diesis.Samples.Texts Diesis.Samples.Refused.OfText Diesis.Samples.Refused.Text";
 
     /// <summary>Fields and results that may be null.</summary>
-    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir Diesis.Samples.HandedNull";
+    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir Diesis.Samples.HandedNull Diesis.Samples.OldParameters.Questions";
 
     /// <summary>Objects of any type that are tested for one, as in <c>Equals(object)</c>.</summary>
     private const string OfOneType = "Diesis.Samples.Mark Diesis.Samples.Badge Diesis.Samples.Tested";

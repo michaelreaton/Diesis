@@ -1231,13 +1231,16 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         var written = new bool[names.Length];
         var marked = new bool[names.Length];
         var onlyRead = new bool[names.Length];
+        // A parameter needs no entry of its own in the file.
+        int all = Assembly.SaidOfNull(Definition);
+        for (int i = 0; i < names.Length; i++) marked[i] = MayBeNull(i, all);
         foreach (ParameterHandle handle in Definition.GetParameters())
         {
             Parameter parameter = Assembly.Metadata.GetParameter(handle);
             if (parameter.SequenceNumber >= 1 && parameter.SequenceNumber <= names.Length)
                 written[parameter.SequenceNumber - 1] = (parameter.Attributes & (ParameterAttributes.Out | ParameterAttributes.In)) == ParameterAttributes.Out;
             if (parameter.SequenceNumber >= 1 && parameter.SequenceNumber <= names.Length)
-                marked[parameter.SequenceNumber - 1] = Assembly.NullMarkOf(parameter, Definition) == 2 && !LeavesOutNull;
+                marked[parameter.SequenceNumber - 1] = MayBeNull(parameter.SequenceNumber - 1, Assembly.NullMarkOf(parameter, Definition));
             if (parameter.SequenceNumber >= 1 && parameter.SequenceNumber <= names.Length && Signature.ParameterTypes[parameter.SequenceNumber - 1].IsPlace)
                 onlyRead[parameter.SequenceNumber - 1] = Assembly.HasAttribute(parameter.GetCustomAttributes(), "System.Runtime.CompilerServices.IsReadOnlyAttribute")
                     || Assembly.HasAttribute(parameter.GetCustomAttributes(), "System.Runtime.CompilerServices.RequiresLocationAttribute");
@@ -1253,6 +1256,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         TypeDefinitionHandle type = DeclaringType;
         CilType self = Assembly.Types.GetTypeFromDefinition(Assembly.Metadata, type, 0);
         return [new CodeParameter("self", On is { } below ? below : Context.OfType.Count == 0 ? self : Assembly.Types.GetGenericInstantiation(self, [.. Context.OfType]), true, IsConstructor) { IsThis = true, Way = CodeTypes.IsStruct(Assembly, type) ? ParameterWay.Ref : ParameterWay.Value }, .. own];
+
+        // Code without `#nullable` says nothing about its parameters. It may ask.
+        bool MayBeNull(int number, int said) => (said == 2 || (said == 0 && Signature.ParameterTypes[number] is { IsReference: true, IsPlace: false } && Assembly.Nulls.Asks(Handle, number + (IsStatic ? 0 : 1)))) && !LeavesOutNull;
 
         // In place of a delegate, the object that it runs its method on.
         CodeParameter ObjectOf(CodeFunction function, string? name)

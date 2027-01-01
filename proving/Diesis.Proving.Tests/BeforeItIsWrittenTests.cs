@@ -151,6 +151,8 @@ public class BeforeItIsWrittenTests
         => KeptDelegateTests.Check(null, isBack ? "Dotnet.loop (fun (_ : Unit) =>" : ".value (BitVec.ofNat 32 x1.Numbers.size)", module =>
         {
             TypeBuilder shelf = KeptDelegateTests.Class(module, "Shelf", false), user = KeptDelegateTests.Class(module, "User", false);
+            // As C# writes it where `#nullable` is switched on and no type has a `?`.
+            shelf.SetCustomAttribute(new CustomAttributeBuilder(typeof(NullableContextAttribute).GetConstructor([typeof(byte)])!, [(byte)1]));
             FieldBuilder numbers = shelf.DefineField("Numbers", typeof(int[]), FieldAttributes.Public);
             MethodBuilder give = shelf.DefineMethod("get_Given", MethodAttributes.Public, typeof(int[]), Type.EmptyTypes);
             ILGenerator code = give.GetILGenerator();

@@ -504,17 +504,18 @@ internal sealed class LoadedTypes
             return access != (other & MethodAttributes.MemberAccessMask) && !(home != assembly && access == MethodAttributes.Family && (other & MethodAttributes.MemberAccessMask) == MethodAttributes.FamORAssem);
         }
         return false;
+    }
 
-        static MethodAttributes? FinalizerIn(CodeAssembly home, TypeDefinition type)
+    /// <summary>The attributes of the finalizer that a class has itself. Null when it has none.</summary>
+    internal static MethodAttributes? FinalizerIn(CodeAssembly home, TypeDefinition type)
+    {
+        foreach (MethodDefinitionHandle handle in type.GetMethods())
         {
-            foreach (MethodDefinitionHandle handle in type.GetMethods())
-            {
-                MethodDefinition method = home.Metadata.GetMethodDefinition(handle);
-                if ((method.Attributes & MethodAttributes.Virtual) != 0 && home.Metadata.StringComparer.Equals(method.Name, "Finalize")
-                    && home.Declared(handle).Signature is { ParameterTypes.Length: 0, GenericParameterCount: 0 } signature && signature.ReturnType.Is(PrimitiveTypeCode.Void)) return method.Attributes;
-            }
-            return null;
+            MethodDefinition method = home.Metadata.GetMethodDefinition(handle);
+            if ((method.Attributes & MethodAttributes.Virtual) != 0 && home.Metadata.StringComparer.Equals(method.Name, "Finalize")
+                && home.Declared(handle).Signature is { ParameterTypes.Length: 0, GenericParameterCount: 0 } signature && signature.ReturnType.Is(PrimitiveTypeCode.Void)) return method.Attributes;
         }
+        return null;
     }
 
     private static bool IsOnlyForVariables(CilType type) => type.IsPlace || type.Is(PrimitiveTypeCode.TypedReference) || (DefinitionOf(type) is var (assembly, handle) && CodeTypes.IsRefStruct(assembly, handle));
