@@ -292,19 +292,24 @@ internal static unsafe class OneMemorySamples
         return one.First + one.Last + one.Bytes[at & 1023] + one.Bytes[(at + 1) & 1023];
     }
 
-    /// <summary>It is short, but has a variable that no model has on its stack. It begins anew in each round.</summary>
-    public static int SumOfALargeOne(int value, int at)
+    private static int FillsALargeOne(Large* one, int value, int at)
     {
-        Large one = default;
-        one.First += value;
-        one.Bytes[at & 1023] += (byte)value;
-        return one.First + one.Bytes[at & 1023] + one.Last;
+        one->First = value;
+        one->Bytes[at & 1023] = (byte)(value + 1);
+        return one->First + one->Bytes[at & 1023];
+    }
+
+    /// <summary>It is as short as what stands in the place of its call, but has a variable that no model has on its stack.</summary>
+    public static int HasALargeOne(int value, int at)
+    {
+        Large one;
+        return FillsALargeOne(&one, value, at);
     }
 
     public static int UsesALargeOneThere(int value, int at)
     {
         int sum = 0;
-        for (int i = 0; i < 3; i++) sum += SumOfALargeOne(value + i, at);
+        for (int i = 0; i < 3; i++) sum += HasALargeOne(value + i, at);
         return sum;
     }
 
@@ -1107,6 +1112,22 @@ internal static unsafe class OneMemorySamples
     public static ref ObjectLast PlaceOfElement(ObjectLast[] all, int i) => ref all[i];
 
     public static ref long PlaceOfNumberInElement(ObjectLast[] all, int i) => ref all[i].Number;
+
+    // ---- delegates as objects ---------------------------------------------------------------
+
+    private sealed class Adder(int by)
+    {
+        public int Add(int n) => n + by;
+    }
+
+    /// <summary>.NET has more in a delegate than a model, and in other places. So nobody knows what its own code finds there.</summary>
+    public static bool TargetOfADelegate(int by)
+    {
+        var one = new Adder(by);
+        return ReferenceEquals(((Func<int, int>)one.Add).Target, one);
+    }
+
+    public static bool HasADelegateOneMethod(int by) => ((Func<int, int>)new Adder(by).Add).HasSingleTarget;
 
     public static object? OnlyOne(Only one, object? other)
     {

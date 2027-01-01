@@ -62,6 +62,8 @@ public sealed class OneMemoryTests : IDisposable
         [nameof(OneMemorySamples.WritesThree)] = "a value says itself how it is written",
         [nameof(OneMemorySamples.ReadsSmall)] = "an expression tree is made by many methods of .NET",
         [nameof(OneMemorySamples.GoesAnywhere)] = "a jump into the middle of a loop",
+        [nameof(OneMemorySamples.TargetOfADelegate)] = ".NET has more in a delegate than a model",
+        [nameof(OneMemorySamples.HasADelegateOneMethod)] = "the same for the methods that it calls",
         [nameof(OneMemorySamples.ThrowsAboutAType)] = "the name of a type",
         [nameof(OneMemorySamples.NamerOf)] = "each object says itself what its name is",
         [nameof(OneMemorySamples.HasTheSameHash)] = "the hash code of a type",

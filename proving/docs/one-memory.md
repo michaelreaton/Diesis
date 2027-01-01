@@ -30,7 +30,7 @@ def Compiled.Shop.Cart.Add.inMemory (m : Dotnet.Memory) («this» : BitVec 64) (
 | a struct without references | bytes, each field where .NET puts it |
 | a text | one cell with two bytes for each character, and a zero behind the last |
 | a number, an enum or a `bool` in a field | a cell with its bytes |
-| a delegate | the object that it calls the method on, and the method |
+| a delegate | the object that it calls the method on, and the method. .NET keeps more there, so what reads it, such as `Target`, is a call that nobody knows |
 | a row of objects on the stack, such as `ReadOnlySpan<object> all = [a, b, c]` | an array of its own, which goes when the method ends |
 | the static fields of a type | an object, `Dotnet.staticsOf "Shop.Cart"` |
 | a `readonly` static field | the number or the text that the code gives it, or else `Dotnet.onceSet "Shop.Cart" cell`: always the same object, of which the model knows the class when the static constructor makes it |
