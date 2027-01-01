@@ -2157,4 +2157,18 @@ def Memory.threadNumber (m : Memory) : BitVec 32 := m.read32 (staticsOf "the run
 /-- The object that a static constructor has made for a `readonly` field of its type, by the cell of the field. Nobody writes there later, so it is always the same one. -/
 opaque onceSet (type : String) (cell : BitVec 64) : BitVec 64
 
+/-- .NET copies a struct in pieces. Between its two places it can leave out the variables that the code names, the parameters and the results of small methods. So where a struct was read from one place, went through one of these, and is written to
+a place that lies partly over the first one, the copy is not what was read. This says that no struct does that. Only code with `Unsafe`, `MemoryMarshal` or pointers can do it, and where a method copies directly the model knows it itself. A model
+has this in its name `.when` where it does not know from where a struct comes. Nothing can prove it. -/
+opaque StructsApart : Prop
+
+/-- The memory after a struct was copied from one place to another, when the two may lie partly over each other. .NET copies a struct in pieces, and has then written to bytes that it reads later. So nobody knows what the copy has where it
+was read from bytes that belong to both. -/
+def Memory.overlaid (m : Memory) (object cell offset source cell' offset' size : BitVec 64) : Memory :=
+  if object = source ∧ cell = cell' ∧ offset ≠ offset' then
+    if (offset - offset').ult size then m.forget object cell (offset + (offset - offset')) (size - (offset - offset'))
+    else if (offset' - offset).ult size then m.forget object cell offset (size - (offset' - offset))
+    else m
+  else m
+
 end Dotnet

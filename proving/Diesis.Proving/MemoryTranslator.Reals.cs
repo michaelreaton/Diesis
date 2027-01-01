@@ -57,7 +57,8 @@ internal sealed partial class MemoryTranslator
         ModelValue?[] leaves = t.Narrow(call.Given[0], from, call.Instruction);
         if (from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset))))
         {
-            Push(state, t.OnStack(to, leaves, call.Instruction));
+            // It is the same value under another name, and .NET copies it from where it was.
+            Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = call.Given[0].Source is { } source && source != ValueSource.Own ? source with { Slot = null } : call.Given[0].Source });
             return;
         }
         if (!from.IsBytes || !to.IsBytes || from.Size != to.Size || from.Size > 16 || !from.Gaps.IsEmpty || leaves.Contains(null)) throw t.Refuse("the bytes of a value as one of another type", call.Instruction);
