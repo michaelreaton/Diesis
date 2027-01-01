@@ -35,6 +35,7 @@ internal static unsafe class Pointers
     public static void Block(byte[] a, byte with, int count) { if (count > 0 && count <= a.Length) Unsafe.InitBlockUnaligned(ref a[0], with, (uint)count); }
     public static void Overlap(byte[] a, int from, int to, int count) => Buffer.BlockCopy(a, from, a, to, count);
     public static int Pinned(int[] all) { GCHandle handle = GCHandle.Alloc(all, GCHandleType.Pinned); try { return all.Length == 0 ? 0 : *(int*)handle.AddrOfPinnedObject(); } finally { handle.Free(); } }
+    public static bool IsSomewhere(int n) => (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref n) > 4096;
     public static ref int Null() => ref Unsafe.NullRef<int>();
     public static bool IsNullPlace(bool isNull) { int own = 1; ref int at = ref isNull ? ref Null() : ref own; return Unsafe.IsNullRef(ref at); }
 }

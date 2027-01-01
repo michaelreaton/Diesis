@@ -676,6 +676,29 @@ internal static class KeptPlaceSamples
 /// <summary>Calls of a method in which something runs that nobody knows.</summary>
 internal static class UnknownInsideSamples
 {
+    /// <summary>It is given a number and gives a text, which depends on the culture. That can be a class of the program.</summary>
+    public static int LengthAsText(Half number) => number.ToString().Length;
+
+    public struct Two
+    {
+        public long First;
+        public long Second;
+    }
+
+    /// <summary>Nobody gets the array when a struct is copied into it, wherever that was before.</summary>
+    public static long KeepsACopyOfAStruct(ref Two given, Action act)
+    {
+        var own = new Two[1];
+        own[0] = given;
+        act();
+        return own[0].First + own[0].Second;
+    }
+
+    /// <summary>Nobody knows where the code outside has read the struct.</summary>
+    public static void PutsWhatItGets(Func<Two> make, Two[] all) => all[0] = make();
+
+    public static void PutsWhatItMakes(long number, Two[] all) => all[0] = new Two { First = number, Second = 1 };
+
     public static int KeepsItsOwnBesideAMethod(Action act, int n)
     {
         int[] own = [n, 2];

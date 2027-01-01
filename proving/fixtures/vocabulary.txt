@@ -241,6 +241,7 @@ Dotnet.Memory.keepCells
 Dotnet.Memory.length
 Dotnet.Memory.newHandle
 Dotnet.Memory.next
+Dotnet.Memory.overlaid
 Dotnet.Memory.placeAt
 Dotnet.Memory.pop
 Dotnet.Memory.push
@@ -348,6 +349,7 @@ Dotnet.SteadyProperties
 Dotnet.Step
 Dotnet.Step.done
 Dotnet.Step.next
+Dotnet.StructsApart
 Dotnet.Text
 Dotnet.Text.isNull
 Dotnet.Text.null

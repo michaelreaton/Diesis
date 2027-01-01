@@ -163,6 +163,9 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
     /// <summary>The places of the models that a run has come to which ended as the method did.</summary>
     public HashSet<StepPlace> Reached { get; } = [];
 
+    /// <summary>The places at which a model said that it is lost.</summary>
+    public HashSet<StepPlace> LostAt { get; } = [];
+
     /// <summary>Compares a method with its model on inputs that nobody chose.</summary>
     /// <param name="method">The method. It has a model, and so has all that it calls.</param>
     /// <param name="inputs">How many.</param>
@@ -303,6 +306,7 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             if (run.End.Memory is null)
             {
                 lost++;
+                LostAt.UnionWith(run.Reached.Where(static p => p.Step is ReturnStep { Result.Operation: ModelOperation.EndLost }));
                 continue;
             }
             if (run.End.Memory.Asked > 0)

@@ -197,11 +197,13 @@ internal sealed partial class MemoryTranslator
         // For a type parameter that is a class there is nothing to do.
         if (layout.IsObject) return;
         if (type.Element?.Text == "System.Nullable`1") throw Refuse("a value with a question mark as an object", instruction);
-        ModelValue[] leaves = Written(Narrow(Pop(state, instruction), layout, instruction), instruction);
+        MemorySlot value = Pop(state, instruction);
+        ModelValue[] leaves = Written(Narrow(value, layout, instruction), instruction);
+        PassOn(value, layout);
         ModelValue made = New(state);
         IsOfClass(made, type, state);
         state.Memory = Of("addObject", state.Memory, NameIn(type, instruction), _values.Cells(MemoryLayout.TextOf(layout.Cells)));
-        Write(state, PlaceAt(made, Number(0), Number(0), layout), layout, leaves, instruction, ref at);
+        Write(state, PlaceAt(made, Number(0), Number(0), layout), layout, leaves, ValueSource.Own, instruction, ref at);
         Push(state, OnObject(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object), made));
     }
 
@@ -220,7 +222,7 @@ internal sealed partial class MemoryTranslator
         // .NET takes an enum for its number and the other way round, and throws for anything else.
         ModelValue isOne = Of("isOf", WithoutWrites(state.Memory), number, NameIn(type, instruction));
         if (!Require(isOne, ref at, static (t, _, there) => there.Step = new ReturnStep(t._values.EndLost(t._result)), state)) return;
-        MemorySlot place = PlaceAt(number, Number(0), Number(0), layout);
+        MemorySlot place = PlaceAt(number, Number(0), Number(0), layout) with { IsInObject = true };
         if (instruction.Operation == ILOpCode.Unbox) Push(state, place);
         else Load(place, layout, instruction, state, ref at);
     }

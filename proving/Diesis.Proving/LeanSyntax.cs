@@ -733,6 +733,9 @@ internal static class LeanSyntax
     /// <summary>That nobody uses an array any more that was given back to a pool.</summary>
     public static LeanTerm ReturnedArraysRest { get; } = LeanTerm.Const("Dotnet.ReturnedArraysRest");
 
+    /// <summary>That no struct is copied partly over itself on a way that a model does not show.</summary>
+    public static LeanTerm StructsApart { get; } = LeanTerm.Const("Dotnet.StructsApart");
+
     /// <summary>That the static constructor of a type has ended.</summary>
     public static LeanTerm StartedType(string type) => LeanTerm.Apply(LeanTerm.Const("Dotnet.StartedType"), LeanTerm.Text(type));
 
@@ -800,6 +803,7 @@ internal static class LeanSyntax
         yield return BigIntegersFit;
         yield return OneThread;
         yield return ReturnedArraysRest;
+        yield return StructsApart;
         yield return StartedType("");
         yield return UsualKeys;
         yield return ExactClass("");

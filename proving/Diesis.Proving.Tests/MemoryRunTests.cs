@@ -37,7 +37,7 @@ public class MemoryRunTests
     {
         var data = new TheoryData<bool, string>();
         foreach (bool optimized in new[] { true, false })
-            foreach (string type in new[] { "Layouts", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "OfDotnet", "Shared", "Pools", "Lanes", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
+            foreach (string type in new[] { "Layouts", "Names", "Node", "Leaf", "Twig", "TwoWays", "Pointers", "Copies", "OfDotnet", "Shared", "Pools", "Lanes", "Ends", "Square", "Strip", "Calls" }) data.Add(optimized, "Diesis.Samples.Memory." + type);
         return data;
     }
 
@@ -73,6 +73,21 @@ public class MemoryRunTests
         // Most inputs lead to something that can be compared.
         Assert.InRange(compared, 60, int.MaxValue);
     }
+
+    /// <summary>A model knows where a copy goes that the method makes itself. Where the struct comes from somebody else, or goes to somebody else, it asks for what it cannot see.</summary>
+    [Fact]
+    public void A_struct_that_goes_through_a_call_asks_that_no_copy_lies_partly_over_another()
+        => WithSamples("Diesis.Samples.Memory", true, static (library, assembly, _) =>
+        {
+            string[] asking = [.. MethodsOf(assembly, "Diesis.Samples.Memory.Copies").Where(static m => CodeModels.InMemoryOf(m).PassesStructs).Select(static m => m.Name).Order(StringComparer.Ordinal)];
+            Assert.Equal(["At", "ByLongMethod", "ByLongParameter", "ReadChecked", "WriteChecked"], asking);
+            CilMethod direct = MethodsOf(assembly, "Diesis.Samples.Memory.Copies").Single(static m => m.Name == "Direct"), passing = MethodsOf(assembly, "Diesis.Samples.Memory.Copies").Single(static m => m.Name == "ByLongMethod");
+            var models = new CodeModels();
+            Assert.EndsWith(".inMemory", models.AddInMemory(direct), StringComparison.Ordinal);
+            Assert.EndsWith(".inMemory.when", models.AddInMemory(passing), StringComparison.Ordinal);
+            Assert.Contains("overlaid", models.Write(), StringComparison.Ordinal);
+            Assert.Contains("(_whole : Dotnet.StructsApart)", models.Write(), StringComparison.Ordinal);
+        });
 
     private static CilMethod[] MethodsOf(CodeAssembly assembly, string type)
         => [.. assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == type).SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Address != 0 && !m.IsMadeByCompiler)

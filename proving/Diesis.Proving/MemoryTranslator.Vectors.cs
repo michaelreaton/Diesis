@@ -206,7 +206,7 @@ internal sealed partial class MemoryTranslator
                     ModelValue[] all = t.Widened(c, 0);
                     MemoryLayout two = t.LayoutOf(c.Method.Signature.ReturnType, c.Instruction);
                     if (two.Leaves.Length != all.Length || two.Leaves.Any(static l => l.Width != 64)) throw t.Refuse($"the method {c.Method.Display}", c.Instruction);
-                    Push(s, t.OnStack(two, all, c.Instruction));
+                    Push(s, t.OnStack(two, all, c.Instruction) with { Source = ValueSource.Own });
                 };
             case "Narrow" when count == 2 && areAlike && result is { } shorter && shorter.Blocks == of.Blocks && 2 * shorter.Lane.Width == of.Lane.Width:
                 return static (MemoryTranslator t, MemoryCall c, MemoryState s, ref StepPlace? _) =>
@@ -389,7 +389,7 @@ internal sealed partial class MemoryTranslator
     private void PushVector(MemoryCall call, MemoryState state, Func<int, ModelValue> block)
     {
         MemoryLayout layout = LayoutOf(call.Method.Signature.ReturnType, call.Instruction);
-        Push(state, OnStack(layout, [.. Enumerable.Range(0, layout.Leaves.Length).Select(block)], call.Instruction));
+        Push(state, OnStack(layout, [.. Enumerable.Range(0, layout.Leaves.Length).Select(block)], call.Instruction) with { Source = ValueSource.Own });
     }
 
     private void PushBlocks(MemoryCall call, MemoryState state, BlockMeaning block)
@@ -645,6 +645,6 @@ internal sealed partial class MemoryTranslator
     {
         MemoryLayout layout = LayoutOf(call.Method.Signature.ReturnType, call.Instruction);
         if (layout.Leaves is not [{ Name: "Item1" } one, { Name: "Item2" } two] || one.Width != first.Type.Width || two.Width != second.Type.Width) throw Refuse($"the method {call.Method.Display}", call.Instruction);
-        Push(state, OnStack(layout, [first, second], call.Instruction));
+        Push(state, OnStack(layout, [first, second], call.Instruction) with { Source = ValueSource.Own });
     }
 }
