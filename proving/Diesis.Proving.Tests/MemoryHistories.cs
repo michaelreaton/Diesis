@@ -75,9 +75,6 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         }
     }
 
-    /// <summary>Whether the bytes that nobody knows are zeros for the one who answers, too. Otherwise a history writes to them before it asks for them.</summary>
-    public bool HasUnknown { get; init; }
-
     private static readonly string[] s_layouts = ["4", "8 o", "o p 16", "o", "p", "1 o 2", "4=3735928559 o 8=258"];
 
     private void Change()
@@ -114,17 +111,6 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                 Do("fill", on, cell, offset, ulong.MaxValue >> (int)(64 - (8 * size)) & (ulong)random.NextInt64(long.MinValue, long.MaxValue), size, count / size);
                 break;
             }
-            case 23 when Bytes(1) is var (on, cell, to, count) && random.Next((int)(to + count)) is var from:
-            {
-                ulong size = Math.Min(count, to + count - (ulong)from), by = to - (ulong)from;
-                Do("fill", on, cell, 0UL, (ulong)random.Next(1, 256), 1UL, to + count);
-                Do("overlaid", on, cell, to, random.Next(5) == 0 ? on + 1 : on, cell, (ulong)from, size);
-                // What was read behind the first byte that the copy had written already, in the one direction or in the other.
-                if (!HasUnknown && by != 0 && by < size) Do("clear", on, cell, to + by, size - by);
-                if (!HasUnknown && by != 0 && 0 - by < size) Do("clear", on, cell, to, size + by);
-                for (ulong i = 0; i < size; i++) Tell("read8", on, cell, to + i);
-                break;
-            }
             case 21 when Array() is var (on, type, cells, each): Do("clearCells", on, 0UL, (ulong)(random.Next(cells.Length / each + 1) * each), new Cells(LayoutOf(type))); break;
             case 22 when Array() is var (on, type, cells, each):
             {
@@ -145,11 +131,21 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                     _ => Do("tellName", "X.A.F"),
                 };
                 break;
-            case 27 when Bytes(1) is var (on, cell, offset, count) && Bytes(1) is var (from, there, begin, most):
+            case 27 when Bytes(1) is var (on, cell, last, rest):
             {
-                // A struct that was copied to where it was, or beside that place, is known. What lies partly over itself is not, and is not asked here.
-                ulong size = Math.Min(count, most), apart = Math.Max(offset, begin) - Math.Min(offset, begin);
-                Do("overlaid", on, cell, offset, from, there, begin, (on, cell) == (from, there) && apart != 0 ? Math.Min(size, apart) : size);
+                int all = (int)(last + rest);
+                Do("fill", on, cell, 0UL, (ulong)random.Next(1, 256), 1UL, (ulong)all);
+                (RunMemory known, LeanTerm term) = (_memory, _term);
+                for (int i = 0; i < 6; i++)
+                {
+                    int to = random.Next(all), from = random.Next(all);
+                    object[] places = [on, cell, (ulong)to, random.Next(6) == 0 ? on + 1 : on, cell, (ulong)from, (ulong)random.Next(1, all - Math.Max(from, to) + 1)];
+                    Do("overlaid", places);
+                    // Of a cell with something in it that nobody knows, a kernel can read nothing. So what is asked is which bytes that are. Here they are zeros, and no other byte is.
+                    ulong[] unknown = [.. Enumerable.Range(0, all).Select(static i => (ulong)i).Where(i => (UInt128)_memory.Calculate("read8", Plain([on, cell, i])) == 0)];
+                    _answers.Add(new MemoryAnswer($"overlaid {string.Join(' ', places)}", _term, unknown.Length == 0 ? term : TermOf(term, "forget", [on, cell, unknown[0], (ulong)unknown.Length])));
+                    (_memory, _term) = (known, term);
+                }
                 break;
             }
             case 28 when _made.Count > 0:
@@ -289,11 +285,13 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
         _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Real r ? r.Bits : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
     }
 
-    private LeanTerm Term(string function, object[] with)
+    private LeanTerm Term(string function, object[] with) => TermOf(_term, function, with);
+
+    private LeanTerm TermOf(LeanTerm memory, string function, object[] with)
     {
         RealFunction asked = RealFunction.OfMemory(function);
         ModelValue[] variables = [.. asked.Arguments.Select((t, i) => _values.Variable(t, $"a{i}"))];
-        return LeanSyntax.Of(_values.Calculate(asked, variables), [_term, .. with.Select(w => w switch
+        return LeanSyntax.Of(_values.Calculate(asked, variables), [memory, .. with.Select(w => w switch
         {
             ulong number => Bits(64, number),
             uint number => Bits(32, number),
