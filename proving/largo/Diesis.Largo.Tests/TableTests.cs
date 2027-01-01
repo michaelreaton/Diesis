@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Diesis.Rules;
 using Xunit;
 using Core = Diesis.Rules.Rules;
@@ -185,6 +186,19 @@ public sealed class TableTests
             steps.Forget(0);
             rules.Release();
         }
+    }
+
+    /// <summary>They stand in no table of terms, but the rules make a term for each.</summary>
+    [Fact]
+    public void LargeNumbersCountAsTerms()
+    {
+        var steps = new Steps(new Core(), 2);
+        steps.Keep();
+        BigInteger large = BigInteger.One << 40;
+        int first = steps.Number(large);
+        steps.Number(large + 1);
+        Assert.Equal("too many terms", Assert.Throws<NoAnswerException>(() => steps.Number(large + 2)).Message);
+        Assert.Equal(first, steps.Number(large));
     }
 
     /// <summary>A substitution that is asked for only once takes no place away from the others.</summary>

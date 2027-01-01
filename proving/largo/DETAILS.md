@@ -123,7 +123,7 @@ The checker says `accepted`, `rejected` or `declined`, like con-leche, and how m
 - con-leche declines a file at the first declaration that says it is unsafe or partial. Largo reads on, and rejects the file if the rest is broken or if a safe declaration uses that one. Apart from the empty file and from the limits below, this is the only difference in the answers that we know of.
 - How many declarations a file has is known only if the whole file could be read. Otherwise the answer says 0.
 
-Nothing is decided by the clock. The machine forgets what its functions have given when it remembers more than eight million answers after a declaration; that changes the time and the memory, and no answer. The search gives up on a declaration that needs more than 67,108,864 new terms or as many facts, or where it would go too deep for the stack, and leaves it to the numbers.
+Nothing is decided by the clock. The machine forgets what its functions have given when it remembers more than eight million answers after a declaration; that changes the time and the memory, and no answer. The search leaves a declaration to the numbers where it would go too deep for the stack, needs 67,108,864 facts, or makes more than 67,108,864 new terms at a stretch. Every term that the rules make counts, also if there is one like it. The count begins again whenever terms are kept for later: after each part of the constants that were declared before, after the type of the declaration, with the value if it is a definition, and then for the search itself. A part of a constant that doesn't fit isn't known to the search from then on.
 
 ## What it accepts
 

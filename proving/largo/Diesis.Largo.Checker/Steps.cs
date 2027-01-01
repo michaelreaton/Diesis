@@ -17,8 +17,8 @@ namespace Diesis.Largo;
 /// </remarks>
 public sealed partial class Steps
 {
-    /// <summary>A declaration that needs more terms is for the interpreter alone. These take about 6 GB, so the interpreter has room beside them in 16 GB.</summary>
-    /// <remarks>The largest search that was measured has 62.7 million terms (<c>magma-list-pair-n21</c> of the Lean Kernel Arena).</remarks>
+    /// <summary>A declaration that needs more new terms is for the interpreter alone. These take about 6 GB, so the interpreter has room beside them in 16 GB.</summary>
+    /// <remarks>Every term counts that was made since the last <see cref="Keep"/>, also one that was there already. The largest search that was measured has 62.7 million terms (<c>magma-list-pair-n21</c> of the Lean Kernel Arena).</remarks>
     public const int MostTerms = 1 << 26;
 
     /// <summary>A declaration that needs more facts is for the interpreter alone, too: a search can go on without an end and make no new term.</summary>
@@ -38,11 +38,13 @@ public sealed partial class Steps
 
     public Steps(Rules.Rules rules, int mostTerms = MostTerms)
     {
-        (_rules, _mostTerms) = (rules, mostTerms);
+        // The first three terms are no part of a declaration, and the search needs them whatever the limit is.
+        (_rules, _mostTerms) = (rules, int.MaxValue);
         (_old, _new, LevelFacts) = (new TermTable(rules), new TermTable(rules), new LevelFacts(rules));
         Zero = Zeroth();
         NoValues = Must(_rules.AddNoValues());
         NoLevels = Must(_rules.AddNoLevels());
+        _mostTerms = mostTerms;
     }
 
     public int Zero { get; }
@@ -130,11 +132,18 @@ public sealed partial class Steps
         return found != 0 || newest >= _kept ? found : _old.Find(mark, kind, first, second, third);
     }
 
-    /// <summary>The term is found from now on.</summary>
-    private int Enter(uint mark, int term)
+    /// <summary>The rules have made a term.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int Made(int term)
     {
         if (term - _kept >= _mostTerms) Refuse("too many terms");
-        _new.Add(mark, Taken(term));
+        return Taken(term);
+    }
+
+    /// <summary>The same, and the term is found from now on.</summary>
+    private int Enter(uint mark, int term)
+    {
+        _new.Add(mark, Made(term));
         return term;
     }
 
@@ -235,7 +244,7 @@ public sealed partial class Steps
             return found != 0 ? found : Enter(mark, _rules.AddNumber(value));
         }
         if (_largeNumberTerms.TryGetValue(value, out int term)) return term;
-        term = Must(_rules.AddNumber(value));
+        term = Made(_rules.AddNumber(value));
         AddLargeNumber(value, term);
         return term;
     }

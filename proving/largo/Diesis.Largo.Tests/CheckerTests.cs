@@ -548,6 +548,46 @@ public sealed class CheckerTests : IDisposable
         Assert.InRange(checker.Answers.Steps.TermCount, 50, 500);
     }
 
+    /// <summary>Then the search has no room for a single declaration, and the interpreter checks them all.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public void AVerySmallLimitOnTermsStopsNoCheck(int mostTerms, bool useRules)
+    {
+        string path = Path.Combine(_folder, "structure.ndjson");
+        File.WriteAllLines(path, FileWithAStructure(0, 0));
+        var checker = new Checker(AppContext.BaseDirectory) { MostTerms = mostTerms, UseRules = useRules };
+        Assert.Equal(Verdict.Accepted, checker.Check(path));
+        Assert.Equal((4, 0), (checker.Declarations, checker.Answers!.Answered));
+    }
+
+    /// <summary>The rules make a term for each result, also if there is one with this number.</summary>
+    [Theory]
+    [InlineData(6, 7, false)]
+    [InlineData(6, 7, true)]
+    [InlineData(1L << 40, 7, false)]
+    [InlineData(1L << 40, 7, true)]
+    public void TheResultOfACalculationCountsAsATerm(long left, long right, bool isThere)
+    {
+        const int Most = 1_000;
+        foreach (int room in new[] { 1, 0 })
+        {
+            var checker = new Checker(AppContext.BaseDirectory) { MostTerms = Most };
+            Assert.Equal(Verdict.Accepted, checker.Check(Path.Combine(AppContext.BaseDirectory, "powers.ndjson")));
+            Steps steps = checker.Answers!.Steps;
+            int term = ProductOf(checker.Answers, left, right);
+            BigInteger result = (BigInteger)left * right;
+            if (isThere) steps.Number(result);
+            steps.Keep();
+            for (int i = 0; steps.NewTermCount < Most - room; i++) steps.Bound(1_000 + i);
+            var search = new Search(steps);
+            if (room > 0) Assert.Equal(result, checker.Answers.Core.NumberOf(steps.Right(search.ReduceFully(term))));
+            else Assert.Equal("too many terms", Assert.Throws<NoAnswerException>(() => search.ReduceFully(term)).Message);
+        }
+    }
+
     /// <summary>The term for the product of two numbers.</summary>
     private static int ProductOf(Answers answers, BigInteger left, BigInteger right)
     {

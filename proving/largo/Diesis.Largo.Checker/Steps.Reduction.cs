@@ -105,7 +105,7 @@ public sealed partial class Steps
             bool holds = operation == AreEqualNumbers ? left == right : left <= right;
             return Must(_rules.Compare(before, from, leftReduces, rightReduces, holds ? True : False));
         }
-        int fact = Must(_rules.Calculate(before, from, leftReduces, rightReduces)), result = Right(fact);
+        int fact = Must(_rules.Calculate(before, from, leftReduces, rightReduces)), result = Made(Right(fact));
         // The rules have made a new term for the result. If there is one for this number already, that one is used.
         Node made = _rules.Term(result);
         int same;
