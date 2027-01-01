@@ -104,6 +104,7 @@ looks at what the block may have changed, its answer is one that nobody knows.
 Of the memory at the beginning:
 
 - It is one that .NET can have: each field and element has a value of its type in it, or null, and an object of .NET itself is one that .NET has made.
+- **A private field has in it what the code puts there.** When only its own class can write to a field, the model knows which classes the objects in it have, and so which method a virtual call on one of them runs. Reflection and `Unsafe` could put something else there, and no model speaks about that.
 - The program runs on a computer with 64 bits that has the lowest byte first, with the `System.Private.CoreLib` that Diesis has read. Its own code is a part of the models, so another version of .NET can give another model, and a proof is checked again then.
 - **The static constructors have run.** .NET runs one at the first use of a type. Where the code does not tell that it ends, and that nobody else sees what it does, the condition `Dotnet.StartedType "Shop.Prices"` says that it has.
 - A pointer that the method is given leads into an object, or right behind it, or is null.
