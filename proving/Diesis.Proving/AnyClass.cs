@@ -54,7 +54,8 @@ internal static class AnyClass
         return IsIn(method) ? ParametersOf([.. method.Context.OfType, .. method.Context.OfMethod]) : [];
     }
 
-    private static List<CilType> ParametersOf(CilType[] types)
+    /// <summary>The same of some types.</summary>
+    public static List<CilType> ParametersOf(IEnumerable<CilType> types)
     {
         var found = new List<CilType>();
         foreach (CilType type in types) Add(type);
@@ -159,6 +160,19 @@ internal static class AnyClass
         return true;
     }
 
+    /// <summary>A type parameter with a name that no other one has.</summary>
+    /// <param name="wish">The name that the file has for it.</param>
+    /// <param name="used">The names that are taken.</param>
+    public static CilType New(string wish, HashSet<string> used)
+    {
+        // A file can have any letters there, or none.
+        string name = string.Concat(wish.Where(static c => char.IsAsciiLetterOrDigit(c) || c == '_'));
+        if (name.Length == 0 || !char.IsAsciiLetter(name[0])) name = "T" + name;
+        string one = name;
+        for (int i = 1; !used.Add(one); i++) one = $"{name}_{i}";
+        return Named(one);
+    }
+
     /// <summary>Gives names to the type parameters of a method, as the file has them.</summary>
     private sealed class Names
     {
@@ -178,15 +192,7 @@ internal static class AnyClass
             OfMethod = [.. ParametersIn(method).Where(static p => !p.IsOfType).Select(p => metadata.GetString(p.Parameter.Name))];
         }
 
-        public CilType New(string wish)
-        {
-            // A file can have any letters there, or none.
-            string name = string.Concat(wish.Where(static c => char.IsAsciiLetterOrDigit(c) || c == '_'));
-            if (name.Length == 0 || !char.IsAsciiLetter(name[0])) name = "T" + name;
-            string one = name;
-            for (int i = 1; !_used.Add(one); i++) one = $"{name}_{i}";
-            return Named(one);
-        }
+        public CilType New(string wish) => AnyClass.New(wish, _used);
     }
 
     // ---- two types ------------------------------------------------------------------------

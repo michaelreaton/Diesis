@@ -412,6 +412,9 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>Its classes and structs, and what they are derived from.</summary>
     public ClassesBelow Classes => field ??= new ClassesBelow(this);
 
+    /// <summary>Which structs of the assembly have which interfaces.</summary>
+    public StructWays StructWays => field ??= new StructWays(this);
+
     public bool HasAttribute(CustomAttributeHandleCollection attributes, string name)
         => attributes.Any(a => AttributeName(a) == name);
 

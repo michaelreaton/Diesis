@@ -25,6 +25,12 @@ public sealed class MadeUpClasses : IDisposable
         ModuleBuilder module = written.DefineDynamicModule(Space);
         TypeBuilder plain = Class("Plain", typeof(object));
         plain.DefineField("One", typeof(int), FieldAttributes.Public);
+        // `where T : struct, IJoins<int>`, in an assembly without such a struct.
+        MethodBuilder joining = plain.DefineMethod(ForJoining, MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
+        GenericTypeParameterBuilder asked = joining.DefineGenericParameters("T")[0];
+        asked.SetGenericParameterAttributes(GenericParameterAttributes.NotNullableValueTypeConstraint | GenericParameterAttributes.DefaultConstructorConstraint);
+        asked.SetInterfaceConstraints(typeof(AnyStructSamples.IJoins<int>));
+        joining.GetILGenerator().Emit(OpCodes.Ret);
         plain.CreateType();
         Class("BelowPlain", plain, TypeAttributes.Sealed).CreateType();
         // It is written like a class of the samples, and is another one.
@@ -45,6 +51,9 @@ public sealed class MadeUpClasses : IDisposable
             return made;
         }
     }
+
+    /// <summary>The name of a method that asks for a struct with an interface of the samples.</summary>
+    public const string ForJoining = "ForJoining";
 
     public string File { get; }
 

@@ -733,6 +733,48 @@ internal static class AnyStructSamples
         where TWork : struct, IWork<T>
         where T : struct => default(TWork).Twice(one);
 
+    public interface IJoins<T>
+    {
+        T Join(T one, T other);
+    }
+
+    public struct Sum : IJoins<int>
+    {
+        public readonly int Join(int one, int other) => unchecked(one + other);
+    }
+
+    public struct FirstText : IJoins<string>
+    {
+        public readonly string Join(string one, string other) => one ?? other;
+    }
+
+    public struct FirstBox<TItem> : IJoins<AnyClassSamples.Box<TItem>>
+    {
+        public readonly AnyClassSamples.Box<TItem> Join(AnyClassSamples.Box<TItem> one, AnyClassSamples.Box<TItem> other) => one is null ? other : new(one.Get());
+    }
+
+    /// <summary>It joins no numbers.</summary>
+    public struct LastOfClass<TItem> : IJoins<TItem>
+        where TItem : class
+    {
+        public readonly TItem Join(TItem one, TItem other) => other ?? one;
+    }
+
+    /// <summary>Only with one of the other structs there is such a thing.</summary>
+    public struct Twice<TItem, TJoins> : IJoins<TItem>
+        where TJoins : struct, IJoins<TItem>
+    {
+        public readonly TItem Join(TItem one, TItem other) => default(TJoins).Join(default(TJoins).Join(one, other), other);
+    }
+
+    /// <summary>Nobody uses it here. Each struct says for which type it joins.</summary>
+    public static T Join<TJoins, T>(T one, T other)
+        where TJoins : struct, IJoins<T> => default(TJoins).Join(one, other);
+
+    public static bool JoinAlike<TFirst, TSecond, T>(T one, T other)
+        where TFirst : struct, IJoins<T>
+        where TSecond : struct, IJoins<T> => default(TFirst).Join(one, other) is null == default(TSecond).Join(one, other) is null;
+
     public interface INobody
     {
         int Nothing();

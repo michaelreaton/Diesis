@@ -101,13 +101,25 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData("Same", "!T")]
     [InlineData("AreOne", "!T, !TOther")]
     [InlineData("OrNothing", "bool; byte; char; int; long; double; System.Guid; System.DateTime; System.DayOfWeek; System.ValueTuple<int, int>")]
-    [InlineData("CornersOf", "Diesis.Proving.Tests.AnyStructSamples.Triangle; Diesis.Proving.Tests.AnyStructSamples.Named<!T>")]
-    [InlineData("Cache`3.KeyAgain", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>")]
-    [InlineData("Cache`3.Other", "!TKey, Diesis.Proving.Tests.AnyClassSamples.Box<!TKey>, Diesis.Proving.Tests.AnyStructSamples.Policy<!TKey>, !TOther")]
-    [InlineData("TwiceBy", "Diesis.Proving.Tests.AnyStructSamples.Work, int; Diesis.Proving.Tests.AnyStructSamples.Work, long")]
+    [InlineData("CornersOf", "Triangle; Named<!T>")]
+    [InlineData("Cache`3.KeyAgain", "!TKey, Box<!TKey>, Policy<!TKey>")]
+    [InlineData("Cache`3.Other", "!TKey, Box<!TKey>, Policy<!TKey>, !TOther")]
+    [InlineData("TwiceBy", "Work, int; Work, long")]
+    [InlineData("Join", "Sum, int; FirstText, string; FirstBox<!TJoins>, Box<!TJoins>; LastOfClass<!TJoins>, !TJoins; Twice<int, Sum>, int; Twice<string, FirstText>, string; Twice<Box<!TJoins>, FirstBox<!TJoins>>, Box<!TJoins>; Twice<!TJoins, LastOfClass<!TJoins>>, !TJoins")]
     [InlineData("OfNobody", "")]
     [InlineData("Second", "!T, bool; !T, byte; !T, char; !T, int; !T, long; !T, double; !T, System.Guid; !T, System.DateTime; !T, System.DayOfWeek; !T, System.ValueTuple<int, int>")]
-    public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, ChoicesOf(name));
+    public void A_generic_method_has_a_model_for_every_class_or_for_the_structs_that_its_assembly_uses(string name, string choices) => Assert.Equal(choices, Short(ChoicesOf(name)));
+
+    /// <summary>The code with a method often has none of the structs for it, and the library with the interface has some.</summary>
+    [Fact]
+    public void Structs_are_also_looked_for_where_the_interface_is_declared()
+    {
+        CodeAssembly made = _library.Open(madeUp.File);
+        CilMethod method = made.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(made, t)).Single(static m => m.Name == MadeUpClasses.ForJoining);
+        Assert.Equal("Sum; Twice<int, Sum>", Short(ChoicesOf(method)));
+    }
+
+    private static string Short(string choices) => choices.Replace("Diesis.Proving.Tests.AnyClassSamples.", "", StringComparison.Ordinal).Replace("Diesis.Proving.Tests.AnyStructSamples.", "", StringComparison.Ordinal);
 
     [Theory]
     [InlineData(nameof(AnyStructSamples.IsNamed))]
@@ -122,9 +134,10 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
 
     private string ChoicesOf(string name)
     {
-        MethodBase method = MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).Concat(MethodsOf(typeof(NoStructSamples))).First(m => NameOf(m) == name);
-        return string.Join("; ", TypeChoices.Of(Declared(method)).Select(static c => string.Join(", ", c.Context.OfType.Concat(c.TypeArguments).Select(static t => t.Text))));
+        return ChoicesOf(Declared(MethodsOf(typeof(AnyStructSamples)).Concat(MethodsOf(typeof(AnyClassSamples))).Concat(MethodsOf(typeof(NoStructSamples))).First(m => NameOf(m) == name)));
     }
+
+    private static string ChoicesOf(CilMethod method) => string.Join("; ", TypeChoices.Of(method).Select(static c => string.Join(", ", c.Context.OfType.Concat(c.TypeArguments).Select(static t => t.Text))));
 
     [Fact]
     public void The_classes_that_an_assembly_itself_puts_in_are_no_choices_of_their_own()
