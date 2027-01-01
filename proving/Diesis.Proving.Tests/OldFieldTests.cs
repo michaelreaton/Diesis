@@ -3,8 +3,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Runtime.CompilerServices;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -36,8 +40,50 @@ public class OldFieldTests
             }
         }
         Assert.Empty(wrong);
-        Assert.Equal((71, 47), (found, there));
+        Assert.Equal((75, 49), (found, there));
     }
+
+    /// <summary>An <c>[UnsafeAccessor]</c> writes to a private field, or calls a private constructor with null, and no instruction names the one or the other.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(UnsafeAccessorKind.Field)]
+    [InlineData(UnsafeAccessorKind.Constructor)]
+    public void A_field_that_an_accessor_reaches_may_be_null(UnsafeAccessorKind? kind)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Written", module =>
+            {
+                TypeBuilder shelf = module.DefineType("Shelf", TypeAttributes.Public);
+                FieldBuilder name = shelf.DefineField("_name", typeof(string), FieldAttributes.Private);
+                ConstructorBuilder made = shelf.DefineConstructor(MethodAttributes.Private, CallingConventions.HasThis, [typeof(string)]);
+                HandWrittenCodeTests.Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, name), OpCodes.Ret]);
+                MethodBuilder make = shelf.DefineMethod("Make", MethodAttributes.Public | MethodAttributes.Static, shelf, []);
+                HandWrittenCodeTests.Write(make.GetILGenerator(), [(OpCodes.Ldstr, "none"), (OpCodes.Newobj, made), OpCodes.Ret]);
+                MethodBuilder length = shelf.DefineMethod("Length", MethodAttributes.Public, typeof(int), []);
+                HandWrittenCodeTests.Write(length.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Ldfld, name), (OpCodes.Callvirt, typeof(string).GetProperty("Length")!.GetMethod!), OpCodes.Ret]);
+                MethodBuilder clear = shelf.DefineMethod("Clear", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []);
+                object[] code = kind switch
+                {
+                    UnsafeAccessorKind.Field => [(OpCodes.Call, make), OpCodes.Dup, (OpCodes.Call, ReadOnlyFieldsTests.Accessor(shelf, UnsafeAccessorKind.Field, "_name", [shelf], typeof(string).MakeByRefType())), OpCodes.Ldnull, OpCodes.Stind_Ref],
+                    UnsafeAccessorKind.Constructor => [OpCodes.Ldnull, (OpCodes.Call, ReadOnlyFieldsTests.Accessor(shelf, UnsafeAccessorKind.Constructor, null, [typeof(string)], shelf))],
+                    _ => [(OpCodes.Call, make)],
+                };
+                HandWrittenCodeTests.Write(clear.GetILGenerator(), [.. code, (OpCodes.Call, length), OpCodes.Ret]);
+                shelf.CreateType();
+            });
+            string path = Path.Combine(folder, "Written.dll");
+            if (kind is not null) ReadOnlyFieldsTests.TakeCode(path, "Renew");
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Written");
+            CodeAssembly read = library.Open(path);
+            Assert.True(read.TryFindType("Shelf", out TypeDefinitionHandle type));
+            Assert.Equal(kind is null ? 0 : 2, read.NullMarkOf(read.Metadata.GetTypeDefinition(type).GetFields().Single()));
+            TwinTypesTests.InDotnet(folder, "Written", assembly =>
+            {
+                MethodInfo clear = assembly.GetType("Shelf")!.GetMethod("Clear")!;
+                if (kind is null) Assert.Equal(4, clear.Invoke(null, null));
+                else Assert.IsType<NullReferenceException>(Assert.Throws<TargetInvocationException>(() => clear.Invoke(null, null)).InnerException);
+            });
+        });
 
     /// <summary>The same for the parameters of such code, of which a model has a case for null when the code asks about them.</summary>
     [Theory]
@@ -54,7 +100,7 @@ public class OldFieldTests
         {
             MethodDefinition method = metadata.GetMethodDefinition(handle);
             if (samples.NameOf(method.GetDeclaringType()) is not ("Diesis.Samples.OldParameters.Questions" or "Diesis.Samples.OldParameters.MoreQuestions" or "Diesis.Samples.OldParameters.Kept")) continue;
-            bool isStatic = (method.Attributes & System.Reflection.MethodAttributes.Static) != 0;
+            bool isStatic = (method.Attributes & MethodAttributes.Static) != 0;
             foreach (Parameter parameter in method.GetParameters().Select(metadata.GetParameter).Where(static p => p.SequenceNumber > 0))
             {
                 string name = metadata.GetString(parameter.Name);

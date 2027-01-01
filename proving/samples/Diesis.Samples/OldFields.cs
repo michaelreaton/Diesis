@@ -272,3 +272,32 @@ internal sealed class AfterItsRates
     private AfterItsRates() { _isThere = s_isThere; }
     public int Length() => _isThere.Length;
 }
+
+internal sealed class ShownInAVariable
+{
+    private static int s_seen;
+    private readonly int[] _isThere, _isNull;
+    public ShownInAVariable(int value) { _isThere = [value]; ShownInAVariable me = this; Look(ref me); _isNull = [value]; }
+    private static void Look(ref ShownInAVariable one) => s_seen = one.Length();
+    public int Length() => _isThere.Length + _isNull.Length + s_seen;
+}
+
+/// <summary>Others can derive from it, and compute something for <c>base()</c> that fails.</summary>
+internal class OpenWithAFinalizer { private readonly string _isNull = "none"; ~OpenWithAFinalizer() => Console.WriteLine(_isNull.Length); }
+
+internal static class OnlyHere
+{
+    public static int Length(int size) => new GoneBelow(size).Length() + new GoneBefore(size).Length() + new NeverGone(size).Length();
+
+    private abstract class GoneAbove { private readonly int[] _isNull; protected GoneAbove(int size) { _isNull = new int[size]; } public int Length() => _isNull.Length; }
+
+    private sealed class GoneBelow : GoneAbove { public GoneBelow(int size) : base(size) { } ~GoneBelow() => Console.WriteLine(Length()); }
+
+    private abstract class NeverBegun { private readonly string _isNull = "none"; private readonly int _number; protected NeverBegun(int number) { _number = number; } public int Length() => _isNull.Length + _number; }
+
+    private sealed class GoneBefore : NeverBegun { public GoneBefore(int size) : base(100 / size) { } ~GoneBefore() => Console.WriteLine(Length()); }
+
+    private abstract class WithoutAFinalizer { private readonly string _isThere = "none"; private readonly int _number; protected WithoutAFinalizer(int number) { _number = number; } public int Length() => _isThere.Length + _number; }
+
+    private sealed class NeverGone : WithoutAFinalizer { public NeverGone(int size) : base(100 / size) { } }
+}

@@ -163,6 +163,10 @@ internal sealed partial class CodeAssembly
     /// <summary>Whether <c>[UnsafeAccessor]</c> gives somebody here a reference to a field with a certain name, of whatever type.</summary>
     public bool ReachesField(string name) => Accessors.Any(a => a.Kind is null or UnsafeAccessorKind.Field or UnsafeAccessorKind.StaticField && (a.Name is null || a.Name == name));
 
+    /// <summary>Whether <c>[UnsafeAccessor]</c> lets somebody here call a method or a constructor with a certain name, of whatever type.</summary>
+    public bool ReachesMethod(string name)
+        => Accessors.Any(a => a.Kind is null || (a.Kind == UnsafeAccessorKind.Constructor && name == ".ctor") || (a.Kind is UnsafeAccessorKind.Method or UnsafeAccessorKind.StaticMethod && (a.Name is null || a.Name == name)));
+
     private List<(UnsafeAccessorKind?, string?)> FindAccessors()
     {
         var found = new List<(UnsafeAccessorKind?, string?)>();

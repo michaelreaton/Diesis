@@ -1040,15 +1040,15 @@ public class ReadOnlyFieldsTests
     }
 
     /// <summary>A method that <c>[UnsafeAccessor]</c> makes. The writer of the file asks for code, which <see cref="TakeCode"/> takes away.</summary>
-    private static MethodBuilder Accessor(TypeBuilder type, UnsafeAccessorKind kind, string name, Type[] parameters, Type? gives = null)
+    internal static MethodBuilder Accessor(TypeBuilder type, UnsafeAccessorKind kind, string? name, Type[] parameters, Type? gives = null)
     {
         MethodBuilder method = type.DefineMethod("Renew", MethodAttributes.Public | MethodAttributes.Static, gives ?? typeof(void), parameters);
-        method.SetCustomAttribute(new CustomAttributeBuilder(typeof(UnsafeAccessorAttribute).GetConstructor([typeof(UnsafeAccessorKind)])!, [kind], [typeof(UnsafeAccessorAttribute).GetProperty("Name")!], [name]));
+        method.SetCustomAttribute(new CustomAttributeBuilder(typeof(UnsafeAccessorAttribute).GetConstructor([typeof(UnsafeAccessorKind)])!, [kind], name is null ? [] : [typeof(UnsafeAccessorAttribute).GetProperty("Name")!], name is null ? [] : [name]));
         method.GetILGenerator().Emit(OpCodes.Ret);
         return method;
     }
 
-    private static void TakeCode(string path, string name)
+    internal static void TakeCode(string path, string name)
     {
         byte[] file = File.ReadAllBytes(path);
         using (var read = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(file)))
