@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 816 562" width="816" height="562" role="img" aria-label="A C# method whose test tries two billion amounts and passes. Diesis finds the amount for which it is wrong, int.MinValue, and proves it right for every amount from -2147483645 on.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 816 604" width="816" height="604" role="img" aria-label="A C# method whose test tries two billion amounts and passes. Diesis finds the amount for which it is wrong, int.MinValue, and proves it right for every amount from -2147483645 on.">
 <style>
 text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace;white-space:pre}
 @media (prefers-reduced-motion:no-preference){text{animation:light .3s backwards}}
 @keyframes light{from{opacity:.3}}
 </style>
-<rect x=".5" y=".5" width="815" height="561" rx="8" fill="#0d1117" stroke="#30363d"/>
+<rect x=".5" y=".5" width="815" height="603" rx="8" fill="#0d1117" stroke="#30363d"/>
 <circle cx="26" cy="22" r="6" fill="#ff5f57"/>
 <circle cx="46" cy="22" r="6" fill="#febc2e"/>
 <circle cx="66" cy="22" r="6" fill="#28c840"/>
@@ -20,14 +20,16 @@ text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Li
 <text x="20" y="245" fill="#b1bac4" xml:space="preserve" textLength="42.1" style="animation-delay:0.8s">    }</text>
 <text x="20" y="266" fill="#b1bac4" xml:space="preserve" textLength="8.4" style="animation-delay:0.8s">}</text>
 <text x="20" y="297" fill="#f0f6fc" xml:space="preserve" textLength="547.9" style="animation-delay:1.7s"><tspan fill="#7ee787">$</tspan> dotnet test -c Release | tail -1    # tries two billion amounts</text>
-<text x="20" y="318" fill="#7ee787" xml:space="preserve" textLength="725.0" style="animation-delay:2.5s">Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 8 s -</text>
+<text x="20" y="318" fill="#7ee787" xml:space="preserve" textLength="733.4" style="animation-delay:2.5s">Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 15 s -</text>
 <text x="20" y="339" fill="#7ee787" xml:space="preserve" textLength="202.3" style="animation-delay:2.5s">Cash.Tests.dll (net11.0)</text>
 <text x="20" y="370" fill="#f0f6fc" xml:space="preserve" textLength="758.7" style="animation-delay:3.4s"><tspan fill="#7ee787">$</tspan> diesis --propose bin/Release/net11.0/Cash.Tests.dll Cash.Tests.RoundingTests.IsNearest \</text>
 <text x="20" y="391" fill="#f0f6fc" xml:space="preserve" textLength="151.7" style="animation-delay:3.4s">      --out Proofs</text>
 <text x="20" y="412" fill="#b1bac4" xml:space="preserve" textLength="547.9" style="animation-delay:4.2s">For every int cents: RoundingTests.IsNearest(cents) returns true.</text>
 <text x="20" y="433" fill="#ffa198" xml:space="preserve" textLength="480.5" style="animation-delay:4.2s">  NO: RoundingTests.IsNearest(int.MinValue) returns false</text>
-<text x="20" y="464" fill="#f0f6fc" xml:space="preserve" textLength="758.7" style="animation-delay:5.1s"><tspan fill="#7ee787">$</tspan> diesis --propose bin/Release/net11.0/Cash.Tests.dll Cash.Tests.RoundingTests.IsNearest \</text>
-<text x="20" y="485" fill="#f0f6fc" xml:space="preserve" textLength="623.8" style="animation-delay:5.1s">      --out Proofs --given "-2147483645 &lt;= cents" | grep -E 'every|PROVED'</text>
-<text x="20" y="506" fill="#b1bac4" xml:space="preserve" textLength="767.1" style="animation-delay:5.9s">For every int cents with -2147483645 &lt;= cents: RoundingTests.IsNearest(cents) returns true.</text>
-<text x="20" y="527" fill="#7ee787" xml:space="preserve" textLength="573.2" style="animation-delay:5.9s">  PROVED after 4.7 s: IsNearest_holds in Proofs/IsNearest_holds.lean</text>
+<text x="20" y="454" fill="#b1bac4" xml:space="preserve" textLength="775.6" style="animation-delay:4.2s">If this is a bug, please name Diesis where you report or repair it. That is a request, not a</text>
+<text x="20" y="475" fill="#b1bac4" xml:space="preserve" textLength="480.5" style="animation-delay:4.2s">condition: https://github.com/michaelreaton/Diesis#credit</text>
+<text x="20" y="506" fill="#f0f6fc" xml:space="preserve" textLength="758.7" style="animation-delay:5.1s"><tspan fill="#7ee787">$</tspan> diesis --propose bin/Release/net11.0/Cash.Tests.dll Cash.Tests.RoundingTests.IsNearest \</text>
+<text x="20" y="527" fill="#f0f6fc" xml:space="preserve" textLength="623.8" style="animation-delay:5.1s">      --out Proofs --given "-2147483645 &lt;= cents" | grep -E 'every|PROVED'</text>
+<text x="20" y="548" fill="#b1bac4" xml:space="preserve" textLength="767.1" style="animation-delay:5.9s">For every int cents with -2147483645 &lt;= cents: RoundingTests.IsNearest(cents) returns true.</text>
+<text x="20" y="569" fill="#7ee787" xml:space="preserve" textLength="581.7" style="animation-delay:5.9s">  PROVED after 10.3 s: IsNearest_holds in Proofs/IsNearest_holds.lean</text>
 </svg>
