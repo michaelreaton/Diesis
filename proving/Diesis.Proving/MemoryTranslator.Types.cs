@@ -39,6 +39,10 @@ internal sealed partial class MemoryTranslator
     /// <summary>The class of an object, when it is known on this way.</summary>
     private CilType? ExactOf(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) && !known.OrNull ? known.Type : _classesOfValues.GetValueOrDefault(number);
 
+    /// <summary>What is known on this way of the class of an object.</summary>
+    private KnownClass? ClassOf(ModelValue number, MemoryState state)
+        => state.Classes.TryGetValue(number, out KnownClass? known) ? known : _classesOfValues.TryGetValue(number, out CilType? type) ? new KnownClass(type) : null;
+
     /// <summary>Notes the class of what a method gives or a field has, when the code of both says that it can have no other one.</summary>
     /// <param name="number">The object.</param>
     /// <param name="answer">What the code says.</param>
@@ -69,10 +73,6 @@ internal sealed partial class MemoryTranslator
         CilType? only = IsSealed(type) ? type : ClassesBelow.AllBehind(type) is [var one] && !CodeTypes.IsStruct(one) ? one : null;
         if (only is not null) state.Classes = state.Classes.SetItem(number, new KnownClass(only, OrNull: true));
     }
-
-    /// <summary>What is known on this way of the class of an object.</summary>
-    private KnownClass? ClassOf(ModelValue number, MemoryState state)
-        => state.Classes.TryGetValue(number, out KnownClass? known) ? known : _classesOfValues.TryGetValue(number, out CilType? type) ? new KnownClass(type) : null;
 
     /// <summary>The class of an object, when it is known on this way that it has this one or is null.</summary>
     private CilType? ExactOrNull(ModelValue number, MemoryState state) => state.Classes.TryGetValue(number, out KnownClass? known) ? known.Type : _classesOfValues.GetValueOrDefault(number);

@@ -17,6 +17,11 @@ namespace Diesis.Samples.Memory;
 /// <summary>Methods of .NET whose code the model has in it, or for which it has a meaning of its own, and the order in which they look at what they are given.</summary>
 internal static class OfDotnet
 {
+    /// <summary>For this many signs .NET has a table of them, and hands it on by a pointer to a span.</summary>
+    public static int FirstSign(string text) => text.IndexOfAny("\u00e4\u00f6\u00fc\u00df.,;aeiou".ToCharArray());
+
+    public static int FirstOfAny(string text, char[] signs) => text.IndexOfAny(signs);
+
     public static void Copy(int[] from, int start, int[] to, int place, int count) => Array.Copy(from, start, to, place, count);
     public static void Copy(string[] from, string[] to, int count) => Array.Copy(from, to, count);
     public static void CopyTo(int[] from, int[] to, int place) => from.CopyTo(to, place);

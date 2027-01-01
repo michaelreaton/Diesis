@@ -1361,17 +1361,12 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool ReturnsText => Signature.ReturnType.Is(PrimitiveTypeCode.String);
 
-    /// <summary>The library and the function outside of .NET that a method stands for, or null. Null as well when its errors are kept for the caller.</summary>
-    public (string Library, string Function)? Foreign
-    {
-        get
-        {
-            if ((Definition.Attributes & MethodAttributes.PinvokeImpl) == 0) return null;
-            MethodImport from = Definition.GetImport();
-            if (from.Module.IsNil || (from.Attributes & MethodImportAttributes.SetLastError) != 0) return null;
-            return (Assembly.Metadata.GetString(Assembly.Metadata.GetModuleReference(from.Module).Name), Assembly.Metadata.GetString(from.Name));
-        }
-    }
+    /// <summary>The library and the function outside of .NET that a method stands for, or null.</summary>
+    public (string Library, string Function)? Outside
+        => (Definition.Attributes & MethodAttributes.PinvokeImpl) != 0 && Definition.GetImport() is { Module.IsNil: false } from ? (Assembly.Metadata.GetString(Assembly.Metadata.GetModuleReference(from.Module).Name), Assembly.Metadata.GetString(from.Name)) : null;
+
+    /// <summary>The same, but null when its errors are kept for the caller. Such a call does more than the function.</summary>
+    public (string Library, string Function)? Foreign => Outside is { } all && (Definition.GetImport().Attributes & MethodImportAttributes.SetLastError) == 0 ? all : null;
 
     public int Address => Definition.RelativeVirtualAddress;
 

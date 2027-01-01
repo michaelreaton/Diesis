@@ -59,11 +59,20 @@ internal sealed partial class MemoryTranslator
             {
                 if (other == i || IsHidden(given[other], operands[other], other + 1 < operands.Length ? operands[other + 1] : call.Call)) continue;
                 // The code itself has a value that is no number, or nobody knows what it has.
-                if (given[other] is not { Kind: StackKind.Real } one || IsNoNumber(one.Single) == _values.True) Stop(call, operands[first]);
+                if (MayHaveNoNumber(given[other])) Stop(call, operands[first]);
                 // Only a caller could give it one. The model is one for a .NET that leaves out nothing, and says so.
                 _conditions.Add(ConditionKind.OperandsKept);
             }
         }
+    }
+
+    /// <summary>Whether the code itself has a real number that is none, alone or as a lane of a vector, or the operand is of a type that nobody knows here.</summary>
+    private bool MayHaveNoNumber(MemorySlot operand)
+    {
+        if (operand.Kind == StackKind.Real) return IsNoNumber(operand.Single) == _values.True;
+        if (operand.Layout is not { } layout || ShapeOf(layout.Type) is not { } shape || operand.Leaves.Length != layout.Leaves.Length) return true;
+        ModelType type = shape.Lane.Width == 64 ? ModelType.Double : ModelType.Single;
+        return shape.IsReal && operand.Leaves.Any(b => b is null || Enumerable.Range(0, shape.Lane.InBlock).Any(i => LaneOfBlock(b, shape.Lane, i) is { IsLiteral: true } lane && double.IsNaN(MethodTranslator.NumberOf(type, (ulong)lane.Literal))));
     }
 
     /// <summary>

@@ -376,15 +376,18 @@ internal sealed class MemoryRuns(CodeLibrary library, Assembly loaded)
             if (run.End.Memory.Asked > 0)
             {
                 // What differs between runs with other bytes in unwritten memory, nobody can compare. In two runs one byte can be the same by chance.
-                var others = new ModelRun[3];
-                for (int i = 0; i < others.Length; i++)
+                var others = new List<ModelRun>();
+                for (int i = 1; i <= 3; i++)
                 {
-                    ModelRun? other = Follow(model, call, make(), answers, i + 1, out _);
+                    ModelRun? other = Follow(model, call, make(), answers, i, out _);
                     without = (MemoryRunOutcome.NotRun, "it depends on memory that nobody has written");
-                    if (other?.End.Memory is null || other.End.IsThrown != run.End.IsThrown) return null;
-                    others[i] = other;
+                    // A model is lost with what .NET never gives, such as a block of memory that does not begin where it was asked to. Without this run more is compared, and not less.
+                    if (other is { End.Memory: null }) continue;
+                    if (other is null || other.End.IsThrown != run.End.IsThrown) return null;
+                    others.Add(other);
                 }
-                run = run with { Others = others };
+                if (others.Count < 2) return null;
+                run = run with { Others = [.. others] };
                 if (run.World.HasGivenNumbers)
                 {
                     ModelRun[] ended = [.. s_otherSeeds.Select(seed => Follow(model, call, make(), answers, seed, out _)).OfType<ModelRun>().Where(static r => r.End.Memory is not null)];

@@ -21,40 +21,32 @@ public class MemoryRunTests
         // Nobody knows what .NET does with an object that is not of the class that its place says.
         ["Names.PutAnother(string&, object)"] = "a reference to an object as one to an object of another class",
         // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
-        ["Threads.OfSemaphore(int)"] = "Nobody knows what virtual void System.Threading.SemaphoreSlim.Dispose(bool) does.",
-        ["Threads.ReleasesTooOften(int)"] = "Nobody knows what virtual void System.Threading.SemaphoreSlim.Dispose(bool) does.",
-        ["Threads.OfEvent(bool)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
-        ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.CountdownEvent.Dispose(bool) does.",
+        ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
         ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
         ["Threads.OfLazyThatFails(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
         ["Tasks.AwaitsFault(string)"] = "Nobody knows what virtual string System.Exception.get_Message() does.",
         ["Tasks.Cancels(int)"] = "Nobody knows what virtual void System.Threading.ContextCallback.Invoke(object) does.",
         ["Tasks.Runs(int)"] = "Nobody knows what virtual void System.Threading.Tasks.TaskScheduler.QueueTask(System.Threading.Tasks.Task) does.",
         ["DelegatesAsValues.TakenAway(bool)"] = "Nobody knows what virtual bool object.Equals(object) does.",
-        // The random bytes of the system, and a switch that somebody can have set before.
+        // The random bytes of the system.
         ["Asked.OfGuid()"] = "a number that only the system knows decides on the way",
-        ["Asked.OfSwitch(string)"] = "Nobody knows what bool System.AppContext.TryGetSwitch(string, bool&) does.",
         // The model has the hash code of a delegate as a number that it does not know.
         ["DelegatesAsValues.SameHash(int)"] = "the hash code of a delegate that the model has made",
         ["CastsAndArrays.ClearAll(System.Array)"] = "Nobody knows what void System.Array.Clear(System.Array) does.",
-        // An address that comes back as a number from another method leads anywhere.
-        ["Handles.OfHGlobal(int, int)"] = "where an address leads",
         // Inputs for a struct with pointers in it are not made.
         ["Pointers.LastOf(Diesis.Samples.Memory.Table*, int)"] = "a value of the type System.Int32*",
-        // Where the array of a text stands that is not finished, and how much room is left in it, nobody knows. What a provider of the program does is a call of an unknown class.
-        ["Written.Room()"] = IsLost,
-        ["Written.RoomBehindALiteral()"] = IsLost,
-        ["Written.RoomBehindANumber(int)"] = IsLost,
-        ["Written.RoomBehindAText(string)"] = IsLost,
-        ["Written.IsSameRoom(int)"] = IsLost,
-        ["Written.InNoFormat(int)"] = IsLost,
-        ["Written.NumberByAFormatter(int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
-        ["Written.TextByAFormatter(string)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
-        ["Written.NumberByAProvider(int)"] = "Nobody knows what virtual bool System.ISpanFormattable.TryFormat(System.Span<char>, int&, System.ReadOnlySpan<char>, System.IFormatProvider) does.",
-        ["Written.NumberBySomebody(System.IFormatProvider, int)"] = "Nobody knows what virtual object System.IFormatProvider.GetFormat(System.Type) does.",
+        // A class of the program or a provider writes a part of a text. Such a part is a call of its own, and the model does not know what it does.
+        ["Written.Room()"] = FormatsByItself,
+        ["Written.RoomBehindALiteral()"] = FormatsByItself,
+        ["Written.RoomBehindANumber(int)"] = FormatsByItself,
+        ["Written.RoomBehindAText(string)"] = FormatsByItself,
+        ["Written.IsSameRoom(int)"] = FormatsByItself,
+        ["Written.NumberByAFormatter(int)"] = FormatsByItself,
+        ["Written.TextByAFormatter(string)"] = FormatsByItself,
+        ["Written.NumberByAProvider(int)"] = FormatsByItself,
     };
 
-    private const string IsLost = "the model is lost";
+    private const string IsLost = "the model is lost", FormatsByItself = "string string.Format(System.IFormatProvider, string, object)";
 
     /// <summary>The same for the build with optimization, where one copy is made of either array. The code does not say its type then, and the model ends there.</summary>
     private static readonly Dictionary<string, string> s_notComparedOptimized = new() { ["TwoWays.Copies(bool)"] = "an array of which the code does not say the type" };
@@ -118,12 +110,12 @@ public class MemoryRunTests
         {
             foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Files"))
             {
-                // The model does not know the text of a message of .NET, and these two ask for its characters.
+                // The model does not know the text of a message of .NET, and on most ways these two ask for its characters.
                 string? reason = method.Name is "OpensNothing" or "Names" ? "the characters of a text of .NET" : null;
                 MemoryCheck check = new MemoryRuns(library, loaded) { MayRun = static _ => true, AsksSystem = true }.CheckInPieces(method, 10, i => new RealInputs(new Random(i), loaded) { Below = 6 });
                 compared += check.Same;
                 if (check.Difference is { } difference) wrong.Add($"{method.Name}: {difference}");
-                else if (check.Lost > 0 || (reason is null ? check.Same == 0 : check.Same > 0 || check.Why != reason)) wrong.Add($"{method.Name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                else if (check.Lost > 0 || (reason is null ? check.Same == 0 : check.Why != reason)) wrong.Add($"{method.Name}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
             }
         });
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));

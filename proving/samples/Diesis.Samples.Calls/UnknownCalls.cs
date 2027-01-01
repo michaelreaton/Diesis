@@ -145,6 +145,13 @@ internal static class UnknownCallSamples
     [DllImport("libc")]
     private static extern int madvise(nint from, nuint length, int advice);
 
+    /// <summary>.NET also keeps the error of the system, for whoever asks later.</summary>
+    [NobodyKnows("int Diesis.Samples.Calls.UnknownCallSamples.getppid()")]
+    public static bool KeepsAnError() => getppid() > 0;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int getppid();
+
     // ---- what a call can change -----------------------------------------------------------
 
     [NobodyKnows(Action)]

@@ -83,6 +83,8 @@ public class MissingLibraryTests
             OpenCall[] calls = [.. WhoDecides.Of(Assert.Single(CodeModels.Find(assembly, Here + "." + method)))];
             Assert.Equal(Decider.Name, calls.Max(static c => c.Who));
             Assert.Contains(name + WhoDecides.NotThere, calls.SelectMany(static c => c.Names));
+            // The call itself says what it asks, unless an object decides which method runs.
+            Assert.All(calls.Where(static c => c.Who == Decider.Name), static c => Assert.Equal(c.Call.Unknown!.StartsWith("virtual ", StringComparison.Ordinal) ? null : $"what {Missing} does, whose file is not there", c.Call.Asks));
         });
 
     /// <summary>A class can be below a type without anybody seeing it, when it is derived from one of such a library.</summary>

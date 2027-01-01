@@ -145,7 +145,7 @@ internal sealed partial class MemoryTranslator
         // One model speaks for all classes that can stand for a type parameter, and is given their names.
         (CilMethod model, IReadOnlyList<CilType> types) = AnyClass.Shared(called);
         ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
-        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
+        at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null || ProgramBorder.IsOfAnyClass(unknown) ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
             Origin = _code.OriginOf(instruction), Types = types, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         if (wraps) ThrowAround(exception, after, state, failed);
         else Throw(exception, after, state, failed, isOfCall: true);
@@ -391,7 +391,7 @@ internal sealed partial class MemoryTranslator
     public static bool HasMeaning(CilMethod called) => MeaningOf(called) is not null || ThrownBy(called) is not null;
 
     /// <summary>Whether the meaning of a method that a class can replace is only for an object of exactly the class that the method stands in. A call asks for that class first.</summary>
-    public static bool IsForOneClass(CilMethod called) => called is { Assembly.Name: "System.Private.CoreLib", TypeName: ClassOfCultures } || IsOfEncoding(called);
+    public static bool IsForOneClass(CilMethod called) => called is { Assembly.Name: "System.Private.CoreLib", TypeName: ClassOfCultures } || IsOfEncoding(called) || (called.IsOverridable && Surroundings.Of(called) is not null);
 
     /// <summary>What a method of .NET does that has no code, or that the runtime replaces.</summary>
     private static Meaning? MeaningOf(CilMethod called)
@@ -635,10 +635,10 @@ internal sealed partial class MemoryTranslator
     private static void SamePlace(MemoryTranslator t, MemoryCall call, MemoryState state, ref StepPlace? at)
         => Push(state, t.PlaceIn(call, 0) is var place && place.Layout is { } was ? place with { Layout = null, Slot = t.SlotAfter(place, call), IsPinned = place.IsPinned || was.Type.Text.EndsWith('*') } : place with { Slot = t.SlotAfter(place, call) });
 
-    /// <summary>A pointer and a reference to a byte do not say the type of what is there. So it has to be one of which everybody knows what stands first.</summary>
+    /// <summary>A pointer and a reference to a byte do not say the type of what is there. So it has to be one of which everybody knows what stands first. A span begins with its reference, and a model never reads a number out of that.</summary>
     private void AskForKnownBegin(CilType type, CilInstruction instruction)
     {
-        if (!LayoutOf(type, instruction).IsBeginKnown) throw Refuse(OrderOfNet, instruction);
+        if (!LayoutOf(type, instruction).IsBeginKnown && CodeTypes.ElementOfSpan(type) is null) throw Refuse(OrderOfNet, instruction);
     }
 
     private static Meaning? MeaningOfUnsafe(CilMethod called, int count, CilType? first)
