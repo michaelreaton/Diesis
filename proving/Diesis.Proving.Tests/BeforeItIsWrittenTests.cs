@@ -19,7 +19,24 @@ namespace Diesis.Proving.Tests;
 /// </summary>
 public class BeforeItIsWrittenTests
 {
-    private const string Unwritten = "a variable that is read before it is written";
+    private static int _marked;
+
+    /// <summary>The first use of a method of this struct counts.</summary>
+    private readonly struct Marked(int[] marks)
+    {
+        static Marked() => _marked++;
+
+        public int[] Marks { get; } = marks;
+    }
+
+    private static int MarksOf(Marked marked) => marked.Marks.Length;
+
+    /// <summary>A property that only gives a field is read as the field itself. But its call can be what runs the static constructor of the struct, and then it is more than that.</summary>
+    [Fact]
+    public void A_property_that_can_run_a_static_constructor_is_not_read_as_its_field()
+        => Assert.Equal("a type with a static constructor", Assert.Throws<NotModeledException>(static () => CompiledCodeTests.ModelsOf(typeof(BeforeItIsWrittenTests).Assembly.Location, $"{typeof(BeforeItIsWrittenTests).FullName}.{nameof(MarksOf)}")).Construct);
+
+    private const string Unwritten = "a variable that is read before it is written", CopyOfText = "a copy of an interpolated text";
     private const TypeAttributes Struct = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout;
     private static readonly Type Text = typeof(DefaultInterpolatedStringHandler);
 
@@ -31,6 +48,8 @@ public class BeforeItIsWrittenTests
     [InlineData("it is kept in a variable")]
     [InlineData("a property gives it")]
     [InlineData("a property gives it through a variable")]
+    [InlineData("a property gives it after a static constructor")]
+    [InlineData("a property of an interface gives it after a static constructor")]
     [InlineData("its struct is loaded and dropped")]
     [InlineData("its struct is loaded from its place and dropped")]
     [InlineData("its field is written through a reference")]
@@ -38,18 +57,24 @@ public class BeforeItIsWrittenTests
     [InlineData("its field is written", true)]
     [InlineData("a property gives it", true)]
     [InlineData("a property gives it through a variable", true)]
+    [InlineData("a property gives it after a static constructor", true)]
     [InlineData("its struct is made by a constructor", true)]
     public void An_object_that_nobody_has_put_into_a_struct_is_not_used(string what, bool isAfter = false)
         => KeptDelegateTests.Check(isAfter ? null : Unwritten, "Use", module =>
         {
             TypeBuilder inner = module.DefineType("Written.Inner", Struct, typeof(ValueType)), box = KeptDelegateTests.Class(module, "Box", false), holder = module.DefineType("Written.Holder", Struct, typeof(ValueType)),
-                user = KeptDelegateTests.Class(module, "User", false);
+                user = KeptDelegateTests.Class(module, "User", false), giver = module.DefineType("Written.IGiver", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+            MethodBuilder asked = giver.DefineMethod("get_Given", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, box, Type.EmptyTypes);
             FieldBuilder number = inner.DefineField("Number", typeof(int), FieldAttributes.Public), count = box.DefineField("Count", typeof(int), FieldAttributes.Public), part = box.DefineField("Part", inner, FieldAttributes.Public),
                 kept = holder.DefineField("Kept", box, FieldAttributes.Public);
             ConstructorBuilder made = box.DefineDefaultConstructor(MethodAttributes.Public), ofInner = inner.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
             ILGenerator code = ofInner.GetILGenerator();
             HandWrittenCodeTests.Write(code, [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, number), OpCodes.Ret]);
-            MethodBuilder give = holder.DefineMethod("get_Given", MethodAttributes.Public, box, Type.EmptyTypes), set = user.DefineMethod("Set", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(int).MakeByRefType()]);
+            // Then the call of the property can be what runs it, so it is a call.
+            if (what.EndsWith("after a static constructor", StringComparison.Ordinal)) holder.DefineTypeInitializer().GetILGenerator().Emit(OpCodes.Ret);
+            bool isOfInterface = what.StartsWith("a property of an interface", StringComparison.Ordinal);
+            if (isOfInterface) holder.AddInterfaceImplementation(giver);
+            MethodBuilder give = holder.DefineMethod("get_Given", MethodAttributes.Public | (isOfInterface ? MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig : 0), box, Type.EmptyTypes), set = user.DefineMethod("Set", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(int).MakeByRefType()]);
             code = give.GetILGenerator();
             HandWrittenCodeTests.Write(code, [OpCodes.Ldarg_0, (OpCodes.Ldfld, kept)]);
             if (what == "a property gives it through a variable")
@@ -79,6 +104,7 @@ public class BeforeItIsWrittenTests
                 "its struct is loaded from its place and dropped" => [OpCodes.Ldarg_0, (OpCodes.Ldfld, kept), (OpCodes.Ldflda, part), (OpCodes.Ldobj, inner), OpCodes.Pop],
                 "its field is written through a reference" => [OpCodes.Ldarg_0, (OpCodes.Ldfld, kept), (OpCodes.Ldflda, count), OpCodes.Ldarg_1, OpCodes.Stind_I4],
                 "its struct is made by a constructor" => [OpCodes.Ldarg_0, (OpCodes.Ldfld, kept), (OpCodes.Ldflda, part), OpCodes.Ldarg_1, (OpCodes.Call, ofInner)],
+                "a property of an interface gives it after a static constructor" => [OpCodes.Ldarg_0, (OpCodes.Constrained, holder), (OpCodes.Callvirt, asked), OpCodes.Ldarg_1, (OpCodes.Stfld, count)],
                 _ => [OpCodes.Ldarg_0, (OpCodes.Call, give), OpCodes.Ldarg_1, (OpCodes.Stfld, count)],
             });
             if (!isAfter) HandWrittenCodeTests.Write(code, keep);
@@ -87,7 +113,7 @@ public class BeforeItIsWrittenTests
             code = KeptDelegateTests.Method(user, "Use", out _);
             LocalBuilder whole = code.DeclareLocal(holder);
             HandWrittenCodeTests.Write(code, [(OpCodes.Ldloca, whole), OpCodes.Ldarg_0, (OpCodes.Call, constructor), (OpCodes.Ldloca, whole), (OpCodes.Ldfld, kept), (OpCodes.Ldfld, count), OpCodes.Ret]);
-            return [inner, box, holder, user];
+            return [inner, box, giver, holder, user];
         });
 
     /// <summary>The constructor calls a property for a number that is there. Without optimization its result goes through a variable, and that changes nothing.</summary>
@@ -146,6 +172,11 @@ public class BeforeItIsWrittenTests
     [InlineData("begun on one way to an exception", Unwritten)]
     [InlineData("begun on two of three ways", Unwritten)]
     [InlineData("begun on two of three ways, and used behind a question", Unwritten)]
+    [InlineData("begun between two questions", Unwritten)]
+    [InlineData("begun and doubled", CopyOfText)]
+    [InlineData("begun and stored again", CopyOfText)]
+    [InlineData("begun and loaded from its place", CopyOfText)]
+    [InlineData("begun as a value", null)]
     [InlineData("begun at the end of a round", Unwritten)]
     [InlineData("begun", null)]
     [InlineData("begun for an exception", null)]
@@ -161,14 +192,31 @@ public class BeforeItIsWrittenTests
                 TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
                 ILGenerator code = KeptDelegateTests.Method(user, "Use", out MethodBuilder method);
                 method.InitLocals = isCleared;
-                LocalBuilder text = code.DeclareLocal(Text), left = code.DeclareLocal(typeof(int));
+                LocalBuilder text = code.DeclareLocal(Text), left = code.DeclareLocal(typeof(int)), copy = code.DeclareLocal(Text);
                 Label other = code.DefineLabel(), end = code.DefineLabel(), again = code.DefineLabel(), later = code.DefineLabel();
                 object[] begin = [(OpCodes.Ldloca, text), OpCodes.Ldc_I4_2, OpCodes.Ldc_I4_0, (OpCodes.Call, Text.GetConstructor([typeof(int), typeof(int)])!)],
                     literal = [(OpCodes.Ldloca, text), (OpCodes.Ldstr, "ab"), (OpCodes.Call, Text.GetMethod("AppendLiteral", [typeof(string)])!)], finish = [(OpCodes.Ldloca, text), (OpCodes.Call, Text.GetMethod("ToStringAndClear", Type.EmptyTypes)!)],
                     fail = [(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!), OpCodes.Throw], result = [OpCodes.Ldarg_0, OpCodes.Ret],
                     next = [(OpCodes.Ldloc, left), OpCodes.Ldc_I4_1, OpCodes.Sub, (OpCodes.Stloc, left), (OpCodes.Ldloc, left), (OpCodes.Brtrue, again)];
+                object[] made = [OpCodes.Ldc_I4_2, OpCodes.Ldc_I4_0, (OpCodes.Newobj, Text.GetConstructor([typeof(int), typeof(int)])!)], finishCopy = [(OpCodes.Ldloca, copy), (OpCodes.Call, Text.GetMethod("ToStringAndClear", Type.EmptyTypes)!)];
                 switch (way)
                 {
+                    case "begun between two questions":
+                        // Both lead to the same block. On the way around the second one, nothing has begun.
+                        HandWrittenCodeTests.Write(code, [OpCodes.Ldarg_0, (OpCodes.Brfalse, end), .. begin, OpCodes.Ldarg_0, OpCodes.Ldc_I4_1, (OpCodes.Beq, other), end, .. finish, OpCodes.Pop, .. result, other, .. result]);
+                        break;
+                    case "begun and doubled":
+                        HandWrittenCodeTests.Write(code, [.. made, OpCodes.Dup, (OpCodes.Stloc, text), (OpCodes.Stloc, copy), .. finish, OpCodes.Pop, .. finishCopy, OpCodes.Pop, .. result]);
+                        break;
+                    case "begun and stored again":
+                        HandWrittenCodeTests.Write(code, [.. begin, (OpCodes.Ldloc, text), (OpCodes.Stloc, copy), .. finish, OpCodes.Pop, .. finishCopy, OpCodes.Pop, .. result]);
+                        break;
+                    case "begun and loaded from its place":
+                        HandWrittenCodeTests.Write(code, [.. begin, (OpCodes.Ldloca, text), (OpCodes.Ldobj, Text), (OpCodes.Stloc, copy), .. finish, OpCodes.Pop, .. finishCopy, OpCodes.Pop, .. result]);
+                        break;
+                    case "begun as a value":
+                        HandWrittenCodeTests.Write(code, [.. made, (OpCodes.Stloc, text), .. finish, OpCodes.Pop, .. result]);
+                        break;
                     case "end":
                         HandWrittenCodeTests.Write(code, [.. finish, OpCodes.Pop, .. result]);
                         break;
@@ -225,6 +273,7 @@ public class BeforeItIsWrittenTests
     [InlineData("begun on both ways", true)]
     [InlineData("not begun", false)]
     [InlineData("begun on one way", false)]
+    [InlineData("a copy of one that has begun", false)]
     [InlineData("a copy of one that has not begun", false)]
     [InlineData("a copy of one that has begun on one way", false)]
     [InlineData("a copy of one that has begun on the other way", false)]
@@ -243,6 +292,7 @@ public class BeforeItIsWrittenTests
                 "begun" => begin,
                 "begun on both ways" => [OpCodes.Ldarg_1, (OpCodes.Brfalse, otherwise), .. begin, (OpCodes.Br, end), otherwise, .. begin, end],
                 "begun on one way" => [OpCodes.Ldarg_1, (OpCodes.Brfalse, end), .. begin, end],
+                "a copy of one that has begun" => [.. begin, (OpCodes.Ldloc, text), (OpCodes.Stloc, other)],
                 "a copy of one that has not begun" => [(OpCodes.Ldloc, other), (OpCodes.Stloc, text)],
                 "a copy of one that has begun on one way" => [OpCodes.Ldarg_1, (OpCodes.Brfalse, otherwise), .. begin, (OpCodes.Ldloc, text), (OpCodes.Br, end), otherwise, (OpCodes.Ldloc, other), end, (OpCodes.Stloc, text)],
                 "a copy of one that has begun on the other way" => [OpCodes.Ldarg_1, (OpCodes.Brfalse, otherwise), (OpCodes.Ldloc, other), (OpCodes.Br, end), otherwise, .. begin, (OpCodes.Ldloc, text), end, (OpCodes.Stloc, text)],

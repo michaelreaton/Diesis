@@ -111,7 +111,7 @@ internal sealed partial class MethodTranslator
             CilMethod callee = _constrained is { } type ? CilMethod.ResolveIn(type, _assembly, Token(instruction), _method.Context) : CilMethod.Resolve(_assembly, Token(instruction), _method.Context);
             if (callee.IsStatic) return callee.Parameters[number].IsOnlyWritten;
             if (instruction.Operation == ILOpCode.Newobj) number++;
-            return number == 0 ? callee.IsConstructor || OnlyMovesAField(callee) : callee.Parameters[number].IsOnlyWritten;
+            return number == 0 ? callee.IsConstructor || OnlyMovesAField(callee, instruction) : callee.Parameters[number].IsOnlyWritten;
         }
         catch (NotModeledException)
         {
@@ -123,9 +123,7 @@ internal sealed partial class MethodTranslator
     /// Whether a method of a struct writes what it is given to a field, or gives what is in one, and does nothing else, as the accessors that the compiler makes for <c>{ get; set; }</c>. A constructor calls them before each
     /// field has a value: <c>Start = start; End = Start + length;</c>.
     /// </summary>
-    private static bool OnlyMovesAField(CilMethod callee)
-        => !callee.IsStatic && callee.Address != 0 && CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType)
-            && callee.CodeToFollow() is var code && (FieldGivenBy(code) ?? FieldSetBy(code)) is not null;
+    private bool OnlyMovesAField(CilMethod callee, CilInstruction instruction) => CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType) && FieldBehind(callee, instruction) is not null;
 
     /// <summary>The instruction that reads the field, for a method that does nothing but give what is in a field of its object. Null for any other. Without optimization the result goes through a variable.</summary>
     private static CilInstruction? FieldGivenBy(CilInstruction[] code) => code switch

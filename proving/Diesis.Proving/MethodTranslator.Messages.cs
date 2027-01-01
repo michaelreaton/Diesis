@@ -24,9 +24,9 @@ internal sealed partial class MethodTranslator
     private int[] _mustThrowBefore = [];
     private bool _inThrowOnly;
     private bool _usedThrowOnlyMessages;
+
     /// <summary>Each with its format and its array. It has the array itself, so what stands there is asked when the text is written.</summary>
     private readonly Dictionary<ModelValue, (string Format, ModelValue Arguments)> _formattableStrings = [];
-    private readonly Dictionary<ModelValue, bool> _handlerCarriers = [];
 
     /// <summary>
     /// The error texts of .NET itself, which it reads from its resource files. Each of its assemblies has a class of its own for them. Which text it is does not matter: the result can
@@ -229,37 +229,6 @@ internal sealed partial class MethodTranslator
     }
 
     // ---- message carriers across branches and locals --------------------------------------
-
-    private static Dictionary<ModelValue, ModelValue?[]>? MeetFormatArrays(CodeState[] states)
-    {
-        if (states[0].FormatArrays is not { Count: > 0 } first) return null;
-        Dictionary<ModelValue, ModelValue?[]>? joined = null;
-        foreach ((ModelValue carrier, ModelValue?[] items) in first)
-        {
-            if (states.Skip(1).Any(s => s.FormatArrays is null || !s.FormatArrays.TryGetValue(carrier, out ModelValue?[]? other) || other.Length != items.Length))
-                continue;
-            var merged = new ModelValue?[items.Length];
-            bool ok = true;
-            for (int i = 0; i < items.Length; i++)
-            {
-                ModelValue? sample = items[i];
-                if (states.Skip(1).All(s => s.FormatArrays![carrier][i] == sample)) merged[i] = sample;
-                else { ok = false; break; }
-            }
-            if (ok) (joined ??= []).Add(carrier, merged);
-        }
-        return joined;
-    }
-
-    private static Dictionary<int, bool>? MeetMessageHandlers(CodeState[] states)
-    {
-        if (states[0].MessageHandlers is not { Count: > 0 } first) return null;
-        Dictionary<int, bool>? joined = null;
-        foreach ((int local, bool isInvariant) in first)
-            if (states.Skip(1).All(s => s.MessageHandlers is not null && s.MessageHandlers.TryGetValue(local, out bool other) && other == isInvariant))
-                (joined ??= []).Add(local, isInvariant);
-        return joined;
-    }
 
     private bool IsMessageCarrier(CodeState state, ModelValue value, CilType type)
     {
@@ -511,18 +480,15 @@ internal sealed partial class MethodTranslator
             || constructor.TypeName != "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler")
             return false;
         bool isInvariant = ReadHandlerCtorArgs(constructor, instruction, state);
-        ModelValue carrier = _values.Variable(ModelType.Opaque, null);
-        _handlerCarriers.Add(carrier, isInvariant);
-        Push(state, carrier);
+        Push(state, isInvariant ? _begunInvariantText : _begunMessage);
         _usedThrowOnlyMessages = true;
         return true;
     }
 
     private bool TryStoreMessageHandler(int localIndex, ModelValue value, CodeState state)
     {
-        if (!IsInterpolatedStringHandler(_localTypes[localIndex]) || !_handlerCarriers.TryGetValue(value, out bool isInvariant)) return false;
-        (state.MessageHandlers ??= [])[_parameters.Count + localIndex] = isInvariant;
-        state.Locals[localIndex] = value;
+        if (!IsInterpolatedStringHandler(_localTypes[localIndex]) || (value != _begunInvariantText && value != _begunMessage)) return false;
+        (state.MessageHandlers ??= [])[_parameters.Count + localIndex] = value == _begunInvariantText;
         return true;
     }
 
@@ -551,7 +517,6 @@ internal sealed partial class MethodTranslator
         if (handlerAddr.Place is not { Path.IsEmpty: true } place || state.MessageHandlers is null || !state.MessageHandlers.ContainsKey(place.Variable))
             throw Refuse("System.String.Create with an interpolated string handler that is not known", instruction);
         state.MessageHandlers.Remove(place.Variable);
-        state.Locals[place.Variable - _parameters.Count] = null;
         Push(state, _opaque);
         _usedThrowOnlyMessages = true;
         return true;
@@ -593,11 +558,7 @@ internal sealed partial class MethodTranslator
             ModelValue handlerAddr = Pop(state, instruction);
             if (handlerAddr.Place is not { Path.IsEmpty: true } local || state.MessageHandlers is null || !state.MessageHandlers.ContainsKey(local.Variable))
                 throw Refuse($"the method {callee.Display}", instruction);
-            if (callee.Name == "ToStringAndClear")
-            {
-                state.MessageHandlers.Remove(local.Variable);
-                state.Locals[local.Variable - _parameters.Count] = null;
-            }
+            if (callee.Name == "ToStringAndClear") state.MessageHandlers.Remove(local.Variable);
             Push(state, _opaque);
             _usedThrowOnlyMessages = true;
             return true;

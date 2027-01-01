@@ -117,7 +117,7 @@ internal sealed class OperandTypes
             && CodeTypes.Underlying(type).Kind != CilTypeKind.Primitive;
 
     /// <summary>Whether a variable of the type has a reference to an object.</summary>
-    private static bool IsObject(CilType type) => type.Kind switch
+    public static bool IsObject(CilType type) => type.Kind switch
     {
         CilTypeKind.Primitive => type.Primitive is PrimitiveTypeCode.String or PrimitiveTypeCode.Object,
         CilTypeKind.Named => !type.IsValueType,
@@ -172,6 +172,12 @@ internal sealed class OperandTypes
 
     /// <summary>A name can lead to ever longer ones, when a class is derived from one with itself as the type argument of a type argument.</summary>
     private const int MostAbove = 500, MostInside = 50;
+
+    /// <summary>Whether .NET gives a reference of one type where one of another belongs, without a question.</summary>
+    /// <param name="method">The method with the code that does so.</param>
+    /// <param name="from">The type of the reference.</param>
+    /// <param name="to">The type that belongs there.</param>
+    public static bool IsGiven(CilMethod method, CilType from, CilType to) => new OperandTypes(method, [], []).Gives(from, to);
 
     /// <summary>
     /// Whether .NET gives a reference of one type where one of another belongs, without a question: to an object of a class that is derived from the other or has that interface, to an array for the interfaces that arrays have, and to an

@@ -40,7 +40,15 @@ The newest come first. Lines about speed are explained in [performance](performa
   the types, and refuses the method when they do not fit. The guide names [the places where it does not compare them yet](../proving/docs/compiled-code.md#spans). A write through a `ReadOnlySpan<T>` is refused as well: it can end
   the process when a text or a table of the program is behind it, and C# has no such write without `Unsafe` or `MemoryMarshal`.
 - **What a constructor has not written yet.** In CIL, the constructor of a struct can use the object in a field before it has put one there, and a method can write into an interpolated text that it has not begun. .NET throws a
-  `NullReferenceException` then, or writes into an object of somebody else, and the model said nothing of it. Such methods are refused now. The C# compiler writes no such code.
+  `NullReferenceException` then, or writes into an object of somebody else, and the model said nothing of it. Such methods are refused now. The C# compiler writes no such code. One case is open: a `Memory<T>` in such a field.
+- **Two questions, one in the other, before an exception** ([303](https://github.com/michaelreaton/Diesis/issues/303)). After `if (a) { text = ...; if (b) throw ...; }`, Diesis took what is known where `a` holds for what is known always: the culture of an
+  interpolated text, and what stands in the array of a `string.Format`. So the model named the exception of the method, and .NET could throw the one that it throws for a date which the calendar of the culture does not have, or the one
+  from the `ToString` of an object. C# can have such code. The same happened when an interpolated text began for the invariant culture in a `try` block, and after it again for another culture.
+- **A copy of an interpolated text** ([304](https://github.com/michaelreaton/Diesis/issues/304)). After `a = b = isLong ? new DefaultInterpolatedStringHandler(...) : new DefaultInterpolatedStringHandler(...)`, both variables have one array of .NET, and
+  each gives it back. Later two others get the same array. A method that makes such a copy is refused, and so is an exception whose constructor does.
+- **What the constructor of an exception does** ([305](https://github.com/michaelreaton/Diesis/issues/305)). A model says of an exception that it is thrown, and nothing of its constructor. So Diesis looked for what such a constructor must not do, and did not find everything:
+  a `Source` or `HelpLink` that a class of its own overrides, a `struct` that is not written, and a `static` field that is written as if it belonged to the object. Now it is the other way round: a constructor is accepted when each of its
+  instructions is one of those that are known to do nothing else. In the 99 libraries with which we count, the same 840 of 1,147 constructors are accepted as before.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
