@@ -520,6 +520,10 @@ public sealed class LargeFilesTests : IDisposable
 
         Assert.Equal(64, LargeFiles.Program.Main(["--run", "exit 0", "--large", Large, "--report", Report, WrongFile]));
         foreach (string[] no in (string[][])[["--larg", "x"], ["--large", "x"], ["--workers"]]) Assert.Equal(64, Ask([.. no, WrongFile]));
+        // To write copies asks nobody, so it must not end with 0 when there is somebody to ask.
+        string[] copies = ["--copies", "2", "--of", WrongFile, "--to", Path.Combine(_dir, "no.ndjson")];
+        foreach (string[] no in (string[][])[[.. copies, "--run", "exit 0"], [.. copies, WrongFile], [.. copies, "--programs", "scripts"], copies[..4]]) Assert.Equal(64, LargeFiles.Program.Main(no));
+        Assert.False(File.Exists(copies[^1]));
         List(("one", WrongFile), ("two", null));
         Assert.Equal(2, Ask(list));
         List(("one", WrongFile), ("two", Path.Combine(_dir, "gone.ndjson")));

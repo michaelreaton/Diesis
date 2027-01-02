@@ -36,6 +36,7 @@ internal static class Program
         """;
 
     private static readonly string[] Known = ["run", "in", "programs", "large", "workers", "seconds", "scratch", "report", "copies", "of", "to"];
+    private static readonly string[] ToWrite = ["copies", "of", "to"];
     private static readonly JsonSerializerOptions Spaced = new() { WriteIndented = true };
 
     public static int Main(string[] args)
@@ -52,8 +53,11 @@ internal static class Program
         }
         try
         {
-            if (options.TryGetValue("copies", out string? copies) && options.TryGetValue("of", out string? of) && options.TryGetValue("to", out string? to))
+            if (ToWrite.Any(options.ContainsKey))
             {
+                // With a checker beside it, its exit status 0 would look like a test that was passed.
+                if (options.Count != ToWrite.Length || !ToWrite.All(options.ContainsKey) || files.Count + programs.Count > 0) return Wrong("--copies, --of and --to write a file and ask nobody. They go together, and nothing else goes with them.");
+                (string copies, string of, string to) = (options["copies"], options["of"], options["to"]);
                 Copies.Write(File.ReadAllBytes(of), int.Parse(copies, CultureInfo.InvariantCulture), to);
                 return 0;
             }
