@@ -170,7 +170,12 @@ internal sealed partial class CodeAssembly : IDisposable
     public HashSet<FieldDefinitionHandle> FieldsWrittenOnce => field ??= FindFieldsWrittenOnce();
 
     /// <summary>The own static fields in which the compiler keeps a delegate.</summary>
-    public HashSet<FieldDefinitionHandle> KeptDelegates => field ??= Proving.KeptDelegates.In(this);
+    public HashSet<FieldDefinitionHandle> KeptDelegates => AllKeptDelegates.OfClasses;
+
+    /// <summary>The own fields in which an object with captured variables keeps a delegate of a method of itself.</summary>
+    public HashSet<FieldDefinitionHandle> DelegatesKeptByObjects => AllKeptDelegates.OfObjects;
+
+    private KeptDelegates AllKeptDelegates => field ??= Proving.KeptDelegates.In(this);
 
     /// <summary>For each own static field, the methods of this assembly that read it.</summary>
     public Dictionary<FieldDefinitionHandle, HashSet<MethodDefinitionHandle>> UsesOfStaticFields => field ??= FindUsesOfStaticFields();
@@ -187,29 +192,33 @@ internal sealed partial class CodeAssembly : IDisposable
     /// <summary>The names of the assemblies that this one names. Its types may have moved on from there.</summary>
     public IReadOnlyCollection<string> References => field ??= [.. Metadata.AssemblyReferences.Select(r => Metadata.GetString(Metadata.GetAssemblyReference(r).Name)).Distinct()];
 
-    /// <summary>For each type that a type here names as its base class or interface, wherever it is defined, the types that do so.</summary>
-    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> DirectlyBelow => field ??= FindDirectlyBelow().ToLookup(static b => b.Above, static b => b.Type);
+    /// <summary>For each type, wherever it is defined, the types here that have it somewhere above them.</summary>
+    public ILookup<(CodeAssembly Assembly, TypeDefinitionHandle Type), TypeDefinitionHandle> AnywhereBelow => field ??= Metadata.TypeDefinitions
+        .SelectMany(t => TypesAbove.Of(this, t, null).Select(static a => (a.Assembly, a.Type)).Distinct().Select(a => (Above: a, Type: t))).ToLookup(static b => b.Above, static b => b.Type);
 
-    private IEnumerable<((CodeAssembly, TypeDefinitionHandle) Above, TypeDefinitionHandle Type)> FindDirectlyBelow()
+    private readonly Dictionary<string, MethodsOfObjects> _methodsOfObjects = [];
+
+    /// <summary>Which methods the objects of a program have, of which this is the last assembly.</summary>
+    /// <param name="below">The others.</param>
+    public MethodsOfObjects MethodsWith(IReadOnlyList<CodeAssembly> below)
     {
-        foreach (TypeDefinitionHandle type in Metadata.TypeDefinitions)
+        string names = string.Join(", ", below.Select(static b => b.Name));
+        if (!_methodsOfObjects.TryGetValue(names, out MethodsOfObjects? known)) _methodsOfObjects.Add(names, known = new MethodsOfObjects([.. below, this]));
+        return known;
+    }
+
+    /// <summary>The names of the libraries in the same folder. A program can load one that no other names.</summary>
+    public IReadOnlyList<string> Beside => field ??= FindBeside();
+
+    private string[] FindBeside()
+    {
+        try
         {
-            TypeDefinition definition = Metadata.GetTypeDefinition(type);
-            foreach (EntityHandle above in definition.GetInterfaceImplementations().Select(i => Metadata.GetInterfaceImplementation(i).Interface).Prepend(definition.BaseType))
-            {
-                if (above.IsNil) continue;
-                (CodeAssembly, TypeDefinitionHandle) found;
-                try
-                {
-                    found = Locate(ReplacedTest.GenericOf(this, above));
-                }
-                catch (NotModeledException)
-                {
-                    // The library is not there, and .NET loads no type without what is above it.
-                    continue;
-                }
-                yield return (found, type);
-            }
+            return System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path)) is { } folder ? [.. Directory.EnumerateFiles(folder, "*.dll").Select(static f => System.IO.Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal)] : [];
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return [];
         }
     }
 
@@ -315,9 +324,12 @@ internal sealed partial class CodeAssembly : IDisposable
         // The instructions for the fields of an object may name a static one, too. .NET does not look at the object then.
         if (instruction.Operation is not (ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldtoken or ILOpCode.Ldfld or ILOpCode.Ldflda)) return null;
         EntityHandle token = CilStack.TokenOf(instruction);
-        bool isField = token.Kind == HandleKind.FieldDefinition || (token.Kind == HandleKind.MemberReference && Metadata.GetMemberReference((MemberReferenceHandle)token).GetKind() == MemberReferenceKind.Field);
-        return isField && CodeTypes.OwnFieldOf(this, token) is { } field && (Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0 ? field : null;
+        return IsField(token) && CodeTypes.OwnFieldOf(this, token) is { } field && (Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0 ? field : null;
     }
+
+    /// <summary><c>ldtoken</c> can name a type or a method as well.</summary>
+    private bool IsField(EntityHandle token) =>
+        token.Kind == HandleKind.FieldDefinition || (token.Kind == HandleKind.MemberReference && Metadata.GetMemberReference((MemberReferenceHandle)token).GetKind() == MemberReferenceKind.Field);
 
     /// <summary>The own fields that instructions of some kind name, each with the number of these instructions.</summary>
     private Dictionary<FieldDefinitionHandle, int> FieldsNamedBy(Func<ILOpCode, bool> isAsked)
@@ -328,7 +340,7 @@ internal sealed partial class CodeAssembly : IDisposable
             int address = Metadata.GetMethodDefinition(handle).RelativeVirtualAddress;
             if (address == 0) continue;
             foreach (CilInstruction instruction in CilCode.Read(BodyAt(address).GetILReader(), ""))
-                if (isAsked(instruction.Operation) && CilStack.TokenOf(instruction) is var token) tokens[token] = tokens.GetValueOrDefault(token) + 1;
+                if (isAsked(instruction.Operation) && CilStack.TokenOf(instruction) is var token && (instruction.Operation != ILOpCode.Ldtoken || IsField(token))) tokens[token] = tokens.GetValueOrDefault(token) + 1;
         }
         var found = new Dictionary<FieldDefinitionHandle, int>();
         foreach ((EntityHandle token, int count) in tokens)
@@ -406,7 +418,7 @@ internal sealed partial class CodeAssembly : IDisposable
     private static NotModeledException OneOfTwo(string name) => new($"{OneOf}types with the name {name}");
 
     /// <summary>The same, also for one of two types whose names are written in one way: <c>N.A</c> in a namespace and <c>N.A</c> in a class.</summary>
-    private (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
+    public (CodeAssembly Assembly, TypeDefinitionHandle Type) Locate(EntityHandle type)
     {
         if (type.Kind == HandleKind.TypeDefinition) return (this, (TypeDefinitionHandle)type);
         if (type.Kind != HandleKind.TypeReference) throw new NotModeledException("a constructed type");
@@ -1101,6 +1113,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     public bool WritesReadOnlyFields => IsConstructor || Signature.ReturnType.Modifier is { IsRequired: true, Type.Text: "System.Runtime.CompilerServices.IsExternalInit" };
 
     public bool IsMadeByCompiler => Assembly.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.CompilerGeneratedAttribute");
+
+    /// <summary>Whether its code in C# has <c>await</c> in it. The compiler marks such a method, and writes what it does into a type of its own.</summary>
+    public bool IsAsync => Assembly.HasAttribute(Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.AsyncStateMachineAttribute");
 
     /// <summary>
     /// Whether the compiler has written the method for something that stands in the code in another way: a lambda, a property without a body, an event, a record. Then no list of methods has to name it.

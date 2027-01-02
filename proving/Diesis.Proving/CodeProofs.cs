@@ -110,6 +110,7 @@ public sealed class CodeProofs
     /// <exception cref="CodeProofException">The claim is not proved, and <see cref="CodeClaim.Otherwise"/> may not or cannot take its place, or <see cref="RequiredVariable"/> forbids it.</exception>
     /// <exception cref="IOException">The proof file could not be read, or the note could not be written.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     public ClaimResult Verify(CodeClaim claim, [CallerMemberName] string test = "")
     {
         var found = new Found();
@@ -185,6 +186,9 @@ public sealed class CodeProofs
         /// <summary>The methods that the statement itself has. The claim may name only their type.</summary>
         public CilMethod[] Stated { get; set; } = [];
 
+        /// <summary>Whether the old test runs as well, and shows what nobody can read off its code.</summary>
+        public bool IsRun { get; init; }
+
         /// <summary>How long it took, without the proof file.</summary>
         public TimeSpan Time { get; set; }
     }
@@ -192,9 +196,11 @@ public sealed class CodeProofs
     /// <summary>Looks whether a claim is proved for the code that is loaded, and says what is missing. Runs nothing else.</summary>
     /// <exception cref="IOException">The proof file could not be read.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     public ClaimResult Check(CodeClaim claim) => Check(claim, new Found());
 
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     private ClaimResult Check(CodeClaim claim, Found found)
     {
         ArgumentNullException.ThrowIfNull(claim);
@@ -205,13 +211,34 @@ public sealed class CodeProofs
         lock (_asking)
         {
             long started = Stopwatch.GetTimestamp();
-            ClaimResult result = Check(proof, claim, found).By(proof.Kernels);
+            ClaimResult result = Waited(claim, Check(proof, claim, found)).By(proof.Kernels);
             found.Time = Stopwatch.GetElapsedTime(started);
             return result;
         }
     }
 
+    /// <summary>
+    /// The same answer, unless it lets an old test take part for which nobody waits. Such a test passes whatever it finds, and neither a proof nor <see cref="Verify"/> may go by that.
+    /// </summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    private ClaimResult Waited(CodeClaim claim, ClaimResult result)
+    {
+        if (claim.Otherwise is null || result.Status == ClaimStatus.NotProved) return result;
+        try
+        {
+            return claim.Otherwise.GetInvocationList().Select(t => NotWaitedFor.In(CodeIn(AssemblyLoadContext.GetLoadContext(t.Method.Module.Assembly) ?? AssemblyLoadContext.Default).MethodOf(t.Method))).FirstOrDefault(static n => n is not null) is not { } way ? result
+                : new ClaimResult(ClaimStatus.DoesNotReplace, $"{claim.Theorem} cannot be used with this old test: Otherwise {way}. So the test ends before its work is done, and passes whatever comes out. "
+                    + "Let Otherwise wait, as in _ => OldTestAsync().GetAwaiter().GetResult().");
+        }
+        catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
+        {
+            // Nobody reads this code here, and then the other questions about it have no answer either.
+            return result.Status == ClaimStatus.Proved ? new ClaimResult(ClaimStatus.DoesNotReplace, $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}") : result;
+        }
+    }
+
+    [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     private ClaimResult Check(ProvedCode proof, CodeClaim claim, Found found)
     {
         if (proof.Statement(claim.Theorem) is not { } statement)
@@ -327,19 +354,22 @@ public sealed class CodeProofs
 
     /// <summary>
     /// Looks at a claim as <see cref="Check(CodeClaim)"/> does, and then runs <see cref="CodeClaim.Otherwise"/> once, to find every method of the project that runs with it. So it also finds
-    /// methods that the test reaches through reflection, or that .NET calls for it, as <c>CompareTo</c> while a list is sorted. It takes as long as the old test, and is
+    /// methods that the test reaches through reflection, or that .NET calls for it, as <c>CompareTo</c> while a list is sorted. It takes as long as the old test and a few seconds more, and is
     /// meant for the day on which a proof takes its place.
     /// </summary>
-    /// <remarks>The test runs in a second copy of the project's assemblies. Give it as a lambda that uses no variables, such as <c>static _ => OldTest()</c>.</remarks>
+    /// <remarks>
+    /// The test runs in a process of its own, without the test framework and without anything that other tests have left. Give it as a lambda that uses no variables, such as <c>static _ => OldTest()</c>, and
+    /// let it also call what the framework calls before and after the test.
+    /// </remarks>
     /// <returns><see cref="ClaimStatus.DoesNotReplace"/> with the methods that the theorem's models leave out, or what <see cref="Check(CodeClaim)"/> found.</returns>
-    /// <exception cref="CodeProofException">The old test cannot be run in this way. What it throws itself is not changed.</exception>
+    /// <exception cref="CodeProofException">The old test cannot be run in this way, it does something that cannot be seen, or it fails. Then the message has what it has thrown.</exception>
     /// <exception cref="IOException">The proof file could not be read.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    [RequiresDynamicCode("The project's assemblies are loaded a second time.")]
-    [RequiresUnreferencedCode("The project's assemblies are loaded a second time.")]
+    [RequiresDynamicCode("The project's assemblies are loaded in another process.")]
+    [RequiresUnreferencedCode("The project's assemblies are loaded in another process.")]
     public ClaimResult CheckByRunning(CodeClaim claim)
     {
-        var found = new Found();
+        var found = new Found { IsRun = true };
         ClaimResult result = Check(claim, found);
         if (result.Status != ClaimStatus.Proved) return result;
         if (claim.Otherwise is null) throw new ArgumentException("The claim names no old test.", nameof(claim));
@@ -347,8 +377,7 @@ public sealed class CodeProofs
         {
             using LoadedCode code = new();
             ProjectAssemblies project = ProjectOf(claim, found);
-            (CodeUse, bool)[] ran = [.. WatchedTest.Run(claim.Otherwise, "It is run once to see which methods it needs.", project)
-                .SelectMany(m => code.UseOf(m.Method) is { } use ? [(use, m.IsCertain)] : Array.Empty<(CodeUse, bool)>())];
+            IReadOnlyCollection<CodeUse> ran = WatchedTest.Run(claim.Otherwise, "It is run once to see which methods it needs.", project, code);
             IReadOnlyList<string> models;
             lock (_asking) models = _checked.Value.Proof!.Statement(claim.Theorem)!.Models;
             return Left(claim, ran, models, found, code) is { } left ? new ClaimResult(ClaimStatus.DoesNotReplace, left) : result;
@@ -361,47 +390,48 @@ public sealed class CodeProofs
 
     /// <summary>What the old test calls and the theorem says nothing about, in a sentence, or null when there is no such thing.</summary>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
+    [RequiresUnreferencedCode("It looks at the classes of the tests.")]
     private static string? LeftOut(CodeClaim claim, StatementAboutCode statement, Found found, LoadedCode code)
     {
         if (claim.Otherwise is null) return null;
         IReadOnlyCollection<CodeUse> uses;
         try
         {
-            uses = code.UsedBy(claim.Otherwise, ProjectOf(claim, found), [.. claim.About.Select(m => code.MethodOf(m.Method)), .. found.Named, .. found.Stated]);
+            uses = code.UsedBy(claim.Otherwise, ProjectOf(claim, found), [.. claim.About.Select(m => code.MethodOf(m.Method)), .. found.Named, .. found.Stated], found.IsRun);
         }
         catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
         {
-            return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}";
+            return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}{(found.IsRun ? "" : " " + ByRunning)}";
         }
-        if (uses.Count > 0) return Left(claim, uses.Select(static u => (u, true)), statement.Named, found, code);
-        return $"{NoReplacement(claim)}As far as its code shows, the test calls no method of the project. A call through reflection, or of a delegate that the test is given, is not seen.";
+        // Whatever the code leaves open, the run decides, and it says so when the test calls nothing.
+        if (found.IsRun) return Left(claim, [.. uses.Where(static u => !u.IsUnread && !u.IsPerhaps)], statement.Named, found, code);
+        string? left = Left(claim, uses, statement.Named, found, code);
+        return uses.Any(static u => !u.IsUnread) ? left : $"{(left is null ? NoReplacement(claim) : left + "\n")}As far as its code shows, the test calls no method of the project. {ByRunning}";
     }
 
+    private const string ByRunning = "CheckByRunning runs the test once and sees what it calls.";
+
     /// <param name="claim">What the old test is said to be replaced by.</param>
-    /// <param name="uses">What it uses, and whether that is certain. It is not when another test may have used it at the same time.</param>
+    /// <param name="uses">What it uses.</param>
     /// <param name="models">The models that the theorem speaks about.</param>
     /// <param name="found">What each model was made of.</param>
     /// <param name="code">The code of the project.</param>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
-    private static string? Left(CodeClaim claim, IEnumerable<(CodeUse Use, bool IsCertain)> uses, IReadOnlyList<string> models, Found found, LoadedCode code)
+    private static string? Left(CodeClaim claim, IReadOnlyCollection<CodeUse> uses, IReadOnlyList<string> models, Found found, LoadedCode code)
     {
         CodeUse[] proved = [.. models.Where(found.Modeled.ContainsKey).Select(m => found.Modeled[m])];
         ModelRecord[] structures = [.. found.Types.Where(t => models.Contains(t.Name))];
         HashSet<string> apart = [.. claim.Apart.Select(m => ReplacedTest.UseOf(code.MethodOf(m.Method)).Key)];
         HashSet<string> owners = [.. claim.ApartTypes.Select(ReplacedTest.OwnerOf)];
         // Two assemblies can have a method of the same name. So what is proved or set apart goes first, and only then the names decide.
-        (CodeUse Use, bool IsCertain)[] all = [.. uses];
-        CodeUse[] said = [.. all.Select(static u => u.Use)];
-        (string Text, bool IsCertain)[] left = [.. all.Where(u => !proved.Any(u.Use.Is) && !structures.Any(u.Use.IsIn) && !apart.Contains(u.Use.Key) && !owners.Contains(u.Use.Owner) && !u.Use.IsSaidByOthers(said))
-            .GroupBy(static u => u.Use.Text, static u => u.IsCertain).Select(static g => (g.Key, g.Any(static c => c))).OrderBy(static l => l.Key, StringComparer.Ordinal)];
-        if (left.Length == 0) return null;
-        string perhaps = string.Join(" and ", left.Where(static l => !l.IsCertain).Select(static l => l.Text));
-        string whose = perhaps.Length == 0 ? "" : $"It may also be another test that ran at the same time and called {perhaps}: .NET does not say for which test it compiles a method. "
-            + "To be sure, run this test alone, or put its class into a collection with DisableParallelization.\n";
-        return $"""
+        string[] left = [.. uses.Where(u => !proved.Any(u.Is) && !structures.Any(u.IsIn) && !apart.Contains(u.Key) && !owners.Contains(u.Owner) && !u.IsSaidByOthers(uses))
+            .Select(static u => u.Text).Distinct().Order(StringComparer.Ordinal)];
+        string unread = uses.Any(u => (u.IsUnread || u.IsPerhaps) && left.Contains(u.Text)) ? $"Of some of these the code alone does not say whether they run, or what runs there. {ByRunning}\n" : "";
+        if (Array.Exists(left, static l => l.EndsWith(AroundATest.Around, StringComparison.Ordinal))) unread += $"{AroundATest.Advice}\n";
+        return left.Length == 0 ? null : $"""
             {NoReplacement(claim)}The test uses this, and the theorem says nothing about it:
-              {string.Join("\n  ", left.Select(static l => l.Text))}
-            {whose}Prove something about it too. What the test needs only to make its input or to compare results belongs in Apart or ApartTypes, where a reader sees it.
+              {string.Join("\n  ", left)}
+            {unread}Prove something about it too. What the test needs only to make its input or to compare results belongs in Apart or ApartTypes, where a reader sees it.
             """;
     }
 

@@ -9,7 +9,10 @@ namespace Diesis.Proving;
 /// <summary><c>diesis</c> with the commands about compiled code. Every other command line goes to Diesis itself, unchanged.</summary>
 internal static class Program
 {
-    internal static int Main(string[] args)
+    // An old test that runs here has to be the first one that uses any other assembly. So that question stands in a method of its own.
+    internal static int Main(string[] args) => args is [OldTestRun.Command, { } answer, { } question] ? OldTestRun.Start(answer, question) : Command(args);
+
+    private static int Command(string[] args)
     {
         switch (args)
         {

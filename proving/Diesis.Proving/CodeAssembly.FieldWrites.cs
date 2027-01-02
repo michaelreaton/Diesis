@@ -46,6 +46,9 @@ internal sealed partial class CodeAssembly
         }
     }
 
+    /// <summary>Whether the compiler has written a class for the arrays in structs. It knows what it does there.</summary>
+    public bool IsForInlineArrays(TypeDefinitionHandle type) => NameOf(type) == "<PrivateImplementationDetails>";
+
     /// <summary>For the structs of which it was asked so far: whether every method that .NET could call only reads the struct.</summary>
     public Dictionary<TypeDefinitionHandle, bool> StructsThatStay { get; } = [];
 
@@ -163,36 +166,37 @@ internal sealed partial class CodeAssembly
     /// <summary>Whether <c>[UnsafeAccessor]</c> gives somebody here a reference to a field with a certain name, of whatever type.</summary>
     public bool ReachesField(string name) => Accessors.Any(a => a.Kind is null or UnsafeAccessorKind.Field or UnsafeAccessorKind.StaticField && (a.Name is null || a.Name == name));
 
-    private List<(UnsafeAccessorKind?, string?)> FindAccessors()
+    private List<(UnsafeAccessorKind?, string?)> FindAccessors() => [.. Metadata.MethodDefinitions.Select(AccessorOf).OfType<(UnsafeAccessorKind?, string?)>()];
+
+    /// <summary>What a method with <c>[UnsafeAccessor]</c> reaches. Null for every other method.</summary>
+    public (UnsafeAccessorKind? Kind, string? Name)? AccessorOf(MethodDefinitionHandle handle)
     {
-        var found = new List<(UnsafeAccessorKind?, string?)>();
-        foreach (MethodDefinition method in Metadata.MethodDefinitions.Select(Metadata.GetMethodDefinition).Where(static m => m.RelativeVirtualAddress == 0))
+        MethodDefinition method = Metadata.GetMethodDefinition(handle);
+        if (method.RelativeVirtualAddress != 0) return null;
+        foreach (CustomAttributeHandle attribute in method.GetCustomAttributes())
         {
-            foreach (CustomAttributeHandle handle in method.GetCustomAttributes())
+            if (!IsAttributeOfDotnet(attribute, "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) continue;
+            // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
+            BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(attribute).Value);
+            try
             {
-                if (!IsAttributeOfDotnet(handle, "System.Runtime.CompilerServices.UnsafeAccessorAttribute")) continue;
-                // A mark, the kind, and how many names with a value follow. There is only one: `Name`. Without it the name is that of the method.
-                BlobReader value = Metadata.GetBlobReader(Metadata.GetCustomAttribute(handle).Value);
-                try
+                _ = value.ReadUInt16();
+                var kind = (UnsafeAccessorKind)value.ReadInt32();
+                string? name = Metadata.GetString(method.Name);
+                if (value.ReadUInt16() > 0)
                 {
                     _ = value.ReadUInt16();
-                    var kind = (UnsafeAccessorKind)value.ReadInt32();
-                    string? name = Metadata.GetString(method.Name);
-                    if (value.ReadUInt16() > 0)
-                    {
-                        _ = value.ReadUInt16();
-                        _ = value.ReadSerializedString();
-                        name = value.ReadSerializedString();
-                    }
-                    found.Add((kind, name));
+                    _ = value.ReadSerializedString();
+                    name = value.ReadSerializedString();
                 }
-                catch (BadImageFormatException)
-                {
-                    found.Add((null, null));
-                }
+                return (kind, name);
+            }
+            catch (BadImageFormatException)
+            {
+                return (null, null);
             }
         }
-        return found;
+        return null;
     }
 
     /// <summary>

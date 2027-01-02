@@ -51,13 +51,76 @@ Shop.clamp_moves_into_the_range is proved, but it does not replace the old test.
 So a proof about an example that somebody copied from the product is not taken for one about the product, and a method that the test calls is not left out without a trace, as long as the code of the test says which one it is. What
 the old test needs only to make its input or to compare results is named in `Apart` or `ApartTypes`, by a reference that the C# compiler checks. A fault there is not noticed any more.
 What the compiler writes by itself, for a property without a body, an event or a record, needs no mention when the theorem speaks about the object: then it speaks about the fields behind that, too. It says nothing about a `static` field, about one that the structure of the object leaves out,
-or about an object of another type. That also holds for a call by way of an interface, and for an object that the test gets from a method, as in `Shop.Newest().ToString()`. When `Newest` gives back an interface, nobody can read off which class the object has. Then `Shop.Newest().Cost()`
-needs a theorem that no model can have, about the method of the interface, and the test stays, unless it names each class of the project that the object can have. With `((Price)Shop.Newest()).Cost()` it names the class, and a theorem about `Price.Cost` counts. For an object with the declared type
-`object`, or with one of .NET such as `IComparable`, `Check` does not ask what it can be. There are [a few more ways](../../docs/changes.md#changes-in-230) for an object to come in that it [does not notice yet](https://github.com/michaelreaton/Diesis/issues/271). `CheckByRunning` sees what ran. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the
-base class goes into `ApartTypes`. A call through reflection, or one that .NET makes for you, such as `CompareTo` while a list is sorted, cannot be
-read off the code. `CheckByRunning` runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over.
+or about an object of another type. So a test that subscribes to an event stays a test, and so does one that reads `settings.Limit` when the theorem does not speak about `Settings`. `Box<int>` and `Box<string>` are two types, and in a helper for every type, such as `Read<T>(Box<T> box)`, nobody can tell which
+one it is: a test with such a helper stays, too. If the test calls a method that its class overrides, C# may write down the method of the base class, which has a body of its own. Then both are asked for, and the base class goes into `ApartTypes`.
+
+**The class of an object counts only where the code of one method shows it.** A call by way of an interface or of a class above runs the method of the object. `IItem item = new Gift(); item.Cost()` runs `Gift.Cost`, and nothing else is asked for. `Check` follows the object from `new` through the
+local variables of that method. Everywhere else an object counts by its type: in a field, in a list, in a variable that a lambda uses, as an argument, and as the result of a method. After `static IItem Make() => new Gift();`, `Make().Cost()` can be the `Cost` of any item.
+
+**`Check` needs a reason for everything that it meets in the code of the test.** What has none is in the message with its name, and the test stays. It has a list of methods that run nothing of your project but what they are given: most of .NET for numbers, texts, times, collections, LINQ, tasks and streams,
+and what xUnit, NUnit, MSTest, FluentAssertions and TUnit have to compare values. Each object and each delegate that goes into one of these counts as used there. So `Assert.Equal(price, other)` and `list.Contains(price)` ask for your `Equals`, `list.Sort()` for your `CompareTo`, and `$"{price}"` for your `ToString`,
+when your class has one of its own.
+
+| The test has | and a theorem is asked for about |
+|---|---|
+| `Shop.Newest().Cost()`, and `Newest` gives back an interface | the method of the interface. No model can have one, so the test stays |
+| `((Price)Shop.Newest()).Cost()` | `Price.Cost`, and each method of the project that overrides it |
+| an object of your class that goes to .NET or to a test framework | each method that .NET knows in it, such as `Equals`, `CompareTo` or `Dispose`. When there are more than 30, the message has one line with their number, and the test stays |
+| `rule(3)`, and the delegate `rule` comes from your project, from a field, or is used in another lambda | the delegate. Nobody can read off what it runs, so the test stays |
+| an `object`, or an `IEnumerable<string>`, that comes from your project or from a field | the object. Your project can have a class of its own for it, so the test stays |
+| `method.Invoke(price, null)`, `Activator.CreateInstance(type)`, a call with `dynamic`, a serializer, a mock, or another package | the method that can run any other, so the test stays |
+| `[SetUp]`, `Dispose`, a fixture or a mark that Diesis does not know | what the framework runs there, as in the table about `CheckByRunning` below |
+
+A test whose own code puts an object into a place for another type stays, too, as with `Unsafe.As` or `[StructLayout(LayoutKind.Explicit)]`. Four things `Check` takes for granted:
+
+- Nobody writes through reflection to the hidden field in which the compiler keeps a lambda.
+- The code of your project and of the packages puts no object into a place for another type either.
+- The test runs alone. What another test has left behind, such as a handler for an event of .NET or a culture of its own, is not seen.
+- The test program has the `Main` of its framework. One that you have written yourself is not read.
+
+What a method of your project calls by itself is not in the list, since that is a matter of the theorem about this method. That goes for the methods of the objects, too, that the test hands to it.
+
+**`CheckByRunning` can decide what `Check` cannot.** It runs the old test once and names every method of the project that ran: use it on the day on which a proof takes over. It does not ask for a delegate, or for a call through reflection, because it has seen what ran there. The message
+of `Check` says when something in it is of this kind. Afterwards, for `Check`, the type of the delegate, of the object or of the method goes into `ApartTypes`: `typeof(Func<int, int>)`, `typeof(IEnumerable<string>)` or `typeof(MethodBase)`. Both ask for `field.GetValue(shop)`, because no method of the project runs there, and the run does
+not show which field it was.
 For a generic method, or one of a generic type, .NET does not say with which types it ran. So `CheckByRunning` takes a theorem about `Box<int>` for one about every `Box<T>`, and `Check` tells them apart where the test names them.
-When another test that runs at the same time makes a dynamic method, .NET does not say for which of the two it compiled a small method in it. That one is named, too, and the message says so.
+
+**`CheckByRunning` gives the old test a process of its own.** It starts the same .NET with the same assemblies, and nothing but this test runs there. .NET compiles each method when it is first called, and says so, for the methods
+of your project, of packages and of .NET itself. So it does not matter who calls a method and how it was found. Diesis counts: when .NET has compiled one method more than it has told, there is no answer.
+A field, a constant, an attribute or the names of an `enum` can be found by a name, and then no method runs. But .NET loads the type, and says so. A type of your project that was loaded, and that no code names which ran, is in the message.
+Where something ran that can read a field by its name, such as `FieldInfo.GetValue`, `Type.InvokeMember`, a serializer or an `[UnsafeAccessor]`, nobody knows which field it was. Then each type with fields that was loaded has to be in the theorem or in `ApartTypes`.
+One call for a small test took 2.4 to 3.9 seconds on a busy machine, and 0.1 before, with .NET 10 and with .NET 11. The process used 1.2 to 1.3 seconds of processor time and up to 410 MB of memory.
+
+What nobody can see there is refused. The message names it, and often says what to write:
+
+| The old test | Write |
+| --- | --- |
+| is called for an object that can have something in it: `Otherwise = tests.OldTest` | `static _ => new PricingTests().OldTest()` |
+| stands in a class with `[SetUp]`, `[TestInitialize]`, `Dispose`, `IAsyncLifetime`, a fixture or a constructor that does something | a lambda that calls these, too, or a class of its own for the claim and the old test |
+| has its data from a member, as with `[MemberData]`, `[TestCaseSource]` or `[DynamicData]` | a lambda that goes through this data |
+| has a mark of a package that Diesis does not know, or its class or project has one, such as `[SetCulture]`, `[Retry]` or a `[Fact]` of your own | the old test without the mark, since only the claim is a test now, or a class or a project without it |
+| stands in a project with `[AssemblyInitialize]`, or below a `[SetUpFixture]` | a lambda that calls that, too |
+| throws a `Task` away, or is `async void` | `static _ => OldTestAsync().GetAwaiter().GetResult()` |
+| has begun something that goes on when it has ended: an operation, a thread, work for the thread pool or a timer | let the test wait for it, or end it. `Task.Delay` in a `Task.WhenAny` ends with its `CancellationToken`, and a `CancellationTokenSource` with a time ends with `using` |
+| starts a program, talks to one through a socket or a pipe, or calls a native library or a function by its address | nothing: it stays a test |
+| gives .NET or the system something to call at another time, such as `ProcessExit`, `RegisterWaitForSingleObject` or `PosixSignalRegistration` | nothing: it stays a test |
+| takes an object from a `static` field of your tests, where another test can have left another one or put something into it, and the code alone does not say what runs then | a `readonly` field with its `new` beside it, as in `static readonly Price s_price = new();`, when nobody can put anything into that object. Otherwise let the test make its own object, or put the class with the field into `ApartTypes` |
+| loads an assembly from bytes | `Assembly.LoadFrom` with its file |
+| loads a second file of one of your libraries, or unloads one | nothing: it stays a test |
+| asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
+
+The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. When it has ended, Diesis lets its finalizers run and looks at what .NET says: what goes on, and what has begun
+since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test, since here it runs alone: the message names the `static` fields of your tests in which that one can have left an object, and not what it can have changed in your project, in .NET, or in a number or a text. One is a program that runs already: through a file, a shared
+memory or a named lock, a test can make it do something. And one is what the test asks about the code itself: a resource or the version of an assembly, the names of the members of a type that its code uses, or a `const`
+or a member of an `enum`, which C# has copied into the test as a number.
+
+`Verify` and `Check` do not run the test. They look only at the lambda in `Otherwise` itself, and refuse one that calls an `async void` method, or that throws away what C# can wait for or puts it into a variable that it never reads.
+
+Of the marks of xUnit, NUnit and MSTest, Diesis knows those for which nothing runs, and those that mean nothing but "call this method". Each other one is refused with its name. We have tried this with these three, and with no other framework.
+
+**With code coverage the code is another one.** Coverlet and the collector of Microsoft write into your assemblies what they need to count. So a theorem about such an assembly is out of date: `Verify` runs the old test and warns, as after any change, and
+`CheckByRunning` says that the code has changed. Run the tests with proofs without coverage, or leave out the project with the proved methods: with `--collect "XPlat Code Coverage;Exclude=[Shop]*"` for coverlet, and with a `ModulePath` under
+`Exclude` in the `.runsettings` file for the one of Microsoft. For `CheckByRunning` leave out each project of which the old test runs something. We have tried both collectors with xUnit and .NET 11.
 
 **Code in the test project counts as a part of the test.** A condition that stands beside the test is fine, and the theorem can speak about it. But if the product itself is in the same project as its tests,
 `Verify` cannot tell the two apart, and does not report a method of the product that the theorem leaves out. Keep the product in a project of its own.

@@ -73,11 +73,11 @@ internal sealed class OwnFields(CodeAssembly assembly)
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         // Every variable with a struct has a copy of it, with the same arrays. With a layout of its own two fields can be one place.
         if (CodeTypes.IsStruct(assembly, type) || (definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout) yield break;
-        if ((definition.Attributes & Serializable) != 0 || TellsOthers(definition.GetCustomAttributes())) yield break;
+        if ((definition.Attributes & Serializable) != 0 || TellsOthers(assembly, definition.GetCustomAttributes())) yield break;
         foreach (FieldDefinitionHandle handle in definition.GetFields())
         {
             FieldDefinition field = assembly.Metadata.GetFieldDefinition(handle);
-            if (TellsOthers(field.GetCustomAttributes())) continue;
+            if (TellsOthers(assembly, field.GetCustomAttributes())) continue;
             if ((field.Attributes & (FieldAttributes.FieldAccessMask | FieldAttributes.Static)) != FieldAttributes.Private) continue;
             CilType content = field.DecodeSignature(assembly.Types, CilContext.None);
             if (content.Kind == CilTypeKind.Array || (content is { Kind: CilTypeKind.Named, IsValueType: false } && content.Handle.Kind == HandleKind.TypeDefinition)) yield return handle;
@@ -88,11 +88,17 @@ internal sealed class OwnFields(CodeAssembly assembly)
     /// Whether an attribute tells other code about a field, or about all fields of a type. A serializer, for one, puts there what it likes, such as one array into two fields. The attributes of the compiler and those for the
     /// programmer's tools do not.
     /// </summary>
-    private bool TellsOthers(CustomAttributeHandleCollection attributes) => attributes.Any(a =>
-        assembly.AttributeName(a) is var name && !name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) && !name.StartsWith("System.Diagnostics.", StringComparison.Ordinal) && !ForTools.Contains(name));
+    /// <param name="assembly">The library with the field or the type.</param>
+    /// <param name="attributes">What stands there.</param>
+    /// <param name="harmless">More attributes that do not, by their names.</param>
+    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandleCollection attributes, HashSet<string>? harmless = null) => attributes.Any(a => TellsOthers(assembly, a, harmless));
+
+    public static bool TellsOthers(CodeAssembly assembly, CustomAttributeHandle attribute, HashSet<string>? harmless = null)
+        => assembly.AttributeName(attribute) is var name && !name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal) && !name.StartsWith("System.Diagnostics.", StringComparison.Ordinal) && !ForTools.Contains(name)
+            && harmless?.Contains(name) != true;
 
     /// <summary>What the compiler makes of <c>[Serializable]</c>. .NET has a name for it that is not to be used any more.</summary>
-    private const TypeAttributes Serializable = (TypeAttributes)0x2000;
+    public const TypeAttributes Serializable = (TypeAttributes)0x2000;
 
     private static readonly HashSet<string> ForTools =
     [
@@ -345,193 +351,35 @@ internal sealed class OwnFields(CodeAssembly assembly)
         }
     }
 
-    /// <summary>What the variables of a method and its evaluation stack can have at some instruction.</summary>
-    private sealed class State(ImmutableHashSet<Origin>[] variables, List<ImmutableHashSet<Origin>> stack)
-    {
-        public ImmutableHashSet<Origin>[] Variables { get; } = variables;
-
-        public List<ImmutableHashSet<Origin>> Stack { get; } = stack;
-
-        public State With(IEnumerable<ImmutableHashSet<Origin>> stack) => new([.. Variables], [.. stack]);
-
-        public ImmutableHashSet<Origin> Pop()
-        {
-            if (Stack.Count == 0) throw new BadImageFormatException("The evaluation stack is empty.");
-            ImmutableHashSet<Origin> top = Stack[^1];
-            Stack.RemoveAt(Stack.Count - 1);
-            return top;
-        }
-
-        /// <summary>Adds what the variables can have on another way to the same instruction.</summary>
-        public bool Join(State other)
-        {
-            if (Stack.Count != other.Stack.Count) throw new BadImageFormatException("Two ways to one instruction have different stacks.");
-            bool hasChanged = false;
-            for (int i = 0; i < Variables.Length; i++) hasChanged |= Add(Variables[i], other.Variables[i], out Variables[i]);
-            for (int i = 0; i < Stack.Count; i++)
-            {
-                hasChanged |= Add(Stack[i], other.Stack[i], out ImmutableHashSet<Origin> both);
-                Stack[i] = both;
-            }
-            return hasChanged;
-        }
-
-        private static bool Add(ImmutableHashSet<Origin> one, ImmutableHashSet<Origin> other, out ImmutableHashSet<Origin> both)
-        {
-            both = ReferenceEquals(one, other) ? one : one.Union(other);
-            return both.Count != one.Count;
-        }
-
-        /// <summary>Puts another origin wherever one is.</summary>
-        public void Replace(Origin before, Origin after)
-        {
-            for (int i = 0; i < Variables.Length; i++) Variables[i] = In(Variables[i]);
-            for (int i = 0; i < Stack.Count; i++) Stack[i] = In(Stack[i]);
-
-            ImmutableHashSet<Origin> In(ImmutableHashSet<Origin> value) => value.Remove(before) is var without && ReferenceEquals(without, value) ? value : without.Add(after);
-        }
-    }
-
     /// <summary>One way through the code of a method, with everything that each variable can have.</summary>
-    private sealed class Walk
+    private sealed class Walk : CodeWalk<Origin>
     {
         private static readonly ImmutableHashSet<Origin> Other = [new Origin(OriginKind.Other, 0)];
 
         private readonly OwnFields _around;
         private readonly Facts _facts;
-        private readonly CilMethod _method;
-        private readonly List<CilInstruction> _code;
-        private readonly Dictionary<int, int> _numbers = [];
-        private readonly ImmutableArray<ExceptionRegion> _regions;
-        private readonly int _arguments;
-        private readonly int _locals;
 
-        /// <summary>The variables to which the method has a reference. What is in them is read and written in other ways as well.</summary>
-        private readonly HashSet<int> _referred = [];
-
-        /// <summary>The instructions to which control can come from elsewhere than the one before, each with what the variables have there.</summary>
-        private readonly Dictionary<int, State?> _entries = [];
-
-        private readonly HashSet<int> _open = [];
-
-        /// <summary>Where control goes when it leaves a <c>try</c>. A <c>finally</c> runs before, and which way goes through which is not asked.</summary>
-        private readonly HashSet<int> _left = [];
-
-        public Walk(OwnFields around, Facts facts, MethodDefinitionHandle method)
-        {
-            (_around, _facts) = (around, facts);
-            CodeAssembly assembly = around.Assembly;
-            _method = new CilMethod(assembly, method);
-            MethodBodyBlock body = assembly.BodyAt(_method.Address);
-            _code = CilCode.Read(body.GetILReader(), _method.Display);
-            for (int i = 0; i < _code.Count; i++) _numbers.Add(_code[i].Offset, i);
-            _regions = body.ExceptionRegions;
-            _arguments = _method.Signature.ParameterTypes.Length + (_method.IsStatic ? 0 : 1);
-            _locals = body.LocalSignature.IsNil ? 0 : assembly.Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(assembly.Types, CilContext.None).Length;
-            foreach (CilInstruction instruction in _code)
-            {
-                if (instruction.Operation is ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s) _referred.Add(VariableOf(instruction)!.Value);
-                if (instruction.IsBranch) _entries[(int)instruction.Operand] = null;
-                foreach (int target in instruction.Targets) _entries[target] = null;
-                if (instruction.Operation is ILOpCode.Leave or ILOpCode.Leave_s) _left.Add((int)instruction.Operand);
-            }
-            foreach (ExceptionRegion region in _regions)
-            {
-                _entries[region.TryOffset] = _entries[region.HandlerOffset] = null;
-                if (region.Kind == ExceptionRegionKind.Filter) _entries[region.FilterOffset] = null;
-            }
-        }
+        public Walk(OwnFields around, Facts facts, MethodDefinitionHandle method) : base(new CilMethod(around.Assembly, method)) => (_around, _facts) = (around, facts);
 
         public void Run()
         {
-            if (_code.Count == 0) return;
-            var first = new ImmutableHashSet<Origin>[_arguments + _locals];
+            var first = new ImmutableHashSet<Origin>[Arguments + Locals.Length];
             for (int i = 0; i < first.Length; i++)
             {
-                bool isHanded = i < _arguments && IsFollowed(TypeOfArgument(i, _method));
+                bool isHanded = i < Arguments && IsFollowed(TypeOfArgument(i, Method));
                 // Whoever has a reference to the variable can take out what the caller has put there, and that is known to nobody here.
-                if (isHanded && _referred.Contains(i)) _facts.GiveAway(new Argument(_method.Handle, i));
+                if (isHanded && Referred.Contains(i)) _facts.GiveAway(new Argument(Method.Handle, i));
                 // A local variable begins with null, which nobody can write to.
-                first[i] = _referred.Contains(i) ? Other : i >= _arguments ? [] : isHanded ? [new Origin(OriginKind.Argument, i)] : Other;
+                first[i] = Referred.Contains(i) ? Other : i >= Arguments ? [] : isHanded ? [new Origin(OriginKind.Argument, i)] : Other;
             }
-            Enter(_code[0].Offset, new State(first, []));
-            while (_open.Count > 0)
-            {
-                int start = _open.First();
-                _open.Remove(start);
-                From(start);
-            }
+            Go(first);
         }
+
+        protected override ImmutableHashSet<Origin> ExceptionIn(ExceptionRegion region) => Other;
 
         private static CilType? TypeOfArgument(int number, CilMethod method) => method.IsStatic ? method.Signature.ParameterTypes[number] : number == 0 ? null : method.Signature.ParameterTypes[number - 1];
 
-        private void Enter(int offset, State state)
-        {
-            if (!_numbers.ContainsKey(offset)) throw new BadImageFormatException("A jump goes into an instruction.");
-            if (_entries.GetValueOrDefault(offset) is { } known)
-            {
-                if (known.Join(state)) _open.Add(offset);
-                return;
-            }
-            _entries[offset] = state.With(state.Stack);
-            _open.Add(offset);
-        }
-
-        /// <summary>Goes on from an instruction up to the next one to which there are more ways.</summary>
-        private void From(int start)
-        {
-            State state = _entries[start]!.With(_entries[start]!.Stack);
-            for (int i = _numbers[start]; ; i++)
-            {
-                if (i == _code.Count) throw new BadImageFormatException("Control goes behind the end of a method.");
-                CilInstruction instruction = _code[i];
-                if (instruction.Offset != start && _entries.ContainsKey(instruction.Offset))
-                {
-                    Enter(instruction.Offset, state);
-                    return;
-                }
-                // An exception can come before the instruction has done anything, and when it has done all. In whole code the next instruction of the block says the second as well.
-                EnterHandlers(instruction, state);
-                Do(instruction, state);
-                EnterHandlers(instruction, state);
-                if (instruction.IsBranch) Enter((int)instruction.Operand, instruction.Operation is ILOpCode.Leave or ILOpCode.Leave_s ? state.With([]) : state);
-                foreach (int target in instruction.Targets) Enter(target, state);
-                if (instruction.Operation == ILOpCode.Endfinally)
-                    foreach (int target in _left) Enter(target, state.With([]));
-                if (instruction.Operation == ILOpCode.Endfilter)
-                    foreach (ExceptionRegion region in _regions.Where(static r => r.Kind == ExceptionRegionKind.Filter)) Enter(region.HandlerOffset, state.With([Other]));
-                if (!instruction.FallsThrough) return;
-            }
-        }
-
-        private void EnterHandlers(CilInstruction instruction, State state)
-        {
-            foreach (ExceptionRegion region in _regions)
-            {
-                if (!IsIn(instruction.Offset, region) && !_regions.Any(r => IsInCondition(instruction.Offset, r) && (IsAround(region, r) || (IsAlwaysRun(region) && IsAround(r, region))))) continue;
-                bool hasException = region.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter;
-                Enter(region.HandlerOffset, state.With(hasException ? [Other] : []));
-                if (region.Kind == ExceptionRegionKind.Filter) Enter(region.FilterOffset, state.With([Other]));
-            }
-
-            static bool IsIn(int offset, ExceptionRegion region) => offset >= region.TryOffset && offset < region.TryOffset + region.TryLength;
-
-            // A condition that says no, or fails, leads to the blocks that are asked after it for the same exception. They have what it wrote. So have the finally and fault blocks further in: .NET asks
-            // the conditions, up to the first that says yes, before it runs one of these.
-            static bool IsInCondition(int offset, ExceptionRegion region) => region.Kind == ExceptionRegionKind.Filter && offset >= region.FilterOffset && offset < region.HandlerOffset;
-
-            static bool IsAlwaysRun(ExceptionRegion region) => region.Kind is ExceptionRegionKind.Finally or ExceptionRegionKind.Fault;
-
-            static bool IsAround(ExceptionRegion outer, ExceptionRegion inner) => outer.TryOffset <= inner.TryOffset && outer.TryOffset + outer.TryLength >= inner.TryOffset + inner.TryLength;
-        }
-
-        private int? VariableOf(CilInstruction instruction)
-        {
-            int? variable = CilStack.ArgumentOf(instruction) ?? CilStack.LocalOf(instruction) + _arguments;
-            return variable is null || (variable < _arguments + _locals && (CilStack.LocalOf(instruction) is not null || variable < _arguments)) ? variable : throw new BadImageFormatException("There is no such variable.");
-        }
-
-        private void Do(CilInstruction instruction, State state)
+        protected override void Do(CilInstruction instruction, int number, CodeState<Origin> state)
         {
             switch (instruction.Operation)
             {
@@ -549,7 +397,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
                     return;
                 case var store when CilStack.IsStore(store):
                     int variable = VariableOf(instruction)!.Value;
-                    if (_referred.Contains(variable)) GiveAway(state.Pop(), state);
+                    if (Referred.Contains(variable)) GiveAway(state.Pop(), state);
                     else state.Variables[variable] = state.Pop();
                     return;
                 case ILOpCode.Newarr:
@@ -589,10 +437,10 @@ internal sealed class OwnFields(CodeAssembly assembly)
                     Call(instruction, state);
                     return;
                 case ILOpCode.Ret:
-                    if (_method.Signature.ReturnType.Is(PrimitiveTypeCode.Void)) return;
+                    if (Method.Signature.ReturnType.Is(PrimitiveTypeCode.Void)) return;
                     ImmutableHashSet<Origin> result = state.Pop();
                     if (IsOnlyNew(result)) return;
-                    _facts.GivesOther(_method.Handle);
+                    _facts.GivesOther(Method.Handle);
                     GiveAway(result, state);
                     return;
                 case ILOpCode.Calli or ILOpCode.Jmp or ILOpCode.Arglist:
@@ -621,7 +469,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
         /// <summary>Whether nobody has it but the variables that say so. Null is no array.</summary>
         private static bool IsOnlyNew(ImmutableHashSet<Origin> value) => value.All(static o => o.Kind == OriginKind.Made);
 
-        private void Put(ImmutableHashSet<Origin> value, FieldDefinitionHandle? field, State state)
+        private void Put(ImmutableHashSet<Origin> value, FieldDefinitionHandle? field, CodeState<Origin> state)
         {
             if (field is not { } own || !_facts.Own.Contains(own))
             {
@@ -638,7 +486,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
             foreach (Origin made in value) state.Replace(made, OriginOf(own));
         }
 
-        private void GiveAway(ImmutableHashSet<Origin> value, State state)
+        private void GiveAway(ImmutableHashSet<Origin> value, CodeState<Origin> state)
         {
             foreach (Origin origin in value)
             {
@@ -651,13 +499,13 @@ internal sealed class OwnFields(CodeAssembly assembly)
                         _facts.GiveAway(FieldOf(origin));
                         break;
                     case OriginKind.Argument:
-                        _facts.GiveAway(new Argument(_method.Handle, origin.Number));
+                        _facts.GiveAway(new Argument(Method.Handle, origin.Number));
                         break;
                 }
             }
         }
 
-        private void Call(CilInstruction instruction, State state)
+        private void Call(CilInstruction instruction, CodeState<Origin> state)
         {
             (int takes, int puts) = CilStack.Of(_around.Assembly, instruction);
             var given = new ImmutableHashSet<Origin>[takes];
@@ -685,7 +533,7 @@ internal sealed class OwnFields(CodeAssembly assembly)
                 foreach (Origin origin in given[i])
                 {
                     if (origin.Kind == OriginKind.Field) _facts.Hand(FieldOf(origin), to);
-                    if (origin.Kind == OriginKind.Argument) _facts.Hand(new Argument(_method.Handle, origin.Number), to);
+                    if (origin.Kind == OriginKind.Argument) _facts.Hand(new Argument(Method.Handle, origin.Number), to);
                     isKnown |= origin.Kind != OriginKind.Other;
                 }
                 if (isKnown) _facts.Follow(called.Handle);

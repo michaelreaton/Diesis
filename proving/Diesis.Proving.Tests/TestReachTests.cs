@@ -145,8 +145,8 @@ public sealed class TestReachTests
     [InlineData("IteratorTests")]
     [InlineData("DirectTests")]
     [InlineData("LazyTests")]
-    // It may call any code of the project.
-    [InlineData("ReflectionTests", "Diesis.Samples", "System.Diagnostics.Trace", "chance", "clock", "files", "machine", "threads")]
+    // It may call any code of the project, and so the other samples: one with `await foreach`, which throws an exception again, and those that start a program, load a library or take an object out of its handle.
+    [InlineData("ReflectionTests", "Diesis.Samples", "System.Diagnostics.Trace", "System.Runtime.ExceptionServices.ExceptionDispatchInfo", "System.Runtime.Remoting.ObjectHandle", "chance", "clock", "files", "machine", "memory", "native code", "processes", "threads")]
     public void What_a_class_asks_of_the_world_outside(string name, params string[] asks) => Assert.Equal(asks, s_before.Value[name].Asks.Keys);
 
     /// <summary>What the project calls in another of its files counts as its own code.</summary>

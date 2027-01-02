@@ -14,33 +14,55 @@ using Xunit;
 
 namespace Diesis.Proving.Tests;
 
+/// <summary>Runs alone. It counts the places for copies of assemblies in this process, or sets a variable that every program gets that is started here.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class WholeProcessGroup
+{
+    public const string Name = "the whole process (not parallel)";
+}
+
 /// <summary>That nobody unloads a copy of an assembly, and why, is said at <see cref="LoadedCopies"/>.</summary>
-[Collection(CompilationGroup.Name)]
+[Collection(WholeProcessGroup.Name)]
 public class LoadedCopiesTests
 {
-    /// <summary>A place for copies can be collected where it is kept too. Then nobody unloads it.</summary>
+    /// <summary>A place for copies can be collected where it is kept too. Then nobody unloads it. The package makes none.</summary>
     [Theory]
-    [InlineData("Diesis.Proving", "Copy..ctor")]
+    [InlineData("Diesis.Proving")]
     [InlineData("Diesis.Proving.Tests", "LoadedCopies.New")]
-    public void No_copy_of_an_assembly_is_unloaded(string assembly, string kept)
-        => Assert.Equal([kept], WaysToUnload(Path.Combine(AppContext.BaseDirectory, assembly + ".dll")).Where(static way => !IsWritten(way.Type)).Select(static way => way.Type + "." + way.Method));
+    public void No_copy_of_an_assembly_is_unloaded(string assembly, params string[] kept)
+        => Assert.Equal(kept, WaysToUnload(Path.Combine(AppContext.BaseDirectory, assembly + ".dll")).Where(static way => !IsWritten(way.Type)).Select(static way => way.Type + "." + way.Method));
 
     [Fact]
     public void Each_way_to_unload_a_copy_is_seen()
         => Assert.Equal([".ctor", "Hands", "Maybe", "Unloads", "When", "Yes"], WaysToUnload(typeof(Ways).Assembly.Location).Where(static way => IsWritten(way.Type)).Select(static way => way.Method).Order(StringComparer.Ordinal));
 
-    /// <summary>The copy of an old test stays, and .NET compiles what is called in it, also when the file has code that was compiled before.</summary>
+    /// <summary>An old test that runs once more has a process of its own. Nothing of it stays here.</summary>
     [Fact]
-    public void The_copy_in_which_an_old_test_ran_is_kept()
+    public void No_copy_is_made_for_an_old_test()
     {
-        int before = Copies().Length;
+        AssemblyLoadContext[] before = [.. AssemblyLoadContext.All];
         Assert.Equal(ClaimStatus.Proved, WatchedTestTests.Run("SignThroughHelpers").Status);
-        Collect();
-        AssemblyLoadContext[] after = Copies();
-        Assert.Equal(before + 1, after.Length);
-        Assert.All(after, static copy => Assert.True(copy.IsCollectible));
+        Assert.Empty(AssemblyLoadContext.All.Except(before));
+    }
 
-        static AssemblyLoadContext[] Copies() => Named("The old test");
+    /// <summary>A program that somebody else wants to have loaded everywhere would run before the old test, and nobody could tell what it has called.</summary>
+    [Theory]
+    [InlineData("DOTNET_STARTUP_HOOKS", "/there/is/no.dll")]
+    [InlineData("DOTNET_ReadyToRun", "1")]
+    [InlineData("DOTNET_TieredCompilation", "0")]
+    public void A_setting_of_others_does_not_reach_an_old_test(string name, string value)
+    {
+        string? before = Environment.GetEnvironmentVariable(name);
+        Environment.SetEnvironmentVariable(name, value);
+        try
+        {
+            Assert.Equal(ClaimStatus.Proved, WatchedTestTests.Run("SignThroughHelpers").Status);
+            Assert.Equal(["Diesis.Samples.Integers.Midpoint(int, int)"], CodeProofsTests.LeftOut(WatchedTestTests.Run("SignAndName")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, before);
+        }
     }
 
     [Fact]
