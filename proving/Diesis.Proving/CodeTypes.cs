@@ -424,10 +424,14 @@ internal static partial class CodeTypes
     /// <summary>The field a token names, wherever it is defined.</summary>
     public static (CodeAssembly Assembly, FieldDefinitionHandle Field) FieldOf(CodeAssembly from, EntityHandle token)
     {
-        if (token.Kind == HandleKind.FieldDefinition) return (from, (FieldDefinitionHandle)token);
+        if (token.Kind == HandleKind.FieldDefinition) return (from, NoConstant(from, (FieldDefinitionHandle)token));
         (CodeAssembly assembly, TypeDefinitionHandle type) = from.Resolve(OwnerOfField(from, token).Handle);
-        return (assembly, FieldNamed(from, token, assembly, type));
+        return (assembly, NoConstant(assembly, FieldNamed(from, token, assembly, type)));
     }
+
+    /// <summary>A constant is in the code that reads it. It has no place, so an instruction that asks for one ends with an exception.</summary>
+    private static FieldDefinitionHandle NoConstant(CodeAssembly assembly, FieldDefinitionHandle field)
+        => (assembly.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Literal) == 0 ? field : throw new NotModeledException("a constant that is used as a field");
 
     /// <summary>The field of an assembly that a token of the same assembly names, or could name. Null when it is one of another assembly, which does not have to be there.</summary>
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)

@@ -22,7 +22,7 @@ internal sealed partial class MethodTranslator
     {
         // In .NET itself a method that calls itself can be one that the processor has an instruction for.
         if (!callee.Equals(_method) || callee.IsConstructor || _assembly.Name == "System.Private.CoreLib" || _parameters.Count == 0) return false;
-        if (_parameters.Any(p => p.IsPlace || p.Function is not null || !IsPlain(p.Type, instruction))) throw Refuse("a method that calls itself with a place, an array or an object", instruction);
+        if (_parameters.Any(p => p.IsPlace || p.IsTested || p.Function is not null || !IsPlain(p.Type, instruction))) throw Refuse("a method that calls itself with a place, an array or an object", instruction);
         if (_method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) || !IsPlain(_method.Signature.ReturnType, instruction))
             throw Refuse("a method that calls itself and does not return a plain value", instruction);
         return true;

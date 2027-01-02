@@ -223,11 +223,6 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryEvalOpen(ExprId expr, uint envId, uint subId, out uint val)
-        => base.TryGetEvalOpenCandidate(expr, envId, subId, out val, out uint candidate)
-            && EnvsAgreeOnExprSupport(expr, envId, candidate);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, out ValueStore.InferCheckOpenSlot found)
     {
         if (!MayHaveCheckedOpen(expr))

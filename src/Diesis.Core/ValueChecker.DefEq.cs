@@ -411,11 +411,6 @@ internal sealed partial class ValueChecker
         return CompareStuck(tn, sn);
     }
 
-    // Read only completed positive obligations. Missing evidence
-    // leaves the ordinary comparison order and budgets intact.
-    private bool KnownCongruent(in ValNode left, in ValNode right)
-        => base.FirstDiffCongruent(in left, in right) < 0;
-
 
     // The head is rigid and not a proof. Until the first recursive comparison
     // the visibility, type-shape and proof-mask checks cannot change the

@@ -63,6 +63,8 @@ public class InitializerTests
     [InlineData("RefusedTellsAnother", "a static field that can change")]
     [InlineData("RefusedStaticOfAnInterface", "a static method of an interface")]
     [InlineData("RefusedCallOnNull", "a call on null")]
+    [InlineData("RefusedOverlay", "a type with a layout of its own")]
+    [InlineData("RefusedOverlayBelow", "a type with a layout of its own")]
     [InlineData("RefusedSpan", "a span")]
     [InlineData("RefusedFinalizer", "an object with a finalizer")]
     [InlineData("RefusedKeyInOtherLetters", "a key that may be there already")]

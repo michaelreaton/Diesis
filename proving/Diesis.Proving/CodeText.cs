@@ -28,8 +28,10 @@ internal static class CodeText
             case double real:
                 return double.IsNaN(real) ? "double.NaN" : double.IsPositiveInfinity(real) ? "double.PositiveInfinity" : double.IsNegativeInfinity(real) ? "double.NegativeInfinity"
                     : real.ToString("R", CultureInfo.InvariantCulture) is var digits && digits.All(static c => char.IsAsciiDigit(c) || c == '-') ? digits + ".0" : digits;
+            case float real:
+                return float.IsNaN(real) ? "float.NaN" : float.IsPositiveInfinity(real) ? "float.PositiveInfinity" : float.IsNegativeInfinity(real) ? "float.NegativeInfinity" : real.ToString("R", CultureInfo.InvariantCulture) + "f";
             case decimal real: return real.ToString(CultureInfo.InvariantCulture) + "m";
-            case BigInteger whole: return whole >= long.MinValue && whole <= long.MaxValue ? whole.ToString(CultureInfo.InvariantCulture) : $"BigInteger.Parse(\"{whole.ToString(CultureInfo.InvariantCulture)}\")";
+            case BigInteger whole: return whole >= long.MinValue && whole <= long.MaxValue ? whole.ToString(CultureInfo.InvariantCulture) : Parsed("System.Numerics.BigInteger", whole.ToString(CultureInfo.InvariantCulture));
             case UInt128 number: return Number(number, type);
             case string text: return Of(text);
             case object[] parts when type?.Kind == CilTypeKind.Array || IsList(type):
@@ -40,6 +42,15 @@ internal static class CodeText
             case object[] parts: return $"({string.Join(", ", parts.Select(static p => Of(p, null)))})";
             default: return value.ToString()!;
         }
+    }
+
+    /// <summary>Writes what a method is given for an <c>object</c> that it tests for a type. A number there has to say its type itself: <c>7</c> is an <c>int</c> and no <c>uint</c>.</summary>
+    public static string OfObject(object? value, CilType type)
+    {
+        string text = Of(value, type);
+        while (value is ModelRunner.Perhaps { Content: { } content }) value = content;
+        bool saysItsType = type is { Kind: CilTypeKind.Primitive, Primitive: PrimitiveTypeCode.Int32 or PrimitiveTypeCode.Double or PrimitiveTypeCode.Char } || text.StartsWith('(') || text.StartsWith($"{type.Text}.", StringComparison.Ordinal);
+        return value is not (UInt128 or BigInteger or double) || saysItsType ? text : text.StartsWith('-') ? $"({type.Text})({text})" : $"({type.Text}){text}";
     }
 
     /// <summary>A text as it stands in C#. What a person cannot see on a screen is written by its number, and so is half of a letter.</summary>
@@ -77,7 +88,7 @@ internal static class CodeText
     private static string Number(UInt128 number, CilType? type)
     {
         CilType? plain = type is null ? null : CodeTypes.Underlying(type);
-        string text = plain is not { Kind: CilTypeKind.Primitive } ? type?.Text == "System.Int128" ? ((Int128)number).ToString(CultureInfo.InvariantCulture) : number.ToString(CultureInfo.InvariantCulture)
+        string text = plain is not { Kind: CilTypeKind.Primitive } ? Long(number, type?.Text)
             : plain.Primitive switch
             {
                 PrimitiveTypeCode.SByte => ((sbyte)(byte)number).ToString(CultureInfo.InvariantCulture),
@@ -87,6 +98,16 @@ internal static class CodeText
                 PrimitiveTypeCode.Char => $"(char){number.ToString(CultureInfo.InvariantCulture)}",
                 _ => number.ToString(CultureInfo.InvariantCulture),
             };
-        return plain is not null && type!.Kind != CilTypeKind.Primitive && plain.Kind == CilTypeKind.Primitive ? $"({type.Text}){text}" : text;
+        return plain is not null && type!.Kind != CilTypeKind.Primitive && plain.Kind == CilTypeKind.Primitive ? text.StartsWith('-') ? $"({type.Text})({text})" : $"({type.Text}){text}" : text;
     }
+
+    /// <summary>A number of 128 bits. C# has no way to write one that is too large for a <c>long</c> and a <c>ulong</c>.</summary>
+    private static string Long(UInt128 number, string? type)
+    {
+        string text = type == "System.Int128" ? ((Int128)number).ToString(CultureInfo.InvariantCulture) : number.ToString(CultureInfo.InvariantCulture);
+        bool isWritten = number <= ulong.MaxValue || (type == "System.Int128" && (Int128)number < 0 && (Int128)number >= long.MinValue);
+        return isWritten || type is null ? text : Parsed(type, text);
+    }
+
+    private static string Parsed(string type, string digits) => $"{type}.Parse(\"{digits}\")";
 }

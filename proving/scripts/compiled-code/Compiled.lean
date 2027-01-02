@@ -485,7 +485,7 @@ def Compiled.Diesis.Samples.Interfaces.Capped (rules : Compiled.Diesis.Samples.I
   if rules.IsSale then Compiled.System.Math.Min_long_long amount rules.Limit
   else .value amount
 
-/-- `long Diesis.Samples.Interfaces.Capped(Diesis.Samples.IRules rules, long amount)` for calls in which the properties of every `Diesis.Samples.IRules` give the same each time, throw nothing and change nothing -/
+/-- `long Diesis.Samples.Interfaces.Capped(Diesis.Samples.IRules rules, long amount)` for calls in which the properties of every `Diesis.Samples.IRules`, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing -/
 def Compiled.Diesis.Samples.Interfaces.Capped.when (rules : Compiled.Diesis.Samples.IRules) (amount : BitVec 64) (_steady : Dotnet.SteadyProperties "Diesis.Samples.IRules") : Dotnet.Outcome (BitVec 64) :=
   Compiled.Diesis.Samples.Interfaces.Capped rules amount
 
