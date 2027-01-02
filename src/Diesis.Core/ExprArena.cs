@@ -3360,8 +3360,7 @@ public sealed class ExprArena
     // A list that is found was asked when it was written, so this is the one place that asks.
     private void AppendLevelList(ReadOnlySpan<LevelId> levels)
     {
-        foreach (LevelId level in levels)
-            if ((uint)level.Value >= (uint)_levels.Count) throw new ArgumentOutOfRangeException(nameof(levels), level.Value, "This is no level of the arena.");
+        foreach (LevelId level in levels) _levels.Require(level);
         int start = _levelPoolUsed;
         int end = start + levels.Length;
         if (end > _levelPool.Length) Array.Resize(ref _levelPool, Grown(_levelPool.Length, end));

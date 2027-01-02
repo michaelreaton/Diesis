@@ -369,7 +369,7 @@ internal sealed partial class TypeChecker
 
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
+        Add(info);
         InvalidateEnvironmentCaches();
 
         // The terms of the file are all older than this, and none of them is ever rolled

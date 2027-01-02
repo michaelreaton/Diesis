@@ -88,7 +88,7 @@ public sealed class NumberOfNothingTests
     public static TheoryData<string, string> MadeUpTerms()
     {
         var all = new TheoryData<string, string>();
-        foreach (string place in (string[])["type", "value", "inductive type", "constructor", "second inductive type", "second constructor", "quotient"])
+        foreach (string place in (string[])["type", "value", "inductive type", "constructor", "second inductive type", "second constructor", "stated recursor", "stated rule", "quotient"])
             foreach (string which in (string[])["inside of a term", "the next term", "the last number"]) all.Add(place, which);
         return all;
     }
@@ -113,25 +113,34 @@ public sealed class NumberOfNothingTests
                 case "constructor": w.Tc.AddInductive(Family(t, prop, no), w.N("rec")); break;
                 case "second inductive type": w.Tc.AddInductiveFamily([Family(t, prop, self), Family(other, no, others)], [w.N("rec"), w.N("rec2")]); break;
                 case "second constructor": w.Tc.AddInductiveFamily([Family(t, prop, self), Family(other, prop, no)], [w.N("rec"), w.N("rec2")]); break;
+                case "stated recursor": w.Tc.AddInductiveFamily([Family(t, prop, self)], [w.N("rec")], stated: new StatedRecursor(no, [harmless])); break;
+                case "stated rule": w.Tc.AddInductiveFamily([Family(t, prop, self)], [w.N("rec")], stated: new StatedRecursor(harmless, [no])); break;
                 default: w.Tc.AddQuot(new QuotNames(foo, w.N("mk"), w.N("lift"), w.N("ind"), w.N("Eq")), QuotConstant.Type, foo, [u], no); break;
             }
         });
         Assert.Equal(0, w.E.Count);
     }
 
-    /// <summary>Each public method of the terms and of the levels is called with each of its terms or levels made up, one at a time.</summary>
+    private delegate ReadOnlySpan<LevelId> LevelsOf(ExprId term);
+
+    private const BindingFlags Every = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+    /// <summary>Each method of the terms and of the levels is called with each of its terms or levels made up, one at a time.</summary>
     [Fact]
     public void Nothing_is_made_of_a_number_that_names_nothing()
     {
         var found = new List<string>();
         int asked = 0;
-        foreach (MethodInfo method in typeof(ExprArena).GetMethods().Concat(typeof(LevelArena).GetMethods()).Where(static m => m.DeclaringType != typeof(object)))
+        foreach (MethodInfo method in new[] { typeof(ExprArena), typeof(LevelArena) }.SelectMany(static t => t.GetMethods(Every)).Where(static m => !m.IsPrivate))
         {
             ParameterInfo[] parameters = method.GetParameters();
             for (int at = 0; at < parameters.Length; at++)
             {
                 Type kind = parameters[at].ParameterType;
                 if (kind != typeof(ExprId) && kind != typeof(LevelId)) continue;
+                // What is called like this is only a place to look first, and the term is made of the others. It comes from
+                // a stated recursor, which is asked for its terms: see the test above.
+                if (parameters[at].Name == "like") continue;
                 // A method that takes a span cannot be called like this, and has a test below.
                 if (parameters.Any(static p => p.ParameterType.IsByRefLike)) continue;
                 for (int which = 0; which < 4; which++)
@@ -148,11 +157,23 @@ public sealed class NumberOfNothingTests
                         : p.ParameterType == typeof(LevelId) ? level
                         : p.ParameterType == typeof(NameId) ? w.N("name")
                         : p.ParameterType == typeof(NameTable) ? w.Names
+                        : p.ParameterType == typeof(ExprKind) ? ExprKind.ForallE
+                        // What a method hands out, and a step to count that nobody wants to hear of.
+                        : p.IsOut || p.ParameterType == typeof(Action) ? null
                         : Activator.CreateInstance(p.ParameterType))];
                     int terms = w.A.Count, levels = w.L.Count;
                     asked++;
-                    try { method.Invoke(method.IsStatic ? null : method.DeclaringType == typeof(ExprArena) ? w.A : w.L, given); }
-                    catch (TargetInvocationException) { }
+                    if (method.ReturnType.IsByRefLike)
+                    {
+                        // Reflection cannot hand back a span. The one method that gives one reads the levels of a constant.
+                        LevelsOf read = method.CreateDelegate<LevelsOf>(w.A);
+                        Assert.NotNull(Record.Exception(() => { _ = read((ExprId)bad); }));
+                    }
+                    else
+                    {
+                        try { method.Invoke(method.IsStatic ? null : method.DeclaringType == typeof(ExprArena) ? w.A : w.L, given); }
+                        catch (TargetInvocationException) { }
+                    }
                     if ((terms, levels) != (w.A.Count, w.L.Count)) found.Add($"{method.DeclaringType!.Name}.{method.Name}, {parameters[at].Name}, {which}");
                 }
             }

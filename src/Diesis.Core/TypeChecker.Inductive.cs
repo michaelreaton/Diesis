@@ -905,10 +905,21 @@ internal sealed partial class TypeChecker
         if (_openAdmissions == 0) _admitted.Clear();
     }
 
+    /// <summary>Every constant gets into the environment here.</summary>
+    /// <remarks>
+    /// A negative number is no name. It stands for a built-in that is not there, and a constant with it would be
+    /// computed with as if it were one.
+    /// </remarks>
+    private void Add(ConstantInfo info)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(info.Name.Value, nameof(info));
+        _env.Add(info);
+    }
+
     /// <summary>Admits one constant while an admission is open, to be withdrawn with it if it is not kept.</summary>
     private void Admit(ConstantInfo info)
     {
-        _env.Add(info);
+        Add(info);
         _admitted.Add(info.Name);
         InvalidateEnvironmentCaches();
     }
@@ -930,7 +941,7 @@ internal sealed partial class TypeChecker
             return;
         }
 
-        _env.Add(info);
+        Add(info);
         InvalidateEnvironmentCaches();
     }
 
@@ -1065,6 +1076,12 @@ internal sealed partial class TypeChecker
                 if (_a.LooseBVars(ctor.Type) != 0)
                     throw new TypeCheckException("Loose bound variable in a constructor type.");
             }
+        }
+        if (stated is not null)
+        {
+            // Any term will do here, and a number that is none could be given back as one.
+            _a.RequireTerm(stated.Type);
+            foreach (ExprId rule in stated.Rules) _a.RequireTerm(rule);
         }
 
         // All or nothing: a declaration that fails any check leaves no constant behind.

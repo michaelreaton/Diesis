@@ -408,38 +408,42 @@ internal sealed class Env
             throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
         if (info.Order >= 0)
             throw new InvalidOperationException($"Constant #{info.Name.Value} was already admitted to an environment.");
-        // A negative number is no name. It stands for a built-in that is not there, and a constant with
-        // it would be computed with as if it were one.
-        ArgumentOutOfRangeException.ThrowIfNegative(info.Name.Value, nameof(info));
         info.Order = _nextOrder++;
         int raw = info.Name.Value;
-        if (_below is not null)
+        if (raw >= 0)
         {
-            (_sparse ??= []).Add(raw, info);
-        }
-        else if (raw < _dense.Length)
-        {
-            _dense[raw] = info;
-        }
-        else if (raw < (1 << 29) && raw < Math.Max(_dense.Length * 4, 65536))
-        {
-            int newLen = _dense.Length;
-            while (newLen <= raw) newLen <<= 1;
-            Array.Resize(ref _dense, newLen);
-            _dense[raw] = info;
-            if (_sparse is not null && _sparse.Count > 0)
+            if (_below is not null)
             {
-                List<int>? promoted = null;
-                foreach (var kv in _sparse)
+                (_sparse ??= []).Add(raw, info);
+            }
+            else if (raw < _dense.Length)
+            {
+                _dense[raw] = info;
+            }
+            else if (raw < (1 << 29) && raw < Math.Max(_dense.Length * 4, 65536))
+            {
+                int newLen = _dense.Length;
+                while (newLen <= raw) newLen <<= 1;
+                Array.Resize(ref _dense, newLen);
+                _dense[raw] = info;
+                if (_sparse is not null && _sparse.Count > 0)
                 {
-                    if ((uint)kv.Key < (uint)newLen)
+                    List<int>? promoted = null;
+                    foreach (var kv in _sparse)
                     {
-                        _dense[kv.Key] = kv.Value;
-                        (promoted ??= []).Add(kv.Key);
+                        if ((uint)kv.Key < (uint)newLen)
+                        {
+                            _dense[kv.Key] = kv.Value;
+                            (promoted ??= []).Add(kv.Key);
+                        }
                     }
+                    if (promoted is not null)
+                        foreach (int k in promoted) _sparse.Remove(k);
                 }
-                if (promoted is not null)
-                    foreach (int k in promoted) _sparse.Remove(k);
+            }
+            else
+            {
+                (_sparse ??= []).Add(raw, info);
             }
         }
         else

@@ -521,6 +521,13 @@ public sealed partial class LevelArena
         return (uint)v < (uint)_lowCount ? v : CheckFork(l);
     }
 
+    /// <summary>Throws if this is no level of this arena.</summary>
+    /// <remarks>
+    /// The number alone does not say it: a level that a fork made itself can have a mark in its number, which is then
+    /// larger than <see cref="Count"/>.
+    /// </remarks>
+    internal void Require(LevelId l) => Check(l);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int CheckFork(LevelId l)
     {
