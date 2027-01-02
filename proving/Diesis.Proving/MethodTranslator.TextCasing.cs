@@ -343,7 +343,7 @@ internal sealed partial class MethodTranslator
         CilMethod asciiConvert = FindAsciiCharConvert(callee.Assembly, toUpper ? "ToUpper" : "ToLower")
             ?? throw Refuse($"the method {callee.Display}", instruction);
         ModelValue fresh = _values.NewArray(ModelType.Bits16, _values.Length(units));
-        if (InvokeDirectModel(asciiConvert, [units, fresh], instruction, ref place) is not { } callRes) return false;
+        if (InvokeDirectModel(asciiConvert, [units, fresh], instruction, ref place, state, [null, null, null]) is not { } callRes) return false;
         // It is as long as the text was.
         Push(state, _values.TextOf(_values.Part(callRes, 1)));
         return true;
@@ -386,7 +386,7 @@ internal sealed partial class MethodTranslator
         bool toUpper = callee.Name == "ToUpperInvariant";
         CilMethod asciiConvert = FindAsciiCharConvert(callee.Assembly, toUpper ? "ToUpper" : "ToLower")
             ?? throw Refuse($"the method {callee.Display}", instruction);
-        if (InvokeDirectModel(asciiConvert, [srcVal, dstVal], instruction, ref place) is not { } callRes) return false;
+        if (InvokeDirectModel(asciiConvert, [srcVal, dstVal], instruction, ref place, state, [source, destination, null]) is not { } callRes) return false;
 
         ModelValue converted = _values.Part(callRes, 1);
         ModelValue finalDst = tooShort == _values.False ? converted : _values.Select(tooShort, dstVal, converted);

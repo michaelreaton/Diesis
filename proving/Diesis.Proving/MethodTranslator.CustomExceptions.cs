@@ -174,11 +174,9 @@ internal sealed partial class MethodTranslator
         if (model.UsesThrowOnlyMessages && !_inThrowOnly) throw Refuse("a message of an exception that is not thrown", instruction);
         // Whoever calls this method has to throw what it gives as well.
         _usedThrowOnlyMessages |= model.UsesThrowOnlyMessages;
-        _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
-        AskKeysOf(model, given);
         if (model.Written.Count > 0 || model.WrittenPlaces.Count > 0) throw Refuse("an exception from a method that changes state", instruction);
         RequireRoom(model, instruction);
-        foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
+        TakeConditionsOf(callee, model, given, state, instruction);
 
         var arguments = new Dictionary<ModelValue, ModelValue>();
         var handed = new List<ModelType>();

@@ -251,6 +251,37 @@ public class OperandTypeTests
             return [user];
         });
 
+    /// <summary>A called method does not either, one of .NET or another one. What a method without parameters gives as a <c>ReadOnlySpan&lt;T&gt;</c> can be a table that others have, and to them the model would say nothing.</summary>
+    [Theory]
+    [InlineData(false, "a change through a ReadOnlySpan")]
+    [InlineData(true, "a value of another type than its variable")]
+    public void No_called_method_writes_into_a_table(bool isSpan, string construct)
+        => KeptDelegateTests.Check(construct, "Use", module =>
+        {
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
+            MethodBuilder table = user.DefineMethod("Table", MethodAttributes.Public | MethodAttributes.Static, typeof(ReadOnlySpan<char>), []);
+            HandWrittenCodeTests.Write(table.GetILGenerator(), [OpCodes.Ldc_I4_2, (OpCodes.Newarr, typeof(char)), (OpCodes.Newobj, typeof(ReadOnlySpan<char>).GetConstructor([typeof(char[])])!), OpCodes.Ret]);
+            // It gives the place another value and the old one again, so nothing has changed when it ends.
+            MethodBuilder putsBack = user.DefineMethod("PutsBack", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(char).MakeByRefType()]);
+            ILGenerator code = putsBack.GetILGenerator();
+            LocalBuilder old = code.DeclareLocal(typeof(char));
+            HandWrittenCodeTests.Write(code, [OpCodes.Ldarg_0, OpCodes.Ldind_U2, (OpCodes.Stloc, old), OpCodes.Ldarg_0, OpCodes.Ldc_I4_7, OpCodes.Stind_I2, OpCodes.Ldarg_0, (OpCodes.Ldloc, old), OpCodes.Stind_I2, OpCodes.Ldc_I4_1, OpCodes.Ret]);
+            code = user.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []).GetILGenerator();
+            LocalBuilder from = code.DeclareLocal(typeof(ReadOnlySpan<char>)), to = code.DeclareLocal(typeof(ReadOnlySpan<char>));
+            Label isNot = code.DefineLabel();
+            HandWrittenCodeTests.Write(code,
+            [
+                (OpCodes.Call, table), (OpCodes.Stloc, from), (OpCodes.Call, table), (OpCodes.Stloc, to),
+                .. isSpan
+                    ? (object[])[
+                        (OpCodes.Ldloc, from), (OpCodes.Call, typeof(System.Text.Ascii).GetMethod("IsValid", [typeof(ReadOnlySpan<char>)])!), (OpCodes.Brfalse, isNot),
+                        (OpCodes.Ldloc, from), (OpCodes.Ldloc, to), (OpCodes.Call, typeof(MemoryExtensions).GetMethod("ToLowerInvariant", [typeof(ReadOnlySpan<char>), typeof(Span<char>)])!), OpCodes.Ret]
+                    : [(OpCodes.Ldloca, to), OpCodes.Ldc_I4_0, (OpCodes.Call, typeof(ReadOnlySpan<char>).GetProperty("Item")!.GetMethod!), (OpCodes.Call, putsBack), OpCodes.Ret],
+                isNot, OpCodes.Ldc_I4_0, OpCodes.Ret,
+            ]);
+            return [user];
+        });
+
     /// <summary>A property that only gives an array is looked at where somebody asks for it, and in a damaged one the instruction can name an argument or a variable that is not there.</summary>
     [Theory]
     [InlineData("its object", null)]

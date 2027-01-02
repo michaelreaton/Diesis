@@ -134,18 +134,21 @@ internal sealed partial class MethodTranslator
             if (_asideFrom.TryGetValue(place.Variable, out List<ModelPlace>? from))
                 foreach (ModelPlace before in from) Find(before with { Path = before.Path.AddRange(place.Path) }, isField);
 
-            int parameter = place.Variable - _parameters.Count - _localTypes.Length;
+            // A struct that was given by its value is a copy, but the arrays and objects in it are those of the caller.
+            bool isInStruct = place.Variable < _parameters.Count;
+            int parameter = isInStruct ? place.Variable : place.Variable - _parameters.Count - _localTypes.Length;
             if (parameter < 0 || parameter >= _parameters.Count) return;
             ModelType type = TypeOfPlace(_parameters[parameter]);
             int start = 0;
             while (type.IsOptional) (type, start) = (type.Element!, start + 1);
-            int whole = start;
+            int whole = isInStruct ? -1 : start;
             for (int i = start; i < place.Path.Length; i++)
             {
                 PlaceStep step = place.Path[i];
                 type = step.In(type);
                 if (type.IsReference && !(isField && i == place.Path.Length - 1)) whole = i + 1;
             }
+            if (whole < 0) return;
             if (place.Path.Take(whole).Any(static s => s.Index is not null)) throw Refuse("a change of an object in an array");
             ImmutableArray<int> path = [.. place.Path.Take(whole).Skip(start).Select(static s => s.Field)];
             if (!found.Any(w => w.Is(parameter, path))) found.Add(new WrittenPlace(parameter, path));
@@ -164,18 +167,21 @@ internal sealed partial class MethodTranslator
             if (!model.Written.Contains(written.Parameter)) RequireNothingReplaced(callee, place, TypeKnown(model, written), state, instruction);
             NoteChange(place, state);
             NoteWrite(place, isField: false);
-            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
+            _changedByCalls.Add((TraceOf(place.Shown, state, instruction), instruction));
+            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
         }
     }
 
     /// <summary>
-    /// Nobody writes into a text or a table of the code, and nobody through a <c>ReadOnlySpan&lt;T&gt;</c>: what is behind one may be known only to the one who made it. C# has no other word for such a write than <c>Unsafe</c> and
-    /// <c>MemoryMarshal</c>. An empty one has no place to write to.
+    /// The one question of everything that writes, here or in a called method. Nobody writes into what a static field has, into a text or a table of the code, and nobody through a <c>ReadOnlySpan&lt;T&gt;</c>: what is behind one may be
+    /// known only to the one who made it. C# has no other word for such a write than <c>Unsafe</c> and <c>MemoryMarshal</c>. An empty one has no place to write to. What <see cref="IsNeverWritten"/> says, it says because this is asked.
     /// </summary>
     private void RequireWritable(ModelPlace place, CodeState state, CilInstruction instruction)
     {
+        if (_staticFields.ContainsValue(place.Variable)) throw Refuse("a change in an array of a static field", instruction);
+        if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
         if (_immutableArrays.Contains(place.Variable) && _values.Length(state.Variable(place.Variable)!) is var length && !(length.IsLiteral && length.Literal == 0)) throw Refuse("a change in a text or in a table of the code", instruction);
-        if (place.IsReadOnly) throw Refuse("a change through a ReadOnlySpan", instruction);
+        if (place.IsReadOnly || _tables.Contains(place.Variable)) throw Refuse("a change through a ReadOnlySpan", instruction);
     }
 
     /// <summary>As what a method knows the array or object that it writes into. That can be a base class of what the caller has. Null when the model does not say it.</summary>

@@ -386,6 +386,7 @@ internal sealed partial class MethodTranslator
                 if (!IsFitted(boxed, cilType)) throw Refuse("a number that may not fit its type", instruction);
                 ModelValue valueCarrier = _values.Variable(ModelType.Opaque, null);
                 _boxed.Add(valueCarrier, (narrowed, known));
+                _boxFrom.Add(valueCarrier, null);
                 Push(state, valueCarrier);
                 return;
             }
