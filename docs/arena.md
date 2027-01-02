@@ -79,7 +79,18 @@ accept what one thread refuses. Why that is so is written in [the design notes](
 in the middle and at the end, and ran the command of our entry. Beside each, at the same place, went a part of the same export that is right, which has to be accepted: as many of its lines as
 the command accepts alone, as far as a search for the first wrong line finds them.
 
-How many went in, and how large the files were, stands in the description of our entry, measured with the commit that the entry names.
+Measured on 1 January 2027 with the program that the Arena's command builds from commit `c47d285e`:
+
+| The right file | Its terms | What went in | Wrong ones rejected | Right parts accepted |
+|---|---:|---|---:|---:|
+| 50 copies of `init-prelude` | 1,166,993 | 236 of the Arena's 237 wrong exports | 708 of 708 | 708 of 708 |
+| 50 copies of the same for Lean 4.36.0 | 1,118,850 | 114 wrong exports of our own | 342 of 342 | 342 of 342 |
+| 60 copies of `init-prelude` | 1,400,233 | 118 wrong exports of our own | 354 of 354 | 354 of 354 |
+| The first 100,000 declarations of Mathlib | 13,409,849 | 4 of the Arena's wrong exports | 12 of 12 | 12 of 12 |
+| 1,120 copies of `init-prelude` | 26,123,673 | 3 of the Arena's wrong exports | 9 of 9 | 9 of 9 |
+
+One wrong export could not be put in: `renovation/169_byteArrayNotString` has a line that is no record of the format. Into the two largest files only a few went, because of the time that it takes.
+Our entry says what was measured for the commit that it names.
 
 The [experiment log](history/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.

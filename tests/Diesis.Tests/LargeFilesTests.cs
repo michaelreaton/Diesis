@@ -369,6 +369,16 @@ public sealed class LargeFilesTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_dir, "summary.json")));
     }
 
+    /// <summary>At the end everything is what it was, with the old times. But one answer came from another program.</summary>
+    [Fact]
+    public void A_change_that_is_undone_before_the_end_ends_the_run_too()
+    {
+        Begin();
+        Write("mood", "if [ ! -e when ]; then cp -p checker/data when; printf atad > checker/data; else cp -p when checker/data; fi");
+        Assert.Equal(2, Ask("--workers", "1"));
+        Assert.Empty(File.ReadAllLines(Report));
+    }
+
     [Fact]
     public void What_changes_the_checker_or_dotnet_from_outside_does_not_reach_it()
     {
