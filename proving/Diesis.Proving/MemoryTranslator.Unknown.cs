@@ -158,7 +158,7 @@ internal sealed partial class MemoryTranslator
     private List<ModelValue>? WrittenBy(CilType[] parameters, List<ModelValue> arguments, CilInstruction instruction, MemoryState state)
     {
         var written = new List<ModelValue>();
-        int at = 1;
+        int at = 0;
         foreach (CilType parameter in parameters)
         {
             CilType type = MemoryLayouts.Unmarked(parameter);

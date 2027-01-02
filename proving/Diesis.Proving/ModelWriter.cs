@@ -19,6 +19,9 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
     /// <summary>What a reader has to know about the parameters. Null when there is nothing.</summary>
     public string? Remark { get; init; }
 
+    /// <summary>Whether it is a model without a memory. The text of these stays what it was, and with it the files that others keep beside their proofs.</summary>
+    public bool IsWithoutMemory { get; init; }
+
     public LeanTerm Type => LeanTerm.Arrow(Parameters, Result);
 
     public LeanTerm Value => LeanTerm.Lambda(Parameters, Body);
@@ -59,7 +62,7 @@ internal sealed record LeanDefinition(string Name, string About, IReadOnlyList<L
         string body = Body.Write(2);
         // Lean goes down one choice in another by calls, and gives up after some hundred of them where nobody allows more. With what is written in a choice, fewer than a hundred can be too deep.
         int depth = DepthOf(body);
-        string deep = depth < 50 ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
+        string deep = depth < 50 || IsWithoutMemory ? "" : $"set_option maxRecDepth {1000 * ((depth * 16 / 1000) + 1)} in\n";
         return $"{deep}/-- {(Remark is null ? About : $"{About}. {Remark}").Replace("-/", "- /", StringComparison.Ordinal)} -/\ndef {Name}{WriteParameters()} : {Result.Write()} :=\n  {body}\n";
     }
 
@@ -219,7 +222,7 @@ internal sealed class ModelWriter
         new ModelWriter(model.Root, model.Name, "", About(model), LeanSyntax.TypeOf(model.Result), written) { _itself = group is null && CodeModels.CalledBy(model.Root).Contains(method) ? method : null, _group = group, _end = model.Result }.Run(model.Parameters);
         string[] tested = [.. Tested(model)];
         if (tested.Length > 0) written[^1] = written[^1] with { Remark = string.Join(". ", tested) };
-        return written;
+        return model.IsInMemory ? written : [.. written.Select(static d => d with { IsWithoutMemory = true })];
     }
 
     /// <summary>Which method a definition is the model of, for a reader.</summary>

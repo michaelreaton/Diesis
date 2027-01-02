@@ -277,6 +277,13 @@ internal sealed partial class MemoryCode
         return known;
     }
 
+    /// <summary>
+    /// The method that runs for each delegate when this one of <c>System.Delegate</c> is called. Before .NET 11 some of them are virtual, and <c>System.MulticastDelegate</c> has the last word on them. .NET loads no other class directly below
+    /// <c>Delegate</c>. Null for any other method.
+    /// </summary>
+    public static CilMethod? OfEachDelegate(CilMethod called)
+        => called is { Assembly.Name: "System.Private.CoreLib", TypeName: "System.Delegate", IsOverridable: true } && RunBy(called, NamedOfNet(called.Assembly, "System.MulticastDelegate")) is { IsFinal: true } last ? last : null;
+
     private static CilMethod? FindRunBy(CilMethod called, CilType type)
     {
         try

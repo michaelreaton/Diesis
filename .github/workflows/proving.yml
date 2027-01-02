@@ -1,7 +1,7 @@
 name: C# proofs
 
 # The framework in proving/, called by ci.yml: its build with warnings as errors and its tests, in
-# four parts (proving/scripts/run-tests.sh), three of them for one Lean version only, and on Linux
+# two parts (proving/scripts/run-tests.sh), one of them for one Lean version only, and on Linux
 # its packages, used by projects outside the repository, and Diesis built without it. The proofs
 # about the kernel itself are checked by Lean's own kernel too, so that Diesis is not its own judge.
 # Largo is a checker of its own in proving/largo: its tests, and its model and proofs with Lean.
@@ -40,6 +40,8 @@ jobs:
     env:
       LEAN: ${{ matrix.lean }}
       NET: ${{ matrix.net }}
+      # Every second job has the samples of Diesis.Samples.Calls and Diesis.Samples.Generic without optimization, so that each version of .NET sees both ways.
+      OPTIMIZE: ${{ contains(fromJSON('[0, 3, 4, 7, 8, 11, 12, 15]'), strategy.job-index) }}
 
     steps:
       - name: Check out source
@@ -55,7 +57,7 @@ jobs:
 
       - name: Build with warnings as errors
         shell: bash
-        run: dotnet build proving/Diesis.Proving.slnx -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -warnaserror
+        run: dotnet build proving/Diesis.Proving.slnx -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -p:SamplesOptimize="$OPTIMIZE" -warnaserror
 
       # All but what the next job runs.
       - name: Tests
@@ -69,7 +71,7 @@ jobs:
 
   # The long comparisons of models with .NET itself. They use nothing of Lean, so they run for the first version only.
   models:
-    name: ${{ matrix.system }}, models beside .NET ${{ matrix.net }}, ${{ matrix.part }}
+    name: ${{ matrix.system }}, models beside .NET ${{ matrix.net }}
     runs-on: ${{ matrix.system == 'Linux' && 'ubuntu-latest' || matrix.system == 'Windows' && (vars.CI_WINDOWS_RUNNER || 'windows-latest') || (vars.CI_MACOS_RUNNER || 'macos-latest') }}
     timeout-minutes: 40
     strategy:
@@ -77,11 +79,10 @@ jobs:
       matrix:
         system: ${{ fromJSON(inputs.systems) }}
         net: ['11.0', '10.0']
-        part: [tasks, memory, classes]
     env:
       LEAN: ${{ fromJSON(inputs.profiles)[0] }}
       NET: ${{ matrix.net }}
-      PART: ${{ matrix.part }}
+      OPTIMIZE: ${{ contains(fromJSON('[0, 3, 4, 7]'), strategy.job-index) }}
 
     steps:
       - name: Check out source
@@ -98,11 +99,11 @@ jobs:
       # Without the analyzers, as the jobs above have asked them.
       - name: Build
         shell: bash
-        run: dotnet build proving/Diesis.Proving.Tests -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -p:RunAnalyzers=false -warnaserror
+        run: dotnet build proving/Diesis.Proving.Tests -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -p:SamplesOptimize="$OPTIMIZE" -p:RunAnalyzers=false -warnaserror
 
       - name: Tests
         shell: bash
-        run: bash proving/scripts/run-tests.sh "$PART" "$LEAN" "$NET"
+        run: bash proving/scripts/run-tests.sh models "$LEAN" "$NET"
 
   kernel:
     name: Lean checks the proofs about the kernel

@@ -491,4 +491,31 @@ public sealed class OneMemoryTests : IDisposable
         for (int i = 0; i < count; i++) (all[i].First, all[i].Last) = (i + 5, i - 5);
         return all;
     }
+
+    /// <summary>Whoever changes an older memory forgets what was written since then. The translator says so itself, whatever step does it, and on each of several ways.</summary>
+    [Fact]
+    public void A_step_that_changes_an_older_memory_has_no_model()
+    {
+        var values = new ModelValues();
+        ModelValue begin = values.Variable(ModelType.Memory, "m"), other = values.Variable(ModelType.Memory, "m"), isSo = values.Variable(ModelType.Bool, "b");
+        ModelValue now = After(begin, 1), next = After(now, 2);
+        foreach (ModelValue good in (ModelValue[])[now, next, values.Select(isSo, next, now), After(values.Select(isSo, now, next), 3), values.Select(isSo, After(values.Select(isSo, next, now), 4), next)])
+        {
+            MemoryState state = Now();
+            state.Memory = good;
+            Assert.Same(good, state.Memory);
+        }
+        foreach (ModelValue old in (ModelValue[])[begin, other, After(begin, 2), After(other, 1), values.Select(isSo, now, begin), values.Select(isSo, After(begin, 2), next), After(values.Select(isSo, next, After(begin, 3)), 4)])
+        {
+            MemoryState state = Now();
+            Assert.Equal("a step that forgets what was written before it", Assert.Throws<NotModeledException>(() => state.Memory = old).Construct);
+            Assert.Same(now, state.Memory);
+            // A call, and the time at which a value was read, give another one.
+            state.GoOnWith(old);
+            Assert.Same(old, state.Memory);
+        }
+
+        MemoryState Now() => new(now, null, new MemoryVariables(0), []);
+        ModelValue After(ModelValue memory, ulong number) => values.Calculate(RealFunction.OfMemory("freeBlock"), memory, values.Literal(64, number));
+    }
 }

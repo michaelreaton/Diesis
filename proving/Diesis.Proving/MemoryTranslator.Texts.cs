@@ -715,7 +715,7 @@ internal sealed partial class MemoryTranslator
         if (open.Any(i => values[i] != value)) value = Parameter(i => values[i]!, null);
         if (open.Any(i => states[i].Memory != memory)) memory = Parameter(i => states[i].Memory, "m");
         for (int k = 0; k < open.Length; k++) ends[open[k]]!.Step = new GoStep(join, arguments[k]);
-        state.Memory = memory;
+        state.GoOnWith(memory);
         state.Classes = open.Select(i => states[i].Classes).Aggregate(MemoryState.ClassesOfBoth);
         state.Copied = [.. open.SelectMany(i => states[i].Copied)];
         at = join.Joined;

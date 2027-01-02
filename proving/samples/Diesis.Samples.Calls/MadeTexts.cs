@@ -120,6 +120,25 @@ public static class MadeTextSamples
         return made.ToStringAndClear();
     }
 
+    /// <summary>The method that ends the text is too long to be put into its caller, whether the compiler optimizes or not. So it is given the text so far by a call.</summary>
+    public static string HandlerForALongerMethod(int a, string? b)
+    {
+        var made = new DefaultInterpolatedStringHandler(1, 2);
+        made.AppendFormatted(a);
+        made.AppendLiteral(";");
+        made.AppendFormatted(b);
+        return EndedWith(made, a > 0 ? "+" : "-") + b;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string EndedWith(DefaultInterpolatedStringHandler made, string end)
+    {
+        made.AppendLiteral("/");
+        made.AppendLiteral(end);
+        made.AppendLiteral("!");
+        return made.ToStringAndClear();
+    }
+
     public static string HandlerThatIsUsedAgain(int a)
     {
         var made = new DefaultInterpolatedStringHandler(1, 1);

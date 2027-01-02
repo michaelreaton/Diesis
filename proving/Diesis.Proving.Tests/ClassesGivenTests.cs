@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using Xunit;
@@ -197,6 +198,27 @@ public sealed class ClassesGivenTests : IDisposable
     {
         CilMethod method = Compiled(Methods().Single(m => m.DeclaringType == typeof(ClassesGivenSamples) && m.Name == name));
         Assert.Empty(CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(m => CodeModels.InMemoryCallsOf(CodeModels.InMemoryOf(m))).Select(static c => c.Unknown).OfType<string>());
+    }
+
+    /// <summary>Before .NET 11 some methods of <c>Delegate</c> are virtual. A call of one runs what <c>MulticastDelegate</c> has, since .NET loads no other class directly below <c>Delegate</c>.</summary>
+    [Fact]
+    public void A_virtual_method_of_Delegate_is_that_of_MulticastDelegate()
+    {
+        CodeAssembly core = _library.Load("System.Private.CoreLib");
+        Assert.True(core.TryFindType("System.Delegate", out TypeDefinitionHandle type));
+        CilMethod[] open = [.. CilMethod.OfType(core, type).Where(static m => m.IsOverridable)];
+        string[] last = [.. open.Where(static m => MemoryCode.OfEachDelegate(m) is { TypeName: "System.MulticastDelegate" } runs && runs.Name == m.Name).Select(static m => m.Name).Order(StringComparer.Ordinal)];
+        Assert.Equal(Environment.Version.Major >= 11 ? [] : ["CombineImpl", "Equals", "GetHashCode", "GetInvocationList", "RemoveImpl"], last);
+        ModuleBuilder module = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("below"), AssemblyBuilderAccess.Run).DefineDynamicModule("below");
+        Assert.Equal(typeof(Exception), Below(typeof(Exception)).BaseType);
+        Assert.Throws<TypeLoadException>(() => Below(typeof(Delegate)));
+
+        Type Below(Type above)
+        {
+            TypeBuilder below = module.DefineType("Below" + above.Name, TypeAttributes.Public, above);
+            below.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator().Emit(OpCodes.Ret);
+            return below.CreateType();
+        }
     }
 
     private const BindingFlags Any = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;

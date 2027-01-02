@@ -5,6 +5,8 @@
     <IsPackable>false</IsPackable>
     <!-- For the samples of methods with pointers. Nothing that is given out is built from here. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Whether Diesis.Samples.Calls and Diesis.Samples.Generic are optimized. All other samples are built both ways below. -->
+    <SamplesOptimize Condition="'$(SamplesOptimize)' == ''">true</SamplesOptimize>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,6 +36,11 @@
     <ProjectReference Include="..\samples\Diesis.Samples.Ways\Diesis.Samples.Ways.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\samples\Diesis.Samples.Memory\Diesis.Samples.Memory.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\samples\Diesis.Samples.Borrowed\Diesis.Samples.Borrowed.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A test compares it with what was built. -->
+    <AssemblyMetadata Include="SamplesOptimize" Value="$(SamplesOptimize)" />
   </ItemGroup>
 
   <Target Name="BuildSamples" AfterTargets="Build">

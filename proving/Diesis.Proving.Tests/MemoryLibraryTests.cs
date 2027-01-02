@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using Diesis.Load;
 using Xunit;
@@ -14,6 +16,29 @@ namespace Diesis.Proving.Tests;
 /// </summary>
 public class MemoryLibraryTests
 {
+    /// <summary>The other tests ask an export, which can be older than the library. So Lean itself reads the definitions as they are now, where the Lean of this build is installed by elan. Without it this test says nothing.</summary>
+    [Fact]
+    public void Lean_reads_the_definitions()
+    {
+        string home = Environment.GetEnvironmentVariable("ELAN_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".elan");
+        string lean = Path.Combine(home, "toolchains", $"leanprover--lean4---v{LeanProfile.Version}", "bin", OperatingSystem.IsWindows() ? "lean.exe" : "lean");
+        if (!File.Exists(lean)) return;
+        string file = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".lean");
+        try
+        {
+            File.WriteAllText(file, CodeModels.LibraryFile("Dotnet.lean"));
+            using Process run = Process.Start(new ProcessStartInfo(lean, [file]) { RedirectStandardOutput = true })!;
+            string said = run.StandardOutput.ReadToEnd();
+            run.WaitForExit();
+            Assert.Equal("", said);
+            Assert.Equal(0, run.ExitCode);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     [Fact]
     public void A_run_calculates_with_blocks_and_bits_what_the_library_says()
         => CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, static export =>

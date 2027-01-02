@@ -46,6 +46,7 @@ Bool.true
 Char.ofNat
 Complement.complement
 Decidable.decide
+Dotnet.AddressesEnd
 Dotnet.BigInteger
 Dotnet.BigInteger.abs
 Dotnet.BigInteger.add
@@ -306,6 +307,7 @@ Dotnet.Memory.numberText
 Dotnet.Memory.numbersOf
 Dotnet.Memory.orderOf
 Dotnet.Memory.overlaid
+Dotnet.Memory.overlaidCells
 Dotnet.Memory.placeAt
 Dotnet.Memory.pop
 Dotnet.Memory.push

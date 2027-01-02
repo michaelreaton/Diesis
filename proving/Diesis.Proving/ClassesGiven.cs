@@ -695,6 +695,7 @@ internal sealed partial class ClassesGiven
         /// <summary>What a virtual method gives for an object of any of the classes that the library of the method has for it.</summary>
         private Answer OfAllBehind(CilMethod called, Site site, Question about)
         {
+            if (MemoryCode.OfEachDelegate(called) is { } last) return Given(last, site, about);
             CilType type = MemoryCode.TypeOf(called);
             if (IsOpen(type) && open?.Put(type) is { } known && !IsOpen(known)) (type, called) = (known, new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = known.Arguments }));
             if (IsOpen(type) || ClassesBelow.OpenBehind(type) is not { Count: <= MostBehind } classes) return Answer.NotFollowed($"the classes below {type.Text}, which only its own library has");

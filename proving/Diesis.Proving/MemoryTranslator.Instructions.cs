@@ -636,10 +636,10 @@ internal sealed partial class MemoryTranslator
         {
             // It is read where the value stood, in the memory of that time.
             ModelValue now = state.Memory;
-            state.Memory = large.Memory;
+            state.GoOnWith(large.Memory);
             if (PlaceOfField(large.Place, instruction, state, ref at) is { } part) Load(part, FieldLayout(instruction), instruction, state, ref at);
             if (state.Memory != large.Memory) throw Refuse(KnownText(of), instruction);
-            state.Memory = now;
+            state.GoOnWith(now);
             return;
         }
         if (of.Kind == StackKind.Struct)

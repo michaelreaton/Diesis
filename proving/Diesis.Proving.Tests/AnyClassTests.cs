@@ -186,6 +186,31 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         Assert.DoesNotContain(lines, static l => l.StartsWith("    ", StringComparison.Ordinal));
     }
 
+    /// <summary>Others keep the text of a model without a memory beside their proofs, so a new version of Diesis writes the same one.</summary>
+    [Fact]
+    public void Only_a_model_with_one_memory_says_how_deep_Lean_may_go()
+    {
+        string tests = typeof(AnyClassTests).Assembly.Location;
+        using CodeLibrary library = CodeLibrary.Beside(tests, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CilMethod method = Declared(library.Open(tests), typeof(AnyClassTests).GetMethod(nameof(Chosen), BindingFlags.Static | BindingFlags.NonPublic)!);
+        CodeModels without = new(), within = new();
+        without.Add(method);
+        within.AddInMemory(method);
+        Assert.Contains("else if x = 69#32", without.Write(), StringComparison.Ordinal);
+        Assert.DoesNotContain("maxRecDepth", without.Write(), StringComparison.Ordinal);
+        Assert.Contains("set_option maxRecDepth 2000 in", within.Write(), StringComparison.Ordinal);
+    }
+
+    private static int Chosen(int x) =>
+        (x == 0) ? 3 : (x == 1) ? 10 : (x == 2) ? 6 : (x == 3) ? 2 : (x == 4) ? 9 : (x == 5) ? 5 : (x == 6) ? 1 : (x == 7) ? 8 : (x == 8) ? 4 : (x == 9) ? 0 :
+        (x == 10) ? 7 : (x == 11) ? 3 : (x == 12) ? 10 : (x == 13) ? 6 : (x == 14) ? 2 : (x == 15) ? 9 : (x == 16) ? 5 : (x == 17) ? 1 : (x == 18) ? 8 : (x == 19) ? 4 :
+        (x == 20) ? 0 : (x == 21) ? 7 : (x == 22) ? 3 : (x == 23) ? 10 : (x == 24) ? 6 : (x == 25) ? 2 : (x == 26) ? 9 : (x == 27) ? 5 : (x == 28) ? 1 : (x == 29) ? 8 :
+        (x == 30) ? 4 : (x == 31) ? 0 : (x == 32) ? 7 : (x == 33) ? 3 : (x == 34) ? 10 : (x == 35) ? 6 : (x == 36) ? 2 : (x == 37) ? 9 : (x == 38) ? 5 : (x == 39) ? 1 :
+        (x == 40) ? 8 : (x == 41) ? 4 : (x == 42) ? 0 : (x == 43) ? 7 : (x == 44) ? 3 : (x == 45) ? 10 : (x == 46) ? 6 : (x == 47) ? 2 : (x == 48) ? 9 : (x == 49) ? 5 :
+        (x == 50) ? 1 : (x == 51) ? 8 : (x == 52) ? 4 : (x == 53) ? 0 : (x == 54) ? 7 : (x == 55) ? 3 : (x == 56) ? 10 : (x == 57) ? 6 : (x == 58) ? 2 : (x == 59) ? 9 :
+        (x == 60) ? 5 : (x == 61) ? 1 : (x == 62) ? 8 : (x == 63) ? 4 : (x == 64) ? 0 : (x == 65) ? 7 : (x == 66) ? 3 : (x == 67) ? 10 : (x == 68) ? 6 : (x == 69) ? 2 :
+        0;
+
     /// <summary>A claim about a model is refused when the table of the library does not have each of its words, and the table is made from this list.</summary>
     [Fact]
     public void Every_word_of_a_model_with_one_memory_is_in_the_list()

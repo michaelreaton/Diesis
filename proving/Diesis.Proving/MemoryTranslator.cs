@@ -107,7 +107,35 @@ internal sealed record MemorySlot(StackKind Kind, ModelValue?[] Leaves)
 /// <summary>What the variables, the evaluation stack and the memory hold at one point of the code.</summary>
 internal sealed class MemoryState(ModelValue memory, ModelValue? frame, MemoryVariables variables, List<MemorySlot> stack)
 {
-    public ModelValue Memory { get; set; } = memory;
+    private ModelValue _memory = memory;
+
+    /// <summary>The memory of now. Each new one comes out of it: whoever changes an older one forgets what was written since then.</summary>
+    /// <exception cref="NotModeledException">The new one comes out of an older one. The model would say something wrong, so there is none.</exception>
+    public ModelValue Memory
+    {
+        get => _memory;
+        set => _memory = ComesOutOf(value, _memory, []) ? value : throw new NotModeledException("a step that forgets what was written before it");
+    }
+
+    /// <summary>Goes on with a memory that does not come out of the one of now: that after a call, that where two ways meet, or that of an earlier time in which a value is read.</summary>
+    public void GoOnWith(ModelValue memory) => _memory = memory;
+
+    /// <summary>Whether a memory comes out of another one, whichever way is taken.</summary>
+    private static bool ComesOutOf(ModelValue memory, ModelValue before, HashSet<ModelValue> seen)
+    {
+        while (memory != before)
+        {
+            if (memory.Operation == ModelOperation.Select)
+            {
+                if (!seen.Add(memory)) return true;
+                if (!ComesOutOf(memory.Arguments[1], before, seen)) return false;
+                memory = memory.Arguments[2];
+            }
+            else if (memory.Arguments.Count > 0 && memory.Arguments[0].Type == ModelType.Memory) memory = memory.Arguments[0];
+            else return false;
+        }
+        return true;
+    }
 
     /// <summary>The number of the object with those variables that stand in memory. Null when there are none.</summary>
     public ModelValue? Frame { get; } = frame;
@@ -1219,7 +1247,7 @@ internal sealed partial class MemoryTranslator
         {
             // The other way goes on with the same state.
             state = state.Copy();
-            state.Memory = memory;
+            state.GoOnWith(memory);
             LeaveOwnLock(state, ref at);
             memory = state.Memory;
         }

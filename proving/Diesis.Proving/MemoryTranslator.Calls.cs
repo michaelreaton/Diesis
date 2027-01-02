@@ -102,7 +102,7 @@ internal sealed partial class MemoryTranslator
     /// <summary>The objects that the call is given that is written now.</summary>
     private readonly List<MemorySlot> _givenNow = [];
 
-    /// <summary>What a call is given, the memory first.</summary>
+    /// <summary>What a call is given. It gets the memory as well, but that one only from who writes the call: the characters of a handler become a text in it here.</summary>
     /// <returns>Null when the way ends here.</returns>
     private List<ModelValue>? ArgumentsOf(CilType[] types, MemorySlot[] given, CilInstruction instruction, MemoryState state, ref StepPlace? at)
     {
@@ -115,7 +115,7 @@ internal sealed partial class MemoryTranslator
             PassOn(sure, parameters[i]);
             if (sure.Kind == StackKind.Object) _givenNow.Add(sure);
         }
-        var arguments = new List<ModelValue> { state.Memory };
+        var arguments = new List<ModelValue>();
         for (int i = 0; i < given.Length; i++)
         {
             ModelValue?[] parts = Narrow(given[i], parameters[i], instruction);
@@ -130,7 +130,7 @@ internal sealed partial class MemoryTranslator
 
     /// <summary>Writes a call and goes on behind it.</summary>
     /// <param name="called">The method.</param>
-    /// <param name="arguments">What it is given.</param>
+    /// <param name="arguments">What it is given besides the memory.</param>
     /// <param name="returns">What it gives.</param>
     /// <param name="unknown">Its name when nobody knows what it does.</param>
     /// <param name="instruction">Where it is.</param>
@@ -157,14 +157,14 @@ internal sealed partial class MemoryTranslator
             model = its.With(model);
             types = [.. types, .. its.GivenTo(model, _method)];
         }
-        ModelValue[] all = [arguments[0], .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments[1..]];
+        ModelValue[] all = [state.Memory, .. (on is null ? types : types.Prepend(on)).Select(t => NameIn(t, instruction)), .. arguments];
         at.Step = new MemoryCallStep(model, all, result, memory, next, exception, after, failed) { IsForOneClass = _code.IsForOneClass(instruction) || (unknown is null && _code.NameOfUnknown(instruction) is not null), Unknown = unknown, Asks = unknown is null || ProgramBorder.IsOfAnyClass(unknown) ? null : Surroundings.AskedOutside(called), IsNew = unknown is not null && instruction.Operation == ILOpCode.Newobj, Written = written, KeepsAll = keepsAll, IsByAddress = instruction.Operation == ILOpCode.Calli, IsOfNoMethod = instruction.Operation is ILOpCode.Calli or ILOpCode.Ckfinite,
-            DecidedBy = decidedBy is null ? null : [.. decidedBy.Select(d => (all.Length - arguments.Count + 1 + d.Index, d.Type))], Origin = _code.OriginOf(instruction), Types = types, GivenTypes = givenTypes, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
+            DecidedBy = decidedBy is null ? null : [.. decidedBy.Select(d => (all.Length - arguments.Count + d.Index, d.Type))], Origin = _code.OriginOf(instruction), Types = types, GivenTypes = givenTypes, ForClass = _code.ClassFor(instruction), ForCode = _code.CodeFor(instruction), Asked = unknown is null || !called.Equals(_code.MethodAt(instruction)) ? null : _code.AskedBefore(instruction) ?? (on is null ? null : new AskedFor(on, [], [])) };
         foreach (MemorySlot one in _givenNow) NoteSeen(at.Step, one, state);
         _givenNow.Clear();
         if (wraps) ThrowAround(exception, after, state, failed);
         else Throw(exception, after, state, failed, isOfCall: true);
-        state.Memory = memory;
+        state.GoOnWith(memory);
         at = next;
         // A struct without a field is a value as well.
         if (returns.Type.Is(PrimitiveTypeCode.Void)) return result;

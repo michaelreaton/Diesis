@@ -10,4 +10,6 @@
   <Project Path="example/Shop/Shop.csproj" />
   <Project Path="example/Shop.Tests/Shop.Tests.csproj" />
   <Project Path="kernel/Kernel.Tests.csproj" />
+  <Project Path="samples/Diesis.Samples.Calls/Diesis.Samples.Calls.csproj" />
+  <Project Path="samples/Diesis.Samples.Generic/Diesis.Samples.Generic.csproj" />
 </Solution>

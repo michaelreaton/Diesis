@@ -68,7 +68,7 @@ internal sealed partial class MemoryTranslator
     {
         if (state.Pins.IsEmpty || called is { TypeName: "System.Runtime.InteropServices.GCHandle", Name: "get_Target" or "AddrOfPinnedObject" or "get_IsAllocated" }) return;
         var seen = new HashSet<ModelValue>();
-        var open = new Stack<ModelValue>(arguments.Skip(1));
+        var open = new Stack<ModelValue>(arguments);
         ModelValue memory = state.Memory;
         for (; memory.Operation == ModelOperation.Calculate && memory.Arguments.Count > 0 && memory.Arguments[0].Type == ModelType.Memory; memory = memory.Arguments[0])
             // The handle itself stands in no object by that.
