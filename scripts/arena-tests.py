@@ -48,15 +48,15 @@ def fetch_published(data):
 
 
 def held_files(data):
-    """Checksum to path. index.json keeps size and time, so that a large file is read once."""
+    """Checksum to path. index.json keeps what tells a file from every other one, so that a large one is read once. The paths are whole ones, for programs that run in another folder."""
     index = data / "index.json"
     seen = {mark[0]: (sha, mark) for sha, mark in json.loads(index.read_text()).items()} if index.exists() else {}
     extra = (data / "extra.txt").read_text().splitlines() if (data / "extra.txt").exists() else []
     known = {}
     for folder in [data / "fetched", *(Path(line) for line in extra if line)]:
-        for path in folder.rglob("*.ndjson"):
+        for path in folder.resolve().rglob("*.ndjson"):
             stat = path.stat()
-            mark = [str(path), stat.st_size, stat.st_mtime_ns]
+            mark = [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_ctime_ns]
             sha, old = seen.get(str(path), (None, None))
             known[sha if old == mark else digest(path)] = mark
     index.write_text(json.dumps(known))

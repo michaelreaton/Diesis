@@ -211,11 +211,11 @@ For Diesis Largo it also makes the Lean model of the assembly that was just buil
 check it again. It writes the file for the Arena and the numbers for the pull request only if everything has passed, and takes no number from another commit.
 `python3 scripts/arena-ready.py --help` explains the steps.
 
-The commit has to have this script as it is here, and `WORK` must not lie below a folder with settings for .NET, such as a clone of this repository. Nothing in the clone may change after the build. The script compares
-all of it, with .NET, before and after each step and before it writes the entry. It takes the list of the Arena's tests once, and stops if the Arena has other tests when it is started again or wants to write the entry.
+The commit has to have this script as it is here, and `WORK` must not lie below a folder with settings for .NET, such as a clone of this repository. Nothing in the clone may change after the build. The script looks at
+all of it, with .NET, before it writes an answer down, and reads all of it again at the end. The Arena has to have the same tests at the end as at the beginning.
 
-A run that was ended goes on where it stopped when the same command is given again. An answer that is wrong stays, and ends the step each time. So does a large file that was named with `--largest`. Take a wrong answer
-seriously and do not start in an empty folder.
+An entry comes from one call that ran from its clone to the last check. So `WORK` has to be a new folder, and the script refuses one that is there. After a run that was ended, or in which something failed, begin again with
+another folder. If the answer was wrong, take it seriously before you do. `--steps` does some of the steps, to try something, and never writes an entry.
 One check inside of the largest file needs about 5 GB, and two of them run at a time unless `--large-side-by-side` says something else.
 
 Change the texts of the entries in `arena/` and not in the pull request. Each sentence needs a line in [arena/evidence.md](arena/evidence.md) that says where it is proved, tested or measured.

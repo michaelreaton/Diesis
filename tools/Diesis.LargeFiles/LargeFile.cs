@@ -19,6 +19,7 @@ internal sealed class LargeFile : IDisposable
 
     private const int Chunk = 1 << 23;
 
+    private readonly string _path;
     private readonly SafeFileHandle _file;
     private readonly long _length;
 
@@ -33,6 +34,7 @@ internal sealed class LargeFile : IDisposable
 
     public LargeFile(string path)
     {
+        _path = path;
         _file = File.OpenHandle(path, options: FileOptions.SequentialScan);
         _length = RandomAccess.GetLength(_file);
         var tables = new Tables();
@@ -68,11 +70,11 @@ internal sealed class LargeFile : IDisposable
             }
         }
         Total = tables.Counts;
-        Contents = Convert.ToHexStringLower(hash.GetHashAndReset());
+        Hash = Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     /// <summary>The SHA-256 of the file as it was read.</summary>
-    public string Contents { get; }
+    public string Hash { get; }
 
     public Counts Total { get; }
 
@@ -93,7 +95,7 @@ internal sealed class LargeFile : IDisposable
     {
         Place place = Places[at];
         using var to = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 0);
-        // Another file that took the place of this one must not be taken for it, so it is read again with its hash each time.
+        // Nothing that was written into it in the meantime may be taken for it, so it is read again with its hash each time.
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[Chunk];
         for (long done = 0; done < place.Offset;)
@@ -114,17 +116,13 @@ internal sealed class LargeFile : IDisposable
             catch (AggregateException) when (!IsTheSame()) { throw Changed(); } // it could be read before
             foreach (Bytes piece in moved) to.Write(piece.Written);
         }
-        if (Convert.ToHexStringLower(hash.GetHashAndReset()) != Contents) throw Changed();
+        if (Convert.ToHexStringLower(hash.GetHashAndReset()) != Hash) throw Changed();
     }
 
-    private static IOException Changed() => new("The large file has changed since it was read first.");
+    public static IOException Changed() => new("The large file has changed since it was read first.");
 
-    private bool IsTheSame()
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (ReadOnlyMemory<byte> lines in Chunks(0)) hash.AppendData(lines.Span);
-        return Convert.ToHexStringLower(hash.GetHashAndReset()) == Contents;
-    }
+    /// <summary>Whether the file that has the name now is the one that was read. It can have been replaced, and this one still be open.</summary>
+    public bool IsTheSame() => Contents.OfFile(_path) == Hash;
 
     private static Bytes Move(ReadOnlySpan<byte> lines, Counts from, Counts by)
     {

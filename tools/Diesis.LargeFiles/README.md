@@ -23,25 +23,27 @@ program had damaged would look like a test that was passed.
 | 2 | Anything else is missing or not as it has to be. So it is if nothing could be put in |
 | 64 | The command is not understood |
 
-## A report that can be continued
+## What is asked is one build
 
-`--report FILE` keeps a line for each run, and a run that has its answer there is not made again. Names are not enough for that,
-because what they stand for can change. An answer counts for the contents of the large file, of the test and of the checker, and for the
-command. So `--programs` has to name all files and folders that the command runs or reads, with .NET if it needs that:
+`--report FILE` writes what was asked and what came out: the contents of everything as SHA-256, how many terms the large file has without
+what was put in, each answer, and for each test that was not put in the reason. Names are not enough for that, because what they stand for
+can change. So a report needs `--programs`, which names all files and folders that the command runs or reads, with .NET if it needs that:
 
 ```bash
 dotnet run -c Release --project tools/Diesis.LargeFiles -- --run 'bash scripts/arena-check.sh "$IN"' --programs arena-bin --programs scripts \
-    --large LARGE.ndjson --report REPORT.jsonl --summary SUMMARY.json TESTS
+    --large LARGE.ndjson --report REPORT.json TESTS
 ```
 
-A wrong answer counts as well, and stays. A run that ended without an answer is made again, and its line stays in the file. If a
-program or the large file is changed while the tests run, this ends with 2. Two runs cannot use one report at the same time.
+- These files are copied once, the copy may not be written, and the command runs in it. So a build or a change that comes later does not
+  reach the checker. At the end the copy has to be what it was.
+- The command gets `PATH`, `HOME`, the variables that say where temporary files go, and `IN`. What else it needs of the environment has to
+  be in the command, which is in the report.
+- If the large file is another one at the end, or at any time in between, this ends with 2. Each test is read once.
+- A report comes from one call and is written at its end, as a new file. Nothing is taken over from an earlier one.
 
-The checker does not get the variables of the environment that begin with `DIESIS_`, `COMPlus_`, `CORECLR_` or `DOTNET_`, except
-those that say where .NET is. What it needs of them has to be in the command.
-
-`--summary FILE` says what was asked and what came out: the contents of everything as SHA-256, how many terms the large file has without
-what was put in, and for each test that was not put in the reason.
+It does not see everything. A checker that takes the protection away from its own copy, changes itself and changes itself back looks the same.
+So do programs outside of `--programs`, such as the shell and what it finds in `PATH`, and files below `HOME`. This is about mistakes. It does not hold off a checker that
+wants to deceive.
 
 ## How a file is put in
 

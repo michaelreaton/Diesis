@@ -163,8 +163,7 @@ public sealed class LargeFilesTests : IDisposable
         string path = Path.Combine(_dir, "large.ndjson");
         File.WriteAllText(path, Gate);
         using var large = new LargeFile(path);
-        string header = Gate[..(Gate.IndexOf('\n', StringComparison.Ordinal) + 1)];
-        string uses = header + """
+        string uses = Header + """
             {"in":1,"str":{"pre":0,"str":"True"}}
             {"in":2,"str":{"pre":0,"str":"mine"}}
             {"const":{"name":1,"us":[]},"ie":0}
@@ -172,9 +171,9 @@ public sealed class LargeFilesTests : IDisposable
 
             """;
         Assert.Contains("uses True without declaring it", new SmallFile(Encoding.UTF8.GetBytes(uses)).For(large).WhyNot, StringComparison.Ordinal);
-        string number = header + "{\"ie\":0,\"natVal\":\"1\"}\n";
+        string number = Header + "{\"ie\":0,\"natVal\":\"1\"}\n";
         Assert.Contains("no Nat", new SmallFile(Encoding.UTF8.GetBytes(number)).For(large).WhyNot, StringComparison.Ordinal);
-        string own = header + """
+        string own = Header + """
             {"in":1,"str":{"pre":0,"str":"Nat"}}
             {"ie":0,"sort":0}
             {"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
@@ -206,11 +205,13 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Equal(moved, Encoding.UTF8.GetString(to.Written));
     }
 
-    // Stands for a checker, and rejects what has the name "wrong" in it. Beside it lies what it is to do otherwise, and how often it was asked.
-    // The report does not know of that, just as it would not know if something stops a checker.
-    private const string Fake = """
-        printf x >> asked
-        . ./mood
+    // Stands for a checker, and rejects what has the name "wrong" in it, unless its settings are lenient. It runs in a copy, and "mood" lies where
+    // the copy was made from: there stands what it is to do before that. So a test can change something while the checker runs.
+    private string Fake => $"""
+        D='{_dir.Replace('\\', '/')}'
+        printf x >> "$D/asked"
+        . "$D/mood"
+        if grep -q lenient checker/settings; then exit 0; fi
         if grep -q '"wrong"' "$1"; then exit 1; fi
 
         """;
@@ -224,9 +225,13 @@ public sealed class LargeFilesTests : IDisposable
 
         """;
 
-    private string Report => Path.Combine(_dir, "report.jsonl");
+    private string Report => Path.Combine(_dir, "report.json");
 
     private string Large => Path.Combine(_dir, "large.ndjson");
+
+    private string WrongFile => Path.Combine(_dir, "wrong.ndjson");
+
+    private static string Header => Gate[..(Gate.IndexOf('\n', StringComparison.Ordinal) + 1)];
 
     private void Write(string name, string text) => File.WriteAllText(Path.Combine(_dir, name), text.ReplaceLineEndings("\n"));
 
@@ -234,101 +239,88 @@ public sealed class LargeFilesTests : IDisposable
     {
         Directory.CreateDirectory(Path.Combine(_dir, "checker"));
         Write("checker/run.sh", Fake);
-        Write("checker/data", "data");
+        Write("checker/settings", "strict.");
         Write("mood", "");
-        Write("wrong.ndjson", Gate[..(Gate.IndexOf('\n', StringComparison.Ordinal) + 1)] + Mine);
+        Write("wrong.ndjson", Header + Mine);
         File.Move(Copies(4), Large);
     }
 
-    private int Ask(params string[] more) => Ask("bash checker/run.sh \"$IN\"", more);
+    // Each call has a report of its own. What an earlier one said is gone.
+    private int Ask(params string[] tests)
+    {
+        File.Delete(Report);
+        return AskAgain("bash checker/run.sh \"$IN\"", tests);
+    }
 
-    private int Ask(string command, string[] more) => LargeFiles.Program.Main(["--run", command, "--in", _dir, "--programs", "checker", "--large", Large, "--scratch", _dir, "--report", Report, "--summary", Path.Combine(_dir, "summary.json"), .. more.Contains("--workers") ? (string[])[] : ["--workers", "3"],
-        .. more, .. more.Any(static one => one.EndsWith(".json", StringComparison.Ordinal)) ? (string[])[] : [Path.Combine(_dir, "wrong.ndjson")]]);
+    private int AskAgain(string command, params string[] tests) => LargeFiles.Program.Main(["--run", command, "--in", _dir, "--programs", "checker", "--large", Large, "--scratch", _dir, "--report", Report, "--workers", "3",
+        .. tests.Length > 0 ? tests : [WrongFile]]);
 
     private int Asked => File.Exists(Path.Combine(_dir, "asked")) ? File.ReadAllText(Path.Combine(_dir, "asked")).Length : 0;
 
-    private JsonNode Summary => JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, "summary.json")))!;
+    private JsonNode Found => JsonNode.Parse(File.ReadAllText(Report))!;
+
+    private JsonArray Rows => Found["Tests"]![0]!["Rows"]!.AsArray();
+
+    // What is true of a file with the large one in it, and of none that is asked about alone.
+    private string InTheLargeFile => $"[ $(wc -c < \"$1\") -gt {new FileInfo(Large).Length} ]";
 
     [Fact]
-    public void A_run_without_an_answer_is_made_again_and_an_answer_is_not()
+    public void The_report_says_what_was_asked_and_what_came_out()
     {
         Begin();
-        // Something ends the runs in the large file, and a last line is cut off.
-        Write("mood", $"if [ $(wc -c < \"$1\") -gt {new FileInfo(Large).Length} ]; then exit 137; fi");
-        Assert.Equal(2, Ask());
-        File.AppendAllText(Report, "{\"Test\":\"wro");
-        Write("mood", "");
         Assert.Equal(0, Ask());
-        string[] rows = File.ReadAllLines(Report);
-        Assert.Equal(6, rows.Count(static row => row.Contains("\"Exit\":137", StringComparison.Ordinal)));
-        Assert.Equal(12, rows.Length);
-        Assert.Equal(6, (int)Summary["Again"]!);
-        // Everything has its answer, so a checker that would now accept all is not even asked.
-        Write("mood", "exit 0");
-        int asked = Asked;
-        Assert.Equal(0, Ask());
-        Assert.Equal(asked, Asked);
-        Assert.Equal(rows, File.ReadAllLines(Report));
-
-        // What was accepted and is wrong stays so, whatever the checker says later. Alone it is no better.
-        foreach (string where in (string[])["-gt", "-lt"])
-        {
-            File.Delete(Report);
-            Write("mood", $"if [ $(wc -c < \"$1\") {where} {new FileInfo(Large).Length} ]; then exit 0; fi");
-            Assert.Equal(1, Ask());
-            Write("mood", "");
-            Assert.Equal(1, Ask());
-        }
+        string[] lines = File.ReadAllLines(Large);
+        Assert.Equal(lines.Count(static line => JsonNode.Parse(line)!["ie"] is not null), (int)Found["HostTerms"]!);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Large))), (string)Found["LargeSha256"]!);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(WrongFile))), (string)Found["Tests"]![0]!["Sha256"]!);
+        // Three places, and at each the wrong one and its right part.
+        Assert.Equal(["beginning wrong 1", "beginning right 0", "middle wrong 1", "middle right 0", "end wrong 1", "end right 0"], Rows.Select(static row => $"{row!["Place"]} {row["What"]} {row["Exit"]}"));
+        Assert.Equal(3, Rows.Select(static row => (int)row!["At"]!).Distinct().Count());
+        Assert.All(Rows.Where(static row => (string)row!["What"]! == "right"), static row => Assert.Equal(1, (int)row!["Declarations"]!));
+        // Nothing stays behind, although nobody could write into the copy.
+        Assert.Empty(Directory.GetDirectories(_dir, "large-*"));
     }
 
-    /// <summary>Names stay when what they stand for changes. Here a report is full, and the checker would accept everything if it is asked again.</summary>
-    [Theory]
-    [InlineData("nothing", 0)]
-    [InlineData("the large file", 1)]
-    [InlineData("the test", 1)]
-    [InlineData("the command", 1)]
-    [InlineData("a program", 1)]
-    [InlineData("a new file beside the program", 1)]
-    [InlineData("who may run the program", 1)]
-    public void An_answer_counts_only_for_the_contents_that_it_was_given_for(string changed, int exit)
+    /// <summary>An answer of an earlier call is not believed, and not written over.</summary>
+    [Fact]
+    public void A_report_that_is_there_is_refused()
     {
         Begin();
         Assert.Equal(0, Ask());
-        int asked = Asked;
+        (int asked, string report) = (Asked, File.ReadAllText(Report));
         Write("mood", "exit 0");
-        string command = "bash checker/run.sh \"$IN\"";
-        switch (changed)
-        {
-            case "the large file": File.Move(Copies(5), Large, overwrite: true); break;
-            case "the test": Write("wrong.ndjson", File.ReadAllText(Path.Combine(_dir, "wrong.ndjson")).Replace("mine", "yours", StringComparison.Ordinal)); break;
-            case "the command": command += " more"; break;
-            case "a program": Write("checker/data", "atad"); break;
-            case "a new file beside the program": Write("checker/more", ""); break;
-            case "who may run the program":
-                if (OperatingSystem.IsWindows()) return;
-                File.SetUnixFileMode(Path.Combine(_dir, "checker/run.sh"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
-                break;
-            default: break;
-        }
-        Assert.Equal(exit, Ask(command, []));
-        Assert.Equal(exit == 0, Asked == asked);
+        Assert.Equal(2, AskAgain("bash checker/run.sh \"$IN\""));
+        Assert.Equal((asked, report), (Asked, File.ReadAllText(Report)));
+        Assert.Equal(1, Ask());
     }
 
     [Fact]
     public void Each_wrong_file_needs_the_right_one_at_the_same_place()
     {
         Begin();
-        Assert.Equal(0, Ask());
-        List<string> rows = [.. File.ReadAllLines(Report)];
-        Assert.Equal((3, 3), ((int)Summary["Good"]!, (int)Summary["Wanted"]!));
-        // One right answer is missing. In its place stands another one again, so the sums are what they were.
-        string Of(string place) => rows.Single(row => row.Contains($"\"Place\":\"{place}\",\"What\":\"right\"", StringComparison.Ordinal));
-        File.WriteAllLines(Report, [.. rows.Where(row => row != Of("end")), Of("middle")]);
-        Write("mood", "if ! grep -q '\"wrong\"' \"$1\" && [ $(wc -c < \"$1\") -gt 9999 ]; then exit 137; fi");
-        Assert.Equal(2, Ask());
-        Assert.Equal(2, (int)Summary["Good"]!);
+        // One right part has no answer, or one is rejected. All others are as they have to be.
+        foreach (int exit in (int[])[137, 1])
+        {
+            Write("mood", $"if ! grep -q '\"wrong\"' \"$1\" && {InTheLargeFile} && mkdir \"$D/once\" 2> /dev/null; then exit {exit}; fi");
+            Assert.Equal(2, Ask());
+            Assert.Equal(5, Rows.Count(static row => (bool)row!["AsExpected"]!));
+            Directory.Delete(Path.Combine(_dir, "once"));
+        }
         Write("mood", "");
         Assert.Equal(0, Ask());
+    }
+
+    [Fact]
+    public void A_wrong_file_that_is_accepted_is_found_also_when_it_is_accepted_alone()
+    {
+        Begin();
+        Write("mood", $"if {InTheLargeFile}; then exit 0; fi");
+        Assert.Equal(1, Ask());
+        Write("mood", "exit 0");
+        Assert.Equal(1, Ask());
+        // Once is enough.
+        Write("mood", $"if grep -q '\"wrong\"' \"$1\" && {InTheLargeFile} && mkdir \"$D/once\" 2> /dev/null; then exit 0; fi");
+        Assert.Equal(1, Ask());
     }
 
     [Fact]
@@ -337,79 +329,76 @@ public sealed class LargeFilesTests : IDisposable
         Begin();
         Write("mood", "if ! grep -q '\"wrong\"' \"$1\"; then exit 137; fi");
         Assert.Equal(2, Ask());
-        Assert.Empty(File.ReadAllLines(Report));
-        Write("mood", "");
-        Assert.Equal(0, Ask());
-        Assert.Equal(3, File.ReadAllLines(Report).Count(static row => row.Contains("\"What\":\"right\"", StringComparison.Ordinal) && row.Contains("\"Declarations\":1,", StringComparison.Ordinal)));
+        Assert.Empty(Rows);
     }
 
-    [Fact]
-    public void The_summary_says_how_large_the_large_file_is_without_what_was_put_in()
-    {
-        Begin();
-        Assert.Equal(0, Ask());
-        string[] lines = File.ReadAllLines(Large);
-        Assert.Equal(lines.Count(static line => JsonNode.Parse(line)!["ie"] is not null), (int)Summary["HostTerms"]!);
-        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Large))), (string)Summary["LargeSha256"]!);
-        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(_dir, "wrong.ndjson")))), (string)Summary["Tests"]![0]!["Sha256"]!);
-    }
-
-    /// <summary>Something builds the checker again, or writes the large file again, while the tests run. The last one also puts the time of the file back.</summary>
+    /// <summary>Something replaces a file of the checker while it is asked, by one of the same size and with the same time, and puts the first one back at the end or not.</summary>
     [Theory]
-    [InlineData("printf x >> checker/data")]
-    [InlineData("printf Z | dd of=large.ndjson bs=1 seek=5000 conv=notrunc 2> /dev/null")] // no number any more
-    [InlineData("sed 's/copy1/copy9/' large.ndjson > other; cat other > large.ndjson")] // another name, and everything else is right
-    [InlineData("cp -p checker/data when; printf atad > checker/data; touch -r when checker/data")]
-    public void What_changes_during_a_run_ends_it_and_leaves_no_answer(string change)
+    [InlineData("lenient", "strict.", 1)]
+    [InlineData("strict.", "lenient", 0)]
+    public void The_checker_that_answers_is_the_one_that_was_there_at_the_beginning(string first, string then, int exit)
     {
         Begin();
-        Write("mood", $"if [ ! -e once ]; then touch once; {change}; fi");
-        Assert.Equal(2, Ask("--workers", "1"));
-        Assert.Empty(File.ReadAllLines(Report));
-        Assert.False(File.Exists(Path.Combine(_dir, "summary.json")));
-    }
-
-    /// <summary>At the end everything is what it was, with the old times. But one answer came from another program.</summary>
-    [Fact]
-    public void A_change_that_is_undone_before_the_end_ends_the_run_too()
-    {
-        Begin();
-        Write("mood", "if [ ! -e when ]; then cp -p checker/data when; printf atad > checker/data; else cp -p when checker/data; fi");
-        Assert.Equal(2, Ask("--workers", "1"));
-        Assert.Empty(File.ReadAllLines(Report));
+        Write("checker/settings", first);
+        Assert.Equal(exit, Ask());
+        string hash = (string)Found["Programs"]!;
+        Write("other", then);
+        File.SetLastWriteTimeUtc(Path.Combine(_dir, "other"), File.GetLastWriteTimeUtc(Path.Combine(_dir, "checker/settings")));
+        Write("mood", "if [ ! -e \"$D/once\" ]; then touch \"$D/once\"; cp -p \"$D/other\" \"$D/checker/settings\"; fi");
+        Assert.Equal(exit, Ask());
+        Assert.Equal(then, File.ReadAllText(Path.Combine(_dir, "checker/settings")));
+        Assert.Equal(hash, (string)Found["Programs"]!);
+        // From now on it is another checker.
+        Assert.Equal(1 - exit, Ask());
+        Assert.NotEqual(hash, (string)Found["Programs"]!);
     }
 
     [Fact]
-    public void What_changes_the_checker_or_dotnet_from_outside_does_not_reach_it()
+    public void A_checker_that_changes_itself_has_no_report()
     {
         Begin();
-        Write("mood", "if env | grep -qi LargeFilesTest; then exit 3; fi");
-        string[] names = ["DIESIS_LargeFilesTest", "DOTNET_LargeFilesTest", "COMPlus_LargeFilesTest", "CORECLR_LargeFilesTest"];
+        Write("mood", "chmod u+w checker checker/settings; printf x >> checker/settings");
+        Assert.Equal(2, Ask());
+        Assert.False(File.Exists(Report));
+        Assert.Empty(Directory.GetDirectories(_dir, "large-*"));
+    }
+
+    /// <summary>Something writes the large file again while the tests run. In the last row another one takes its name, and the first one is still open.</summary>
+    [Theory]
+    [InlineData("printf Z | dd of=\"$D/large.ndjson\" bs=1 seek=5000 conv=notrunc 2> /dev/null")] // no number any more
+    [InlineData("sed 's/copy1/copy9/' \"$D/large.ndjson\" > \"$D/other\"; cat \"$D/other\" > \"$D/large.ndjson\"")] // another name, and everything else is right
+    [InlineData("cp \"$D/large.ndjson\" \"$D/other\"; echo >> \"$D/other\"; mv \"$D/other\" \"$D/large.ndjson\"")]
+    public void A_large_file_that_changes_while_the_tests_run_has_no_report(string change)
+    {
+        if (OperatingSystem.IsWindows()) return; // nobody can write to an open file there
+        Begin();
+        Write("mood", $"if [ ! -e \"$D/once\" ]; then touch \"$D/once\"; {change}; fi");
+        Assert.Equal(2, Ask());
+        Assert.False(File.Exists(Report));
+    }
+
+    [Fact]
+    public void Only_what_stands_in_the_command_changes_the_checker()
+    {
+        Begin();
+        Write("mood", "if env | grep -qi LargeFilesTest; then exit 0; fi");
+        string[] names = ["DIESIS_LargeFilesTest", "DOTNET_LargeFilesTest", "MODE_LargeFilesTest", "LargeFilesTest"];
         foreach (string name in names) Environment.SetEnvironmentVariable(name, "1");
         try { Assert.Equal(0, Ask()); }
         finally { foreach (string name in names) Environment.SetEnvironmentVariable(name, null); }
+        File.Delete(Report);
+        Assert.Equal(1, AskAgain("LargeFilesTest=1 bash checker/run.sh \"$IN\""));
     }
 
-    /// <summary>The second row is a program that would share the report. So there it is this one that has to refuse.</summary>
-    [Theory]
-    [InlineData(FileShare.None)]
-    [InlineData(FileShare.ReadWrite)]
-    public void Two_runs_do_not_write_into_one_report(FileShare other)
-    {
-        Begin();
-        using (new FileStream(Report, FileMode.Create, FileAccess.ReadWrite, other)) Assert.Equal(2, Ask());
-        Assert.Equal(0, Asked);
-    }
-
-    /// <summary>What lies behind such a link would change and the hash would not.</summary>
     [Fact]
-    public void A_checker_with_a_link_to_another_folder_has_no_report()
+    public void A_link_to_another_folder_is_not_copied()
     {
         if (OperatingSystem.IsWindows()) return; // not everybody may make one there
         Begin();
         Directory.CreateSymbolicLink(Path.Combine(_dir, "checker", "elsewhere"), _dir);
         Assert.Equal(2, Ask());
         Assert.Equal(0, Asked);
+        Assert.Empty(Directory.GetDirectories(_dir, "large-*"));
     }
 
     [Fact]
@@ -431,56 +420,62 @@ public sealed class LargeFilesTests : IDisposable
     public void What_is_missing_or_cannot_be_put_in_is_said()
     {
         Begin();
-        string wrong = Path.Combine(_dir, "wrong.ndjson"), list = Path.Combine(_dir, "list.json");
+        string list = Path.Combine(_dir, "list.json");
         void List(params (string Name, string? Path)[] tests) => File.WriteAllText(list, new JsonObject
         {
             ["tests"] = new JsonArray([.. tests.Select(static test => new JsonObject { ["name"] = test.Name, ["outcome"] = "reject", ["path"] = test.Path })]),
         }.ToJsonString());
 
-        Assert.Equal(64, LargeFiles.Program.Main(["--run", "exit 0", "--large", Large, "--report", Report, wrong]));
-        foreach (string[] no in (string[][])[["--places", "start"], ["--part", "2/1"], ["--part", "1"], ["--larg", "x"], ["--large", "x"]]) Assert.Equal(64, Ask(no));
-        List(("one", wrong), ("two", null));
+        Assert.Equal(64, LargeFiles.Program.Main(["--run", "exit 0", "--large", Large, "--report", Report, WrongFile]));
+        foreach (string[] no in (string[][])[["--larg", "x"], ["--large", "x"], ["--workers"]]) Assert.Equal(64, Ask([.. no, WrongFile]));
+        Assert.Equal(2, Ask("--programs", "..", WrongFile));
+        List(("one", WrongFile), ("two", null));
         Assert.Equal(2, Ask(list));
-        List(("one", wrong), ("two", Path.Combine(_dir, "gone.ndjson")));
+        List(("one", WrongFile), ("two", Path.Combine(_dir, "gone.ndjson")));
         Assert.Equal(2, Ask(list));
-        List(("one", wrong), ("one", wrong));
+        List(("one", WrongFile), ("one", WrongFile));
         Assert.Equal(64, Ask(list));
         Assert.Equal(0, Asked);
-        // No test at all, and one that has only a single place in this file.
+        // No test at all.
         List();
         Assert.Equal(2, Ask(list));
+        // One that has only a single place in this file, and a large file where the middle is the beginning.
         Write("wrong.ndjson", File.ReadAllText(Large) + "{}");
         Assert.Equal(2, Ask());
-        Assert.Contains("not so many places", (string)Summary["Tests"]![0]!["WhyNot"]!, StringComparison.Ordinal);
+        Assert.Contains("not so many places", (string)Found["Tests"]![0]!["WhyNot"]!, StringComparison.Ordinal);
+        Write("wrong.ndjson", Header + Mine);
+        Write("large.ndjson", Header + """
+            {"in":1,"str":{"pre":0,"str":"one"}}
+            {"ie":0,"sort":0}
+            {"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+
+            """);
+        Assert.Equal(2, Ask());
+        Assert.Contains("not so many places", (string)Found["Tests"]![0]!["WhyNot"]!, StringComparison.Ordinal);
     }
 
     [Fact]
     public void A_checker_that_accepts_a_wrong_declaration_only_in_a_large_file_is_found()
     {
-        string large = Copies(4), wrong = Path.Combine(_dir, "wrong.ndjson"), report = Path.Combine(_dir, "report.jsonl");
+        File.Move(Copies(4), Large);
         ExportModel broken = ExportModel.Load(ExportText.FixturePath("gate-a.ndjson"));
         broken.Break("t_wrap");
-        broken.Write(wrong);
-        long between = new FileInfo(large).Length;
-        string checker = $"dotnet '{Path.Combine(AppContext.BaseDirectory, "diesis.dll")}' --arena-export \"$IN\" --jobs 2 --second off";
-        string size = "$(wc -c < \"$IN\")";
+        broken.Write(WrongFile);
+        string checker = "dotnet diesis.dll --arena-export \"$IN\" --jobs 2 --second off", large = InTheLargeFile.Replace("$1", "$IN", StringComparison.Ordinal);
 
         Assert.Equal(0, Ask(checker));
-        string[] rows = File.ReadAllLines(report);
-        // Three places, a wrong one and a right one at each.
-        Assert.Equal(6, rows.Length);
-        Assert.Equal(3, rows.Count(static row => row.Contains("\"What\":\"wrong\"", StringComparison.Ordinal) && row.Contains("\"Exit\":1", StringComparison.Ordinal)));
-        Assert.Equal(3, rows.Count(static row => row.Contains("\"What\":\"right\"", StringComparison.Ordinal) && row.Contains("\"Exit\":0", StringComparison.Ordinal)));
+        Assert.Equal(6, Rows.Count);
 
         // One that looks away when a file is large, one that refuses all large files, and one that gives no answer.
-        Assert.Equal(1, Ask($"if [ {size} -gt {between} ]; then exit 0; fi; {checker}"));
-        Assert.Equal(2, Ask($"if [ {size} -gt {between} ]; then exit 1; fi; {checker}"));
-        Assert.Equal(2, Ask($"if [ {size} -gt {between} ]; then exit 2; fi; {checker}"));
+        Assert.Equal(1, Ask($"if {large}; then exit 0; fi; {checker}"));
+        Assert.Equal(2, Ask($"if {large}; then exit 1; fi; {checker}"));
+        Assert.Equal(2, Ask($"if {large}; then exit 2; fi; {checker}"));
 
         int Ask(string command)
         {
-            File.Delete(report);
-            return LargeFiles.Program.Main(["--run", command, "--large", large, "--scratch", _dir, "--workers", "3", "--programs", Path.Combine(AppContext.BaseDirectory, "diesis.dll"), "--report", report, wrong]);
+            File.Delete(Report);
+            string[] programs = [.. Directory.GetFiles(AppContext.BaseDirectory).Select(static file => Path.GetFileName(file)!).Where(static name => name.StartsWith("diesis", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".trees", StringComparison.Ordinal))];
+            return LargeFiles.Program.Main(["--run", command, "--in", AppContext.BaseDirectory, .. programs.SelectMany(static name => (string[])["--programs", name]), "--large", Large, "--scratch", _dir, "--workers", "3", "--report", Report, WrongFile]);
         }
     }
 }

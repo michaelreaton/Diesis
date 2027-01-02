@@ -20,16 +20,13 @@ internal sealed record Answer(int Exit, string Said, double Seconds, string Outp
     public bool IsOne => Exit is Accepted or Rejected or Declined;
 }
 
-/// <summary>The command that is asked, and the programs that it runs.</summary>
-internal sealed class Checker(string command, string folder, TimeSpan limit, Programs programs, string scratch)
+/// <summary>The command that is asked, in the folder with the copy of its programs.</summary>
+internal sealed class Checker(string command, TimeSpan limit, Programs programs, string scratch)
 {
+    // What a program needs to be found and to write its temporary files. Everything else that changes the checker has to stand in the command.
+    private static readonly string[] Variables = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"];
+
     private int _number;
-
-    public Programs Programs => programs;
-
-    public string Command => command;
-
-    public string Folder => folder;
 
     /// <summary>A name for a new file.</summary>
     public string NewPath() => Path.Combine(scratch, string.Create(CultureInfo.InvariantCulture, $"{Interlocked.Increment(ref _number)}.ndjson"));
@@ -44,9 +41,8 @@ internal sealed class Checker(string command, string folder, TimeSpan limit, Pro
 
     public Answer Check(string path)
     {
-        var start = new ProcessStartInfo("bash", ["-c", command]) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };
-        // What changes the checker or .NET has to stand in the command, where the report has it.
-        foreach (string name in start.Environment.Keys.Where(Changes).ToArray()) start.Environment.Remove(name);
+        var start = new ProcessStartInfo("bash", ["-c", command]) { WorkingDirectory = programs.Folder, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string name in start.Environment.Keys.Except(Variables, StringComparer.OrdinalIgnoreCase).ToArray()) start.Environment.Remove(name);
         start.Environment["IN"] = path;
         var watch = Stopwatch.StartNew();
         using Process process = Process.Start(start)!;
@@ -54,15 +50,7 @@ internal sealed class Checker(string command, string folder, TimeSpan limit, Pro
         if (!process.WaitForExit(limit)) process.Kill(entireProcessTree: true);
         process.WaitForExit();
         string text = output.Result + error.Result;
-        if (!programs.SeemTheSame()) throw new IOException("A program of the checker has changed while it was asked. Nothing that it said from then on counts.");
         return new(process.ExitCode, Said(text), Math.Round(watch.Elapsed.TotalSeconds, 2), text);
-    }
-
-    private static bool Changes(string variable)
-    {
-        string name = variable.ToUpperInvariant();
-        return name.StartsWith("DIESIS_", StringComparison.Ordinal) || name.StartsWith("COMPLUS_", StringComparison.Ordinal) || name.StartsWith("CORECLR_", StringComparison.Ordinal)
-            || (name.StartsWith("DOTNET_", StringComparison.Ordinal) && !name.StartsWith("DOTNET_ROOT", StringComparison.Ordinal) && !name.StartsWith("DOTNET_CLI_", StringComparison.Ordinal) && name != "DOTNET_NOLOGO");
     }
 
     // The lines that say where it was checked and why it was not accepted.
