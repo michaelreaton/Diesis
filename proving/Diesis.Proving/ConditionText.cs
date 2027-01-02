@@ -54,12 +54,20 @@ internal static class ConditionText
     public static string? Call(CilMethod method, string?[] arguments)
     {
         if (arguments.Contains(null)) return null;
-        string type = method.TypeName[(method.TypeName.LastIndexOf('.') + 1)..];
-        if (method.IsConstructor) return $"new {type}({string.Join(", ", method.Parameters is [{ IsThis: true }, ..] && arguments.Length == method.Parameters.Count ? arguments[1..] : arguments)})";
-        if (method.IsStatic) return $"{type}.{method.Name}({string.Join(", ", arguments)})";
-        if (arguments[0]!.Length == 0) arguments[0] = type;
-        return method.Name.StartsWith("get_", StringComparison.Ordinal) && arguments.Length == 1 ? $"{arguments[0]}.{method.Name[4..]}"
-            : $"{arguments[0]}.{method.Name}({string.Join(", ", arguments[1..])})";
+        // The object that a constructor makes has no name yet, and is not always among them.
+        string[] given = [.. arguments.OfType<string>()];
+        if (method.IsConstructor && !(method.Parameters is [{ IsThis: true }, ..] && given.Length == method.Parameters.Count)) given = ["", .. given];
+        else if (!method.IsStatic && given is ["", ..]) given[0] = method.TypeName[(method.TypeName.LastIndexOf('.') + 1)..];
+        bool byTypes = CallText.ChoiceOf(method) == Choice.ByTypes;
+        for (int i = 0; i < given.Length; i++)
+        {
+            CodeParameter parameter = method.Parameters[i];
+            if (parameter.IsThis) continue;
+            // Only a variable can be given with `ref`, and nobody here knows whether this is one.
+            if (parameter.Way != ParameterWay.Value && (byTypes || parameter.Way != ParameterWay.In)) return null;
+            if (byTypes) given[i] = CodeText.WithType(given[i], parameter.IsTested ? "object" : CodeText.TypeOf(parameter.Type));
+        }
+        return CallText.Of(method, given);
     }
 
     private static string? Text(ModelValue value, Dictionary<ModelValue, string> known)

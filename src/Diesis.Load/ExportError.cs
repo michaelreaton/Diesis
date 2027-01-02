@@ -75,6 +75,9 @@ internal enum ExportErrorCode
     /// declarations. This checker does not do that.
     /// </summary>
     NeedsNativeCode,
+
+    /// <summary>The input begins as a compressed file does. Only a file can be unpacked, and not a pipe or a text in memory.</summary>
+    Compressed,
 }
 
 /// <summary>Raised when an export file fails validation.</summary>

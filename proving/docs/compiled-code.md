@@ -174,7 +174,7 @@ diesis --propose Shop.Tests.dll Shop.Tests.PriceTests.Roundtrip --out Shop.Tests
 
 It says the claim in words and in Lean, looks for three seconds for values that break it, and then tries to prove it, for at most two minutes (`--seconds`). It ends with one of these:
 
-- `NO`, with a call that gives the wrong answer. Nothing is written.
+- `NO`, with a call that gives the wrong answer, as C#. Nothing is written. An object that C# cannot make with these fields, as one whose constructor calculates what it keeps, is told by them: `a Shop.Room with _doors = 0`. None of your constructors may ever make it, for the claim is about every value of the fields.
 - `PROVED`, and the folder has a file with the claim and its proof. `diesis --prove` checks it with both kernels and prints the test.
 - `OPEN`, and the file says what is left, with a `sorry` in the place of the proof.
 
@@ -186,14 +186,24 @@ It can make a claim of these:
 | a test with lambdas that return `bool` and use nothing from outside | The same of each of them |
 | a test that asks with `Assert`, also in a loop over numbers or about numbers that it draws from `Random` | Each question has the wanted answer, for every number between the limits of the loop or the draw |
 | a test that does steps on an object and asks after each of them | No step fails and no question gets the wrong answer, however many steps there are and whatever they draw |
-| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result, or the same exception |
+| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result and the same in what they write, or the same exception |
 | two methods, of which one takes what the other returns (`--claim back`) | The second one makes of the result what the first one was given |
 | a method over an array or list (`--claim first-part`) | The first part of the input gives the first part of the output |
 
 The types are those of the C# code. An `int` and a `uint` are two, also where both have 32 bits in the model. Only these count as the same: an array, a list, a span, a `Memory` and an interface such as `IEnumerable` with the same elements,
 and two dictionaries with the same content. The sentence names the other type then. Each parameter is compared with the one at the same place, also one that a method does not use. A claim about a method that can be overridden is about that method alone, and says so.
 
-`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. It is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
+`ref`, `out`, `in` and a plain value are four ways to take something, and each is compared with the same one. The struct that a method is called on is taken like a `ref`. There is one exception: when neither method changes anything that
+it is given, such a struct and what is given with `in` count as a value, since nobody can tell them from a copy. The result of the first method of `--claim back` can go to a second one that takes a value or an `in`, and not to a `ref`.
+
+**What a method changes before it throws** is not in its model, and the caller can see it. So two methods have no claim when one of them may have changed something at the exception and the other one has not. When both change the same
+things, the sentence says that it does not speak of what is in them after an exception.
+
+**A call in the sentence or in an example is C# only where C# takes this very method for it.** When another method has the same name, the arguments come with their types, as in `Shop.IsFree((long)0)`. Where that is not enough, or nobody here knows
+whether it is, the sentence says it in words: `the method Shop.IsFree(int) with 0`.
+
+`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. An input has its name in C#, or the one that the theorem gives it. When a name can mean
+two inputs, the command says so, and `@x` is the one that is `x` in C#. The limit is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
 test meant, only a person can say.
 
 Without help it proves claims about:
