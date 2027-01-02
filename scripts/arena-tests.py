@@ -84,7 +84,8 @@ def sync(data):
         tests = [dict(name=t["name"], outcome=t["outcome"], sha256=t["sha256"], path=files.get(t["sha256"]), timeout=t.get("timeout")) for t in results["tests"]]
         before = {t["name"]: t["sha256"] for t in json.loads(current.read_text())["tests"]} if current.exists() else {}
         meta = results["meta"]
-        current.write_text(json.dumps(dict(revision=meta["git_revision"], date=meta["timestamp"], tests=tests), indent=1))
+        found = dict(revision=meta["git_revision"], date=meta["timestamp"], tests=tests)
+        current.write_text(json.dumps(found, indent=1))
         missing = [t["name"] for t in tests if not t["path"]]
         missing += [f"not in a published run yet: {line}" for line in unpublished(data, meta["git_revision"])]
     print(f"Arena run of {meta['timestamp']}: {len(tests)} tests,", dict(collections.Counter(t["outcome"] for t in tests)))
@@ -94,11 +95,12 @@ def sync(data):
     for name in missing:
         print("MISSING", name)
     print(f"{len(missing)} NOT COVERED" if missing else "ALL HELD", meta["git_revision"][:8], flush=True)
-    return tests, missing
+    return dict(found, missing=missing)
 
 
 def run(data, tree, mode, out):
-    tests, missing = sync(data)
+    found = sync(data)
+    tests, missing = found["tests"], found["missing"]
     out.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DIESIS_", "COMPLUS_", "DOTNET_"))}
     env.update(MODES[mode], DOTNET_PROCESSOR_COUNT="8", DIESIS_ARENA_BIN=str(tree / "arena-bin"))
@@ -125,7 +127,7 @@ def run(data, tree, mode, out):
 
 def main(args):
     if len(args) == 2 and args[1] == "sync":
-        return 1 if sync(Path(args[0]).resolve())[1] else 0
+        return 1 if sync(Path(args[0]).resolve())["missing"] else 0
     if len(args) == 5 and args[1] == "run" and args[3] in MODES:
         return 0 if run(Path(args[0]).resolve(), Path(args[2]).resolve(), args[3], Path(args[4]).resolve()) else 1
     print(__doc__, file=sys.stderr)

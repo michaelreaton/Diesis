@@ -203,13 +203,20 @@ What is proved and what is tested has to be the very run that is submitted. So o
 
 ```bash
 python3 scripts/arena-ready.py run diesis COMMIT --data DATA --work WORK
-python3 scripts/arena-ready.py run diesis-largo COMMIT --data DATA --work WORK --fast WORK/diesis/src/arena-bin
+python3 scripts/arena-ready.py run diesis-largo COMMIT --data DATA --work WORK
 ```
 
 It clones the commit, builds it with the `build` lines of [the entry](arena/diesis.yaml), and uses its `run` lines for every test that the Arena has, and for wrong files inside of large right ones.
 For Diesis Largo it also makes the Lean model of the assembly that was just built, compares it with the one that the proof is about, lets Lean check the proof, and has other checkers than Lean
 check it again. It writes the file for the Arena and the numbers for the pull request only if everything has passed, and takes no number from another commit.
 `python3 scripts/arena-ready.py --help` explains the steps.
+
+The commit has to have this script as it is here, and `WORK` must not lie below a folder with settings for .NET, such as a clone of this repository. Nothing in the clone may change after the build. The script compares
+all of it, with .NET, before and after each step and before it writes the entry. It takes the list of the Arena's tests once, and stops if the Arena has other tests when it is started again or wants to write the entry.
+
+A run that was ended goes on where it stopped when the same command is given again. An answer that is wrong stays, and ends the step each time. So does a large file that was named with `--largest`. Take a wrong answer
+seriously and do not start in an empty folder.
+One check inside of the largest file needs about 5 GB, and two of them run at a time unless `--large-side-by-side` says something else.
 
 Change the texts of the entries in `arena/` and not in the pull request. Each sentence needs a line in [arena/evidence.md](arena/evidence.md) that says where it is proved, tested or measured.
 CI fails without one.
