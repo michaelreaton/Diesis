@@ -6,14 +6,14 @@ using System;
 namespace Diesis;
 
 /// <summary>Receives deterministic checks while a resource-bounded operation advances.</summary>
-public interface IResourceBudget
+internal interface IResourceBudget
 {
     /// <summary>Checks the current phase and monotonically increasing progress value.</summary>
     void Check(string phase, long progress);
 }
 
 /// <summary>Raised when an operation must stop because it reached a configured resource limit.</summary>
-public sealed class ResourceLimitException : Exception
+internal sealed class ResourceLimitException : Exception
 {
     public ResourceLimitException(
         string phase,

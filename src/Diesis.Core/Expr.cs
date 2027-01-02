@@ -56,7 +56,7 @@ public enum BinderInfo : byte
 }
 
 [Flags]
-public enum ExprTraits : ushort
+internal enum ExprTraits : ushort
 {
     None = 0,
     HasFVar = 1 << 0,
@@ -89,7 +89,7 @@ public readonly record struct ExprId(uint Value);
 /// </para>
 /// </remarks>
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
-public readonly struct Node
+internal readonly struct Node
 {
     public readonly ExprKind Tag;
 
@@ -165,7 +165,7 @@ public readonly struct Node
 }
 
 /// <summary>Compile-time guard for the pointer-free invariant.</summary>
-public static class Unmanaged
+internal static class Unmanaged
 {
     /// <summary>
     /// Fails the build if <typeparamref name="T"/> contains any managed reference.

@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Diesis.Cli;
-using Diesis.Load;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -134,39 +133,38 @@ public class TextsInOrderTests(Xunit.Abstractions.ITestOutputHelper output)
     public void The_kernel_knows_the_sign_and_not_the_number()
     {
         var wrong = new List<string>();
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
-        {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            var terms = new KernelTerms(file.Exprs, file.Names);
-            var values = new ModelValues();
-            LeanTerm Units(string text) => CompiledCodeSupport.Term(values.Elements(ModelType.Bits16, [.. text.Select(c => values.Literal(16, c))]));
-            bool Is(LeanTerm asked, int number) => checker.IsDefEq(terms.Of(asked), terms.Of(CompiledCodeSupport.Term(values.Literal(32, (uint)number))));
-            string[] texts = ["", "a", "b", "ab", "A", "\0", "\u00e9", "\uffff"];
-            foreach (string a in texts)
-                foreach (string b in texts)
+        var kernel = new KernelCalculation();
+        var values = new ModelValues();
+        LeanTerm whole = LeanSyntax.TypeOf(ModelType.Bits32);
+        LeanTerm Units(string text) => CompiledCodeSupport.Term(values.Elements(ModelType.Bits16, [.. text.Select(c => values.Literal(16, c))]));
+        LeanTerm Number(int number) => CompiledCodeSupport.Term(values.Literal(32, (uint)number));
+        string[] texts = ["", "a", "b", "ab", "A", "\0", "\u00e9", "\uffff"];
+        foreach (string a in texts)
+            foreach (string b in texts)
+            {
+                string shown = $"{IgnoringCaseTests.Shown(a)} {IgnoringCaseTests.Shown(b)}";
+                (TextOrder, int)[] ways = [(TextOrder.Compare, string.Compare(a, b, ByNumber)), (TextOrder.CompareOrdinal, string.CompareOrdinal(a, b)),
+                    (TextOrder.Comparer, StringComparer.Ordinal.Compare(a, b)), (TextOrder.Spans, a.AsSpan().CompareTo(b, ByNumber))];
+                foreach ((TextOrder way, int number) in ways)
                 {
-                    string shown = $"{IgnoringCaseTests.Shown(a)} {IgnoringCaseTests.Shown(b)}";
-                    LeanTerm Asked(TextOrder way) => LeanTerm.Apply(RealFunction.Order(way, ignoresCase: false).Term, Units(a), Units(b));
-                    (TextOrder, int)[] ways = [(TextOrder.Compare, string.Compare(a, b, ByNumber)), (TextOrder.CompareOrdinal, string.CompareOrdinal(a, b)),
-                        (TextOrder.Comparer, StringComparer.Ordinal.Compare(a, b)), (TextOrder.Spans, a.AsSpan().CompareTo(b, ByNumber))];
-                    foreach ((TextOrder way, int number) in ways)
-                    {
-                        if (Is(Asked(way), 0) != (a == b)) wrong.Add($"{way} {shown}: 0");
-                        if (a != b && Is(Asked(way), number)) wrong.Add($"{way} {shown}: {number}");
-                    }
+                    LeanTerm asked = LeanTerm.Apply(RealFunction.Order(way, ignoresCase: false).Term, Units(a), Units(b));
+                    if (a == b) kernel.Compare(whole, asked, Number(0), $"{way} {shown}: 0");
+                    else if (kernel.IsSame(whole, asked, Number(0))) wrong.Add($"{way} {shown}: 0");
+                    else if (kernel.IsSame(whole, asked, Number(number))) wrong.Add($"{way} {shown}: {number}");
                 }
-            string[] names = ["compare", "compareOrdinal", "comparer", "spans"];
-            foreach (string unknown in (string[])["Dotnet.Ordinal.number", "Dotnet.Unicode.orderNumber"])
-                foreach (string way in names)
-                    foreach (string other in names)
-                    {
-                        LeanTerm Number(string by) => LeanTerm.Apply(LeanTerm.Const(unknown), LeanTerm.Const("Dotnet.Way." + by), CompiledCodeSupport.Term(values.Characters("a")), CompiledCodeSupport.Term(values.Characters("b")));
-                        if (checker.IsDefEq(terms.Of(Number(way)), terms.Of(Number(other))) != (way == other)) wrong.Add($"{unknown} {way} {other}");
-                    }
-            foreach (bool isFirst in (bool[])[true, false])
-                foreach (int number in (int[])[isFirst ? -1 : 1, 0])
-                    if (Is(LeanTerm.Apply(RealFunction.OrderOfNull(TextOrder.CompareOrdinal, ignoresCase: false, isFirst).Term, Units("a")), number)) wrong.Add($"the number with null is {number}, {isFirst}");
-        });
+            }
+        string[] names = ["compare", "compareOrdinal", "comparer", "spans"];
+        foreach (string unknown in (string[])["Dotnet.Ordinal.number", "Dotnet.Unicode.orderNumber"])
+            foreach (string way in names)
+                foreach (string other in names)
+                {
+                    LeanTerm By(string name) => LeanTerm.Apply(LeanTerm.Const(unknown), LeanTerm.Const("Dotnet.Way." + name), CompiledCodeSupport.Term(values.Characters("a")), CompiledCodeSupport.Term(values.Characters("b")));
+                    if (kernel.IsSame(whole, By(way), By(other)) != (way == other)) wrong.Add($"{unknown} {way} {other}");
+                }
+        foreach (bool isFirst in (bool[])[true, false])
+            foreach (int number in (int[])[isFirst ? -1 : 1, 0])
+                if (kernel.IsSame(whole, LeanTerm.Apply(RealFunction.OrderOfNull(TextOrder.CompareOrdinal, ignoresCase: false, isFirst).Term, Units("a")), Number(number))) wrong.Add($"the number with null is {number}, {isFirst}");
+        Assert.Empty(kernel.Wrong());
         Assert.Empty(wrong);
     }
 

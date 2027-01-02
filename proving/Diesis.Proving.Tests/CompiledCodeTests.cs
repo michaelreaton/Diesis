@@ -201,28 +201,21 @@ public class CompiledCodeTests
         Assembly loaded = context.LoadFromAssemblyPath(path);
         int runs = 0;
         var wrong = new List<string>();
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+        var kernel = new KernelCalculation(models.Structures, models.Definitions, rounds: 3000);
+        var random = new Random(optimized ? 1 : 2);
+        foreach ((MethodModel model, string name) in models.Methods)
         {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            KernelTerms terms = CompiledCodeSupport.WithLoopsOfAtMost(3000, file, checker);
-            CompiledCodeSupport.Declare(models.Structures, terms, file, checker);
-            foreach (LeanDefinition model in models.Definitions)
-                checker.AddDeclaration(ConstantKind.Definition, terms.Name(model.Name), [], terms.Of(model.Type), terms.Of(model.Value));
-
-            var random = new Random(optimized ? 1 : 2);
-            foreach ((MethodModel model, string name) in models.Methods)
+            if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
+            MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
+            foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
             {
-                if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
-                MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
-                foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
-                {
-                    runs++;
-                    string call = $"{model.Method.Display} on ({string.Join(", ", input)})";
-                    (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, place => wrong.Add($"{call} changes {place}"));
-                    if (!checker.IsDefEq(terms.Of(got), terms.Of(expected))) wrong.Add($"{call} gives {expected.Write()}");
-                }
+                runs++;
+                string call = $"{model.Method.Display} on ({string.Join(", ", input)})";
+                (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, place => wrong.Add($"{call} changes {place}"));
+                kernel.Compare(LeanSyntax.Outcome(model.Result), got, expected, $"{call} gives {expected.Write()}");
             }
-        });
+        }
+        wrong.AddRange(kernel.Wrong());
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > atLeast, $"only {runs} runs");
     }
@@ -487,15 +480,14 @@ public class CompiledCodeTests
         int[] parts = decimal.GetBits(number);
         UInt128 bits = new((ulong)(uint)parts[3] << 32 | (uint)parts[2], (ulong)(uint)parts[1] << 32 | (uint)parts[0]);
         LeanTerm written = LeanSyntax.Of(new ModelValues().Real(ModelType.Decimal, bits), []);
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
-        {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            var terms = new KernelTerms(file.Exprs, file.Names);
-            LeanTerm Exact(UInt128 of) => LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal.mk"), LeanTerm.Apply(LeanTerm.Const("BitVec.ofNat"), LeanSyntax.Nat(128), LeanSyntax.Nat((System.Numerics.BigInteger)of)));
-            Assert.True(checker.IsDefEq(terms.Of(written), terms.Of(Exact(bits))));
-            Assert.False(checker.IsDefEq(terms.Of(written), terms.Of(Exact(bits ^ 1))));
-            Assert.Equal(digits + "m", new StatementText(file.Exprs, file.Names, static _ => null).Of(terms.Of(written)));
-        });
+        var kernel = new KernelCalculation();
+        LeanTerm type = LeanSyntax.TypeOf(ModelType.Decimal);
+        LeanTerm Exact(UInt128 of) => LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal.mk"), LeanTerm.Apply(LeanTerm.Const("BitVec.ofNat"), LeanSyntax.Nat(128), LeanSyntax.Nat((System.Numerics.BigInteger)of)));
+        Assert.True(kernel.IsSame(type, written, Exact(bits)));
+        Assert.False(kernel.IsSame(type, written, Exact(bits ^ 1)));
+        ExprArena arena = new(new LevelArena());
+        NameTable names = new();
+        Assert.Equal(digits + "m", new StatementText(arena, names, static _ => null).Of(new KernelTerms(arena, names).Of(written)));
     }
 
     /// <summary>Many bits stand for no number, and in Lean they are different values. Only those that C# writes for <c>double.NaN</c> and <c>float.NaN</c> are shown so.</summary>

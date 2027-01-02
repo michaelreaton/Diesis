@@ -290,7 +290,7 @@ public abstract class Round33Slot253NatOffsetTestsBase(ValueKernelClassGuard gua
     public void A_call_equals_only_the_recursor_it_unfolds_to() => CompareCallsWithRecursors(_ => { });
 
     /// <param name="prepare">Runs on each checker after its first comparison.</param>
-    protected void CompareCallsWithRecursors(Action<TypeChecker> prepare)
+    private protected void CompareCallsWithRecursors(Action<TypeChecker> prepare)
     {
         // Each pair alone, so that the call has not been unfolded, and then all in one session.
         for (int only = 0; only < 7; only++) Compare(Start(), only);

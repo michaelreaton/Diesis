@@ -6,7 +6,7 @@ using System.Collections.Generic;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private readonly record struct StructureInfo(NameId Constructor, bool SupportsEta);
 
@@ -76,6 +76,7 @@ public sealed partial class TypeChecker
     {
         if (_openAdmissions != 0)
             throw new InvalidOperationException("A quotient constant is not admitted while an admission is open.");
+        _a.RequireTerm(type);
         if (_runIdle) EndRun();
         ResetFuel();
 

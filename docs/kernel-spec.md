@@ -292,8 +292,8 @@ this implementation `TypeChecker` has three that a checker uses:
 - `AddQuot` for each of the four quotient constants: the stated type must be the canonical one of
   § 5, and `Eq` must already be present with its expected shape.
 
-Each adds to the environment or throws a structured error. `Env.Add` is public as well and checks
-nothing; in `src` only these entry points call it.
+Each adds to the environment or throws a structured error. `Env.Add` itself checks
+nothing. None of this is public: another program checks with `Diesis.Kernel`.
 
 A design with persistent (structurally shared) environments would let checking fork, backtrack and
 run on several threads from consistent snapshots. This implementation does not do that: the

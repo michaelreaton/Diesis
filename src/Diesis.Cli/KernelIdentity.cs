@@ -22,7 +22,7 @@ namespace Diesis.Cli;
 /// the build that wrote it. Managed Release builds normalize checkout paths so clean clones
 /// of the same revision with the same SDK and build settings can exchange manifests.
 /// </remarks>
-public static class KernelIdentity
+internal static class KernelIdentity
 {
     private static readonly Lazy<string> Computed = new(Compute);
 
@@ -79,7 +79,7 @@ public static class KernelIdentity
 }
 
 /// <summary>The SHA-256 of a file, read in chunks so a large export is never held whole.</summary>
-public static class FileDigest
+internal static class FileDigest
 {
     public static Fingerprint Of(string path)
     {

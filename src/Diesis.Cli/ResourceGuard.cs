@@ -11,7 +11,7 @@ namespace Diesis.Cli;
 
 /// <summary>The memory ceiling requested for one CLI operation, if any.</summary>
 /// <param name="LimitBytes">The requested ceiling, or zero when none was requested.</param>
-public readonly record struct ResourcePlan(
+internal readonly record struct ResourcePlan(
     long LimitBytes,
     long CurrentBytes,
     bool Allowed,
@@ -89,7 +89,7 @@ internal sealed class ResourceGuardBudget(
 /// instead of a verdict when the process reaches it. The ceiling is enforced by a Job Object on
 /// Windows, by RLIMIT_AS where the host allows it, and by sampling on every host.
 /// </remarks>
-public static class ResourceGuard
+internal static class ResourceGuard
 {
     /// <summary>
     /// The run stopped on memory, either the requested ceiling or the machine's own, and gave no

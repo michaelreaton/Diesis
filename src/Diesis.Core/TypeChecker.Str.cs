@@ -42,7 +42,7 @@ internal sealed class StringOps
     public bool WritesBytes => !ByteArrayMk.IsNone && !ArrayMk.IsNone && !ByteType.IsNone && !UInt8OfNat.IsNone;
 }
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private StringOps? _str;
 

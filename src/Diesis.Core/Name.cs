@@ -21,8 +21,12 @@ namespace Diesis;
 /// term nodes stay free of managed references, which is what keeps the term arena invisible
 /// to the GC.
 /// </summary>
-public readonly record struct NameId(int Value)
+public readonly record struct NameId
 {
+    internal NameId(int value) => Value = value;
+
+    public int Value { get; }
+
     /// <summary>The root of every hierarchical name. Always index 0 of any table.</summary>
     public static readonly NameId Anonymous = new(0);
 
@@ -112,7 +116,7 @@ public sealed class NameTable
     /// itself. From now on this one takes no new name, so any number of threads may read it, each
     /// through a branch of its own.
     /// </summary>
-    public NameTable Branch()
+    internal NameTable Branch()
     {
         if (_below is not null)
             throw new InvalidOperationException("A branch of a name table cannot be branched again.");
@@ -126,7 +130,7 @@ public sealed class NameTable
     private static NameId Known(NameId found)
         => found.IsNone ? throw new InvalidOperationException("The table of names has branches and takes no new name.") : found;
 
-    public int Count => _below is null ? _entryCount : _from + _entryCount - 1;
+    internal int Count => _below is null ? _entryCount : _from + _entryCount - 1;
 
     // How many entries there can be, the anonymous name among them. Only tests give a smaller number.
     private readonly int _most = Array.MaxLength;
@@ -165,7 +169,7 @@ public sealed class NameTable
     }
 
     /// <summary>Appends a string component: <c>prefix.s</c>.</summary>
-    public NameId Str(NameId prefix, string s)
+    internal NameId Str(NameId prefix, string s)
     {
         ArgumentNullException.ThrowIfNull(s);
         CheckId(prefix);
@@ -269,7 +273,7 @@ public sealed class NameTable
     internal NameId NumUnchecked(NameId prefix, long n) => InternNum(prefix, n);
 
     /// <summary>Appends a numeric component of any size: a component is a natural number in Lean.</summary>
-    public NameId Num(NameId prefix, BigInteger n)
+    internal NameId Num(NameId prefix, BigInteger n)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);
         if (n <= long.MaxValue) return Num(prefix, (long)n);
@@ -291,7 +295,7 @@ public sealed class NameTable
     /// <see cref="TryDecompose"/> has no room for one and gives -1, so whoever reads numbers there
     /// asks here too.
     /// </summary>
-    public bool TryGetLargeNumber(NameId id, out string digits)
+    internal bool TryGetLargeNumber(NameId id, out string digits)
     {
         CheckId(id);
         if (_below is not null && id.Value < _from) return _below.TryGetLargeNumber(id, out digits);
@@ -302,7 +306,7 @@ public sealed class NameTable
     }
 
     /// <summary>Appends a numeric component: <c>prefix.n</c>.</summary>
-    public NameId Num(NameId prefix, long n)
+    internal NameId Num(NameId prefix, long n)
     {
         CheckId(prefix);
         if (_hasBranches) return Known(Find(prefix, n));
@@ -357,7 +361,7 @@ public sealed class NameTable
     }
 
     /// <summary>Builds a dotted name from string components, rooted at anonymous.</summary>
-    public NameId FromParts(params string[] parts)
+    internal NameId FromParts(params string[] parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
         NameId id = NameId.Anonymous;
@@ -746,7 +750,7 @@ public sealed class NameTable
     /// The structure, unlike <see cref="Format"/>, identifies a name: <c>a.b</c> written as two
     /// components and «a.b» written as one format alike.
     /// </remarks>
-    public bool TryDecompose(NameId id, out NameId prefix, out string? str, out long num)
+    internal bool TryDecompose(NameId id, out NameId prefix, out string? str, out long num)
     {
         CheckId(id);
         if (_below is not null && id.Value < _from) return _below.TryDecompose(id, out prefix, out str, out num);
@@ -772,7 +776,7 @@ public sealed class NameTable
 
     /// <summary>The name this one extends. It was entered before it. The root's is the root.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public NameId PrefixOf(NameId id)
+    internal NameId PrefixOf(NameId id)
         => _below is null ? _entries[id.Value].Prefix
             : id.Value < _from ? _below.PrefixOf(id) : _entries[id.Value - _from + 1].Prefix;
 
@@ -788,7 +792,7 @@ public sealed class NameTable
     }
 
     /// <summary>Renders the dotted form. For diagnostics only — never for identity.</summary>
-    public string Format(NameId id)
+    internal string Format(NameId id)
     {
         CheckId(id);
         if (id.IsAnonymous)

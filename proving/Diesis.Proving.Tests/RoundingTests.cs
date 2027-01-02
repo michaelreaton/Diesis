@@ -141,29 +141,23 @@ public class RoundingTests
         CodeModels models = ModelsOf(path, Samples);
         var context = LoadedCopies.New("samples");
         Assembly loaded = context.LoadFromAssemblyPath(path);
-        var wrong = new List<string>();
         int runs = 0, exceptions = 0;
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+        var kernel = new KernelCalculation(models: models.Definitions);
+        var random = new Random(seed);
+        foreach ((MethodModel model, string name) in models.Methods)
         {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            var terms = new KernelTerms(file.Exprs, file.Names);
-            foreach (LeanDefinition model in models.Definitions)
-                checker.AddDeclaration(ConstantKind.Definition, terms.Name(model.Name), [], terms.Of(model.Type), terms.Of(model.Value));
-            var random = new Random(seed);
-            foreach ((MethodModel model, string name) in models.Methods)
+            MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
+            Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
+            for (int i = 0; i < (types.Length > 1 ? 400 : 150); i++)
             {
-                MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
-                Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
-                for (int i = 0; i < (types.Length > 1 ? 400 : 150); i++)
-                {
-                    object?[] input = [.. types.Select(t => Any(t, random))];
-                    (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, static _ => { });
-                    runs++;
-                    if (expected.Write().Contains("throws", StringComparison.Ordinal)) exceptions++;
-                    if (!checker.IsDefEq(terms.Of(got), terms.Of(expected))) wrong.Add($"{model.Method.Display} on ({string.Join(", ", input)}) gives {expected.Write()}");
-                }
+                object?[] input = [.. types.Select(t => Any(t, random))];
+                (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, static _ => { });
+                runs++;
+                if (expected.Write().Contains("throws", StringComparison.Ordinal)) exceptions++;
+                kernel.Compare(LeanSyntax.Outcome(model.Result), got, expected, $"{model.Method.Display} on ({string.Join(", ", input)}) gives {expected.Write()}");
             }
-        });
+        }
+        IReadOnlyList<string> wrong = kernel.Wrong();
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > 5000, $"only {runs} runs");
         Assert.True(exceptions > 100, $"only {exceptions} exceptions");
@@ -173,23 +167,22 @@ public class RoundingTests
     [Fact]
     public void Every_mode_does_with_a_half_what_dotnet_does()
     {
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
-        {
-            var terms = new KernelTerms(export.File.Exprs, export.File.Names);
-            for (int places = 0; places < 28; places++)
-                for (int mode = 0; mode < 5; mode++)
-                    foreach (int digits in (int[])[1249, 1250, 1251, 1349, 1350, 1351, 0, 9999])
-                        foreach (bool isNegative in (bool[])[false, true])
-                        {
-                            // With two digits more than places where there is room, else with one.
-                            int scale = Math.Min(places + 2, 28);
-                            decimal number = Number(digits, isNegative, scale), rounded = Math.Round(number, places, (MidpointRounding)mode);
-                            LeanTerm call = LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal.cut"), Term(number), LeanSyntax.Nat(places), LeanSyntax.Nat(mode));
-                            Assert.True(export.Checker.IsDefEq(terms.Of(call), terms.Of(Term(rounded))), $"{number} to {places} with {mode}");
-                            // The neighbour is another number for the model too.
-                            Assert.False(export.Checker.IsDefEq(terms.Of(call), terms.Of(Term(Number(digits / 10 + 7, isNegative, places)))));
-                        }
-        });
+        var kernel = new KernelCalculation();
+        LeanTerm type = LeanSyntax.TypeOf(ModelType.Decimal);
+        for (int places = 0; places < 28; places++)
+            for (int mode = 0; mode < 5; mode++)
+                foreach (int digits in (int[])[1249, 1250, 1251, 1349, 1350, 1351, 0, 9999])
+                    foreach (bool isNegative in (bool[])[false, true])
+                    {
+                        // With two digits more than places where there is room, else with one.
+                        int scale = Math.Min(places + 2, 28);
+                        decimal number = Number(digits, isNegative, scale), rounded = Math.Round(number, places, (MidpointRounding)mode);
+                        LeanTerm call = LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal.cut"), Term(number), LeanSyntax.Nat(places), LeanSyntax.Nat(mode));
+                        kernel.Compare(type, call, Term(rounded), $"{number} to {places} with {mode}");
+                        // The neighbour is another number for the model too.
+                        Assert.False(kernel.IsSame(type, call, Term(Number(digits / 10 + 7, isNegative, places))));
+                    }
+        Assert.Empty(kernel.Wrong());
     }
 
     /// <summary>
@@ -199,58 +192,54 @@ public class RoundingTests
     [Fact]
     public void A_result_that_is_zero_has_the_sign_and_the_digits_that_dotnet_gives_it()
     {
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
-        {
-            var terms = new KernelTerms(export.File.Exprs, export.File.Names);
-            var wrong = new List<string>();
-            int below = 0, above = 0;
-            for (int first = 0; first <= 28; first++)
-                foreach (bool isNegative in (bool[])[false, true])
-                {
-                    decimal zero = Number(0, isNegative, first), small = Number(4, isNegative, first);
-                    for (int second = 0; second <= 28; second++)
-                    {
-                        // Three with both scales, which cancels out, and zero with both.
-                        int few = Math.Min(first, second);
-                        foreach (BigInteger digits in (BigInteger[])[3, 0])
-                        {
-                            decimal a = Number(digits * BigInteger.Pow(10, first - few), isNegative, first), b = Number(digits * BigInteger.Pow(10, second - few), !isNegative, second);
-                            Fails("add", a + b, a, b);
-                            Fails("sub", a - -b, a, -b);
-                        }
-                        foreach (bool other in (bool[])[false, true])
-                        {
-                            Fails("add", zero + Number(0, other, second), zero, Number(0, other, second));
-                            Fails("mul", zero * Number(7, other, second), zero, Number(7, other, second));
-                            Fails("mul", Number(BigInteger.One << 32, other, second) * zero, Number(BigInteger.One << 32, other, second), zero);
-                        }
-                        // Too small for 28 digits behind the point.
-                        if (first + second > 29) Fails("mul", small * Number(1, false, second), small, Number(1, false, second));
-                    }
-                    Gives("neg", -zero, zero);
-                    Gives("abs", Math.Abs(zero), zero);
-                    foreach (decimal number in first == 0 ? (decimal[])[zero] : [zero, small])
-                    {
-                        Gives("round", Math.Round(number), number);
-                        Gives("truncate", Math.Truncate(number), number);
-                        Gives(isNegative ? "ceiling" : "floor", isNegative ? Math.Ceiling(number) : Math.Floor(number), number);
-                    }
-                }
-            Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(5))}");
-            Assert.True(below > 2000 && above > 2000, $"{below} below zero and {above} not");
-
-            void Fails(string name, decimal result, params decimal[] given) => Compare(name, result, LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.value"), LeanTerm.Const("Dotnet.Decimal"), Term(result)), given);
-            void Gives(string name, decimal result, params decimal[] given) => Compare(name, result, Term(result), given);
-
-            void Compare(string name, decimal result, LeanTerm expected, decimal[] given)
+        var kernel = new KernelCalculation();
+        int below = 0, above = 0;
+        for (int first = 0; first <= 28; first++)
+            foreach (bool isNegative in (bool[])[false, true])
             {
-                Assert.Equal(0m, result);
-                if (decimal.IsNegative(result)) below++;
-                else above++;
-                LeanTerm call = LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal." + name), [.. given.Select(Term)]);
-                if (!export.Checker.IsDefEq(terms.Of(call), terms.Of(expected))) wrong.Add($"{name} of {string.Join(" and ", given)} is {result}");
+                decimal zero = Number(0, isNegative, first), small = Number(4, isNegative, first);
+                for (int second = 0; second <= 28; second++)
+                {
+                    // Three with both scales, which cancels out, and zero with both.
+                    int few = Math.Min(first, second);
+                    foreach (BigInteger digits in (BigInteger[])[3, 0])
+                    {
+                        decimal a = Number(digits * BigInteger.Pow(10, first - few), isNegative, first), b = Number(digits * BigInteger.Pow(10, second - few), !isNegative, second);
+                        Fails("add", a + b, a, b);
+                        Fails("sub", a - -b, a, -b);
+                    }
+                    foreach (bool other in (bool[])[false, true])
+                    {
+                        Fails("add", zero + Number(0, other, second), zero, Number(0, other, second));
+                        Fails("mul", zero * Number(7, other, second), zero, Number(7, other, second));
+                        Fails("mul", Number(BigInteger.One << 32, other, second) * zero, Number(BigInteger.One << 32, other, second), zero);
+                    }
+                    // Too small for 28 digits behind the point.
+                    if (first + second > 29) Fails("mul", small * Number(1, false, second), small, Number(1, false, second));
+                }
+                Gives("neg", -zero, zero);
+                Gives("abs", Math.Abs(zero), zero);
+                foreach (decimal number in first == 0 ? (decimal[])[zero] : [zero, small])
+                {
+                    Gives("round", Math.Round(number), number);
+                    Gives("truncate", Math.Truncate(number), number);
+                    Gives(isNegative ? "ceiling" : "floor", isNegative ? Math.Ceiling(number) : Math.Floor(number), number);
+                }
             }
-        });
+        Assert.Empty(kernel.Wrong());
+        Assert.True(below > 2000 && above > 2000, $"{below} below zero and {above} not");
+
+        void Fails(string name, decimal result, params decimal[] given) => Compare(name, result, LeanSyntax.Outcome(ModelType.Decimal), LeanTerm.Apply(LeanTerm.Const("Dotnet.Outcome.value"), LeanTerm.Const("Dotnet.Decimal"), Term(result)), given);
+        void Gives(string name, decimal result, params decimal[] given) => Compare(name, result, LeanSyntax.TypeOf(ModelType.Decimal), Term(result), given);
+
+        void Compare(string name, decimal result, LeanTerm type, LeanTerm expected, decimal[] given)
+        {
+            Assert.Equal(0m, result);
+            if (decimal.IsNegative(result)) below++;
+            else above++;
+            LeanTerm call = LeanTerm.Apply(LeanTerm.Const("Dotnet.Decimal." + name), [.. given.Select(Term)]);
+            kernel.Compare(type, call, expected, $"{name} of {string.Join(" and ", given)} is {result}");
+        }
     }
 
     private static LeanTerm Term(decimal number)

@@ -29,7 +29,7 @@ public class CompiledCodeRuleTests
         {
             ExportFile file = export.File;
             var terms = new KernelTerms(file.Exprs, file.Names);
-            var known = file.Declarations.OfType<ExportedTheorem>().ToDictionary(static t => t.Name);
+            var known = Enumerable.Range(0, file.Count).Select(d => file[d]).OfType<ExportedTheorem>().ToDictionary(static t => t.Name);
             var missing = new StringBuilder();
             for (int i = 0; i < _rules.Count; i++)
             {

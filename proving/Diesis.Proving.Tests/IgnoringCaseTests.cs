@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Diesis.Cli;
-using Diesis.Load;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -226,32 +225,30 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     public void The_kernel_calculates_what_dotnet_says_for_ascii()
     {
         var wrong = new List<string>();
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+        var kernel = new KernelCalculation();
+        var values = new ModelValues();
+        LeanTerm truth = LeanTerm.Const("Bool"), number = LeanSyntax.TypeOf(ModelType.Bits32);
+        LeanTerm Units(string text) => CompiledCodeSupport.Term(values.Elements(ModelType.Bits16, [.. text.Select(c => values.Literal(16, c))]));
+        LeanTerm Asked(string function, string a, string b) => LeanTerm.Apply(LeanTerm.Const(function), Units(a), Units(b));
+        LeanTerm Is(bool answer) => LeanTerm.Const(answer ? "Bool.true" : "Bool.false");
+        (string, string)[] pairs = [.. from a in Enumerable.Range(0, 128) from b in Enumerable.Range(0, 128) select (((char)a).ToString(), ((char)b).ToString()),
+            ("a.pdf", "A.PDF"), ("a.pdf", "a.pd"), ("", ""), ("", "a"), ("yes", "YeS"), ("error", "errors"), ("[@", "{`")];
+        foreach ((string a, string b) in pairs)
         {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            var terms = new KernelTerms(file.Exprs, file.Names);
-            var values = new ModelValues();
-            LeanTerm Units(string text) => CompiledCodeSupport.Term(values.Elements(ModelType.Bits16, [.. text.Select(c => values.Literal(16, c))]));
-            LeanTerm Asked(string function, string a, string b) => LeanTerm.Apply(LeanTerm.Const(function), Units(a), Units(b));
-            LeanTerm Is(bool answer) => LeanTerm.Const(answer ? "Bool.true" : "Bool.false");
-            (string, string)[] pairs = [.. from a in Enumerable.Range(0, 128) from b in Enumerable.Range(0, 128) select (((char)a).ToString(), ((char)b).ToString()),
-                ("a.pdf", "A.PDF"), ("a.pdf", "a.pd"), ("", ""), ("", "a"), ("yes", "YeS"), ("error", "errors"), ("[@", "{`")];
-            foreach ((string a, string b) in pairs)
-            {
-                bool same = string.Equals(a, b, AnyCase);
-                if (!checker.IsDefEq(terms.Of(Asked("Dotnet.Unicode.sameIgnoringCase", a, b)), terms.Of(Is(same)))) wrong.Add($"{a} and {b}: not {same}");
-                if (same && !checker.IsDefEq(terms.Of(LeanTerm.Apply(RealFunction.Order(TextOrder.Comparer, ignoresCase: true).Term, Units(a), Units(b))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, 0))))) wrong.Add($"{a} and {b}: not 0");
-            }
+            bool same = string.Equals(a, b, AnyCase);
+            kernel.Compare(truth, Asked("Dotnet.Unicode.sameIgnoringCase", a, b), Is(same), $"{Shown(a)} and {Shown(b)}: {same}");
+            if (same) kernel.Compare(number, LeanTerm.Apply(RealFunction.Order(TextOrder.Comparer, ignoresCase: true).Term, Units(a), Units(b)), CompiledCodeSupport.Term(values.Literal(32, 0)), $"{Shown(a)} and {Shown(b)}: 0");
+        }
 
-            // Of a letter outside of ASCII the kernel knows neither that it is equal to its capital nor that it is not.
-            LeanTerm unknown = Asked("Dotnet.Unicode.sameIgnoringCase", "\u00e9", "\u00c9");
-            foreach (bool answer in (bool[])[true, false])
-                if (checker.IsDefEq(terms.Of(unknown), terms.Of(Is(answer)))) wrong.Add($"a letter with an accent: {answer}");
-            // Nor the number for null, which .NET does not promise.
-            foreach (bool isFirst in (bool[])[true, false])
-                foreach (ulong number in (ulong[])[isFirst ? uint.MaxValue : 1, 0])
-                    if (checker.IsDefEq(terms.Of(LeanTerm.Apply(RealFunction.OrderOfNull(TextOrder.Compare, ignoresCase: true, isFirst).Term, Units("a"))), terms.Of(CompiledCodeSupport.Term(values.Literal(32, number))))) wrong.Add($"the number with null is {number}, {isFirst}");
-        });
+        // Of a letter outside of ASCII the kernel knows neither that it is equal to its capital nor that it is not.
+        LeanTerm unknown = Asked("Dotnet.Unicode.sameIgnoringCase", "\u00e9", "\u00c9");
+        foreach (bool answer in (bool[])[true, false])
+            if (kernel.IsSame(truth, unknown, Is(answer))) wrong.Add($"a letter with an accent: {answer}");
+        // Nor the number for null, which .NET does not promise.
+        foreach (bool isFirst in (bool[])[true, false])
+            foreach (ulong given in (ulong[])[isFirst ? uint.MaxValue : 1, 0])
+                if (kernel.IsSame(number, LeanTerm.Apply(RealFunction.OrderOfNull(TextOrder.Compare, ignoresCase: true, isFirst).Term, Units("a")), CompiledCodeSupport.Term(values.Literal(32, given)))) wrong.Add($"the number with null is {given}, {isFirst}");
+        Assert.Empty(kernel.Wrong());
         Assert.Empty(wrong);
     }
 

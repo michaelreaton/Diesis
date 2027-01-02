@@ -201,6 +201,9 @@ internal sealed class ReadResult
             case ExprId term:
                 text.Append('e').Append(term.Value);
                 return;
+            case Type type:
+                text.Append(type.Name);
+                return;
             case IEnumerable many:
                 text.Append('[');
                 foreach (object? one in many)
@@ -214,14 +217,29 @@ internal sealed class ReadResult
         }
 
         text.Append(value.GetType().Name).Append('{');
-        foreach (PropertyInfo property in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        // Most of what a declaration holds is internal, so the open properties alone would leave it out.
+        foreach (PropertyInfo property in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
         {
             if (property.GetIndexParameters().Length != 0) continue;
             text.Append(property.Name).Append('=');
-            Describe(text, property.GetValue(value));
+            Describe(text, property.PropertyType.IsByRefLike ? Spanned(property, value) : property.GetValue(value));
             text.Append(' ');
         }
 
         text.Append('}');
     }
+
+    /// <summary>What is in a span that a property gives. Reflection cannot hand over a span itself.</summary>
+    private static object? Spanned(PropertyInfo property, object value)
+    {
+        Type span = property.PropertyType;
+        if (!span.IsGenericType || span.GetGenericTypeDefinition() != typeof(ReadOnlySpan<>))
+            throw new InvalidOperationException($"{property.DeclaringType}.{property.Name} gives a {span}, which cannot be described.");
+        return typeof(ReadResult).GetMethod(nameof(Copied), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(property.DeclaringType!, span.GetGenericArguments()[0])
+            .Invoke(null, [property.GetMethod, value]);
+    }
+
+    private static T[] Copied<TOwner, T>(MethodInfo getter, TOwner owner)
+        => getter.CreateDelegate<Func<TOwner, ReadOnlySpan<T>>>()(owner).ToArray();
 }

@@ -15,7 +15,7 @@ namespace Diesis.Cli;
 /// renders. Depth-limited, because a real proof term printed in full is a wall of syntax
 /// that hides the difference it was meant to reveal.
 /// </remarks>
-public sealed class Printer(ExprArena arena, NameTable names, int maxDepth = 14)
+internal sealed class Printer(ExprArena arena, NameTable names, int maxDepth = 14)
 {
     private readonly ExprArena _a = arena;
     private readonly NameTable _n = names;

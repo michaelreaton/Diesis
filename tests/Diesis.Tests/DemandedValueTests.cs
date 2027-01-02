@@ -26,8 +26,8 @@ public abstract class DemandedValueTestsBase(ValueKernelClassGuard guard) : Dual
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
         public ExprArena Arena { get; }
-        public Env Env { get; } = new();
-        public TypeChecker Tc { get; }
+        internal Env Env { get; } = new();
+        internal TypeChecker Tc { get; }
 
         public ExprId Type { get; }
         public ExprId D { get; }

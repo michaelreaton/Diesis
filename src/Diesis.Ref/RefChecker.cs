@@ -31,7 +31,7 @@ namespace Diesis.Ref;
 /// genuinely independent implementations can.
 /// </para>
 /// </remarks>
-public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
+internal sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 {
     private readonly Env _env = env ?? throw new ArgumentNullException(nameof(env));
     private readonly ExprArena _a = arena ?? throw new ArgumentNullException(nameof(arena));

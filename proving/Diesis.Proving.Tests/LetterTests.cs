@@ -34,19 +34,17 @@ public class LetterTests
         MethodInfo table = typeof(CharUnicodeInfo).GetMethod("GetIsWhiteSpace", BindingFlags.Static | BindingFlags.NonPublic, [typeof(char)])!;
         var wrong = new List<int>();
         int spaces = 0;
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+        var kernel = new KernelCalculation();
+        for (int c = 0; c <= char.MaxValue; c++)
         {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            var terms = new KernelTerms(file.Exprs, file.Names);
-            for (int c = 0; c <= char.MaxValue; c++)
-            {
-                bool isSpace = char.IsWhiteSpace((char)c);
-                if (isSpace) spaces++;
-                LeanTerm asked = LeanTerm.Apply(LeanTerm.Const("Dotnet.Unicode.isWhiteSpace"), LeanTerm.Apply(LeanTerm.Const("BitVec.ofNat"), LeanTerm.Number(16), LeanTerm.Number((ulong)c)));
-                if (isSpace != (bool)table.Invoke(null, [(char)c])! || !checker.IsDefEq(terms.Of(asked), terms.Of(LeanTerm.Const(isSpace ? "Bool.true" : "Bool.false")))) wrong.Add(c);
-            }
-        });
+            bool isSpace = char.IsWhiteSpace((char)c);
+            if (isSpace) spaces++;
+            if (isSpace != (bool)table.Invoke(null, [(char)c])!) wrong.Add(c);
+            LeanTerm asked = LeanTerm.Apply(LeanTerm.Const("Dotnet.Unicode.isWhiteSpace"), LeanTerm.Apply(LeanTerm.Const("BitVec.ofNat"), LeanTerm.Number(16), LeanTerm.Number((ulong)c)));
+            kernel.Compare(LeanTerm.Const("Bool"), asked, LeanTerm.Const(isSpace ? "Bool.true" : "Bool.false"), $"U+{c:X4}");
+        }
         Assert.Empty(wrong);
+        Assert.Empty(kernel.Wrong());
         Assert.Equal(25, spaces);
     }
 

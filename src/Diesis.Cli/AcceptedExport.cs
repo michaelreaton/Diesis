@@ -24,7 +24,6 @@ public sealed class AcceptedExport
     private AcceptedExport(ExportFile file, TypeChecker checker, bool checkedTwice, string secondOpinion)
     {
         (CheckedTwice, SecondOpinion) = (checkedTwice, secondOpinion);
-        Checker = checker;
         _side = new ExportSide(file, new StructuralNumbers());
         _axioms = new AxiomDependencies(checker.Environment, file.Exprs, AxiomDependencies.ConstructorsOf(file));
         _whatItSays = new StatementFingerprints(_side, withProofs: false);
@@ -56,16 +55,16 @@ public sealed class AcceptedExport
     /// <summary>The file as it was read. Nobody may change it.</summary>
     public ExportFile File => _side.File;
 
-    /// <summary>The kernel with the declarations of the file. A caller can add more of its own, which changes nothing about the file.</summary>
-    public TypeChecker Checker { get; }
-
-    /// <summary>Whether the second kernel, which shares no code with the first, has accepted every declaration too.</summary>
+    /// <summary>
+    /// Whether the second kernel, which shares no code with the first, has accepted every declaration too. Where the caller of <see cref="Check"/> gave <c>saidBefore</c>, this is what the caller
+    /// says and not what a check has found now. Neither says anything about the first kernel, which has checked every declaration in both cases.
+    /// </summary>
     public bool CheckedTwice { get; }
 
     /// <summary>What the second kernel said, or why it said nothing, for a person to read.</summary>
     public string SecondOpinion { get; }
 
-    /// <summary>The place in <see cref="ExportFile.Declarations"/> of the declaration that introduces a constant, or -1.</summary>
+    /// <summary>The place in the file of the declaration that introduces a constant, or -1.</summary>
     public int PlaceOf(NameId constant) => Find(constant) is { } found ? found.Declaration : -1;
 
     /// <summary>The type of a constant, or null when the file has none of that name.</summary>
@@ -74,12 +73,12 @@ public sealed class AcceptedExport
     /// <summary>
     /// The constants of the file that the meaning of a declaration rests on directly. Of a theorem that is what it says and not its proof.
     /// </summary>
-    /// <param name="declaration">A place in <see cref="ExportFile.Declarations"/>.</param>
+    /// <param name="declaration">Its place in the file.</param>
     public IEnumerable<NameId> NamedIn(int declaration)
         => _side.MeaningOf(declaration).Select(_side.Find).Where(static at => at >= 0).Select(at => _side.Constants[at].Name);
 
     /// <summary>The constants of the file that a declaration names anywhere, in the proof of a theorem too.</summary>
-    /// <param name="declaration">A place in <see cref="ExportFile.Declarations"/>.</param>
+    /// <param name="declaration">Its place in the file.</param>
     public IEnumerable<NameId> UsedIn(int declaration)
         => _side.EverythingNamedBy(declaration).Select(_side.Find).Where(static at => at >= 0).Select(at => _side.Constants[at].Name);
 
