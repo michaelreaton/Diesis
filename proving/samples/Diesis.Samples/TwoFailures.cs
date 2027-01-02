@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Reflection;
 
 namespace Diesis.Samples;
 
@@ -37,6 +38,12 @@ internal sealed class Chest(int count) : IRests
     public int Get() => Count;
     public void Rest() { }
     public int With(int[] by, int i) => Count + by[i];
+}
+
+internal sealed class Scales(double weight)
+{
+    public double Weight = weight;
+    public void Share(double by) { Weight /= by; }
 }
 
 internal sealed class Attic(int floor)
@@ -92,6 +99,13 @@ internal sealed class TidyStand : Stand
     public override int Dropped(Chest? chest, int[] by, int i) => 1;
 }
 
+/// <summary>A class of the program can stand behind a <c>Type</c>, and have its own code for a property.</summary>
+internal sealed class CountingType(Type of) : TypeDelegator(of)
+{
+    public int Asked = 1;
+    public override string? Namespace { get { Asked += 10 / Asked; return base.Namespace; } }
+}
+
 #nullable disable
 /// <summary>Code without marks. The constructor shows that the field may be null.</summary>
 internal sealed class OldAttic
@@ -108,6 +122,7 @@ internal static class TwoFailures
     private static int Sum(int a, int b) => a + b;
     private static int CountOf(Chest? chest) => chest!.Count;
     private static void SetCount(Chest? chest, int count) => chest!.Count = count;
+    private static int CountOfOne(int count) { Chest? chest = count > 5 ? new Chest(count) : null; return chest!.Count; }
     private static void Put(ref int place, int value) => place = value;
     private static void Raise(ref int place, int by) => place += by;
     private static void Ignore(ref int place) { }
@@ -173,6 +188,9 @@ internal static class TwoFailures
     public static void AsksAnother(Attic attic, Teller teller, int[] by, int i) { attic.Chest!.Count = Told(teller, attic.Chest) + by[i]; }
     public static void AsksADelegate(Chest? chest, int[] by, int i) { Func<Chest?, int> count = static c => c!.Count; chest!.Count = count(chest) + by[i]; }
     public static void WithoutMarks(OldAttic attic, int[] by, int i) { attic.Chest.Count += by[i]; }
+    public static void WritesNoneInAnotherMethod(int count, int[] by, int i) { Chest? chest = count > 5 ? new Chest(count) : null; chest!.Count = CountOfOne(count) + by[i]; }
+    public static void TakesTheLimitedValue(Scales? scales, double by) { scales!.Weight = Math.Clamp(scales.Weight, 0, by); }
+    public static int CallsItself(int count, int by) { Chest? chest = count > 5 ? new Chest(count) : null; if (count > 0) chest!.Count = CallsItself(count - 1, by) + 10 / by; return chest!.Count; }
 }
 
 /// <summary>An object is null, and it is certain which exception comes.</summary>
@@ -218,6 +236,18 @@ internal static class OneFailure
     public static void OfNothing(int[] by, int i) { AddIfAny(null, by, i); }
     public static int ReadsAndAsks(Attic attic) => attic.Chest!.Count + CountOrNone(attic.Chest);
     public static void AsksAndWrites(Attic attic, int[] by, int i) { attic.Chest!.Count = CountOrNone(attic.Chest) + by[i]; }
+    public static int ReadsTheNameOfAType(bool isThere, int[] by, int i) { Type? type = isThere ? typeof(int) : null; return type!.Name.Length + by[i]; }
+    public static void WritesTheNameOfAType(Attic attic, bool isThere, int[] by, int i) { Type? type = isThere ? typeof(int) : null; attic.Chest!.Count = type!.Name.Length + by[i]; }
+    public static bool AsksAType(bool isThere, int[] by, int i) { Type? type = isThere ? typeof(Corner) : null; return type!.IsValueType && by[i] > 0; }
+    public static void HalvesAsADouble(Attic attic) { attic.Chest!.Count = (int)(attic.Chest.Count / 2.0); }
+    public static void DividesAsADouble(Attic attic, double by) { attic.Chest!.Count = (int)(attic.Chest.Count / by); }
+    public static void DividesADouble(Scales? scales, double by) { scales!.Weight /= by; }
+    public static void DividesByADouble(Scales? scales, Scales by) { scales!.Weight = 1 / by.Weight / scales.Weight; }
+    public static void DividesInAMethod(Scales? scales, double by) { scales!.Share(-by * 2); }
+    public static int MakesAnotherOne(Attic attic, int[] by, int i) => new Chest(attic.Chest!.Count + by[i]).Count;
+    public static int ReadsWithASpan(Attic attic, int[] by, int i) { ReadOnlySpan<int> row = by; return CountIn(attic) + row[i]; }
+    public static void TakesTheAbsoluteValue(Scales? scales, double by) { scales!.Weight = Math.Abs(scales.Weight - by); }
+    public static int CallsItselfWithoutNull(int count, int by) => count <= 0 ? typeof(int).Name.Length : CallsItselfWithoutNull(count - 1, by) + typeof(int).Name.Length / by;
 }
 
 /// <summary>
@@ -250,7 +280,9 @@ internal static class Questions
     public static void OpenHasTwoAnswers(Chest? none, int[] by, int i) { none!.Count = IfSaid(none, i > 2) + by[i]; }
     public static void OpenIsTheOneBefore(Attic attic, Chest? none, int[] by, int i) { none!.Count = OfTheOneBefore(none, attic) + by[i]; }
     public static void OpenChangesByReference(Chest first, Chest? none, int[] by, int i) { none!.Count = OfTheChanged(first, none) + by[i]; }
+    public static void OpenHasATypeOfTheProgram(Attic attic, Type? none, int[] by, int i) { attic.Floor = PartsOf(none) + by[i]; }
 
+    private static int PartsOf(Type? type) => type!.Namespace!.Length;
     private static int TakeFrom(Desk desk, Chest? chest, int[] by, int i) => desk.Take(chest, by, i);
     private static int TakeFrom(Larder larder, Chest? chest, int[] by, int i) => larder.Take(chest, by, i);
     private static int DropFrom(Stand stand, Chest? chest, int[] by, int i) => stand.Drop(chest, by, i);

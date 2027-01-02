@@ -587,6 +587,25 @@ structure Compiled.Diesis.Samples.Reservoir where
   _name : Dotnet.Text
   _rest : Array (BitVec 32)
 
+/-- `class Diesis.Samples.Ruler` -/
+structure Compiled.Diesis.Samples.Ruler where
+  Size : BitVec 32
+
+/-- What the properties of `interface Diesis.Samples.IRules` give. Nothing is said here about: Steps (an array or object that can change) -/
+structure Compiled.Diesis.Samples.IRules where
+  IsSale : Bool
+  Rate : Dotnet.Decimal
+  Closed : BitVec 32
+  Bonus : Compiled.System.Nullable_of_int
+  Name : Dotnet.Text
+  Largest : BitVec 32
+  Asked : BitVec 32
+  Limit : BitVec 64
+
+/-- `class Diesis.Samples.OldCrate` -/
+structure Compiled.Diesis.Samples.OldCrate where
+  Things : Option (Array (BitVec 32))
+
 /-- `class Diesis.Samples.Envelope` -/
 structure Compiled.Diesis.Samples.Envelope where
   Fee : Option Compiled.Diesis.Samples.Coin
@@ -16750,6 +16769,412 @@ def Compiled.Diesis.Samples.Reservoir.Both (self : Compiled.Diesis.Samples.Reser
 /-- `bool Diesis.Samples.Reservoir.RestIsEmpty()` -/
 def Compiled.Diesis.Samples.Reservoir.RestIsEmpty (self : Compiled.Diesis.Samples.Reservoir) : Dotnet.Outcome Bool :=
   .value (decide (BitVec.ofNat 32 self._rest.size = 0#32))
+
+/-- `int Diesis.Samples.HandedNull.LengthOf(int[] values)` where `values` may be null -/
+def Compiled.Diesis.Samples.HandedNull.LengthOf_null_at_values (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then .throws .nullReference
+  else .value (BitVec.ofNat 32 (values.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.OfNull()` -/
+def Compiled.Diesis.Samples.HandedNull.OfNull : Dotnet.Outcome (BitVec 32) :=
+  Compiled.Diesis.Samples.HandedNull.LengthOf_null_at_values Option.none
+
+/-- `int Diesis.Samples.HandedNull.ValueOf(Diesis.Samples.Stamp stamp)` where `stamp` may be null -/
+def Compiled.Diesis.Samples.HandedNull.ValueOf_null_at_stamp (stamp : Option Compiled.Diesis.Samples.Stamp) : Dotnet.Outcome (BitVec 32) :=
+  if stamp.isNone then .throws .nullReference
+  else .value (stamp.getD { Day := 0#32, Value := 0#32 }).Value
+
+/-- `int Diesis.Samples.HandedNull.ValueOf(Diesis.Samples.Stamp stamp)` -/
+def Compiled.Diesis.Samples.HandedNull.ValueOf (stamp : Compiled.Diesis.Samples.Stamp) : Dotnet.Outcome (BitVec 32) :=
+  .value stamp.Value
+
+/-- `int Diesis.Samples.HandedNull.OfNullToo(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.OfNullToo (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (0#32).slt value then Compiled.Diesis.Samples.HandedNull.ValueOf_null_at_stamp Option.none
+  else
+    (Compiled.Diesis.Samples.Stamp.new 1#32 value).bind fun (r1 : Compiled.Diesis.Samples.Stamp) =>
+      Compiled.Diesis.Samples.HandedNull.ValueOf r1
+
+/-- `int Diesis.Samples.OldCrate.LengthOf(int[] values)` where `values` may be null -/
+def Compiled.Diesis.Samples.OldCrate.LengthOf_null_at_values (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then .throws .nullReference
+  else .value (BitVec.ofNat 32 (values.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.OfNullUnmarked()` -/
+def Compiled.Diesis.Samples.HandedNull.OfNullUnmarked : Dotnet.Outcome (BitVec 32) :=
+  Compiled.Diesis.Samples.OldCrate.LengthOf_null_at_values Option.none
+
+/-- `int Diesis.Samples.HandedNull.LengthOf(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.LengthOf (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (BitVec.ofNat 32 values.size)
+
+/-- `int Diesis.Samples.HandedNull.OfPerhaps(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.OfPerhaps (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then Compiled.Diesis.Samples.HandedNull.LengthOf_null_at_values Option.none
+  else Compiled.Diesis.Samples.HandedNull.LengthOf (values.getD #[])
+
+/-- `int Diesis.Samples.HandedNull.LengthOrNone(int[] values)` where `values` may be null -/
+def Compiled.Diesis.Samples.HandedNull.LengthOrNone_null_at_values (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if values.isNone then 4294967295#32
+          else BitVec.ofNat 32 (values.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.LengthOrNone(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.LengthOrNone (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (BitVec.ofNat 32 values.size)
+
+/-- `int Diesis.Samples.HandedNull.Asked(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.Asked (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (0#32).slt value then Compiled.Diesis.Samples.HandedNull.LengthOrNone_null_at_values Option.none
+  else Compiled.Diesis.Samples.HandedNull.LengthOrNone (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat value).setIfInBounds (1#32).toNat 1#32)
+
+/-- `int Diesis.Samples.HandedNull.Longer(int[] a, int[] b)` where `a` may be null -/
+def Compiled.Diesis.Samples.HandedNull.Longer_null_at_a (a : Option (Array (BitVec 32))) (b : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 b.size
+  if a.isNone then .value v1
+  else Compiled.System.Math.Max_int_int (BitVec.ofNat 32 (a.getD #[]).size) v1
+
+/-- `int Diesis.Samples.HandedNull.OneOfTwo(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.OneOfTwo (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := value &&& 3#32
+  if v1.slt 0#32 then .throws .overflow
+  else Compiled.Diesis.Samples.HandedNull.Longer_null_at_a Option.none (Array.replicate v1.toNat 0#32)
+
+/-- `int Diesis.Samples.HandedNull.Longer(int[] a, int[] b)` where `b` may be null -/
+def Compiled.Diesis.Samples.HandedNull.Longer_null_at_b (a : Array (BitVec 32)) (b : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if b.isNone then .value (-v1)
+  else Compiled.System.Math.Max_int_int v1 (BitVec.ofNat 32 (b.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.TheOther(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.TheOther (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := value &&& 3#32
+  if v1.slt 0#32 then .throws .overflow
+  else Compiled.Diesis.Samples.HandedNull.Longer_null_at_b (Array.replicate v1.toNat 0#32) Option.none
+
+/-- `int Diesis.Samples.HandedNull.Longer(int[] a, int[] b)` where `a` and `b` may be null -/
+def Compiled.Diesis.Samples.HandedNull.Longer_null_at_a_null_at_b (a b : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : Bool := b.isNone
+  let v2 : BitVec 32 := BitVec.ofNat 32 (b.getD #[]).size
+  if a.isNone then
+    .value (if v1 then 0#32
+            else v2)
+  else
+    let v3 : BitVec 32 := BitVec.ofNat 32 (a.getD #[]).size
+    if v1 then .value (-v3)
+    else Compiled.System.Math.Max_int_int v3 v2
+
+/-- `int Diesis.Samples.HandedNull.Longer(int[] a, int[] b)` -/
+def Compiled.Diesis.Samples.HandedNull.Longer (a b : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Compiled.System.Math.Max_int_int (BitVec.ofNat 32 a.size) (BitVec.ofNat 32 b.size)
+
+/-- `int Diesis.Samples.HandedNull.BothOfThem(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.BothOfThem (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : Bool := (9#32).slt value
+  let v2 : Array (BitVec 32) := ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat 1#32).setIfInBounds (1#32).toNat 2#32
+  if (0#32).slt value then
+    if v1 then Compiled.Diesis.Samples.HandedNull.Longer_null_at_a Option.none v2
+    else Compiled.Diesis.Samples.HandedNull.Longer_null_at_a_null_at_b Option.none Option.none
+  else
+    let v3 : Array (BitVec 32) := (Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat value
+    if v1 then Compiled.Diesis.Samples.HandedNull.Longer v3 v2
+    else Compiled.Diesis.Samples.HandedNull.Longer_null_at_b v3 Option.none
+
+/-- `int Diesis.Samples.HandedNull.Must(int[] values)` where `values` may be null -/
+def Compiled.Diesis.Samples.HandedNull.Must_null_at_values (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then .throws .argumentNull
+  else
+    let v1 : Array (BitVec 32) := values.getD #[]
+    if (1#32).toNat < v1.size then .value (v1.getD (1#32).toNat 0#32)
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.HandedNull.Must(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.Must (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  if (1#32).toNat < values.size then .value (values.getD (1#32).toNat 0#32)
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.HandedNull.Checked(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.Checked (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (3#32).slt value then Compiled.Diesis.Samples.HandedNull.Must_null_at_values Option.none
+  else Compiled.Diesis.Samples.HandedNull.Must (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat 1#32).setIfInBounds (1#32).toNat value)
+
+/-- `int Diesis.Samples.HandedNull.OnceMore(int[] values)` where `values` may be null -/
+def Compiled.Diesis.Samples.HandedNull.OnceMore_null_at_values (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then
+    (Compiled.Diesis.Samples.HandedNull.LengthOrNone_null_at_values Option.none).bind fun (r1 : BitVec 32) =>
+      (Compiled.Diesis.Samples.HandedNull.LengthOf_null_at_values Option.none).bind fun (r2 : BitVec 32) =>
+        .value (r1 + r2)
+  else
+    let v1 : Array (BitVec 32) := values.getD #[]
+    (Compiled.Diesis.Samples.HandedNull.LengthOrNone v1).bind fun (r3 : BitVec 32) =>
+      (Compiled.Diesis.Samples.HandedNull.LengthOf v1).bind fun (r4 : BitVec 32) =>
+        .value (r3 + r4)
+
+/-- `int Diesis.Samples.HandedNull.OnceMore(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.OnceMore (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.HandedNull.LengthOrNone values).bind fun (r1 : BitVec 32) =>
+    (Compiled.Diesis.Samples.HandedNull.LengthOf values).bind fun (r2 : BitVec 32) =>
+      .value (r1 + r2)
+
+/-- `int Diesis.Samples.HandedNull.HandedOn(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.HandedOn (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (3#32).slt value then Compiled.Diesis.Samples.HandedNull.OnceMore_null_at_values Option.none
+  else Compiled.Diesis.Samples.HandedNull.OnceMore (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat 1#32).setIfInBounds (1#32).toNat value)
+
+/-- `new Diesis.Samples.Ruler(int[] row, int other)` where `row` may be null -/
+def Compiled.Diesis.Samples.Ruler.new_null_at_row (row : Option (Array (BitVec 32))) (other : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Ruler :=
+  .value {
+    Size := (if row.isNone then 4294967295#32
+             else BitVec.ofNat 32 (row.getD #[]).size) + other }
+
+/-- `int Diesis.Samples.HandedNull.OfAConstructor(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.OfAConstructor (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.Ruler.new_null_at_row Option.none value).bind fun (r1 : Compiled.Diesis.Samples.Ruler) =>
+    .value r1.Size
+
+/-- `new Diesis.Samples.Ruler(int[] row, int other)` -/
+def Compiled.Diesis.Samples.Ruler.new (row : Array (BitVec 32)) (other : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Ruler :=
+  .value { Size := BitVec.ofNat 32 row.size + other }
+
+/-- `int Diesis.Samples.Ruler.Add(int[] more)` where `more` may be null -/
+def Compiled.Diesis.Samples.Ruler.Add_null_at_more (self : Compiled.Diesis.Samples.Ruler) (more : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if more.isNone then self.Size
+          else self.Size + BitVec.ofNat 32 (more.getD #[]).size)
+
+/-- `int Diesis.Samples.Ruler.Add(int[] more)` -/
+def Compiled.Diesis.Samples.Ruler.Add (self : Compiled.Diesis.Samples.Ruler) (more : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (self.Size + BitVec.ofNat 32 more.size)
+
+/-- `int Diesis.Samples.HandedNull.OfAMethod(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.OfAMethod (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.Ruler.new ((Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat value) 1#32).bind fun (r1 : Compiled.Diesis.Samples.Ruler) =>
+    if (0#32).slt value then Compiled.Diesis.Samples.Ruler.Add_null_at_more r1 Option.none
+    else Compiled.Diesis.Samples.Ruler.Add r1 #[1#32, 2#32, 3#32]
+
+/-- `int Diesis.Samples.HandedNull.Fill(int[] into, long[] from)` where `from` may be null -/
+def Compiled.Diesis.Samples.HandedNull.Fill_null_at_from (into : Array (BitVec 32)) («from» : Option (Array (BitVec 64))) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  if (0#32).toNat < into.size then
+    let v1 : Bool := «from».isNone
+    .value (if v1 then 1#32
+            else 2#32, into.setIfInBounds (0#32).toNat (if v1 then 7#32
+                                                        else BitVec.ofNat 32 («from».getD #[]).size))
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.HandedNull.Written(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.Written (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.HandedNull.Fill_null_at_from ((Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat value) Option.none).bind fun (r1 : BitVec 32 × Array (BitVec 32)) =>
+    if (0#32).toNat < r1.2.size then .value (r1.1 + r1.2.getD (0#32).toNat 0#32)
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.HandedNull.AfterItIsAsked(int[] values)` -/
+def Compiled.Diesis.Samples.HandedNull.AfterItIsAsked (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then
+    (Compiled.Diesis.Samples.HandedNull.LengthOrNone_null_at_values Option.none).bind fun (r1 : BitVec 32) =>
+      .value (r1 - 1#32)
+  else Compiled.Diesis.Samples.HandedNull.LengthOf (values.getD #[])
+
+/-- `int Diesis.Samples.HandedNull.ToAFactory(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.ToAFactory (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (3#32).slt value then .throws .invalidOperation
+  else if value.slt 4294967293#32 then .throws .format
+  else .value value
+
+/-- `int Diesis.Samples.HandedOver.Number(int[] one)` where `one` may be null -/
+def Compiled.Diesis.Samples.HandedOver.Number_of_intArray_null_at_one (one : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if one.isNone then 4294967295#32
+          else 1#32)
+
+/-- `int Diesis.Samples.HandedOver.Number(string one)` -/
+def Compiled.Diesis.Samples.HandedOver.Number_of_string (one : Dotnet.Text) : Dotnet.Outcome (BitVec 32) :=
+  .value (if one.isNull then 4294967295#32
+          else 1#32)
+
+/-- `int Diesis.Samples.HandedOver.Number(int[] one)` -/
+def Compiled.Diesis.Samples.HandedOver.Number_of_intArray (_one : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value 1#32
+
+/-- `int Diesis.Samples.HandedNull.ToAGenericMethod(int value)` -/
+def Compiled.Diesis.Samples.HandedNull.ToAGenericMethod (value : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (3#32).slt value then
+    (Compiled.Diesis.Samples.HandedOver.Number_of_intArray_null_at_one Option.none).bind fun (r1 : BitVec 32) =>
+      (Compiled.Diesis.Samples.HandedOver.Number_of_string (Dotnet.Text.of #[97#16] /- "a" -/)).bind fun (r2 : BitVec 32) =>
+        .value (r1 + r2)
+  else
+    let v1 : BitVec 32 := value &&& 3#32
+    if v1.slt 0#32 then .throws .overflow
+    else
+      (Compiled.Diesis.Samples.HandedOver.Number_of_intArray (Array.replicate v1.toNat 0#32)).bind fun (r3 : BitVec 32) =>
+        (Compiled.Diesis.Samples.HandedOver.Number_of_string (Dotnet.Text.of #[97#16] /- "a" -/)).bind fun (r4 : BitVec 32) =>
+          .value (r3 + r4)
+
+/-- `int Diesis.Samples.HandedOver.ValueOf(System.Collections.Generic.Dictionary<int, int> values, int key)` where `values` may be null -/
+def Compiled.Diesis.Samples.HandedOver.ValueOf_null_at_values (values : Option (Array (BitVec 32 × BitVec 32))) (key : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : Option (BitVec 32) := Dotnet.lookup (values.getD #[]) key
+  .value (if values.isNone then 4294967295#32
+          else if v1.isNone then 0#32
+          else v1.getD 0#32)
+
+/-- `int Diesis.Samples.HandedNull.NoDictionary(int key)` -/
+def Compiled.Diesis.Samples.HandedNull.NoDictionary (key : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  Compiled.Diesis.Samples.HandedOver.ValueOf_null_at_values Option.none key
+
+/-- `long Diesis.Samples.HandedOver.HalfOf(Diesis.Samples.IRules rules)` where `rules` may be null -/
+def Compiled.Diesis.Samples.HandedOver.HalfOf_null_at_rules (rules : Option Compiled.Diesis.Samples.IRules) : Dotnet.Outcome (BitVec 64) :=
+  .value (if rules.isNone then 18446744073709551615#64
+          else
+            (rules.getD {
+               IsSale := false,
+               Rate := Dotnet.Decimal.of 0 0,
+               Closed := 0#32,
+               Bonus := { hasValue := false, value := 0#32 },
+               Name := Dotnet.Text.null,
+               Largest := 0#32,
+               Asked := 0#32,
+               Limit := 0#64 }).Limit.sdiv 2#64)
+
+/-- `long Diesis.Samples.HandedNull.NoRules()` -/
+def Compiled.Diesis.Samples.HandedNull.NoRules : Dotnet.Outcome (BitVec 64) :=
+  Compiled.Diesis.Samples.HandedOver.HalfOf_null_at_rules Option.none
+
+/-- `int Diesis.Samples.HandedOver.ThreeOf(int[] x, int[] y, int[] x_null_at_y)` where `x` and `y` may be null -/
+def Compiled.Diesis.Samples.HandedOver.ThreeOf_null_at_x_null_at_y (x y : Option (Array (BitVec 32))) (x_null_at_y : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value ((((if x.isNone then 4294967295#32
+             else BitVec.ofNat 32 (x.getD #[]).size) * 100#32) + ((if y.isNone then 4294967294#32
+                                                                   else BitVec.ofNat 32 (y.getD #[]).size) * 10#32)) + BitVec.ofNat 32 x_null_at_y.size)
+
+/-- `int Diesis.Samples.HandedOver.ThreeOf(int[] x, int[] y, int[] x_null_at_y)` where `x_null_at_y` may be null -/
+def Compiled.Diesis.Samples.HandedOver.ThreeOf_null_at_3 (x y : Array (BitVec 32)) (x_null_at_y : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (((BitVec.ofNat 32 x.size * 100#32) + (BitVec.ofNat 32 y.size * 10#32)) + (if x_null_at_y.isNone then 4294967293#32
+                                                                                    else BitVec.ofNat 32 (x_null_at_y.getD #[]).size))
+
+/-- `int Diesis.Samples.HandedNull.WithTwoNames(bool first)` -/
+def Compiled.Diesis.Samples.HandedNull.WithTwoNames (first : Bool) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
+  let v2 : Array (BitVec 32) := v1.setIfInBounds (0#32).toNat 1#32
+  if first then Compiled.Diesis.Samples.HandedOver.ThreeOf_null_at_x_null_at_y Option.none Option.none v2
+  else Compiled.Diesis.Samples.HandedOver.ThreeOf_null_at_3 v2 (v1.setIfInBounds (0#32).toNat 2#32) Option.none
+
+/-- `int Diesis.Samples.HandedNull.Fill(int[] into, long[] from)` -/
+def Compiled.Diesis.Samples.HandedNull.Fill (into : Array (BitVec 32)) («from» : Array (BitVec 64)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  if (0#32).toNat < into.size then .value (2#32, into.setIfInBounds (0#32).toNat (BitVec.ofNat 32 «from».size))
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.HandedNull.Unmarked(Diesis.Samples.OldCrate crate)` -/
+def Compiled.Diesis.Samples.HandedNull.Unmarked (crate : Compiled.Diesis.Samples.OldCrate) : Dotnet.Outcome (BitVec 32) :=
+  .value (if crate.Things.isNone then 0#32
+          else BitVec.ofNat 32 (crate.Things.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.UnmarkedFirst(Diesis.Samples.OldCrate crate)` -/
+def Compiled.Diesis.Samples.HandedNull.UnmarkedFirst (crate : Compiled.Diesis.Samples.OldCrate) : Dotnet.Outcome (BitVec 32) :=
+  if crate.Things.isNone then .throws .nullReference
+  else .value (BitVec.ofNat 32 (crate.Things.getD #[]).size)
+
+/-- `int Diesis.Samples.HandedNull.UnmarkedSwap(Diesis.Samples.OldCrate crate, int value)` -/
+def Compiled.Diesis.Samples.HandedNull.UnmarkedSwap (crate : Compiled.Diesis.Samples.OldCrate) (value : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.OldCrate) :=
+  let v1 : BitVec 32 :=
+    if crate.Things.isNone then 4294967295#32
+    else BitVec.ofNat 32 (crate.Things.getD #[]).size
+  if (0#32).slt value then .value (v1, { Things := Option.none })
+  else
+    let v2 : BitVec 32 := value &&& 3#32
+    if v2.slt 0#32 then .throws .overflow
+    else .value (v1, { Things := Option.some (Array.replicate v2.toNat 0#32) })
+
+/-- `int Diesis.Samples.OldParameters.Questions.Length(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Length (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if asked.isNone then 4294967295#32
+          else BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `int Diesis.Samples.OldParameters.Questions.LengthIfAny(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.LengthIfAny (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if asked.isNone then 4294967295#32
+          else BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `int[] Diesis.Samples.OldParameters.Questions.OrNone(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.OrNone (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value (if asked.isNone then #[]
+          else asked.getD #[])
+
+/-- `int Diesis.Samples.OldParameters.Questions.LengthOfCopy(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.LengthOfCopy (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if asked.isNone then 0#32
+          else BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `bool Diesis.Samples.OldParameters.Questions.IsThere(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.IsThere (asked : Option (Array (BitVec 32))) : Dotnet.Outcome Bool :=
+  .value (!asked.isNone)
+
+/-- `int Diesis.Samples.OldParameters.Questions.Checked(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Checked (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if asked.isNone then .throws .argumentNull
+  else .value (BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `int Diesis.Samples.OldParameters.Questions.CheckedByHand(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.CheckedByHand (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if asked.isNone then .throws .argument
+  else .value (BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `bool Diesis.Samples.OldParameters.Questions.IsNothing(string asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.IsNothing (asked : Dotnet.Text) : Dotnet.Outcome Bool :=
+  Compiled.System.String.IsNullOrEmpty asked
+
+/-- `bool Diesis.Samples.OldParameters.Questions.IsSame(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.IsSame (asked : Option (Array (BitVec 32))) : Dotnet.Outcome Bool :=
+  .value asked.isNone
+
+/-- `int Diesis.Samples.OldParameters.Questions.ByAnother(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.ByAnother (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.OldParameters.Questions.Length asked).bind fun (r1 : BitVec 32) =>
+    .value (1#32 + r1)
+
+/-- `int Diesis.Samples.OldParameters.Questions.ByAnotherTwice(int[] taken, int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.ByAnotherTwice (taken : Array (BitVec 32)) (asked : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.OldParameters.Questions.ByAnother asked).bind fun (r1 : BitVec 32) =>
+    .value (BitVec.ofNat 32 taken.size + r1)
+
+/-- `int Diesis.Samples.OldParameters.Questions.Only(int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Only (taken : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (BitVec.ofNat 32 taken.size)
+
+/-- One round of loop 1 in `int Diesis.Samples.OldParameters.Questions.Sum(int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Sum.loop1 (taken : Array (BitVec 32)) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if x1.slt (BitVec.ofNat 32 taken.size) then
+    if x1.toNat < taken.size then .value (.next (x1 + 1#32, x2 + taken.getD x1.toNat 0#32))
+    else .throws .indexOutOfRange
+  else .value (.done x2)
+
+/-- `int Diesis.Samples.OldParameters.Questions.Sum(int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Sum (taken : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.OldParameters.Questions.Sum.loop1 taken s.1 s.2) (0#32, 0#32)
+
+/-- `int Diesis.Samples.OldParameters.Questions.AfterUse(int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.AfterUse (taken : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (BitVec.ofNat 32 taken.size)
+
+/-- `int[] Diesis.Samples.OldParameters.Questions.Same(int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Same (taken : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value taken
+
+/-- `int Diesis.Samples.OldParameters.Questions.Put(int[] asked, int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.Put (asked : Option (Array (BitVec 32))) (taken : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  .value (if asked.isNone then BitVec.ofNat 32 taken.size
+          else BitVec.ofNat 32 (asked.getD #[]).size)
+
+/-- `bool Diesis.Samples.OldParameters.MoreQuestions.IsNothing(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.MoreQuestions.IsNothing_of_intArray (asked : Option (Array (BitVec 32))) : Dotnet.Outcome Bool :=
+  .value asked.isNone
+
+/-- `bool Diesis.Samples.OldParameters.Questions.IsNothingInGenericCode(int[] asked)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.IsNothingInGenericCode (asked : Option (Array (BitVec 32))) : Dotnet.Outcome Bool :=
+  Compiled.Diesis.Samples.OldParameters.MoreQuestions.IsNothing_of_intArray asked
+
+/-- `int Diesis.Samples.OldParameters.Questions.ThroughAVariable(int[] asked, int[] taken)` -/
+def Compiled.Diesis.Samples.OldParameters.Questions.ThroughAVariable (asked : Option (Array (BitVec 32))) (taken : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 taken.size
+  .value (if (2#32).slt v1 then
+            if asked.isNone then 4294967295#32
+            else BitVec.ofNat 32 (asked.getD #[]).size
+          else v1)
 
 /-- `bool Diesis.Samples.Coin.op_Equality(Diesis.Samples.Coin a, Diesis.Samples.Coin b)` -/
 def Compiled.Diesis.Samples.Coin.op_Equality (a b : Option Compiled.Diesis.Samples.Coin) : Dotnet.Outcome Bool :=

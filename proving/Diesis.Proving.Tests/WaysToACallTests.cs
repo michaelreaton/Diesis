@@ -34,13 +34,13 @@ public class WaysToACallTests
     private const string ExactOfLocker =
         "ReadOnlyBesideAGivenOne GivenBesideOneOfTheClassBelow Given GivenAsTheClassBelow GivenOrNew GivenOrNewAbove OneOfTwoGiven OneOfTwoClassesGiven GivenThatMayBeNull "
         + "GivenThatMayBeNullWithoutAsking GivenInAnArray GivenInAnArrayWalked GivenInAList GivenInAnObject GivenInAnObjectThatAsks GivenInARecord GivenInABox GivenAndSummed GivenAndSelected "
-        + "GivenAndCounted GivenToAFunction GivenInAFunction GivenToAMethod GivenAndItsOwnMethod GivenAndHandedOn GivenInALoopLeftByGoto AskFirst "
+        + "GivenAndCounted GivenToAFunction GivenInAFunction GivenToAMethod GivenAndItsOwnMethod GivenAndHandedOn GivenInALoopLeftByGoto GivenInAGenericMethod AskFirst "
         + "GivenAndBack GivenAndItself GivenBackAndChanged" + ExactOfBoth;
 
     private const string ExactOfStone =
         "ReadOnlyBesideAGivenOne GivenBesideOneOfTheClassBelow Given GivenAsTheClassBelow GivenOrNewAbove OneOfTwoGiven GivenThatMayBeNull GivenThatMayBeNullWithoutAsking GivenInAnArray "
         + "GivenInAnArrayWalked GivenInAList GivenInAnObject GivenInAnObjectThatAsks GivenInAStruct GivenInARecord GivenInATuple GivenInABox GivenAndSummed GivenAndSelected GivenAndCounted "
-        + "GivenAndFirst GivenToAFunction GivenInAFunction GivenToAMethod GivenAndBack GivenAndItself GivenAndItsOwnMethod GivenAndHandedOn GivenInALoopLeftByGoto AskFirst" + ExactOfBoth;
+        + "GivenAndFirst GivenToAFunction GivenInAFunction GivenToAMethod GivenAndBack GivenAndItself GivenAndItsOwnMethod GivenAndHandedOn GivenInALoopLeftByGoto GivenInAGenericMethod AskFirst" + ExactOfBoth;
 
     [Theory]
     [InlineData(true, "Locker", "DeepLocker", KnownOfLocker, ExactOfLocker)]

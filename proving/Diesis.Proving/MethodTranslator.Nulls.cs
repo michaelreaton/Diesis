@@ -214,10 +214,16 @@ internal sealed partial class MethodTranslator
     /// <param name="callee">The method that runs, when it is a call and that is known.</param>
     private void RequireNullFirst(CilInstruction instruction, bool?[] stack, CodeState state, bool isFromWithin, CilMethod? callee)
     {
+        if (NullNotFirst(instruction, stack, state, isFromWithin, callee) is { } refusal) throw refusal;
+    }
+
+    /// <summary>What <see cref="RequireNullFirst(CilInstruction, bool?[], CodeState, bool, CilMethod?)"/> throws. Null when it is certain which exception comes.</summary>
+    private NotModeledException? NullNotFirst(CilInstruction instruction, bool?[] stack, CodeState state, bool isFromWithin, CilMethod? callee)
+    {
         bool?[] variables = [.. state.Arguments.Concat(state.Locals).Select(v => IsNull(v, state))];
         string key = $"{instruction.Offset} {isFromWithin} {callee?.Display} {string.Concat(stack.Concat(variables).Select(static v => v switch { true => 'n', false => 'p', null => '-' }))}";
-        if (!_nullIsFirst.TryGetValue(key, out bool isFirst)) _nullIsFirst.Add(key, isFirst = NullBesideOthers.IsCertain(_method, _blocks.Code, instruction.Offset, stack, variables, isFromWithin, callee));
-        if (!isFirst) throw Refuse("an object that is null where something else can fail, too", instruction);
+        if (!_nullIsFirst.TryGetValue(key, out bool isFirst)) _nullIsFirst.Add(key, isFirst = NullBesideOthers.IsCertain(_method, _blocks.Code, _localTypes, instruction.Offset, stack, variables, isFromWithin, callee));
+        return isFirst ? null : Refuse("an object that is null where something else can fail, too", instruction);
     }
 
     /// <summary>Whether a value is null (true), may be null (false), or is something else (null).</summary>
@@ -225,6 +231,9 @@ internal sealed partial class MethodTranslator
         => value is null ? null : value == _null ? true : value.Type.IsOptional || (value.Place is { } at && state.Variable(at.Variable) is { } whole && _values.At(whole, at.Path.AsSpan()).Type.IsOptional) ? false : null;
 
     private readonly Dictionary<string, bool> _nullIsFirst = [];
+
+    /// <summary>Why there is no model, should the method use an object that is null: it calls itself where another exception could come first.</summary>
+    private NotModeledException? _unlessItUsesNull;
 
     /// <summary>Whether the method uses an object that is null, and ends there.</summary>
     private bool _usesNull;

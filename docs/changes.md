@@ -79,8 +79,9 @@ The newest come first. Lines about speed are explained in [performance](performa
   said so. So the model of `int Count() => _prices.Length;` gave a number, where .NET throws a `NullReferenceException` for an object that was made with `new Cart(null)`. Now a field of such code may be null, unless the code of its
   assembly gives a reason that it never is: nobody else can write to it, and every constructor and method writes something that is there, as in `_prices = prices ?? throw new ArgumentNullException();`. A parameter of such code may
   be null when the code asks about it: `a == null ? -1 : a.Length` had the model `a.size`, and has both answers now. A property of an interface may be null, too. In a model the field or parameter is an `Option` then, with `none`
-  for null. The test `CodeProofs` names the methods that you have to state again, and [the guide](../proving/docs/compiled-code.md#a-field-that-may-be-null) shows how a theorem says that a field is there. Code with `#nullable`
-  switched on does not change.
+  for null. The test `CodeProofs` names the methods that you have to state again, and [the guide](../proving/docs/compiled-code.md#a-field-that-may-be-null) shows how a theorem says that a field is there. In code with `#nullable`
+  switched on, its own fields and parameters stay as they are. It changes where it uses an object of a class without these marks, and the private fields of the classes of .NET have none. So a model can have an `Option` there, too.
+  And the refusal above is for all code. In 99 libraries, 15,582 methods had a model that stand in a class with such marks: 22 lose it, 13 of them by that refusal, and 3,105 have another text.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.

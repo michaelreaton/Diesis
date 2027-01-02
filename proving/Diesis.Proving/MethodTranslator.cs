@@ -491,7 +491,7 @@ internal sealed partial class MethodTranslator
         RequireNoPartLeaves(written);
         bool needsBigIntegerLimit = NeedsBigIntegerLimit(inputs);
         RequireUsualKeysCanBeSaid(inputs);
-        return new MethodModel(_method, [.. inputs.OfType<ModelValue>()], ModelType.TupleOf(results), _root, inputs, written, _followsFields, _givesOwn, [.. _apart], SteadyInterfaces(inputs),
+        var model = new MethodModel(_method, [.. inputs.OfType<ModelValue>()], ModelType.TupleOf(results), _root, inputs, written, _followsFields, _givesOwn, [.. _apart], SteadyInterfaces(inputs),
             _exceptionTypes.Count == 0 ? null : new Dictionary<string, (CodeAssembly, TypeDefinitionHandle)>(_exceptionTypes))
         {
             IsTrueOfOne = written.Length == 0 && IsTrueOfOne(),
@@ -514,6 +514,7 @@ internal sealed partial class MethodTranslator
             HasPower = _hasPower,
             MakesOfBits = _makesOfBits,
         };
+        return _unlessItUsesNull is { } notFirst && WithCallees(model).Any(static m => m.UsesNull) ? throw notFirst : model;
     }
 
     // ---- places ---------------------------------------------------------------------------
@@ -2949,7 +2950,8 @@ internal sealed partial class MethodTranslator
         if (IsItself(callee, instruction))
         {
             if (place is null) return false;
-            RequireNullFirst(instruction, before, state, true, reached);
+            // Whether it finds a null itself is known when all of it has been followed.
+            _unlessItUsesNull ??= NullNotFirst(instruction, before, state, true, reached);
             CallItself(given, instruction, state, ref place);
             return true;
         }

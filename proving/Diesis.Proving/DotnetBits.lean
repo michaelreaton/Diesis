@@ -3575,7 +3575,20 @@ partial def both' (path : String) (g : MVarId) (t : Expr) : A Unit := g.withCont
     let after (x : Expr) := x.isAppOf ``Outcome.bind && (head (x.getArg! 2)).isAppOf ``loop
     if after x || after y then return ← mergedLoop path g claim x y (after x)
     if let some p ← cannot? g true then g.assign (← mkFalseElim t p); return
+    -- What one of them asks before its loop, the other one asks in its first round: whether something is null, as a rule. One round is enough for that.
+    if (fx == some ``loop && ends fy || fy == some ``loop && ends fx) && !path.contains 'n' then return ← firstRound (path ++ "n") g claim x y (fx == some ``loop)
     fail g m!"one of the two has a loop here, and the other one has none"
+
+/-- A loop is its first round and what comes after it. -/
+partial def firstRound (path : String) (g : MVarId) (claim : Expr → Expr → Expr) (x y : Expr) (first : Bool) : A Unit := g.withContext do
+  let l := if first then x else y
+  let eq ← mkAppM ``loop_eq #[l.getArg! 2, l.getArg! 3]
+  let some (_, _, z) := (← inferType eq).eq? | throwError "no equation"
+  let n ← mkFreshExprSyntheticOpaqueMVar (if first then claim z y else claim x z)
+  let p ← withLocalDeclD `o (← inferType z) fun o => do mkLambdaFVars #[o] (if first then claim o y else claim x o)
+  let g ← g.change (claim x y)
+  g.assign (← mkAppOptM ``Eq.mpr #[none, none, ← mkCongrArg p eq, n])
+  alike path n.mvarId!
 
 /-- What comes after a loop belongs to its last round from here on. -/
 partial def mergedLoop (path : String) (g : MVarId) (claim : Expr → Expr → Expr) (x y : Expr) (first : Bool) : A Unit := g.withContext do

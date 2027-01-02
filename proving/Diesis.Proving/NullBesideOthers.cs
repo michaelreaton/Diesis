@@ -66,15 +66,21 @@ internal sealed class NullBesideOthers
         /// <summary>It may be a place in any field.</summary>
         Anywhere = 32,
 
-        /// <summary>It is 0, false or <c>null</c>, and as <c>null</c> it stands in the code.</summary>
+        /// <summary>It is 0, false or <c>null</c>, and stands in the code.</summary>
         IsZero = 64,
 
         /// <summary>It is the object of the method, or null in its place.</summary>
         IsThis = 128,
+
+        /// <summary>It is a <c>float</c> or a <c>double</c>. A division of such never fails.</summary>
+        IsFloat = 256,
+
+        /// <summary>It is an object that the code has made, or a place in it. So it is never the one that is null.</summary>
+        IsNew = 512,
     }
 
     /// <summary>What is said of a value only when it is so on all ways.</summary>
-    private const Kinds OnAllWays = Kinds.IsPositive | Kinds.IsZero | Kinds.IsThis;
+    private const Kinds OnAllWays = Kinds.IsPositive | Kinds.IsZero | Kinds.IsThis | Kinds.IsFloat | Kinds.IsNew;
 
     private readonly record struct Field(CodeAssembly Assembly, FieldDefinitionHandle Handle);
 
@@ -133,12 +139,13 @@ internal sealed class NullBesideOthers
 
     /// <param name="method">The method with the use of null.</param>
     /// <param name="code">Its instructions.</param>
+    /// <param name="locals">The types of its local variables.</param>
     /// <param name="offset">Where the use is: a field of the object, or a call that gets it.</param>
     /// <param name="stack">What is known of the values on the stack there: whether each is null (true), may be null (false), or is something else (null).</param>
     /// <param name="variables">The same of the parameters and then of the local variables.</param>
     /// <param name="isFromWithin">Whether the use is a call of a method that finds the null itself, in a field.</param>
     /// <param name="callee">When the use is a call and it is known which method runs: that one. Else null.</param>
-    public static bool IsCertain(CilMethod method, IReadOnlyList<CilInstruction> code, int offset, IEnumerable<bool?> stack, IEnumerable<bool?> variables, bool isFromWithin, CilMethod? callee)
+    public static bool IsCertain(CilMethod method, IReadOnlyList<CilInstruction> code, IReadOnlyList<CilType> locals, int offset, IEnumerable<bool?> stack, IEnumerable<bool?> variables, bool isFromWithin, CilMethod? callee)
     {
         var order = new NullBesideOthers(method.Assembly, isFromWithin, callee);
         try
@@ -147,6 +154,10 @@ internal sealed class NullBesideOthers
             order._mayBeStatic = code.Any(static i => i.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda);
             Value[] known = [.. variables.Select(Known).Concat(Enumerable.Repeat(Other, read.Variables)).Take(read.Variables)];
             if (known.Length > 0 && IsOfClass(method) && !code.Any(static i => CilStack.IsStore(i.Operation) && CilStack.ArgumentOf(i) == 0)) known[0] = known[0] with { Is = known[0].Is | Kinds.IsThis };
+            CilType[] types = [.. method.Signature.ParameterTypes, .. locals];
+            int first = ArgumentsOf(method) - method.Signature.ParameterTypes.Length;
+            for (int i = 0; i < types.Length && first + i < known.Length; i++)
+                if (IsFloat(types[i])) known[first + i] = AsFloat(known[first + i]);
             bool nullIsInMemory, readIsInMemory;
             do
             {
@@ -191,8 +202,16 @@ internal sealed class NullBesideOthers
     /// <summary>The variable that an instruction names. The parameters come first.</summary>
     private static int? NumberOf(CilInstruction instruction, int arguments) => CilStack.ArgumentOf(instruction) ?? (arguments + CilStack.LocalOf(instruction));
 
-    private static bool HasNoCode(CilMethod method)
-        => method.Address == 0 || (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.Unmanaged | MethodImplAttributes.InternalCall)) != 0;
+    private bool HasNoCode(CilMethod method)
+        => method.Address == 0 || (method.Implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.Unmanaged | MethodImplAttributes.InternalCall)) != 0 || IsStandIn(method);
+
+    /// <summary>
+    /// Whether the code of a method of .NET is not the one that runs. For some, such as <c>Unsafe.Add</c>, the compiler of the runtime writes its own, and what stands in the file only throws. From that it would seem that nothing
+    /// behind the call ever runs. One that gives something and never returns is taken for such a method, too.
+    /// </summary>
+    private bool IsStandIn(CilMethod method)
+        => method.Assembly.IsPartOfDotnet && CodeOf(method) is { } code && !code.Instructions.Any(static i => i.Operation == ILOpCode.Ret)
+            && (!method.Signature.ReturnType.Is(PrimitiveTypeCode.Void) || method.Assembly.HasAttribute(method.Definition.GetCustomAttributes(), "System.Runtime.CompilerServices.IntrinsicAttribute"));
 
     /// <summary>The code of a method, or null when it cannot be read.</summary>
     private Code? CodeOf(CilMethod method)
@@ -330,6 +349,9 @@ internal sealed class NullBesideOthers
                 return Go(stage);
             case var _ when NumberOf(instruction, arguments) is { } number:
                 return Push(code.HavePlaces.Contains(number) ? Both(variables[number], FromMemory(stage)) : variables[number], stage);
+            case ILOpCode.Ldnull when _isFromWithin:
+                // This may be the null that the method finds.
+                return Push(new Value(Kinds.Null | Kinds.IsZero), stage);
             case ILOpCode.Ldnull or ILOpCode.Ldc_i4_0:
                 return Push(new Value(Kinds.Other | Kinds.IsZero), stage);
             case >= ILOpCode.Ldc_i4_1 and <= ILOpCode.Ldc_i4_8:
@@ -366,31 +388,43 @@ internal sealed class NullBesideOthers
             case ILOpCode.Ldelema or ILOpCode.Ldelem or (>= ILOpCode.Ldelem_i1 and <= ILOpCode.Ldelem_ref):
                 // For an array that is null it is certain.
                 Pop();
-                return Pop() is { IsOnlyNull: true } ? [] : Fail(operation == ILOpCode.Ldelema ? Other : FromMemory(stage));
+                return Pop() is { IsOnlyNull: true } ? [] : Fail(operation switch { ILOpCode.Ldelema => Other, ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 => AsFloat(FromMemory(stage)), _ => FromMemory(stage) });
             case ILOpCode.Stelem or (>= ILOpCode.Stelem_i and <= ILOpCode.Stelem_ref):
                 Keep(Pop());
                 Pop();
                 return Pop() is { IsOnlyNull: true } ? [] : Fail(null);
             case ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un:
             {
-                Value by = Pop(), what = Pop();
-                return by.Has(Kinds.IsPositive) ? Push(Made(by, what), stage) : Fail(Made(by, what));
+                Value by = Pop(), gives = Calculated(by, Pop());
+                return by.Has(Kinds.IsPositive) || gives.Has(Kinds.IsFloat) ? Push(gives, stage) : Fail(gives);
             }
             case ILOpCode.Ceq or ILOpCode.Cgt_un when stack is [.., _, { } zero] && zero.Has(Kinds.IsZero):
                 Pop();
                 return Push(Compared(Pop(), operation == ILOpCode.Ceq), stage);
-            case ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
+            case ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul:
+                return Push(Calculated(Pop(), Pop()), stage);
+            case ILOpCode.Neg:
+                return Push(Calculated(Pop(), Other), stage);
+            case ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_r_un:
+                return Push(AsFloat(Made(Pop(), Other)), stage);
+            case ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8:
+                return Push(AsFloat(Other), stage);
+            case ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
                 or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
                 return Push(Made(Pop(), Pop()), stage);
             case ILOpCode.Conv_i8 or ILOpCode.Conv_u8 when stack is [.., { } whole] && whole.Has(Kinds.IsPositive):
                 return Go(stage);
-            case ILOpCode.Neg or ILOpCode.Not or ILOpCode.Conv_i or ILOpCode.Conv_u or ILOpCode.Conv_r_un or (>= ILOpCode.Conv_i1 and <= ILOpCode.Conv_u8) or ILOpCode.Conv_u1 or ILOpCode.Conv_u2:
+            case ILOpCode.Not or ILOpCode.Conv_i or ILOpCode.Conv_u or (>= ILOpCode.Conv_i1 and <= ILOpCode.Conv_u8) or ILOpCode.Conv_u1 or ILOpCode.Conv_u2:
                 return Push(Made(Pop(), Other), stage);
-            case >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8 or ILOpCode.Ldstr or ILOpCode.Ldtoken or ILOpCode.Ldftn or ILOpCode.Sizeof:
+            case >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i8 or ILOpCode.Ldstr or ILOpCode.Ldtoken or ILOpCode.Ldftn or ILOpCode.Sizeof:
                 return Push(Other, stage);
             case ILOpCode.Ldsfld or ILOpCode.Ldsflda:
+            {
                 _mayBeStatic = true;
-                return Push(FromMemory(stage, FieldOf(code, instruction)), stage);
+                Field? field = FieldOf(code, instruction);
+                Value there = FromMemory(stage, field);
+                return Push(operation == ILOpCode.Ldsfld && IsOfFloat(field) ? AsFloat(there) : there, stage);
+            }
             case ILOpCode.Stsfld:
                 Keep(Pop());
                 return Show();
@@ -455,12 +489,14 @@ internal sealed class NullBesideOthers
 
         IEnumerable<(Stage, State)> Read(Value source, Field? field)
         {
-            if (source.Variable >= 0) return Push(Both(variables[source.Variable], FromMemory(stage)), stage);
-            var there = new Value((source.Is & Kinds.WasRead) | FromMemory(stage, source.In ?? field).Is);
+            if (source.Variable >= 0) return Push(Typed(Both(variables[source.Variable], FromMemory(stage))), stage);
+            Value there = Typed(new Value((source.Is & Kinds.WasRead) | FromMemory(stage, source.In ?? field).Is));
             if (!source.Has(Kinds.Null | Kinds.Place) || stage is Stage.HasRead or Stage.CouldFail) return Push(there, stage);
             if ((source.In ?? field) is { } read) _read.Add(read);
             var first = Push(there with { Is = there.Is | Kinds.WasRead }, Stage.HasRead).Concat(Push(there, Stage.Asked));
             return source.IsOfNull ? first : first.Concat(Push(there, stage));
+
+            Value Typed(Value value) => operation is ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 || IsOfFloat(field) ? AsFloat(value) : value;
         }
 
         IEnumerable<(Stage, State)> Write(Value to, Field? field, Value value)
@@ -473,7 +509,7 @@ internal sealed class NullBesideOthers
                 variables[to.Variable] = Both(variables[to.Variable], value) with { In = null, Variable = -1, Id = 0, Asks = 0 };
                 return Go(stage);
             }
-            if (value.Has(Kinds.WasRead) && stage == Stage.CouldFail)
+            if (value.Has(Kinds.WasRead) && stage == Stage.CouldFail && !to.Has(Kinds.IsNew))
             {
                 if (to.Has(Kinds.Anywhere)) _isUncertain = true;
                 if ((to.In ?? field) is { } written) _written.Add(written);
@@ -504,12 +540,27 @@ internal sealed class NullBesideOthers
         FieldDefinition definition = field.Assembly.Metadata.GetFieldDefinition(field.Handle);
         BlobReader signature = field.Assembly.Metadata.GetBlobReader(definition.Signature);
         signature.ReadSignatureHeader();
-        may = signature.ReadSignatureTypeCode() is not (SignatureTypeCode.String or SignatureTypeCode.SZArray) && ((definition.Attributes & FieldAttributes.Static) != 0 || field.Assembly.NullMarkOf(field.Handle) == 2);
+        // To find out more about a field of .NET without a mark would lead through all of its code. It may be null then.
+        may = signature.ReadSignatureTypeCode() is not ((>= SignatureTypeCode.Boolean and <= SignatureTypeCode.String) or SignatureTypeCode.SZArray or SignatureTypeCode.IntPtr or SignatureTypeCode.UIntPtr)
+            && ((definition.Attributes & FieldAttributes.Static) != 0 || (field.Assembly.IsPartOfDotnet ? field.Assembly.SaidOfNull(field.Handle) != 1 : field.Assembly.NullMarkOf(field.Handle) == 2));
         _mayBeNull.Add(field, may);
         return may;
     }
 
+    private static bool IsOfFloat(Field? field)
+    {
+        if (field is not { } known) return false;
+        BlobReader signature = known.Assembly.Metadata.GetBlobReader(known.Assembly.Metadata.GetFieldDefinition(known.Handle).Signature);
+        signature.ReadSignatureHeader();
+        return signature.ReadSignatureTypeCode() is SignatureTypeCode.Single or SignatureTypeCode.Double;
+    }
+
     private static Value Made(Value one, Value other) => new(Kinds.Other | ((one.Is | other.Is) & Kinds.WasRead));
+
+    /// <summary>What a calculation gives. Both numbers of one have the same type.</summary>
+    private static Value Calculated(Value one, Value other) => new(Made(one, other).Is | ((one.Is | other.Is) & Kinds.IsFloat));
+
+    private static Value AsFloat(Value value) => value with { Is = value.Is | Kinds.IsFloat };
 
     /// <summary>Where the code stands behind something that can fail in another way. Null when the object was looked at before that.</summary>
     private Stage? AfterFailing(Stage stage)
@@ -552,13 +603,18 @@ internal sealed class NullBesideOthers
             _isUncertain = true;
             return [];
         }
-        if (isNew) given = [Other, .. given];
+        if (isNew) given = [Other with { Is = Kinds.Other | Kinds.IsNew }, .. given];
         bool isOnThis = given is [var on, ..] && on.Has(Kinds.IsThis);
         given = [.. given.Select(static v => v with { Is = v.Is & ~Kinds.IsThis })];
         CilMethod? named = _reached ?? MethodOf(code, instruction);
         bool isVirtual = _reached is null && instruction.Operation == ILOpCode.Callvirt && named is { IsOverridable: true } && !IsOfDelegate(named);
         if (named is not null && ArgumentsOf(named) == given.Length)
             for (int i = 1; i <= named.Signature.ParameterTypes.Length; i++) given[^i] = AsType(given[^i], named.Signature.ParameterTypes[^i]);
+        if (named is not null && instruction.Operation == ILOpCode.Callvirt && given is [var asked, ..] && asked.Has(Kinds.Null) && LooksAtObjectFirst(named))
+        {
+            if (asked.IsOnlyNull) return [];
+            given[0] = asked with { Is = asked.Is & ~Kinds.Null };
+        }
         bool isRead = given.Any(static v => v.Has(Kinds.WasRead)), matters = stage switch
         {
             Stage.Before => given.Any(static v => v.Has(Kinds.Null | Kinds.Place)) || _nullIsInMemory || _isFromWithin,
@@ -568,6 +624,11 @@ internal sealed class NullBesideOthers
         var after = new List<(Stage, State)>();
         // Then the call is one thing that can fail, and nothing more. Where it is important whether it can, its code may say that it cannot.
         bool isOneThing = !matters || (named is not null && IsApart(named, isNew, isRead));
+        if (named is not null && NeverFails(named))
+        {
+            Add(stage, new Value(Kinds.Other | (isRead ? Kinds.WasRead : 0)));
+            return after;
+        }
         if (isOneThing && (named is null || stage is Stage.Before or Stage.Asked or Stage.CouldFail)) return AsOneThing();
         if (named is null)
         {
@@ -588,7 +649,7 @@ internal sealed class NullBesideOthers
         List<(Stage, State)> AsOneThing()
         {
             after.Clear();
-            if (AfterFailing(stage) is { } then) Add(then, new Value(Kinds.Other | (isRead ? Kinds.WasRead : 0)));
+            if (AfterFailing(stage) is { } then) Add(then, new Value(Kinds.Other | (isRead ? Kinds.WasRead : 0) | (isNew ? Kinds.IsNew : 0)));
             return after;
         }
 
@@ -632,7 +693,7 @@ internal sealed class NullBesideOthers
                 for (int i = 0; i < arguments.Length; i++) variables[i] = arguments[i];
                 if (IsOfClass(callee)) variables[0] = variables[0] with { Is = variables[0].Is | Kinds.IsThis };
                 // A constructor gives nothing, and the new object may have in it what it was given.
-                var made = new Value(Kinds.Other | ((unknown.Is | FromMemory(stage).Is) & Kinds.WasRead));
+                var made = new Value(Kinds.Other | Kinds.IsNew | ((unknown.Is | FromMemory(stage).Is) & Kinds.WasRead));
                 foreach ((Stage then, Value gives) in Follow(called, 0, new State([], Numbered(called, variables)), begin, false)) Add(then, isNew ? made : gives);
                 _running.RemoveAt(_running.Count - 1);
             }
@@ -648,6 +709,16 @@ internal sealed class NullBesideOthers
         }
     }
 
+    /// <summary>
+    /// Whether a method of .NET gives something for all that it can be given: those of <c>Math</c> with only <c>float</c> and <c>double</c>, and <c>Enum.HasFlag</c>.
+    /// <c>Clamp</c> wants the limits in their order. <c>HasFlag</c> wants two values of one enum, and has no model for anything else.
+    /// </summary>
+    private static bool NeverFails(CilMethod method)
+        => method is { IsStatic: true, TypeName: "System.Math" or "System.MathF", Name: not "Clamp", Assembly.IsPartOfDotnet: true } && IsFloat(method.Signature.ReturnType) && method.Signature.ParameterTypes.All(IsFloat)
+            || method is { IsStatic: false, TypeName: "System.Enum", Name: "HasFlag", Assembly.IsPartOfDotnet: true };
+
+    private static bool IsFloat(CilType type) => type.Is(PrimitiveTypeCode.Single) || type.Is(PrimitiveTypeCode.Double);
+
     private static bool IsOfDelegate(CilMethod method) => method is { Name: "Invoke", IsStatic: false } && CodeTypes.IsDelegate(method.Assembly, method.DeclaringType);
 
     /// <summary>Whether one call of a method does nothing with the object that another one does not do, too.</summary>
@@ -662,21 +733,35 @@ internal sealed class NullBesideOthers
     private bool IsApart(CilMethod method, bool isNew, bool isRead)
         => (method.IsStatic || isNew || (method.Assembly.IsPartOfDotnet && method.TypeName == "System.String"))
             && (method.Assembly.IsPartOfDotnet || (MethodTranslator.IsQuestionOfTest(method) && method.Assembly != _assembly && !method.Assembly.References.Contains(_assembly.Name)) || (!_mayBeStatic && !_isFromWithin && !isRead && !_readIsInMemory))
-            && (method.Signature.ParameterTypes.All(static t => (t.Kind == CilTypeKind.Primitive && !t.Is(PrimitiveTypeCode.Object)) || IsEnum(t)) || method is { Name: "InitializeArray", TypeName: "System.Runtime.CompilerServices.RuntimeHelpers" });
+            && (method.Signature.ParameterTypes.All(static t => IsOfNumbers(t)) || method is { Name: "InitializeArray", TypeName: "System.Runtime.CompilerServices.RuntimeHelpers" });
 
-    private static bool IsEnum(CilType type)
+    /// <summary>Whether a value is a number or a text, or has only such in it, as a <c>decimal</c> and an array of numbers have. No other object can be reached from it.</summary>
+    /// <param name="type">The type of the value.</param>
+    /// <param name="most">How many structs may be in one another. In a damaged file a struct can have itself in a field.</param>
+    internal static bool IsOfNumbers(CilType type, int most = 8)
     {
-        if (type is not { Kind: CilTypeKind.Named, IsValueType: true }) return false;
+        if (type.Kind == CilTypeKind.Primitive) return !type.Is(PrimitiveTypeCode.Object) && !type.Is(PrimitiveTypeCode.TypedReference);
+        if (type.Kind == CilTypeKind.Array) return IsOfNumbers(type.Element!, most);
+        if (most == 0 || (type.Kind == CilTypeKind.Generic ? type.Element : type) is not { Kind: CilTypeKind.Named, IsValueType: true, Assembly: { } from } named) return false;
         try
         {
-            (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
-            return assembly.Metadata.GetTypeDefinition(handle).BaseType is { IsNil: false } below && assembly.IsOfCoreLib(below) && assembly.NameOf(below) == "System.Enum";
+            (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(named.Handle);
+            var context = new CilContext(type.Arguments, []);
+            return assembly.Metadata.GetTypeDefinition(handle).GetFields().Select(assembly.Metadata.GetFieldDefinition)
+                .All(f => (f.Attributes & FieldAttributes.Static) != 0 || IsOfNumbers(f.DecodeSignature(assembly.Types, context), most - 1));
         }
         catch (NotModeledException)
         {
             return false;
         }
     }
+
+    /// <summary>
+    /// Whether a call of an instance method looks at its object before anything else. Most methods of .NET are followed for that. In a <c>Type</c> this is not needed, and would lead through all of its reflection: the class and its
+    /// base class have no field that could be read late. A virtual method is found by what the object itself says, and for another one .NET asks for null before the call.
+    /// </summary>
+    private bool LooksAtObjectFirst(CilMethod method)
+        => !method.IsStatic && method.Assembly.IsPartOfDotnet && method.TypeName is "System.Type" or "System.Reflection.MemberInfo" && InTheirOwnWay(method).All(static m => m.Assembly.IsPartOfDotnet);
 
     /// <summary>The method that a call names, or null when that cannot be told.</summary>
     private static CilMethod? MethodOf(Code code, CilInstruction instruction)
@@ -700,7 +785,8 @@ internal sealed class NullBesideOthers
         // A class can have another type than an interface asks for, as with <c>IComparer&lt;object&gt;</c> in the place of <c>IComparer&lt;string&gt;</c>. In the place of a method of a class there is one with the same types.
         bool isOfInterface = CodeTypes.IsInterface(method.Assembly, method.DeclaringType);
         return _assembly.Library.Program.Append(_assembly).Append(method.Assembly).Distinct().SelectMany(a => a.VirtualMethodsNamed(method.Name).Where(h => a != method.Assembly || h != method.Handle).Select(a.Declared))
-            .Where(m => m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length && m.Signature.ParameterTypes.Zip(method.Signature.ParameterTypes).All(p => MayBeSame(p.First, p.Second, isOfInterface)));
+            .Where(m => m.Signature.ParameterTypes.Length == method.Signature.ParameterTypes.Length && m.Signature.ParameterTypes.Zip(method.Signature.ParameterTypes).All(p => MayBeSame(p.First, p.Second, isOfInterface)))
+            .Where(m => isOfInterface || AreOfOneObject(m, method));
     }
 
     /// <summary>Whether one object can have both methods, because the class of one of them is that of the other or derived from it.</summary>
@@ -733,5 +819,7 @@ internal sealed class NullBesideOthers
     };
 
     /// <summary>A text or an array that is null is not looked for: there it is certain which exception comes.</summary>
-    private static Value AsType(Value value, CilType type) => type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Primitive && !type.Is(PrimitiveTypeCode.Object)) ? value with { Is = value.Is & ~Kinds.Null } : value;
+    private static Value AsType(Value value, CilType type)
+        => IsFloat(type) ? AsFloat(value with { Is = value.Is & ~Kinds.Null })
+            : type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Primitive && !type.Is(PrimitiveTypeCode.Object)) ? value with { Is = value.Is & ~Kinds.Null } : value;
 }
