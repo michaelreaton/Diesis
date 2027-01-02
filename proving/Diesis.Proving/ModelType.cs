@@ -226,6 +226,9 @@ internal sealed class ModelRecord(string name, string about, IReadOnlyList<Model
     /// <summary>Where the type is defined. Null for several results.</summary>
     public (CodeAssembly Assembly, TypeDefinitionHandle Type)? Definition { get; init; }
 
+    /// <summary>Whether it is what C# writes as <c>int?</c>.</summary>
+    public bool IsNullable => Definition is var (assembly, type) && assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.Nullable`1";
+
     // Several results have no type of the code. They are the same when their parts are.
     public bool Equals(ModelRecord? other) => ReferenceEquals(this, other)
         || (other is { Definition: null } && Definition is null && Fields.Select(static f => f.Type).SequenceEqual(other.Fields.Select(static f => f.Type)));

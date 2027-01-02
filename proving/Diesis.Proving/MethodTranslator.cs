@@ -110,7 +110,8 @@ internal sealed record MethodModel(
     }
 
     /// <summary>What <see cref="Apart"/> asks for, in the words of the code: two parameters, or fields of them as in <c>rows.Upper</c>. The order does not depend on how the compiler wrote the method.</summary>
-    public IEnumerable<(string First, string Second)> DifferentPlaces()
+    /// <param name="names">What each parameter is called, when that is not its name in the code.</param>
+    public IEnumerable<(string First, string Second)> DifferentPlaces(IReadOnlyList<string>? names = null)
     {
         IReadOnlyList<CodeParameter> parameters = Method.Parameters;
         return Apart.Select(p => (First: (p.First, Path: p.FirstPath), Second: (First: p.Second, Path: p.SecondPath))).Select(static p => Compare(p.First, p.Second) <= 0 ? p : (First: p.Second, Second: p.First))
@@ -122,7 +123,9 @@ internal sealed record MethodModel(
         string Name((int First, ImmutableArray<int> Path) place)
         {
             CodeParameter parameter = parameters[place.First];
-            string name = parameter.Name ?? $"argument {place.First + 1}";
+            string name = names?[place.First] ?? parameter.Name ?? $"argument {place.First + 1}";
+            // C# has no name for the object that a method is called on, and a parameter can have the one that it has here.
+            while (names is null && parameter.IsThis && parameters.Any(p => !p.IsThis && p.Name == name)) name += "_";
             if (place.Path.IsEmpty) return name;
             // The parameter may be no input of the model, when only what it is put into counts.
             ModelType type = parameter.IsThis ? CodeTypes.OfThis(Method) : CodeTypes.Of(parameter.Type);
