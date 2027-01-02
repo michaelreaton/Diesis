@@ -755,11 +755,13 @@ internal sealed partial class MemoryTranslator
         return Fails(_values.Not(fits), "System.ArrayTypeMismatchException", state, ref at);
     }
 
-    /// <summary>Whether no other class can be derived from a type, so that an array of it is exactly that.</summary>
+    /// <summary>
+    /// Whether an object that a variable of the type can have is exactly of it. An array of numbers or of an enum is not: .NET lets an <c>int[]</c> into a variable for an array of an enum with the same numbers, and a <c>uint[]</c> as well.
+    /// </summary>
     public static bool IsSealed(CilType type)
     {
         if (type.Is(PrimitiveTypeCode.String)) return true;
-        if (type.Kind == CilTypeKind.Array) return (!type.Element!.IsReference && CodeTypes.Underlying(type.Element).Kind != CilTypeKind.Primitive) || IsSealed(type.Element);
+        if (type.Kind == CilTypeKind.Array) return CodeTypes.IsStruct(type.Element!) ? CodeTypes.Underlying(type.Element!).Kind != CilTypeKind.Primitive : IsSealed(type.Element!);
         CilType named = type.Kind == CilTypeKind.Generic ? type.Element! : type;
         if (named is not { Kind: CilTypeKind.Named, Assembly: { } from }) return false;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(named.Handle);

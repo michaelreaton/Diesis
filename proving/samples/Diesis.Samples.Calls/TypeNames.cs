@@ -61,6 +61,11 @@ public static class ArrayOfTypeSamples
 
     public static Array OfSpans() => Array.CreateInstance(typeof(Span<int>), 0);
 
+    /// <summary>In the variable for an array of the enum there can be one of <c>int</c>, or of <c>uint</c>. It says so when it is asked.</summary>
+    public static int WhichIsAmongDays(object a) => a is not DayOfWeek[] days ? 0 : days.GetType() == typeof(DayOfWeek[]) ? 1 : days.GetType() == typeof(int[]) ? 2 : 3;
+
+    public static bool IsStillOfNumbers(object a) => ((DayOfWeek[])a).GetType() != typeof(DayOfWeek[]);
+
     public static Array OfADeclaration() => Array.CreateInstance(typeof(List<>), 0);
 
     public static Array OfNothing() => Array.CreateInstance(typeof(void), 0);
