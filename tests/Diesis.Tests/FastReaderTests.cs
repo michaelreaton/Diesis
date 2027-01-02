@@ -584,8 +584,9 @@ public sealed class FastReaderTests
     [InlineData("""{"app":{"arg":99,"fn":0},"ie":1}""", ExportErrorCode.ForwardReference)]
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":0}""", ExportErrorCode.DuplicateIndex)]
     [InlineData("""{"ie":1,"lam":{"binderInfo":"bogus","body":0,"name":0,"type":0}}""", ExportErrorCode.InvalidEnumValue)]
-    public void Sequential_fast_path_and_parallel_decoder_preserve_error_codes(string badLine, ExportErrorCode expectedCode)
+    public void Sequential_fast_path_and_parallel_decoder_preserve_error_codes(string badLine, object expected)
     {
+        var expectedCode = (ExportErrorCode)expected;
         string text = Header + "\n"
             + """{"ie":0,"sort":0}""" + "\n"
             + badLine + "\n";

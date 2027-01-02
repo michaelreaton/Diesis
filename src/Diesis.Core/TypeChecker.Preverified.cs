@@ -5,7 +5,7 @@ using System;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>
     /// Admits a definition, theorem, opaque constant or axiom that an earlier run of this same

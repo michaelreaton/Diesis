@@ -14,7 +14,7 @@ namespace Diesis;
 /// A request to the checkers of several threads to stop: set once by whichever of them finds
 /// that the run cannot be accepted, and read by all of them every few steps.
 /// </summary>
-public sealed class CheckCancellation
+internal sealed class CheckCancellation
 {
     private int _requested;
     private readonly long _until = long.MaxValue;
@@ -94,7 +94,7 @@ internal sealed class CheckPostponedException() : Exception("The check was put o
 // declarations before it and nothing later. The converse holds for the same reason. A
 // parallel run therefore only ever concludes "accepted"; on anything else the caller checks
 // the file again single-threaded, whose verdict and report are the reference.
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private CheckCancellation? _cancellation;
 
@@ -369,7 +369,7 @@ public sealed partial class TypeChecker
 
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
+        Add(info);
         InvalidateEnvironmentCaches();
 
         // The terms of the file are all older than this, and none of them is ever rolled
@@ -1331,6 +1331,8 @@ public sealed partial class TypeChecker
         if (!arena.IsFork || !_a.IsFrozen || !_env.IsFrozen)
             throw new InvalidOperationException(
                 "A checker is forked onto a fork of its arena, with the arena and the environment frozen.");
+        if (!arena.IsForkOf(_a))
+            throw new ArgumentException("The terms of this arena are not those of the checker.", nameof(arena));
         if (_resourceBudget is not null)
             throw new InvalidOperationException(
                 "A checker with a resource budget cannot be forked: the budget is not shared between threads.");

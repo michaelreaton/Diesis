@@ -919,7 +919,7 @@ internal partial class ValueStore
         public uint Val;
     }
 
-    public struct CheckedExprSlot
+    internal struct CheckedExprSlot
     {
         public uint Epoch;
         public uint ExprId;
@@ -943,7 +943,7 @@ internal partial class ValueStore
         public uint ValId;
     }
 
-    public struct InferCheckOpenSlot
+    internal struct InferCheckOpenSlot
     {
         public uint Epoch;
         public uint ExprId;
@@ -964,7 +964,7 @@ internal partial class ValueStore
         public int MaxConstOrder;
     }
 
-    public struct LamCheckSlot
+    internal struct LamCheckSlot
     {
         public uint Epoch;
         public uint ExprId;

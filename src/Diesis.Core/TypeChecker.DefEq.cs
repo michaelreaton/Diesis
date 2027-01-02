@@ -17,7 +17,7 @@ namespace Diesis;
 /// <c>lazy_delta_reduction</c> of Lean 4.36, so that a file Lean checks quickly asks this
 /// kernel the same questions in the same sequence.
 /// </remarks>
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>An answer that may also be "not decided by this rule".</summary>
     private enum Verdict : byte

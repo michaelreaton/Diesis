@@ -1600,9 +1600,12 @@ internal sealed partial class ValueChecker : ValueStore
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
     {
         for (int i = 0; i < levelParams.Length; i++)
+        {
+            if (levelParams[i].IsNone) throw new TypeCheckException("A universe parameter without a name.");
             for (int j = i + 1; j < levelParams.Length; j++)
                 if (levelParams[i] == levelParams[j])
                     throw new TypeCheckException("Duplicate universe parameter.");
+        }
     }
 
     private uint InternUParamSet(NameId[] levelParams)

@@ -15,7 +15,7 @@ namespace Diesis;
 /// argument had the wrong type is nearly useless on its own; what is needed is the pair,
 /// so a diagnostic can print them side by side.
 /// </remarks>
-public sealed class TypeCheckException : Exception
+internal sealed class TypeCheckException : Exception
 {
     public TypeCheckException(string message) : base(message) { }
 
@@ -53,7 +53,7 @@ public sealed class TypeCheckException : Exception
 /// finishes or is stopped. Reporting exhaustion is a distinct answer from reporting inequality,
 /// and conflating them would manufacture disagreements against other kernels.
 /// </remarks>
-public class BudgetExceededException(string message) : Exception(message);
+internal class BudgetExceededException(string message) : Exception(message);
 
 /// <summary>Deterministic accounting for the type checker's memo and local-context storage.</summary>
 /// <remarks>
@@ -68,7 +68,7 @@ public class BudgetExceededException(string message) : Exception(message);
 /// clear, which shows how close a run came to <see cref="TypeChecker.CacheEntryLimit"/>.
 /// </para>
 /// </remarks>
-public readonly record struct CacheRetention(
+internal readonly record struct CacheRetention(
     long WhnfEntries,
     long WhnfCapacity,
     long InferEntries,
@@ -128,7 +128,7 @@ public readonly record struct CacheRetention(
 /// binder had the last time it was entered in the same place with the same type
 /// (<see cref="PushScoped"/>).
 /// </remarks>
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>
     /// Owns the argument storage for one application-spine walk.
@@ -402,7 +402,7 @@ public sealed partial class TypeChecker
         _structures = new();
         _env = env ?? throw new ArgumentNullException(nameof(env));
         _a = arena ?? throw new ArgumentNullException(nameof(arena));
-        env.NoteChecker();
+        env.NoteChecker(arena);
         _lv = arena.Levels;
         _resourceBudget = resourceBudget;
         Subst.ResourceBudget = resourceBudget;
@@ -1802,7 +1802,7 @@ public sealed partial class TypeChecker
         }
     }
 
-    /// <summary>The types of literals, anonymous until they have been admitted as the built-ins.</summary>
+    /// <summary>The types of literals, <see cref="NameId.None"/> until they have been admitted as the built-ins.</summary>
     private NameId NatName { get; set; } = NameId.None;
     private NameId StringName { get; set; } = NameId.None;
 
@@ -2956,7 +2956,7 @@ public sealed partial class TypeChecker
     ///
     /// On by default. Measured over all of `Init` against the same run without it, every verdict
     /// identical: 343,663,556 nodes and 10,697 MB become 6,372,343 nodes and 1,514 MB, for 9%
-    /// more wall clock. Callers that hold an <see cref="ExprId"/> across a declaration must turn
+    /// more wall clock. Code that holds an <see cref="ExprId"/> across a declaration must turn
     /// it off — see the warning on <see cref="ExprArena.RollbackTo"/>.
     /// </remarks>
     public bool RollbackScratchPerDeclaration { get; set; } = true;
@@ -3295,8 +3295,11 @@ public sealed partial class TypeChecker
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
     {
         for (int i = 0; i < levelParams.Length; i++)
+        {
+            if (levelParams[i].IsNone) throw new TypeCheckException("A universe parameter without a name.");
             for (int j = i + 1; j < levelParams.Length; j++)
                 if (levelParams[i] == levelParams[j])
                     throw new TypeCheckException("Duplicate universe parameter.");
+        }
     }
 }

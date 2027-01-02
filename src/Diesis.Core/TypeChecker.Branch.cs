@@ -18,7 +18,7 @@ namespace Diesis;
 // from loaded terms are shared by all forks of the array they are in (SharedCode), the levels
 // and terms note that they were branched, and a branch that ends leaves a block of terms to the
 // next one, which writes it before it reads it (_blocksOfBranches of the terms).
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>For a branch, the checker of its base.</summary>
     private readonly TypeChecker? _branchOf;
@@ -96,7 +96,7 @@ public sealed partial class TypeChecker
         _branchOf = below;
         _env = below._env.Branch();
         _a = below._a.Branch(below._lv.Fork());
-        _env.NoteChecker();
+        _env.NoteChecker(_a);
         _lv = _a.Levels;
         Subst.ResourceBudget = null;
         _levelStep = BurnLevel;

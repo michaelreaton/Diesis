@@ -28,7 +28,7 @@ namespace Diesis.Cli;
 /// accepted the file.
 /// </para>
 /// </remarks>
-public sealed class ManifestFile
+internal sealed class ManifestFile
 {
     public const string Schema = "diesis-manifest-1";
 

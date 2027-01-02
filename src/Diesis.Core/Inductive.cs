@@ -7,18 +7,18 @@ using System.Collections.Generic;
 namespace Diesis;
 
 /// <summary>A constructor as declared, before checking.</summary>
-public sealed class ConstructorDecl(NameId name, ExprId type)
+internal sealed class ConstructorDecl(NameId name, ExprId type)
 {
     public NameId Name { get; } = name;
     public ExprId Type { get; } = type;
 }
 
 /// <summary>The explicit choices of rules in a format 3.2 export. Validated during admission.</summary>
-public readonly record struct InductiveFeatures(
+internal readonly record struct InductiveFeatures(
     bool Impredicative, bool K, bool Projections, bool Eta, bool LargeElim);
 
 /// <summary>An inductive family as declared, before checking.</summary>
-public sealed class InductiveDecl(
+internal sealed class InductiveDecl(
     NameId name,
     NameId[] levelParams,
     ExprId type,
@@ -40,14 +40,14 @@ public sealed class InductiveDecl(
 /// this says. Where a term it makes is, node for node, one that is already here, it uses that
 /// one instead of a second copy, so that the comparison finds one term and not two equal ones.
 /// </summary>
-public sealed class StatedRecursor(ExprId type, ExprId[] rules)
+internal sealed class StatedRecursor(ExprId type, ExprId[] rules)
 {
     public ExprId Type { get; } = type;
     public ExprId[] Rules { get; } = rules;
 }
 
 /// <summary>What the kernel remembers about a constructor after checking.</summary>
-public sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx, uint numParams, uint numFields)
+internal sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx, uint numParams, uint numFields)
 {
     public NameId Name { get; } = name;
     public NameId InductiveName { get; } = inductiveName;
@@ -68,7 +68,7 @@ public sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx
 /// How many auxiliary members its family had: one for each distinct way the family occurs
 /// inside another inductive.
 /// </param>
-public sealed record InductiveMeta(
+internal sealed record InductiveMeta(
     NameId Name,
     NameId[] LevelParams,
     uint NumParams,
@@ -102,7 +102,7 @@ internal enum ProofMajor : byte
     Always,
 }
 
-public sealed class RecursorMeta(
+internal sealed class RecursorMeta(
     NameId name,
     NameId inductiveName,
     uint numParams,
@@ -199,7 +199,7 @@ public sealed class RecursorMeta(
 }
 
 /// <summary>One constructor's position and recursive calls in a generated mutual recursor.</summary>
-public sealed class MutualRecursorCase(uint minorIndex, int[] fieldIndices, NameId[] targetRecursors)
+internal sealed class MutualRecursorCase(uint minorIndex, int[] fieldIndices, NameId[] targetRecursors)
 {
     public uint MinorIndex { get; } = minorIndex;
     public int[] FieldIndices { get; } = fieldIndices;
@@ -215,13 +215,13 @@ public sealed class MutualRecursorCase(uint minorIndex, int[] fieldIndices, Name
 /// particular that difference is the difference between a sound kernel and one that admits
 /// a proof of False.
 /// </remarks>
-public sealed class InductiveException(InductiveErrorCode code, string message)
+internal sealed class InductiveException(InductiveErrorCode code, string message)
     : Exception($"{code}: {message}")
 {
     public InductiveErrorCode Code { get; } = code;
 }
 
-public enum InductiveErrorCode
+internal enum InductiveErrorCode
 {
     /// <summary>The type former's telescope is too short for its declared parameters and indices.</summary>
     BadTelescope,
@@ -265,7 +265,7 @@ public enum InductiveErrorCode
 /// withdrawn again when it is disposed, unless it was committed.
 /// </summary>
 /// <remarks>Opened by <see cref="TypeChecker.OpenAdmission"/>. Admissions nest.</remarks>
-public sealed class InductiveAdmission : IDisposable
+internal sealed class InductiveAdmission : IDisposable
 {
     private readonly TypeChecker _checker;
     private readonly int _mark;
@@ -293,7 +293,7 @@ public sealed class InductiveAdmission : IDisposable
 /// The names of Lean's type annotation gadgets: <c>optParam</c>, <c>autoParam</c>,
 /// <c>outParam</c> and <c>semiOutParam</c>.
 /// </summary>
-public sealed class TypeAnnotationNames
+internal sealed class TypeAnnotationNames
 {
     public NameId OptParam { get; init; } = NameId.None;
     public NameId AutoParam { get; init; } = NameId.None;
@@ -302,7 +302,7 @@ public sealed class TypeAnnotationNames
 }
 
 /// <summary>Which of the four quotient constants a declaration is.</summary>
-public enum QuotConstant : byte
+internal enum QuotConstant : byte
 {
     Type = 0,
     Mk = 1,
@@ -314,4 +314,4 @@ public enum QuotConstant : byte
 /// The fixed names of the quotient constants and of the equality they are stated with,
 /// supplied by the caller because the kernel carries no name table.
 /// </summary>
-public sealed record QuotNames(NameId Quot, NameId Mk, NameId Lift, NameId Ind, NameId Eq);
+internal sealed record QuotNames(NameId Quot, NameId Mk, NameId Lift, NameId Ind, NameId Eq);

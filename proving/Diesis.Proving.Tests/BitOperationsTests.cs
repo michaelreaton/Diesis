@@ -121,30 +121,28 @@ public class BitOperationsTests
         Assembly loaded = context.LoadFromAssemblyPath(path);
         var wrong = new List<string>();
         int runs = 0;
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
+        var kernel = new KernelCalculation(models: models.Definitions, rounds: 100);
+        foreach ((MethodModel model, string name) in models.Methods.Where(m => m.Item1.Method.Assembly.Path == path))
         {
-            (ExportFile file, TypeChecker checker) = (export.File, export.Checker);
-            KernelTerms terms = CompiledCodeSupport.WithLoopsOfAtMost(100, file, checker);
-            foreach (LeanDefinition model in models.Definitions)
-                checker.AddDeclaration(ConstantKind.Definition, terms.Name(model.Name), [], terms.Of(model.Type), terms.Of(model.Value));
-            foreach ((MethodModel model, string name) in models.Methods.Where(m => m.Item1.Method.Assembly.Path == path))
+            MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
+            Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
+            int turns = 0;
+            foreach (ulong bits in WhereACountChanges())
             {
-                MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
-                Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
-                int turns = 0;
-                foreach (ulong bits in WhereACountChanges())
-                {
-                    // How far to turn: also by nothing, by more than all bits, and by less than nothing.
-                    object?[] input = [.. types.Select((t, i) => Of(t, i == 0 ? bits : (ulong)(turns++ % 140 - 70)))];
-                    (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, static _ => { });
-                    runs++;
-                    // Of what bits give that stand for no number, a model says no more than that it is no number.
-                    Type? given = (compiled as MethodInfo)?.ReturnType;
-                    bool isKnown = given == typeof(double) ? !double.IsNaN(BitConverter.UInt64BitsToDouble(bits)) : given != typeof(float) || !float.IsNaN(BitConverter.UInt32BitsToSingle((uint)bits));
-                    if (checker.IsDefEq(terms.Of(got), terms.Of(expected)) != isKnown) wrong.Add($"{model.Method.Display} on ({string.Join(", ", input)}) gives {expected.Write()}");
-                }
+                // How far to turn: also by nothing, by more than all bits, and by less than nothing.
+                object?[] input = [.. types.Select((t, i) => Of(t, i == 0 ? bits : (ulong)(turns++ % 140 - 70)))];
+                (LeanTerm got, LeanTerm expected) = CompiledCodeSupport.Run(model, name, compiled, input, static _ => { });
+                runs++;
+                // Of what bits give that stand for no number, a model says no more than that it is no number.
+                Type? given = (compiled as MethodInfo)?.ReturnType;
+                bool isKnown = given == typeof(double) ? !double.IsNaN(BitConverter.UInt64BitsToDouble(bits)) : given != typeof(float) || !float.IsNaN(BitConverter.UInt32BitsToSingle((uint)bits));
+                string call = $"{model.Method.Display} on ({string.Join(", ", input)}) gives {expected.Write()}";
+                LeanTerm type = LeanSyntax.Outcome(model.Result);
+                if (isKnown) kernel.Compare(type, got, expected, call);
+                else if (kernel.IsSame(type, got, expected)) wrong.Add(call);
             }
-        });
+        }
+        wrong.AddRange(kernel.Wrong());
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {runs}: {string.Join("\n", wrong.Take(5))}");
         Assert.True(runs > 12000, $"only {runs} runs");
     }

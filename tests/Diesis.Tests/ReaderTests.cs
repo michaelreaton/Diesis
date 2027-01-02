@@ -134,10 +134,10 @@ public sealed class ReaderTests
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":0}""", ExportErrorCode.DuplicateIndex)]
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":1} x""", ExportErrorCode.MalformedJson)]
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":1}{"ie":2,"sort":0}""", ExportErrorCode.MalformedJson)]
-    public void Compact_application_errors_keep_the_readers_validation(string record, ExportErrorCode expected)
+    public void Compact_application_errors_keep_the_readers_validation(string record, object expected)
     {
         ExportFormatException ex = ReadExpectingError(Header, """{"ie":0,"sort":0}""", record);
-        Assert.Equal(expected, ex.Code);
+        Assert.Equal((ExportErrorCode)expected, ex.Code);
     }
 
     [Theory]

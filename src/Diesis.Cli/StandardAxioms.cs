@@ -22,7 +22,7 @@ namespace Diesis.Cli;
 /// and the caller pins the statement explicitly as <c>NAME=SHA256</c> after checking it.
 /// </para>
 /// </remarks>
-public static class StandardAxioms
+internal static class StandardAxioms
 {
     public static readonly string[] Names = ["propext", "Quot.sound", "Classical.choice"];
 
