@@ -65,6 +65,8 @@ def rank(results):
     rows = {checker["name"]: {} for checker in results["checkers"]}
     for result in results["results"]:
         if result["checker"] in rows and result["test"] in expected:
+            if result["test"] in rows[result["checker"]]:
+                raise Unfit(f"{str(result['checker'])[:80]!r} has two answers to {str(result['test'])[:80]!r}")
             rows[result["checker"]][result["test"]] = result
     if missing := [(name, test) for name, answers in rows.items() for test in expected if test not in answers]:
         raise Unfit(f"{len(missing)} answers are missing, so nobody knows the order")
@@ -90,19 +92,39 @@ def figures(result):
             "wall": float(figure(result, "wall_time")), "cpu": float(figure(result, "cpu_time")), "memory": int(figure(result, "max_rss"))}
 
 
+def lean_number(version):
+    """4.39.0-nightly-2026-12-20 is newer than 4.38.0-rc1: the numbers decide, and what stands behind them does not."""
+    return tuple(map(int, held(r"\d+\.\d+\.\d+(-[0-9a-z.-]{1,30})?", version).split("-")[0].split(".")))
+
+
+def from_newer_lean(answer, lean_of):
+    """A build of Diesis reads the exports of one version of Lean. To decline a test of a newer one is not a fault, if that is the only reason that Diesis gave. ExportReader.cs and CheckExport.cs write this line."""
+    declined = [line for line in (answer.get("stdout") or "").splitlines() if line.startswith("DECLINED")]
+    ours = held(r"\d+\.\d+\.\d+(-rc\d+)?", lean_of["mathlib"])
+    line = rf"DECLINED  the export is in a format this checker does not read: BadHeader at line 1: Expected Lean {re.escape(ours)} \([0-9a-f]{{40}}\) with lean4export \d+\.\d+\.\d+\."
+    return len(declined) == 1 and re.fullmatch(line, declined[0]) is not None and lean_number(lean_of[answer["test"]]) > lean_number(ours)
+
+
 def keep(results, before):
     expected, rows, keys = rank(results)
     order, checkers = list(keys), {checker["name"]: checker for checker in results["checkers"]}
     if OURS not in rows or LEANS not in rows:
         raise Unfit(f"the results have no {OURS} or no {LEANS}")
     ours, place = rows[OURS], order.index(OURS) + 1
+    lean_of = {test["name"]: test.get("lean_version") for test in results["tests"]}  # a few tests were not exported from Lean and name none
     for test, outcome in expected.items():
+        if outcome not in ("accept", "reject", "either"):
+            raise Unfit(f"{str(test)[:80]!r} expects {str(outcome)[:80]!r}, and nobody knows here what that is")
         status = ours.get(test, {}).get("status")
+        if status == "declined" and test not in dict(WORKLOADS).values() and from_newer_lean(ours[test], lean_of):
+            continue
         if status not in {"accept": ("accepted",), "reject": ("rejected",), "either": ("accepted", "rejected")}[outcome]:
             raise Unfit(f"Diesis answered {status} to {test}, where {outcome} is expected")
     if {(answer["checker_hash"], answer["checker_commit_date"]) for answer in ours.values()} != {(ours["mathlib"]["checker_hash"], checkers[OURS]["commit_date"])}:
         raise Unfit(f"not all answers of Diesis are those of version {checkers[OURS]['version']}")
     said = Counter((outcome, ours[test]["status"]) for test, outcome in expected.items())
+    if said["accept", "accepted"] == 0 or said["reject", "rejected"] == 0:
+        raise Unfit("the words expect that Diesis accepted something and rejected something")
     clean = [name for name in order if keys[name][:2] == (0, 0) and rows[name]["mathlib"]["status"] == "accepted" and (rows[name]["mathlib"]["wall_time"] or 0) > 0]
     faster = sorted((name for name in clean if rows[name]["mathlib"]["wall_time"] < ours["mathlib"]["wall_time"]), key=lambda name: rows[name]["mathlib"]["wall_time"])
     before_us = [keys[name][2] for name in order[:place - 1]]
@@ -116,9 +138,10 @@ def keep(results, before):
         raise Unfit("the last lines of Diesis about Mathlib have another form")
     new = {
         "results": held(r"\d{4}-\d\d-\d\d", results["meta"]["timestamp"][:10]), "run": held(JOB, results["meta"]["github_action_url"]), "checkers": len(order),
-        "lean": held(r"[0-9a-z.-]{5,20}", next(test["lean_version"] for test in results["tests"] if test["name"] == "mathlib")),
+        "lean": held(r"[0-9a-z.-]{5,20}", lean_of["mathlib"]),
         "version": held(VERSION, checkers[OURS]["version"]), "workers": int(checkers[OURS]["threads"]), "place": place,
         "verdicts": {"accept": said["accept", "accepted"], "reject": said["reject", "rejected"], "either accepted": said["either", "accepted"], "either rejected": said["either", "rejected"]},
+        "declined": {outcome: said[outcome, "declined"] for outcome in ("accept", "reject", "either")},
         "mathlib": {"checked": int(totals.group(1).replace(",", "")), "axioms": int(totals.group(2).replace(",", ""))},
         "workloads": {title: figures(ours[test]) for title, test in WORKLOADS},
         "table": [{"place": order.index(name) + 1, "name": held(NAME, name), "wrong": sum(keys[name][:2]), **({} if name == OURS else figures(rows[name]["mathlib"]))} for name in shown],
@@ -165,15 +188,35 @@ def ahead(a):
     return f"{first}; by time on the clock, {word(n)} other checker{'' if n == 1 else 's'} without a wrong verdict {'is' if n == 1 else 'are'} faster."
 
 
+def expected_ones(a):
+    """How many of the tests with one right answer got it."""
+    right, silent = a["verdicts"]["accept"] + a["verdicts"]["reject"], a["declined"]["accept"] + a["declined"]["reject"]
+    return f"{right} of the {right + silent} tests that have one" if silent else f"all {right} tests that have one"
+
+
+def newer(a):
+    n = sum(a["declined"].values())
+    return "" if n == 0 else f" It declined {word(n)} {'test from a version' if n == 1 else 'tests from versions'} of Lean newer than {a['lean']}."
+
+
+def declines(a):
+    n = sum(a["declined"].values())
+    return "There were no declines or timeouts." if n == 0 else f"There were {word(n)} declines and no timeouts." if n > 1 else "There was one decline and no timeout."
+
+
+def all_or(right, silent):
+    return f"all {right}" if silent == 0 else f"{right} of the {right + silent}"
+
+
 def in_readme(a):
     lean = next(row for row in a["table"] if row["name"] == LEANS)
-    mathlib, tests = a["workloads"]["Mathlib"], a["verdicts"]["accept"] + a["verdicts"]["reject"]
+    mathlib = a["workloads"]["Mathlib"]
     return f"""Both are official results of the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on
 Lean {a['lean']} and the same type of machine{'' if lean['date'] == mathlib['date'] else ', from runs on different days'}:
 [Diesis {a['version']}]({mathlib['job']}) on {day(mathlib['date'])},
 [Lean's kernel]({lean['job']}) on {day(lean['date'])}.
 
-In that Arena, **Diesis {a['version']} placed {ordinal(a['place'])} of {a['checkers']}** on {day(a['results'])} and gave the expected verdict on all {tests} tests that have one.
+In that Arena, **Diesis {a['version']} placed {ordinal(a['place'])} of {a['checkers']}** on {day(a['results'])} and gave the expected verdict on {expected_ones(a)}.{newer(a)}
 {ahead(a)}
 [The ranking and all figures](docs/arena.md)
 """
@@ -187,9 +230,9 @@ def shown(a):
 def in_ranking(a):
     mathlib, earlier = a["workloads"]["Mathlib"], a.get("before")
     out = [f"""**Diesis {a['version']} placed {ordinal(a['place'])} of {a['checkers']}** in the [{day(a['results'])} Arena results]({a['run']}).
-It gave the expected verdict on all {a['verdicts']['accept'] + a['verdicts']['reject']} tests that have one: it accepted
-every valid file, rejected every invalid one and declined none. It checked
-Mathlib on Lean {a['lean']} in **{mathlib['wall']:.2f} seconds** using {word(a['workers'])} workers.
+It gave the expected verdict on {expected_ones(a)}: it accepted
+{all_or(a['verdicts']['accept'], a['declined']['accept'])} valid files and rejected {all_or(a['verdicts']['reject'], a['declined']['reject'])} invalid ones.{newer(a) or ' It declined none.'}
+It checked Mathlib on Lean {a['lean']} in **{mathlib['wall']:.2f} seconds** using {word(a['workers'])} workers.
 
 ## Published Mathlib results
 
@@ -223,10 +266,10 @@ include process startup. Wall time measures how long each check took.
 {workloads(a)}
 ## Measured results
 
-**Diesis {a['version']}** accepted all {a['verdicts']['accept']} valid inputs and rejected all {a['verdicts']['reject']} invalid
+**Diesis {a['version']}** accepted {all_or(a['verdicts']['accept'], a['declined']['accept'])} valid inputs and rejected {all_or(a['verdicts']['reject'], a['declined']['reject'])} invalid
 ones in the [published Arena results]({RESULTS}).
-Of the {a['verdicts']['either accepted'] + a['verdicts']['either rejected']} cases where either verdict is allowed, it accepted {word(a['verdicts']['either accepted'])} and rejected
-{word(a['verdicts']['either rejected'])}. There were no declines or timeouts.
+Of the {a['verdicts']['either accepted'] + a['verdicts']['either rejected'] + a['declined']['either']} cases where either verdict is allowed, it accepted {word(a['verdicts']['either accepted']) if a['verdicts']['either accepted'] else 'none'} and rejected
+{word(a['verdicts']['either rejected']) if a['verdicts']['either rejected'] else 'none'}. {declines(a)}
 
 On [Mathlib]({mathlib['job']}),
 the kernel checked {a['mathlib']['checked']:,} declarations and admitted {word(a['mathlib']['axioms'])} axioms after
@@ -238,7 +281,7 @@ checking their types. It reported zero failures and zero budget declines.
 def in_package(a):
     return f"""**Diesis {a['version']} placed {ordinal(a['place'])} of {a['checkers']}** in the
 [{day(a['results'])} Lean Kernel Arena results]({a['run']}).
-It accepted every valid proof and rejected every invalid one. These results
+{'It accepted every valid proof and rejected every invalid one.' if not newer(a) else 'It gave no wrong verdict.' + newer(a)} These results
 include startup on Lean {a['lean']} with {word(a['workers'])} workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
 time to start.

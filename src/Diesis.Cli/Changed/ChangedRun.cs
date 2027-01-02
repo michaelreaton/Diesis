@@ -43,6 +43,8 @@ internal sealed class ChangedRun(ChangedOptions options)
             _jobs = 1;
             return CheckAll("the export is not a file that can be read twice", kernel: null);
         }
+        // The record says at which byte of the file each declaration stands.
+        if (CompressedExport.IsCompressed(export)) return CheckAll("the export is compressed, and only a plain one can have a record", kernel: null);
         try
         {
             if (!File.Exists(options.Record)) reason = $"there is no record at {options.Record} yet";

@@ -52,6 +52,9 @@ solve more with it. In a small trial of ours they solved the same tasks with and
 Options after the file name ask, for named declarations, what a caller needs beyond "every
 declaration is well typed". A plain `--check-export <file>` takes none and is unchanged.
 
+Each command reads an export that `gzip` compressed as it reads the plain one. In reports and manifests the SHA-256 of the export is
+then that of the compressed file. `--changed` checks such a file as a whole each time, because only a plain one can have a record.
+
 ```
 # what does mid_in_range rest on, and what does it state?
 diesis --check-export closure.ndjson --target mid_in_range
