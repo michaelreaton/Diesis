@@ -136,6 +136,9 @@ internal interface IRunWorld
     /// <summary>A byte that nobody has written.</summary>
     byte Leftover(ulong question);
 
+    /// <summary>The number of an object in a cell that has one, when nobody knows which: 0, or one that no object has.</summary>
+    ulong LeftObject(ulong question) => Leftover(question) % 2 == 0 ? 0UL : RunMemory.NoObject;
+
     /// <summary>What the system or the runtime says to a question.</summary>
     /// <param name="question">The question.</param>
     /// <param name="time">How much was asked before. The same question at the same time has the same answer.</param>
@@ -215,7 +218,7 @@ internal sealed class RunMemory
     public const string CoreLibrary = "System.Private.CoreLib";
 
     /// <summary>The number of an object of which nobody knows anything.</summary>
-    private const ulong NoObject = 1UL << 62;
+    public const ulong NoObject = 1UL << 62;
 
     private sealed class Store(IRunWorld world)
     {
@@ -431,13 +434,11 @@ internal sealed class RunMemory
         if (count == 0) return With(null, asked: Asked + 1);
         return With(new NewCells(number, first, [.. CellsAt(number, first, count).ToArray().Select((c, i) => c switch
         {
-            ulong => Left(i),
-            RunPlace => new RunPlace(Left(i), 0, 0),
+            ulong => _store.World.LeftObject((Asked << 20) + (ulong)i),
+            RunPlace => new RunPlace(_store.World.LeftObject((Asked << 20) + (ulong)i), 0, 0),
             byte[] bytes => bytes.Select((_, k) => _store.World.Leftover((Asked << 20) + (ulong)(i * 16) + (ulong)k)).ToArray(),
             _ => c,
         })]), asked: Asked + 1);
-
-        ulong Left(int i) => _store.World.Leftover((Asked << 20) + (ulong)i) % 2 == 0 ? 0UL : NoObject;
     }
 
     private static object?[] Cells(string cells)
@@ -508,6 +509,7 @@ internal sealed class RunMemory
                 (ulong behind, ulong ahead) = (U(1) - U(3), U(3) - U(1));
                 return behind < U(4) ? ForgetSome(U(0), U(1) + behind, U(4) - behind) : ahead < U(4) ? ForgetSome(U(0), U(1), U(4) - ahead) : this;
             }
+            case "forgetSome": return ForgetSome(U(0), U(1), U(2));
             case "forgetKept": return ForgetSome(U(0), Find(U(0))!.Begin, (ulong)Find(U(0))!.Cells.Length);
             case "ask": return With(null, asked: Asked + 1);
             case "tellNumber" or "tellWide" or "tellDouble" or "tellSingle" or "tellName" or "tellMemory":

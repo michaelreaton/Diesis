@@ -59,9 +59,9 @@ internal sealed partial class MemoryTranslator
         t._asking = null;
         t.Tell(call.Method.Foreign is { } foreign ? t.Name(foreign.Function) : t.NameIn(call.Method, call.Instruction), state);
         foreach (MemorySlot given in call.Given) t.Tell(given with { Moved = null }, call.Instruction, state);
-        foreach ((MemorySlot to, ModelValue bytes) in written)
+        foreach ((MemorySlot to, ModelValue bytes, int cells) in written)
         {
-            ModelValue after = t.Of("forget", state.Memory, to.Leaves[0]!, to.Leaves[1]!, to.Leaves[2]!, bytes);
+            ModelValue after = cells > 0 ? t.Of("forgetSome", state.Memory, to.Leaves[0]!, to.Leaves[1]!, t.Number((ulong)cells)) : t.Of("forget", state.Memory, to.Leaves[0]!, to.Leaves[1]!, to.Leaves[2]!, bytes);
             state.Memory = t._values.Select(t.IsNullPlace(to), state.Memory, after);
         }
         CilType returns = call.Method.Signature.ReturnType;
@@ -82,11 +82,11 @@ internal sealed partial class MemoryTranslator
         }], call.Instruction));
     }
 
-    /// <summary>Where a function of the list writes, and how many bytes at most. What stands beside it says so for each address.</summary>
+    /// <summary>Where a function of the list writes, and how many bytes at most. What stands beside it says so for each address. A struct with an address in it has cells in place of bytes.</summary>
     /// <returns>Null when the way ends here.</returns>
-    private List<(MemorySlot To, ModelValue Bytes)>? WrittenBy(MemoryCall call, Surroundings.Entry entry, MemoryState state, ref StepPlace? at)
+    private List<(MemorySlot To, ModelValue Bytes, int Cells)>? WrittenBy(MemoryCall call, Surroundings.Entry entry, MemoryState state, ref StepPlace? at)
     {
-        var written = new List<(MemorySlot, ModelValue)>();
+        var written = new List<(MemorySlot, ModelValue, int)>();
         string[] uses = entry.Pointers.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // `this` stands before the parameters, and it is an object.
         int next = 0, own = call.Method.IsStatic ? 0 : 1;
@@ -103,6 +103,12 @@ internal sealed partial class MemoryTranslator
                 continue;
             }
             if (Sure(PlaceIn(call, i), state, ref at) is not { } there) return null;
+            if (use == "one" && !type.Element!.Is(PrimitiveTypeCode.Void) && LayoutOf(type.Element, call.Instruction) is { IsBytes: false, IsUnknown: false, IsRaw: false } whole && !whole.Cells.Contains(MemoryLayout.ObjectCell))
+            {
+                if (!Require(_values.Not(IsNullPlace(there)), ref at, Lost, state) || !Ask(state, there, whole, ref at)) return null;
+                written.Add((there, Number((ulong)whole.Size), whole.Cells.Length));
+                continue;
+            }
             ModelValue elements = use switch
             {
                 "one" => Number(1),
@@ -111,13 +117,13 @@ internal sealed partial class MemoryTranslator
             };
             ModelValue bytes = Times(elements, SizeOf(type.Element!, call.Instruction));
             if (!Require(_values.Or(_values.Or(IsNullPlace(there), _values.Equal(bytes, Number(0))), HasElements(state, there, bytes, OneByte, call.Instruction)), ref at, Lost, state)) return null;
-            written.Add((there, bytes));
+            written.Add((there, bytes, 0));
         }
         return written;
     }
 
     /// <summary>The address of a text that a function has written, or null. Its end is the first zero, and there is one.</summary>
-    private void PushWritten(MemoryCall call, Surroundings.Entry entry, (MemorySlot To, ModelValue Bytes) written, MemoryState state)
+    private void PushWritten(MemoryCall call, Surroundings.Entry entry, (MemorySlot To, ModelValue Bytes, int Cells) written, MemoryState state)
     {
         ModelValue hasFailed = _values.Or(IsNullPlace(written.To), _values.Or(_values.Equal(written.Bytes, Number(0)), Says("whether nothing is there: " + entry.Asks, state)));
         ModelValue end = _values.Binary(ModelOperation.UnsignedRemainder, Answer("how long the text is", state), written.Bytes);

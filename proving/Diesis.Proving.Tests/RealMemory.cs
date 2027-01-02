@@ -318,6 +318,13 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
         return seed switch { 1 => 0, 2 => 0xff, _ => (byte)Mixed(question, 2) };
     }
 
+    public ulong LeftObject(ulong question)
+    {
+        ulong time = question >> 20;
+        if (InSystem(time) is { } call && call.Addresses.TryGetValue(((int)(time - call.Memory.Asked), (int)(question & 0xfffff)), out nint address)) return NumberOfAddress(address);
+        return Leftover(question) % 2 == 0 ? 0UL : RunMemory.NoObject;
+    }
+
     private readonly Dictionary<ulong, (object? Target, object? Dependent)> _handles = [];
 
     /// <summary>Notes what a handle has when it is seen for the first time, and that is before the method runs.</summary>

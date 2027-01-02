@@ -35,6 +35,9 @@ internal sealed partial class RealMemory
         /// <summary>What it has written, for each address that is not null. Null before it was called.</summary>
         public List<byte[]>? Written { get; set; }
 
+        /// <summary>The addresses among that, by the number of what it has written and the cell there.</summary>
+        public Dictionary<(int Written, int Cell), nint> Addresses { get; } = [];
+
         public long Result { get; set; }
     }
 
@@ -95,6 +98,34 @@ internal sealed partial class RealMemory
         => on == 0 ? null : _data.TryGetValue("the address 1", out ulong one) && one == on ? [] : memory.Find(on) is { } there && there.Cells[there.Place(cell)] is byte[] all ? all[(int)offset..]
             : throw new NotSupportedException("an address of which the run knows nothing");
 
+    /// <summary>The cells of a struct with an address in it, where one stands at a place. Each one of them has 16 bytes in <see cref="SystemCall.Written"/>.</summary>
+    private static object[]? StructAt(RunMemory memory, ulong on, ulong cell, int size)
+    {
+        if (on == 0 || memory.Find(on) is not { } there || there.Cells[there.Place(cell)] is not RunPlace) return null;
+        var cells = new List<object>();
+        for (int i = there.Place(cell); size > 0; i++)
+        {
+            size -= there.Cells[i] switch { RunPlace => 8, byte[] { Length: <= 16 } bytes => bytes.Length, _ => throw new NotSupportedException("a struct that the system writes with an object in it") };
+            cells.Add(there.Cells[i]!);
+        }
+        return size == 0 ? [.. cells] : throw new NotSupportedException("a struct that the system writes with unused bytes in it");
+    }
+
+    /// <summary>An address of the system as the number of an object. No object has it.</summary>
+    private ulong NumberOfAddress(nint address)
+    {
+        if (address == 0) return 0;
+        int at = _addresses.IndexOf(address);
+        if (at < 0)
+        {
+            at = _addresses.Count;
+            _addresses.Add(address);
+        }
+        return RunMemory.NoObject + 1 + (ulong)at;
+    }
+
+    private readonly List<nint> _addresses = [];
+
     private unsafe void Run(SystemCall call)
     {
         if (call.Function == "" || call.Written is not null) return;
@@ -114,7 +145,7 @@ internal sealed partial class RealMemory
         string[] kinds = Parameters(call.Function), uses = entry.Pointers.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (kinds.Length > 8) throw new NotSupportedException($"{call.Function} has too many parameters");
         var given = new nint[8];
-        var places = new (byte[]? Bytes, string Use, int Size)[kinds.Length];
+        var places = new (byte[]? Bytes, string Use, int Size, object[]? Cells)[kinds.Length];
         for (int i = 0, at = 0, next = 0; i < kinds.Length; i++)
         {
             if (kinds[i] == "")
@@ -123,11 +154,13 @@ internal sealed partial class RealMemory
                 continue;
             }
             // The system may look at what stands behind a text that is not given by its length.
-            if (BytesAt(call.Memory, call.Given[at], call.Given[at + 1], call.Given[at + 2]) is { } bytes)
+            int size = int.Parse(kinds[i], System.Globalization.CultureInfo.InvariantCulture);
+            object[]? cells = uses[next] == "one" ? StructAt(call.Memory, call.Given[at], call.Given[at + 1], size) : null;
+            if ((cells is null ? BytesAt(call.Memory, call.Given[at], call.Given[at + 1], call.Given[at + 2]) : new byte[size + 16]) is { } bytes)
             {
                 given[i] = (nint)NativeMemory.AllocZeroed((nuint)bytes.Length + 16);
                 bytes.CopyTo(new Span<byte>((void*)given[i], bytes.Length));
-                places[i] = (bytes, uses[next], int.Parse(kinds[i], System.Globalization.CultureInfo.InvariantCulture));
+                places[i] = (bytes, uses[next], size, cells);
             }
             next++;
             at += 3;
@@ -140,21 +173,37 @@ internal sealed partial class RealMemory
         call.Result = result;
         for (int i = 0; i < kinds.Length; i++)
         {
-            if (places[i] is not { Bytes: { } before, Use: var use, Size: var size }) continue;
+            if (places[i] is not { Bytes: { } before, Use: var use, Size: var size, Cells: var cells }) continue;
             var after = new Span<byte>((void*)given[i], before.Length);
             long most = use switch { "reads" => 0, "one" => size, "two" => 2 * size, _ => size * (long)(uint)given[int.Parse(use.AsSpan("into:".Length), System.Globalization.CultureInfo.InvariantCulture)] };
             if (!after[(int)most..].SequenceEqual(before.AsSpan((int)most))) throw new InvalidOperationException($"{call.Function} has written more than {use} at its parameter {i}.");
-            if (use != "reads") call.Written!.Add(after[..(int)most].ToArray());
+            if (cells is not null) call.Written!.Add(InCells(after[..size], cells, call));
+            else if (use != "reads") call.Written!.Add(after[..(int)most].ToArray());
             NativeMemory.Free((void*)given[i]);
         }
+    }
+
+    private static byte[] InCells(ReadOnlySpan<byte> bytes, object[] cells, SystemCall call)
+    {
+        var all = new byte[16 * cells.Length];
+        for (int i = 0, at = 0; i < cells.Length; i++)
+        {
+            int length = cells[i] is byte[] has ? has.Length : 8;
+            if (cells[i] is RunPlace) call.Addresses.Add((call.Written!.Count, i), (nint)BitConverter.ToInt64(bytes[at..]));
+            else bytes.Slice(at, length).CopyTo(all.AsSpan(16 * i));
+            at += length;
+        }
+        return all;
     }
 
     /// <summary>The system has the name of a file at an address of its own, and .NET makes a text of it.</summary>
     private unsafe void ReadName(SystemCall call)
     {
-        // The struct and the span: two places and a length.
-        byte[] entry = BytesAt(call.Memory, call.Given[0], call.Given[1], call.Given[2])!;
-        string name = Marshal.PtrToStringUTF8((nint)BitConverter.ToInt64(entry))!;
+        // The struct and the span: two places and a length. In the struct stand the address and how many bytes are there, or -1 when a zero ends them.
+        object[] entry = StructAt(call.Memory, call.Given[0], call.Given[1], 16) ?? throw new NotSupportedException("a name that the system has not given");
+        if (entry is not [RunPlace { Object: > RunMemory.NoObject and var number }, byte[] { Length: >= 4 } length, ..]) throw new NotSupportedException("a name that the system has not given");
+        (nint address, int bytes) = (_addresses[(int)(number - RunMemory.NoObject - 1)], BitConverter.ToInt32(length));
+        string name = bytes < 0 ? Marshal.PtrToStringUTF8(address)! : Marshal.PtrToStringUTF8(address, bytes);
         call.Written!.Add([.. Encoding.Unicode.GetBytes(name), .. new byte[2 * (int)call.Given[6] - 2 * name.Length]]);
         call.Result = name.Length;
     }

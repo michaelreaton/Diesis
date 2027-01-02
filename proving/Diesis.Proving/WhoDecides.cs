@@ -1147,9 +1147,9 @@ internal sealed partial class WhoDecides
             case "addDelegate":
                 Put(Made(@in, change), [NumberOf(0)], 0, Things(@in, change.Arguments[0], change.Arguments[2]));
                 return;
-            case "forgetCells" or "forgetKept" or "overlaidCells":
+            case "forgetCells" or "forgetKept" or "forgetSome" or "overlaidCells":
             {
-                Thing[] what = [Lost(name switch { "forgetKept" => "what stands in an array of the pool", "overlaidCells" => "what a struct has after a copy partly over itself", _ => "what .NET has written into an object" })];
+                Thing[] what = [Lost(name switch { "forgetKept" => "what stands in an array of the pool", "overlaidCells" => "what a struct has after a copy partly over itself", "forgetSome" => "what the system has written into a struct", _ => "what .NET has written into an object" })];
                 bool isFew = name == "forgetCells" && IsNumber(change.Arguments[2]) && IsNumber(change.Arguments[3]) && change.Arguments[3].Literal <= MostNumbers;
                 Thing[] cells = isFew ? [.. Enumerable.Range(0, (int)change.Arguments[3].Literal).Select(i => NumberOf((ulong)change.Arguments[2].Literal + (ulong)i))] : [s_anyNumber];
                 for (int leaf = 0; leaf < 3; leaf++) Put(Things(@in, change.Arguments[0], change.Arguments[1]), cells, leaf, what);
