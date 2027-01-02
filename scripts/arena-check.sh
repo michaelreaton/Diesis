@@ -26,7 +26,7 @@ for ((i = 0; i < ${#parts[@]}; i++)); do
         case ${shape:at:1} in
             '{' | '[') path+=/$key key='' ;;
             '}' | ']') path=${path%/*} key='' ;;
-            :) key=${text//\//} ;;
+            :) key=${text//\//?} ;; # the path has its own slashes, and no name that is looked for has a question mark
             ,) key='' ;;
         esac
     done
@@ -34,6 +34,23 @@ for ((i = 0; i < ${#parts[@]}; i++)); do
     text=${parts[i]}
     # A quote after an odd number of backslashes belongs to the text.
     while slashes=${text##*[!\\]}; ((${#slashes} % 2 && i + 1 < ${#parts[@]})); do text+='"'${parts[++i]}; done
+    # "met\u0061" is the same text as "meta". Written in this way, what is looked for has at most 42 characters.
+    if [[ $text == *\\* ]] && ((${#text} <= 42)); then
+        rest=$text text=''
+        while [[ $rest == *\\* ]]; do
+            text+=${rest%%\\*}
+            rest=${rest#*\\}
+            letter='?' length=1
+            case $rest in
+                [\"\\/]*) letter=${rest:0:1} ;;
+                u00[2-7][0-9A-Fa-f]*) length=5; printf -v letter "\\x${rest:3:2}" ;;
+                u[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]*) length=5 ;;
+            esac
+            text+=$letter
+            rest=${rest:length}
+        done
+        text+=$rest
+    fi
     case $path/$key in
         //meta/format/version | //format/version) format=$text ;;
         //meta/lean/version | //lean/version) lean=$text ;;

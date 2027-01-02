@@ -86,6 +86,16 @@ header '{"meta":{"note":"\\\"","files":"* /*","format":{"version":"3.1.0"}}}' 4.
 header '{"meta":{"exporter":{"format":{"version":"3.1.0"}},"format":{"version":"3.2.0"},"lean":{"version":"4.37.0"}}}' 4.38.0-rc1
 header '{"meta":{"a/b":{"format":{"version":"3.1.0"}},"format":{"version":"3.2.0"}}}' 4.38.0-rc1
 header '{"meta":{"format":"3.1.0","version":"3.1.0"}}' 4.38.0-rc1
+# A text can be written with escapes, and is the same text.
+header '{"met\u0061":{"\u0066ormat":{"v\u0065rsion":"\u0033.1\u002E0"},"lean":{"version":"4.37.\u0031"}}}' 4.37.1
+header '{"\u006D\u0065\u0074\u0061":{"\u0066\u006f\u0072\u006d\u0061\u0074":{"\u0076\u0065\u0072\u0073\u0069\u006f\u006e":"\u0033\u002e\u0031\u002e\u0030"}}}' 4.36.0
+# These are other texts.
+for other in 'met/a' 'met\/a' 'met\\u0061' 'meta\u0000' 'meta\n' 'meta\\' 'met\u00e1' 'met\u0161' 'met\u0041' 'met\a' 'meta\"'; do
+    header "{\"$other\":{\"format\":{\"version\":\"3.1.0\"}}}" 4.38.0-rc1
+done
+for other in '4.37.1\u0000' '4.37.\u00301' '4.37.1\\' '4.37\/1' '4.37.\\u0031'; do
+    header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"$other\"}}}" 4.36.0
+done
 # What is no JSON gets the newest rules and the answer of the checker.
 for odd in '' '{' '}' ']]' '"format' '\' '{"meta":*}'; do header "$odd" 4.38.0-rc1; done
 # A line that was cut off behind the version still says it. The checker refuses it then.
