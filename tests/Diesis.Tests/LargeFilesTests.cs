@@ -488,6 +488,13 @@ public sealed class LargeFilesTests : IDisposable
         List(("one", WrongFile), ("one", WrongFile));
         Assert.Equal(64, Ask(list));
         Assert.Equal(0, Asked);
+        // Only those that have to be rejected are taken from a list.
+        List(("one", WrongFile), ("two", Path.Combine(_dir, "gone.ndjson")));
+        JsonNode both = JsonNode.Parse(File.ReadAllText(list))!;
+        both["tests"]![1]!["outcome"] = "accept";
+        File.WriteAllText(list, both.ToJsonString());
+        Assert.Equal(0, Ask(list));
+        Assert.Equal("one", (string)Assert.Single(Found["Tests"]!.AsArray())!["Name"]!);
         // No test at all.
         List();
         Assert.Equal(2, Ask(list));
