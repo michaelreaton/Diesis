@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Dynamic;
 using System.Globalization;
 using System.IO;
+using System.Numerics;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -252,7 +255,9 @@ internal static class Births
 
         private int Open(int more) => Note(_content + more, "Safe.Open(int)");
 
-        public static int Opened() => new Safe(1).Open(2);
+        private static object Hidden() => Note<object>(new Price(), "Safe.Hidden()");
+
+        public static int Opened() => new Safe(Hidden() is Price ? 1 : 0).Open(2);
     }
 
     // ---- what runs without a call that names it -----------------------------------------------------
@@ -267,13 +272,20 @@ internal static class Births
 
     public static void Put(IList list) => list.Add(new Price());
 
-    /// <summary>.NET writes a text to it letter by letter.</summary>
-    public sealed class Letters : TextWriter
+    public interface ILine
+    {
+        void WriteLine(char value);
+    }
+
+    /// <summary>.NET writes a text to it letter by letter. The method of the interface is one that .NET has.</summary>
+    public sealed class Letters : TextWriter, ILine
     {
         public override Encoding Encoding => Encoding.UTF8;
 
         public override void Write(char value) => Note(value, "Letters.Write(char)");
     }
+
+    public static ILine Line() => new Letters();
 
     public sealed class Week : IEnumerable<int>
     {
@@ -319,9 +331,67 @@ internal static class Births
 
     public sealed class Sized
     {
-        public Sized() => Note(0, "Sized.new()");
+        private readonly int _size = Note(4, "Sized.new()");
 
-        public int Size => Note(4, "Sized.get_Size()");
+        public int Size => Note(_size, "Sized.get_Size()");
+    }
+
+    public sealed class Step(int size) : IAdditionOperators<Step, Step, Step>
+    {
+        public int Size => Note(size, "Step.get_Size()");
+
+        public static Step operator +(Step left, Step right) => Note(new Step(left.Size + right.Size), "Step.op_Addition(Diesis.Samples.Births.Step, Diesis.Samples.Births.Step)");
+    }
+
+    public sealed class Dice : Random
+    {
+        public override int Next(int maxValue) => Note(0, "Dice.Next(int)");
+    }
+
+    public static Random Chance() => new Dice();
+
+    public sealed class Room : MemoryManager<int>
+    {
+        private readonly int[] _all = [1, 2];
+
+        public override Span<int> GetSpan() => Note(_all, "Room.GetSpan()");
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin() => Note(0, "Room.Unpin()");
+
+        protected override void Dispose(bool disposing) => Note(0, "Room.Dispose(bool)");
+    }
+
+    private static readonly Room s_room = new();
+
+    public static Memory<int> Part() => s_room.Memory;
+
+    public sealed class Anything : DynamicObject
+    {
+        public override bool TryGetMember(GetMemberBinder binder, out object? result)
+        {
+            result = new Price();
+            return true;
+        }
+    }
+
+    public sealed class Lost : InvalidOperationException
+    {
+        public override string Message => Note("lost", "Lost.get_Message()");
+    }
+
+    public static void Lose() => throw new ArgumentException("It is not here.", new Lost());
+
+    /// <summary>It compares itself with what .NET has for every struct.</summary>
+    public readonly struct Ticket(Amount amount)
+    {
+        public int Euros => amount.Euros;
+    }
+
+    public sealed class Held
+    {
+        ~Held() => Special();
     }
 
     /// <summary>.NET makes an object of it for whoever asks what a class is marked with.</summary>

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -145,10 +146,59 @@ public static class BirthsOfObjects
 
     public static string? OfAFieldOfNet()
     {
-        var box = new StrongBox<object>();
-        box.Value = new Births.Price();
-        return box.Value.ToString();
+        (object? Item, int Count) pair = default;
+        pair.Item = new Births.Price();
+        return pair.Item.ToString();
     }
+
+    public static string? OfATable()
+    {
+        object[,] table = { { new Births.Price() } };
+        return table[0, 0].ToString();
+    }
+
+    public static string? OfAnArgumentForAnything() => TextOf(new Births.Price());
+
+    private static string? TextOf(object item) => item.ToString();
+
+    public static int OfAStructWithNothingOfItsOwn() => new Births.Ticket(new Births.Amount(1)).GetHashCode();
+
+    public static int OfAnArrayOfEmptyStructs() => Array.IndexOf((Array)new Births.Amount[1], "one");
+
+    public static int OfAStructThatNetMakes() => Enumerable.Empty<Births.Amount>().DefaultIfEmpty().Distinct().Count();
+
+    public static int OfWhatATypeArgumentMustHave() => Enumerable.InfiniteSequence(new Births.Step(1), new Births.Step(2)).ElementAt(1).Size;
+
+    public static bool OfWhatAnInterfaceOfNetGives()
+    {
+        using IEnumerator<int> days = ((IEnumerable<int>)new Births.Week()).GetEnumerator();
+        return days.MoveNext();
+    }
+
+    public static int OfAClassBelowOneOfNet() => Births.Chance().GetItems(s_sides, 1).Length;
+
+    private static readonly int[] s_sides = [1, 2];
+
+    public static int OfMemoryOfTheProject() => Births.Part().ToArray().Length;
+
+    internal static string OfWhatTheProjectWritesForNet() => $"{new Births.Anything()}";
+
+    public static string OfAnExceptionInAnother()
+    {
+        try
+        {
+            Births.Lose();
+            return "";
+        }
+        catch (ArgumentException lost)
+        {
+            return $"{lost}";
+        }
+    }
+
+    internal static T OfAStaticMethod<T>(T item) where T : IAdditionOperators<T, T, T> => item + item;
+
+    internal static void OfAnObjectWithAnEnd() => _ = new Births.Held();
 
     // ---- objects whose class can be one below ---------------------------------------------------
 
@@ -431,6 +481,11 @@ public static class BirthsOfObjects
     /// <summary>Both are private in the project.</summary>
     public static int OfAnAccessor() => OpenIt(NewSafe(1), 2);
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Hidden")]
+    private static extern object HiddenIn(Births.Safe? safe);
+
+    public static string? OfWhatAnAccessorGives() => HiddenIn(null).ToString();
+
     public static object? OfAMethodWithMoreParameters() => Births.Reader().ConvertFrom("word");
 
     public static object? ByReflection() => typeof(Births.Price).GetMethod("Cost")!.Invoke(new Births.Price(), null);
@@ -494,7 +549,7 @@ public static class BirthsOfObjects
     /// <summary>The project writes to a variable of the test.</summary>
     public static int OfASwappedVariable()
     {
-        Births.IItem item = new Births.Gift();
+        Births.IItem item = Births.Best();
         Func<int> cost = () => item.Cost();
         Births.Swap(cost);
         return cost();
@@ -536,9 +591,11 @@ public static class BirthsOfObjects
     /// <summary>.NET has the method for a text, and that one calls another one of the same name.</summary>
     public static void OfAWriter() => new Births.Letters().Write("hi");
 
+    public static void OfALine() => Births.Line().WriteLine('a');
+
     public static void OfSomethingToClose() => Births.Open().Dispose();
 
-    public static int OfWhatALambdaGives() => new[] { 1 }.SelectMany(static IEnumerable<int> (_) => new Births.Week()).Sum();
+    public static int OfWhatALambdaGives() => Enumerable.Range(1, 1).SelectMany(static IEnumerable<int> (_) => new Births.Week()).Sum();
 
     public static int OfAStructWithABeginning()
     {
@@ -547,10 +604,15 @@ public static class BirthsOfObjects
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Cost")]
-    private static extern int CostOf(Births.Price price);
+    private static extern int CostOfAny(Births.Price price);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_Major")]
+    private static extern ref int MajorOf(Version version);
+
+    internal static int OfAnAccessorToNet() => MajorOf(new Version(1, 2));
 
     /// <summary>The accessor says the name of the method, and the class of the object says which one runs.</summary>
-    public static int OfAnAccessorToAVirtualMethod() => CostOf(new Births.Sale());
+    public static int OfAnAccessorToAVirtualMethod() => CostOfAny(new Births.Sale());
 
     /// <summary>The project puts something into a list of .NET that can have anything.</summary>
     public static string OfAListOfAnything()
@@ -573,6 +635,8 @@ public static class BirthsOfObjects
             return item.ToString();
         }
     }
+
+    internal sealed class RepeatsOnce : Repeats;
 
     /// <summary>The framework makes an object of a class with tests, and can hand it what it likes.</summary>
     internal abstract class Asks(Births.IItem item)
@@ -683,6 +747,28 @@ public static class BirthsOfObjects
         Func<object, Births.Price> cast = Unsafe.As<Births.Price>;
         return cast(new Births.Gift())!.Cost();
     }
+
+    /// <summary>.NET asks an object of this class with things that nobody has here.</summary>
+    private sealed class OfOneLength : IEqualityComparer<object>
+    {
+        public new bool Equals(object? one, object? other) => one == other;
+
+        public int GetHashCode(object one) => one.ToString()!.Length;
+    }
+
+    public static int OfAComparerOfTheTest() => new HashSet<object>(new OfOneLength()).Count;
+
+    private abstract class Reader
+    {
+        public abstract string Read(object one);
+    }
+
+    private sealed class Aloud : Reader
+    {
+        public override string Read(object one) => one.ToString()!;
+    }
+
+    public static int OfAVirtualMethodForOthers() => new List<object>().ConvertAll(new Aloud().Read).Count;
 
     // ---- the class of the test ----------------------------------------------------------------------
 

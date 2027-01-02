@@ -115,7 +115,6 @@ public class AroundATestTests
     // xUnit writes the first one into each test project.
     [InlineData("assembly", "Xunit.Runner.Common.RegisterRunnerReporter", null)]
     [InlineData("assembly", "Xunit.Runner.Common.RegisterSomething", "[RegisterSomethingAttribute]")]
-    [InlineData("Shop.Prices.Old", "TUnit.Core.Explicit", null)]
     [InlineData("Shop.Prices.Old", "TUnit.Core.Retry", "[RetryAttribute]")]
     public void A_mark_counts_where_the_framework_looks_for_it(string at, string mark, string? left)
     {

@@ -62,12 +62,16 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnArrayForATypeParameter", AnyItem, "Fill<!!0>(!!0)", NewGift, "Price.ToString()")]
     [InlineData("OfAListGivenAsSomethingToRead", AnyItem, NewGift, "Price.ToString()", "Reset(System.Collections.Generic.IEnumerable<IItem>)")]
     [InlineData("OfAListOfAnything", "Put(System.Collections.IList)", AnObject + "object")]
-    [InlineData("OfASwappedVariable", AnyItem, NewGift, "Swap(System.Func<int>)")]
+    [InlineData("OfASwappedVariable", AnyItem, "Best()", "Swap(System.Func<int>)")]
     [InlineData("OfAFieldSetByReflection", AnyItem, NewGift)]
     // The place says nothing of what is in it. So the object is asked for everything when it gets there.
     [InlineData("OfAPlaceForAnything", "Price.ToString()", NewPrice)]
     [InlineData("OfAPlaceBehindAReference", "Price.ToString()", NewPrice)]
     [InlineData("OfAFieldOfNet", "Price.ToString()", NewPrice)]
+    [InlineData("OfATable", "Price.ToString()", NewPrice)]
+    [InlineData("OfAnArgumentForAnything", "Price.ToString()", NewPrice)]
+    // .NET asks the fields of a struct that has no method of its own.
+    [InlineData("OfAStructWithNothingOfItsOwn", "Amount.CompareTo(Amount)", "Amount.Equals(Amount)", "Amount.Equals(object)", "Amount.GetHashCode()", "Amount.new(int)", "Ticket.new(Amount)")]
     // The type says something about the object, and it can be of a class below.
     [InlineData("OfAListOfItself", "Leaf.Size()", "Node.Size()", "Node.new()")]
     [InlineData("OfAListOfItselfForAnotherType", "Branch.Size()", "Root()", "Tree<IItem>.Size()")]
@@ -80,12 +84,14 @@ public class BirthsOfObjectsTests
     [InlineData("OfWhatAListAsks", "Amount.CompareTo(Amount)", "Amount.Equals(Amount)", "Amount.Equals(object)", "Amount.GetHashCode()", "Amount.new(int)")]
     [InlineData("OfWhatASequenceAsks", "Amount.CompareTo(Amount)", "Amount.Equals(Amount)", "Amount.Equals(object)", "Amount.GetHashCode()", "Amount.new(int)", AnObject + "!0", AnObject + "System.Array", AnObject + "System.Collections.Generic.EqualityComparer<!0>")]
     [InlineData("OfAWriter", "Letters.Write(char)", "Letters.get_Encoding()", "Letters.new()", AnObject + "System.Text.Encoding")]
+    // The class has the method of the interface from .NET, and that one calls the class.
+    [InlineData("OfALine", "ILine.WriteLine" + Anything, "ILine.WriteLine(char)", "Letters.Write(char)", "Letters.get_Encoding()", "Line()", AnObject + "System.Text.Encoding")]
     [InlineData("OfWhatALambdaGives", "Week.GetEnumerator()", "Week.System.Collections.IEnumerable.GetEnumerator()", "Week.new()", AnObject + "System.Collections.Generic.IEnumerator<int>", AnObject + "System.Collections.IEnumerator")]
     // What goes on when somebody walks through a sequence, or ends it, is not seen where that is done.
     [InlineData("OfAnIterator", "Stock.Read()", "Stock.new()", "Week.GetEnumerator()", AnObject + "!0", AnObject + "System.Collections.Generic.IEnumerable<int>")]
     [InlineData("OfAnyNumbers", "Stock.get_Numbers()", "Stock.new()", AnObject + "System.Collections.Generic.IEnumerable<int>")]
     [InlineData("OfALocalIterator", "Stock.Inside()", "Week.GetEnumerator()", AnObject + "!0", AnObject + "System.Collections.Generic.IEnumerable<int>")]
-    [InlineData("OfAnAsyncIterator", "Stock.get_Later()", "System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture" + Anything, "System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw" + Anything, AnObject + "System.Collections.Generic.IAsyncEnumerable<int>", AnObject + "System.Collections.Generic.IAsyncEnumerator<int>", AnObject + "System.Runtime.ExceptionServices.ExceptionDispatchInfo")]
+    [InlineData("OfAnAsyncIterator", "Lost.get_Message()", "Stock.get_Later()", "System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture" + Anything, "System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw" + Anything, AnObject + "System.Collections.Generic.IAsyncEnumerable<int>", AnObject + "System.Collections.Generic.IAsyncEnumerator<int>", AnObject + "System.Runtime.ExceptionServices.ExceptionDispatchInfo")]
     [InlineData("OfSomethingToClose", "Open()", OfAPrice, NewPrice, "Special()", AnObject + "System.IDisposable")]
     // A delegate runs what it was made of, wherever that was.
     [InlineData("OfAKeptDelegate", OfAGift, NewGift, ADelegate + "System.Func<int>")]
@@ -104,6 +110,20 @@ public class BirthsOfObjectsTests
     // No instruction names the method itself.
     [InlineData("OfAnObjectForATypeParameter", OfAPrice, NewPrice, OfASale, "System.Activator.CreateInstance<Price>" + Anything)]
     [InlineData("OfAnAccessor", "Safe.Open(int)", "Safe.new(int)")]
+    // Nobody has made these structs, and no call is given one.
+    [InlineData("OfAnArrayOfEmptyStructs", "Amount.CompareTo(Amount)", "Amount.Equals(Amount)", "Amount.Equals(object)", "Amount.GetHashCode()")]
+    [InlineData("OfAStructThatNetMakes", "Amount.CompareTo(Amount)", "Amount.Equals(Amount)", "Amount.Equals(object)", "Amount.GetHashCode()")]
+    // .NET calls what it asks of a type argument.
+    [InlineData("OfWhatATypeArgumentMustHave", "Step.get_Size()", "Step.new(int)", "Step.op_Addition(Step, Step)")]
+    // The class has the method of the interface, and gives something of its own.
+    [InlineData("OfWhatAnInterfaceOfNetGives", "Week.GetEnumerator()", "Week.new()", AnObject + "System.Collections.Generic.IEnumerator<int>")]
+    // What the project gives has the name of a class of .NET, and can be of one below it.
+    [InlineData("OfAClassBelowOneOfNet", "Chance()", "Dice.Next(int)")]
+    // .NET asks the object that is behind the memory.
+    [InlineData("OfMemoryOfTheProject", "Part()", "Room.Dispose(bool)", "Room.GetSpan()", "Room.Pin(int)", "Room.Unpin()", AnObject + "System.Buffers.MemoryHandle")]
+    // An exception of .NET asks the one that is in it.
+    [InlineData("OfAnExceptionInAnother", "Lose()", "Lost.get_Message()")]
+    [InlineData("OfWhatAnAccessorGives", "Safe.Hidden()", AnObject + "object")]
     [InlineData("OfAnAccessorToAVirtualMethod", OfAPrice, OfASale, NewSale)]
     [InlineData("OfAStructWithABeginning", "Limit..cctor()", "Limit.get_Most()")]
     // These find a method, and the code does not say which.
@@ -146,7 +166,14 @@ public class BirthsOfObjectsTests
     [InlineData("OfAnUncheckedCast", NewGift, OfAPrice, OfASale, "System.Runtime.CompilerServices.Unsafe.As<Price>" + Anything, AnObject + "object")]
     // The code is for every type.
     [InlineData("OfAnyNew", "System.Activator.CreateInstance<!!0>" + Anything, AnObject + "!!0", "new !!0" + Anything)]
-    [InlineData("OfANewObjectOfNet", "System.Activator.CreateInstance<System.ComponentModel.Container>" + Anything, AnObject + "System.ComponentModel.Container", "new System.ComponentModel.Container" + Anything)]
+    [InlineData("OfANewObjectOfNet", "System.Activator.CreateInstance<System.ComponentModel.Container>" + Anything, AnObject + "System.ComponentModel.Container", AnObject + "object", "new System.ComponentModel.Container" + Anything)]
+    // The name of the field is a text, and nobody has looked at what .NET keeps there.
+    [InlineData("OfAnAccessorToNet", "MajorOf" + Anything)]
+    // What .NET gets by way of an `out` is as unknown as what the method gives back.
+    [InlineData("OfWhatTheProjectWritesForNet", "Anything.TryGetMember(System.Dynamic.GetMemberBinder, object&)", "Anything.new()", AnObject + "object")]
+    [InlineData("OfAStaticMethod", "System.Numerics.IAdditionOperators<!!0, !!0, !!0>.op_Addition" + Anything, AnObject + "!!0")]
+    // .NET runs the finalizer later, or not at all.
+    [InlineData("OfAnObjectWithAnEnd", "Held.Finalize()", "Held.new()")]
     // .NET does not do this any more. But the code says it.
     [InlineData("OfADelegateForLater", "Rule()", "System.Func<int>.BeginInvoke" + Anything)]
     public void A_list_has_what_the_code_of_an_old_test_says(string name, params string[] used)
@@ -179,12 +206,21 @@ public class BirthsOfObjectsTests
 
     /// <summary>A framework calls a test with what it wants, also when nothing but the code of the test can call the method.</summary>
     [Theory]
-    [InlineData("Text", "object")]
-    [InlineData("TextOfAReference", "object")]
-    [InlineData("TextOfAPair", "System.Collections.Generic.KeyValuePair<int, object>")]
-    public void Nobody_knows_what_a_framework_hands_to_a_test(string name, string type)
+    [InlineData("Text")]
+    [InlineData("TextOfAReference")]
+    [InlineData("TextOfAPair")]
+    public void Nobody_knows_what_a_framework_hands_to_a_test(string name)
     {
-        foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + type, ListOf(optimized, [$"Repeats.{name}"], ["Repeats"]));
+        foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + "object", ListOf(optimized, [$"Repeats.{name}"], ["RepeatsOnce"]));
+    }
+
+    /// <summary>The code of the test does not call these methods itself, or not alone. Whoever else does, hands over what they want.</summary>
+    [Theory]
+    [InlineData("OfAComparerOfTheTest")]
+    [InlineData("OfAVirtualMethodForOthers")]
+    public void Nobody_knows_what_others_hand_to_a_method_of_the_test(string name)
+    {
+        foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + "object", ListOf(optimized, [name], null));
     }
 
     /// <summary>A test can stand in a class above the one whose object runs it. What another class below has in place of a method counts, too, though it does not run then: the code of the test does not say which class it is.</summary>
@@ -353,8 +389,9 @@ public class BirthsOfObjectsTests
                         writer.Emit(OpCodes.Ldnull);
                         writer.Emit(OpCodes.Ldc_I4_0);
                         writer.Emit(OpCodes.Conv_I);
-                        writer.Emit(OpCodes.Newobj, typeof(Func<>).MakeGenericType(gift).GetConstructors()[0]);
-                        writer.Emit(OpCodes.Callvirt, typeof(Func<>).MakeGenericType(gift).GetMethod("Invoke")!);
+                        writer.Emit(OpCodes.Newobj, typeof(Action).GetConstructors()[0]);
+                        writer.Emit(OpCodes.Pop);
+                        writer.Emit(OpCodes.Ldnull);
                         break;
                     default:
                         writer.Emit(OpCodes.Jmp, other);
@@ -373,6 +410,45 @@ public class BirthsOfObjectsTests
                 }
             });
             Assert.Contains($"Tests.Use(), which cannot be followed, since it has {reason}", UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>The project gives a list, and the assertion gives it back with the type that it has. Nobody has looked at what is in it.</summary>
+    [Fact]
+    public void What_an_assertion_gives_back_is_what_it_was_given()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo stock = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Shop", OnlyShared);
+                Method(type, "Stock", Shared, typeof(object), [], (OpCodes.Ldnull, null));
+                stock = type.CreateType().GetMethod("Stock")!;
+            });
+            File.Copy(typeof(Assert).Assembly.Location, Path.Combine(folder, Path.GetFileName(typeof(Assert).Assembly.Location)));
+            MethodInfo isType = typeof(Assert).GetMethods().Single(static m => m.Name == "IsType" && m.IsGenericMethod && m.GetParameters().Length == 1);
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(string), [], (OpCodes.Call, stock), (OpCodes.Call, isType.MakeGenericMethod(typeof(List<object>))), (OpCodes.Ldc_I4_0, null),
+                    (OpCodes.Callvirt, typeof(List<object>).GetMethod("get_Item")), (OpCodes.Callvirt, typeof(object).GetMethod("ToString")));
+                type.CreateType();
+            });
+            Assert.Equal(["Shop.Stock()", AnObject + "object"], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>It is in a library of another language, and nobody reads that one.</summary>
+    [Fact]
+    public void A_method_of_the_test_without_code_can_do_anything()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                MethodBuilder other = type.DefinePInvokeMethod("Other", "other", Hidden | MethodAttributes.PinvokeImpl, CallingConventions.Standard, typeof(void), [], CallingConvention.Winapi, CharSet.Ansi);
+                Method(type, "Use", Shared, typeof(void), [], (OpCodes.Call, other));
+                type.CreateType();
+            });
+            Assert.Equal(["Tests.Other(), which has no code here"], UsesOf(folder, "Tests.Use"));
         });
 
     /// <summary>No call hands the list over. But the project can put something into it as soon as it has it in a field.</summary>
@@ -396,6 +472,106 @@ public class BirthsOfObjectsTests
             });
             Assert.Equal([AnObject + "object", "the field Shop.Things"], UsesOf(folder, "Tests.Use", "Project"));
         });
+
+    /// <summary>.NET calls the method of the package, which has code that nobody reads here. That code can call the one that the class of the project has in place of another.</summary>
+    [Fact]
+    public void Code_of_a_package_calls_the_methods_that_a_class_has_from_there()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            const MethodAttributes InPlace = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig;
+            Type above = null!, mine = null!;
+            SaveProgram(folder, "Package", module =>
+            {
+                TypeBuilder type = module.DefineType("Above", TypeAttributes.Public);
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                MethodBuilder hook = Method(type, "Hook", InPlace | MethodAttributes.NewSlot, typeof(string), [], (OpCodes.Ldnull, null));
+                Method(type, "ToString", InPlace, typeof(string), [], (OpCodes.Ldarg_0, null), (OpCodes.Callvirt, hook));
+                above = type.CreateType();
+            });
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Mine", TypeAttributes.Public, above);
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                Method(type, "Hook", InPlace, typeof(string), [], (OpCodes.Ldnull, null));
+                mine = type.CreateType();
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(string), [], (OpCodes.Newobj, mine.GetConstructor([])), (OpCodes.Call, typeof(string).GetMethod("Concat", [typeof(object)])));
+                type.CreateType();
+            });
+            Assert.Equal(["Mine.Hook()", "Mine.new()"], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    /// <summary>An assembly can name code in a mark of its own, which FluentAssertions runs as soon as somebody asks it for the first time.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("Written")]
+    [InlineData("Project")]
+    public void A_mark_of_an_assembly_can_name_code_for_the_assertions(string marked)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            const string Key = "00240000048000009400000006020000002400005253413100040000010001002d25ff515c85b13ba08f61d466cff5d80a7f28ba197bbf8796085213e7a3406f970d2a4874932fed35db546e89af2da88c194bf1b7f7ac70de7988c78406f7629c547283061282a825616eb7eb48a9514a7570942936020a9bb37dca9ff60b778309900851575614491c6d25018fadb75828f4c7a17bf2d7dc86e7b6eafc5d8f";
+            MethodInfo should = null!;
+            ConstructorInfo mark = null!;
+            TwinTypesTests.Save(folder, WithKey("FluentAssertions", Key), module =>
+            {
+                TypeBuilder type = module.DefineType("FluentAssertions.Extensibility.AssertionEngineInitializerAttribute", TypeAttributes.Public, typeof(Attribute));
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                mark = type.CreateType().GetConstructor([])!;
+                type = module.DefineType("FluentAssertions.AssertionExtensions", OnlyShared);
+                Method(type, "Should", Shared, typeof(void), []);
+                should = type.CreateType().GetMethod("Should")!;
+            });
+            SaveProgram(folder, "Project", module => Mark(module, "Project"));
+            SaveProgram(folder, "Written", module =>
+            {
+                Mark(module, "Written");
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(void), [], (OpCodes.Call, should));
+                type.CreateType();
+            });
+            Assert.Equal(marked.Length == 0 ? [] : ["FluentAssertions.AssertionExtensions.Should(), which can run any method of the project"], UsesOf(folder, "Tests.Use", "Project"));
+
+            void Mark(ModuleBuilder module, string name)
+            {
+                if (name == marked) ((AssemblyBuilder)module.Assembly).SetCustomAttribute(mark, [1, 0, 0, 0]);
+            }
+        });
+
+    /// <summary>To compare two types, TUnit looks for a conversion that one of them has.</summary>
+    [Theory]
+    [InlineData("IsEqualTo", 1)]
+    [InlineData("IsEqualTo", 2)]
+    [InlineData("IsNotEqualTo", 2)]
+    public void An_assertion_about_two_types_finds_code_by_itself(string name, int types)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            const string Key = "0024000004800000940000000602000000240000525341310004000001000100698a70398fa0b2230c5a72e3bd9d56b48f809f6173e49a19fbb942d621be93ad48c5566b47b28faabc359b9ad3ff4e00bbdea88f5bdfa250f391fedd28182b2e37b55d429c0151a42a98ea7a5821818cd15a79fef9903e8607a88304cf3e0317bf86ec96e32e1381535a6582251e5a6eed40b5a3ed82bc444598b1269cce57a7";
+            MethodInfo compare = null!;
+            TwinTypesTests.Save(folder, WithKey("TUnit.Assertions", Key), module =>
+            {
+                TypeBuilder type = module.DefineType("TUnit.Assertions.Extensions.Comparing", OnlyShared);
+                MethodBuilder method = Method(type, name, Shared, typeof(void), []);
+                method.DefineGenericParameters([.. Enumerable.Range(0, types).Select(static i => $"T{i}")]);
+                compare = type.CreateType().GetMethod(name)!;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(void), [], (OpCodes.Call, compare.MakeGenericMethod([.. Enumerable.Repeat(typeof(int), types)])));
+                type.CreateType();
+            });
+            Assert.Equal(types == 1 ? [] : [$"TUnit.Assertions.Extensions.Comparing.{name}<int, int>(), which can run any method of the project"], UsesOf(folder, "Tests.Use"));
+        });
+
+    private static AssemblyName WithKey(string name, string key)
+    {
+        var whole = new AssemblyName(name);
+        whole.SetPublicKey(Convert.FromHexString(key));
+        return whole;
+    }
 
     /// <summary>No method names what an object of such a class runs, since a cast asks the object itself. So it can be in the place of every object.</summary>
     [Theory]
@@ -524,31 +700,35 @@ public class BirthsOfObjectsTests
 
     /// <summary>More than thirty are one line. Nobody proves something about each.</summary>
     [Theory]
-    [InlineData(30)]
-    [InlineData(31)]
-    public void A_list_names_what_can_run_as_long_as_it_is_short(int classes)
+    [InlineData(30, false)]
+    [InlineData(31, false)]
+    [InlineData(30, true)]
+    [InlineData(31, true)]
+    public void A_list_names_what_can_run_as_long_as_it_is_short(int classes, bool isForNet)
         => TwinTypesTests.InAFolder(folder =>
         {
+            Type first = typeof(object);
             SaveProgram(folder, "Project", module =>
             {
                 for (int i = 0; i < classes; i++)
                 {
-                    TypeBuilder word = module.DefineType($"Word{i}", TypeAttributes.Public);
+                    TypeBuilder word = module.DefineType($"Word{i}", TypeAttributes.Public, first);
                     word.DefineDefaultConstructor(MethodAttributes.Public);
                     Method(word, "ToString", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(string), [], (OpCodes.Ldnull, null));
-                    word.CreateType();
+                    Type made = word.CreateType();
+                    if (i == 0 && isForNet) first = made;
                 }
             });
             SaveProgram(folder, "Written", module =>
             {
                 TypeBuilder type = module.DefineType("Tests", OnlyShared);
-                Method(type, "Use", Shared, typeof(string), [typeof(object)], (OpCodes.Ldarg_0, null), (OpCodes.Callvirt, typeof(object).GetMethod("ToString")));
+                Method(type, "Use", Shared, typeof(string), [first], (OpCodes.Ldarg_0, null), isForNet ? (OpCodes.Call, typeof(string).GetMethod("Concat", [typeof(object)])) : (OpCodes.Callvirt, typeof(object).GetMethod("ToString")));
                 type.CreateType();
             });
             string[] uses = UsesOf(folder, "Tests.Use", "Project");
-            Assert.Contains(AnObject + "object", uses);
-            Assert.Equal(classes > 30 ? [$"System.Object.ToString() of an object that the test does not make, and {classes} methods of the project can run there"] : [.. Enumerable.Range(0, classes).Select(static i => $"Word{i}.ToString()").Order(StringComparer.Ordinal)],
-                uses.Where(static u => u.Contains("ToString", StringComparison.Ordinal)));
+            string inOneLine = $"{(isForNet ? "Word0 for .NET or a package" : "System.Object.ToString() of an object that the test does not make")}, and {classes} methods of the project can run there";
+            Assert.Equal(classes > 30 ? [inOneLine] : [.. Enumerable.Range(0, classes).Select(static i => $"Word{i}.ToString()").Order(StringComparer.Ordinal)], uses.Where(static u => u.Contains("ToString", StringComparison.Ordinal) || u.Contains(" and ", StringComparison.Ordinal)));
+            Assert.Equal(!isForNet, uses.Contains(AnObject + "object"));
         });
 
     private static (Type Item, Type Gift, Type Price) SaveProject(string folder)
