@@ -120,6 +120,8 @@ public class NullFirstTests
             bool isClean = pan!.IsClean;
             return isClean & uses.HasFlag(Uses.Bake);
         }
+
+        public static void Wash(Pan pan, Uses uses) { pan.IsClean = true; pan.Uses = uses; }
     }
 
     internal static class Divided
