@@ -14,7 +14,9 @@ namespace Diesis.Proving.Tests;
 internal static class ProposedPaths
 {
     public static string FileOf(string name) => Path.Combine("/srv/shop", name);
-    public static bool AFileIsBelowTheFolder(string? name) => string.IsNullOrEmpty(name) || name.Length > 4096 || name[0] == '/' || FileOf(name).Length == 10 + name.Length;
+    public static bool AFileIsBelowTheFolder(string? name) => string.IsNullOrEmpty(name) || name.Length > 4096 || Path.IsPathRooted(name) || FileOf(name).Length == 10 + name.Length;
+    /// <summary>True with the rules of Linux and macOS, and false with those of Windows.</summary>
+    public static bool AFileWithoutASlashInFrontIsBelowTheFolder(string? name) => string.IsNullOrEmpty(name) || name.Length > 4096 || name[0] == '/' || FileOf(name).Length == 10 + name.Length;
     public static bool AnEmptyNameIsTheFolder() => FileOf("") == "/srv/shop";
     public static bool ARootedNameIsAllThereIs() => FileOf("/etc/x") == "/etc/x";
     public static bool ItStaysBelowTheFolderWrong(string name) => FileOf(name).StartsWith("/srv/shop", StringComparison.Ordinal);
@@ -95,6 +97,14 @@ public class JoinedSpansTests(Xunit.Abstractions.ITestOutputHelper output)
     {
         (int exit, string text) = ProposeTests.Propose($"{typeof(ProposedPaths).FullName}.{name}");
         Assert.True(exit != CheckExport.ExitRejected && !text.Contains("NO:", StringComparison.Ordinal), text);
+    }
+
+    /// <summary>On Windows a name with a backslash in front is rooted as well, and so is <c>c:</c>. So this claim has an example against it there, and nowhere else.</summary>
+    [Fact]
+    public void What_a_root_is_depends_on_the_system()
+    {
+        (int exit, string text) = ProposeTests.Propose($"{typeof(ProposedPaths).FullName}.{nameof(ProposedPaths.AFileWithoutASlashInFrontIsBelowTheFolder)}");
+        Assert.True(exit == CheckExport.ExitRejected == OperatingSystem.IsWindows() && text.Contains("NO:", StringComparison.Ordinal) == OperatingSystem.IsWindows(), text);
     }
 
     [Fact]
