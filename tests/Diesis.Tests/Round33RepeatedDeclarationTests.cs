@@ -72,8 +72,9 @@ public sealed class Round33RepeatedDeclarationTests
     [InlineData(ConstantKind.Definition)]
     [InlineData(ConstantKind.Theorem)]
     [InlineData(ConstantKind.Opaque)]
-    public void The_same_terms_are_checked_once_and_admitted_as_stated(ConstantKind kind)
+    public void The_same_terms_are_checked_once_and_admitted_as_stated(object ofKind)
     {
+        var kind = (ConstantKind)ofKind;
         var k = new Kernel();
         ConstantInfo first = k.Add("a", k.C("P"), k.C("p"), kind);
         ConstantInfo again = k.Tc.AddDeclaration(kind, k.N("b"), [], k.C("P"), k.C("p"), ReducibilityKind.Abbrev, 7);

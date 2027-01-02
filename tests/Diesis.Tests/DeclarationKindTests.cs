@@ -48,12 +48,12 @@ public sealed class DeclarationKindTests
     [InlineData(ConstantKind.Recursor, false)]
     [InlineData(ConstantKind.Quot, true)]
     [InlineData(ConstantKind.Quot, false)]
-    public void A_bare_constant_of_a_derived_kind_is_not_declared(ConstantKind kind, bool useValueChecker)
+    public void A_bare_constant_of_a_derived_kind_is_not_declared(object kind, bool useValueChecker)
     {
         var w = new World(useValueChecker);
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            w.Tc.AddDeclaration(kind, w.N("hole"), [], w.Absurd, null));
+            w.Tc.AddDeclaration((ConstantKind)kind, w.N("hole"), [], w.Absurd, null));
         Assert.Null(w.Env.Find(w.N("hole")));
     }
 

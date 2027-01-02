@@ -30,7 +30,7 @@ namespace Diesis.Cli;
 /// </remarks>
 public static class CheckExport
 {
-    public enum DeclarationVerdict
+    internal enum DeclarationVerdict
     {
         Accepted,
         Failed,
@@ -125,13 +125,13 @@ public static class CheckExport
     /// undecided is declined however much of it passed, because "accepted" from a proof checker
     /// is a statement about the whole file.
     /// </remarks>
-    public static int ExitCodeFor(int rejected, int undecided)
+    internal static int ExitCodeFor(int rejected, int undecided)
         => rejected > 0 ? ExitRejected
          : undecided > 0 ? ExitDeclined
          : ExitAccepted;
 
     /// <summary>Stops a run immediately after one exact declaration name has been processed.</summary>
-    public sealed class DeclarationStopper(
+    internal sealed class DeclarationStopper(
         string target,
         TextWriter output,
         long? targetWork = null,
@@ -237,7 +237,7 @@ public static class CheckExport
     }
 
     /// <summary>Measures substitution sharing globally or for one exact declaration.</summary>
-    public sealed class DeclarationSharingProbe(string setting, TextWriter output)
+    internal sealed class DeclarationSharingProbe(string setting, TextWriter output)
     {
         public bool MeasureGlobally => setting == "1";
 
@@ -274,7 +274,7 @@ public static class CheckExport
     /// A missing declaration causes dependent declarations to fail too. Those cascades are useful
     /// in the final histogram but are not candidates for the first actionable failure.
     /// </remarks>
-    public sealed class FirstProblemReporter(TextWriter output)
+    internal sealed class FirstProblemReporter(TextWriter output)
     {
         private bool _reportedFailure;
         private bool _reportedBudget;
@@ -315,7 +315,7 @@ public static class CheckExport
     /// <summary>
     /// Streams the first slow declarations and any later declaration that enters the rolling top set.
     /// </summary>
-    public sealed class SlowDeclarationReporter(TextWriter output, int capacity)
+    internal sealed class SlowDeclarationReporter(TextWriter output, int capacity)
     {
         private readonly List<long> _topMilliseconds = capacity > 0
             ? new List<long>(capacity)
@@ -393,7 +393,7 @@ public static class CheckExport
     /// worker would end the process with the runtime's own status and no explanation.
     /// </para>
     /// </remarks>
-    public static int Run(
+    internal static int Run(
         string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null, int jobs = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
@@ -3241,7 +3241,7 @@ public static class CheckExport
     /// More useful than printing both terms: recursor types are large, and what is wanted is
     /// the position and nature of the first divergence, not a wall of syntax to eyeball.
     /// </remarks>
-    public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
+    internal static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
         if (a.SameLeaf(x, y)) return null;
 
@@ -3374,7 +3374,7 @@ public static class CheckExport
     /// Reasoning about which check rejected a declaration from the message alone kept
     /// producing plausible wrong answers. The throw site is not ambiguous.
     /// </remarks>
-    public static string TopFrame(Exception ex)
+    internal static string TopFrame(Exception ex)
     {
         string? trace = ex.StackTrace;
         if (trace is null) return "";

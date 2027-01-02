@@ -30,7 +30,7 @@ namespace Diesis.Cli;
 /// reports more axioms than Lean and never fewer.
 /// </para>
 /// </remarks>
-public sealed class AxiomDependencies
+internal sealed class AxiomDependencies
 {
     private readonly Env _env;
     private readonly ExprArena _a;

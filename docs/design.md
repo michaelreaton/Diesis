@@ -245,7 +245,7 @@ bit is set, so it never drops an argument that is used.
 The number of loose variables has 16 bits. From 65,535 on (`Node.Most`) the word holds the exact
 number instead of the set, together with its top bit, and `Node.LooseBVars` reads it from there
 (`LooseVariableTests`). An arena that has such a term no longer takes terms on the fastest road of
-the reader. The flags hold the four public traits (`HasFVar`, `HasMVar`, `HasLevelParam`,
+the reader. The flags hold the four traits (`HasFVar`, `HasMVar`, `HasLevelParam`,
 `HasLevelMVar`) and nothing else.
 
 During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
@@ -723,7 +723,7 @@ After the memo it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
-The public `IsDefEq` first compares the two terms as written, apart from the names and
+`IsDefEq` first compares the two terms as written, apart from the names and
 annotations of their binders, which take no part in typing or reduction. The driver asks it about
 recursor types that an export annotates differently. An equal pair needs no evaluation, so the
 checker kept for outside questions is often never built. Any other pair, and any call with a
@@ -905,7 +905,7 @@ none, and it accepts all that Lean accepts. `ArgumentTypeAgreementTests` holds s
 The argument for proofs needs both applications to be well typed, so the marks are read only while a
 declaration's own type and value are checked (`CheckTypeAndValue`, on one thread and in a fork
 alike), where a term is compared only after it was inferred with every check, or is the type or
-the reduct of one that was. The public `IsDefEq`, the admission of an inductive type and the
+the reduct of one that was. `IsDefEq`, the admission of an inductive type and the
 driver's comparison of recursors compare every argument. The marks of a constant are a function
 of its record and of the records of the constants its type names, and a record never changes
 while the constant is in the environment, so they are kept by constant for the life of the
@@ -1931,7 +1931,7 @@ short by one.
      no scratch `ExprId` survives. The classic local context is not part of what is discarded.
      The call is made in the middle of work that holds terms over the variables already in it:
      `RuleMatches` then opened a stated recursor rule's binders one by one, compared each binder
-     type through the public `IsDefEq`, and compared the bodies as terms over the variables opened
+     type through `IsDefEq`, and compared the bodies as terms over the variables opened
      so far. (It compares whole terms now and opens nothing.) Emptying the context there gave the
      next binder the id of an earlier one, and a
      rule naming the wrong variable matched (found by review, 15 December 2026). The call now
@@ -2128,10 +2128,44 @@ empties its own tables, but another one may have kept a type of that constant, o
 So no admission can be opened when a second checker was made, and no second checker can be made while an
 admission is open (`WithdrawnTypesTests`). An inductive declaration opens one, so it needs an environment
 with one checker. Until December 2026 nothing kept two checkers apart (found by review); the driver was
-never affected. `Env.Add` is public and checks nothing of a constant's
-type or value: it refuses a name already declared, a constant already in an environment and an
-environment that is frozen. The driver makes a new environment for the one checker it makes,
+never affected. The driver makes a new environment for the one checker it makes,
 and the forks of a checker read an environment that is frozen.
+
+**From outside.** Everything that checks, adds, registers or withdraws a constant is internal, as a
+whole type and not member by member. Another program checks with `ProofChecker` and `ProofSession` of
+`Diesis.Kernel`, which take text. Public in `Diesis.Core` and `Diesis.Load` are only ways to read the terms of
+an export and to make terms, for programs that compare them, and `PublicSurfaceTests` lists every member.
+They take a number that is no term without a word where they only read, and give back something of no
+meaning. An export is handed out only after its check (`AcceptedExport.File`), so nothing made there can meet
+a check. The second kernel takes a whole file and leaves nothing out, and only a check makes its answer. One thing
+`AcceptedExport` does take from its caller: that the second kernel has accepted this very text before
+(`saidBefore`). The first kernel checks everything all the same. Until January 2027 these classes were public,
+and a program could get a false theorem from them in several ways (found by review). Reflection, unsafe code,
+`Unsafe`, `MemoryMarshal` and an assembly that takes a name from an `InternalsVisibleTo` still get in, and no
+library can stop them.
+
+So what the kernel asks of its caller, it asks of our own driver. Some of it the kernel checks
+(`NumberOfNothingTests`):
+
+- The type and the value of a declaration, the types of a family and of a quotient constant are terms of the
+  arena. A number in the middle of a term is none.
+- The universe arguments of a constant are levels of the arena. That is asked when a new list of them is stored.
+- A constant, a universe parameter and a built-in have a name, which is a number from 0.
+- The built-ins are reserved all at once or not at all, before any of them is declared.
+- All checkers of an environment share one arena, and a fork gets a fork of it: a constant holds the numbers of
+  its terms, and in another arena the same numbers are other terms.
+
+The rest the driver has to keep, and nothing notices if it does not:
+
+- It does not write into an array that it has handed over, such as the names of the universe parameters.
+- One thread at a time uses an arena, its levels and its environment. Forks read them while they are frozen.
+- It calls nothing of a checker in the middle of a check, as a resource budget could.
+- It takes terms back only as far as no constant names them (`RollbackTo`), and it admits without a check only what
+  an earlier run checked. What it registers is checked before the verdict.
+- Admissions are closed in the reverse order.
+
+`Env.Add` itself checks nothing of a constant's type or value. It refuses a name already declared, a constant
+already in an environment and an environment that is frozen.
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the

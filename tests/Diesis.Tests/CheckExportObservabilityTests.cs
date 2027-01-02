@@ -73,9 +73,10 @@ public sealed class CheckExportObservabilityTests
     [InlineData(CheckExport.DeclarationVerdict.Failed, "failed")]
     [InlineData(CheckExport.DeclarationVerdict.Budgeted, "budgeted")]
     public void Stopper_reports_target_verdict_and_one_based_index(
-        CheckExport.DeclarationVerdict verdict,
+        object given,
         string expectedVerdict)
     {
+        var verdict = (CheckExport.DeclarationVerdict)given;
         var output = new StringWriter { NewLine = "\n" };
         var stopper = new CheckExport.DeclarationStopper("Wanted.declaration", output);
 

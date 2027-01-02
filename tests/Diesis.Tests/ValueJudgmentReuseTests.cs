@@ -17,8 +17,8 @@ public abstract class ValueJudgmentReuseTestsBase(ValueKernelClassGuard guard) :
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
         public ExprArena Arena { get; }
-        public Env Env { get; } = new();
-        public TypeChecker Tc { get; }
+        internal Env Env { get; } = new();
+        internal TypeChecker Tc { get; }
         internal ExprId Prop, Type, D, E, D1, D2, E1, F, G, Rel, Mk, Use;
 
         public Fixture(bool useValueChecker)

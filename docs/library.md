@@ -103,6 +103,9 @@ foreach (string attempt in Directory.EnumerateFiles("attempts", "*.ndjson"))
       Term.Lambda("n", nat, n => Term.Constant("Eq.refl", 1)[nat, n]));
   CheckResult answer = session.Check(question);
   ```
+  `question.Definition` and `question.Axiom` add the other kinds, and `question.Structure("Point", ("x", nat), ("y", nat))` adds a
+  structure with `Point.mk`, `Point.x`, `Point.y` and `Point.rec`. It has no parameters, and its fields cannot use each other. Every other
+  inductive type has to come from Lean.
 - **`IsProved`** says that it is a theorem and rests on nothing but Lean's three axioms. What a library
   assumed or left with a `sorry` counts too. It does not say that the theorem states what
   you meant: compare `Statement`, as above.

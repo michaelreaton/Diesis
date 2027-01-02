@@ -41,8 +41,8 @@ public abstract class LazyDeltaTestsBase(ValueKernelClassGuard guard) : DualKern
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
         public ExprArena Arena { get; }
-        public Env Env { get; } = new();
-        public TypeChecker Tc { get; }
+        internal Env Env { get; } = new();
+        internal TypeChecker Tc { get; }
 
         public Fixture(bool useValueChecker)
         {
@@ -90,7 +90,7 @@ public abstract class LazyDeltaTestsBase(ValueKernelClassGuard guard) : DualKern
         }
 
         /// <summary>Adds <c>name : Nat → Nat := fun n => body[n]</c>.</summary>
-        public void DefineNatFn(
+        internal void DefineNatFn(
             string name,
             Func<ExprId, ExprId> body,
             ReducibilityKind hint = ReducibilityKind.Regular,

@@ -5509,6 +5509,9 @@ not call them.
   the flag but reports no highest variable, and a variable numbered
   `uint.MaxValue` wraps the count. The reader supplies no free variable.
 
+Since January 2027 `TypeChecker.Fork` checks the arena, the checkers of one
+environment must share theirs, and none of these classes is public.
+
 ## 17 December 2026 — constant structure branches
 
 In `a89c049`, a structure recursor can return the body of a constant minor premise

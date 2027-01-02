@@ -28,7 +28,7 @@ internal static class ProofFile
         string? known = earlier.AcceptedOn;
         if (AcceptedExport.Check(path, () => Open(bytes), out string reason, known is null ? null : "accepted on " + known) is not { } accepted) return (null, reason);
         if (accepted.CheckedTwice) earlier.Keep();
-        string version = accepted.File.Metadata.LeanVersion;
+        string version = accepted.File.LeanVersion;
         return LibraryPins.For(version) is { } pins ? (new ProvedCode(accepted, pins) { SecondAcceptedOn = known }, "") : (null, $"There are no models of compiled code for Lean {version}.");
     }
 
