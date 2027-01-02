@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using Diesis.Tool;
 using Xunit;
 
@@ -65,6 +67,25 @@ public sealed class LeanInUseTests : IDisposable
     [InlineData("{\"meta\n")]
     [InlineData("no JSON")]
     public void An_export_that_does_not_say_it_names_none(string text) => Assert.Null(Of("--check-export", Export("a.ndjson", text)));
+
+    /// <summary>What is read from a pipe is gone for the kernel. So the text has to be in it afterwards.</summary>
+    [Theory]
+    [InlineData("pipe")]
+    [InlineData("link")]
+    public void A_pipe_is_left_for_the_kernel(string name)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string pipe = Path.Combine(_folder, "pipe");
+        using (Process make = Process.Start("mkfifo", pipe)) make.WaitForExit();
+        File.CreateSymbolicLink(Path.Combine(_folder, "link"), pipe);
+        var writer = new Thread(() => File.WriteAllText(pipe, Meta("4.37.1")));
+        writer.Start();
+        string? version = Of("--check-export", name);
+        string left = File.ReadAllText(pipe);
+        writer.Join();
+        Assert.Null(version);
+        Assert.Equal(Meta("4.37.1"), left);
+    }
 
     [Fact]
     public void A_first_line_without_an_end_is_not_read_to_the_end()
