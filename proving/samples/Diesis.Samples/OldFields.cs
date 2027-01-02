@@ -9,7 +9,8 @@ using System.Runtime.CompilerServices;
 namespace Diesis.Samples.OldFields;
 
 /// <summary>
-/// Fields of code without <c>#nullable</c>. The name of each one says whether it may be null, or whether the code of this assembly shows that it never is. Another assembly that <c>InternalsVisibleTo</c> names can write to each field here that
+/// Fields of code without <c>#nullable</c>. The name of each one says whether it may be null, or whether the code of this assembly shows that it never is. One that is <c>Unseen</c> is never null, but that is not certain from what Diesis looks
+/// at: only a write of the constructor itself counts, before any other code has the object. So it counts as one that may be null. Another assembly that <c>InternalsVisibleTo</c> names can write to each field here that
 /// is not private.
 /// </summary>
 internal sealed class FilledOnOneWay { public int[] IsNull; private readonly int[] _isThere = new int[3]; public FilledOnOneWay(bool fill) { if (fill) IsNull = [1, 2]; } public int Length() => IsNull.Length + _isThere.Length; }
@@ -44,7 +45,7 @@ internal sealed class BeginsByItself : HasABase { private readonly int _times; p
 
 internal sealed class Shown { public int[] IsNull; public Shown() { Look(in IsNull); } private static void Look(in int[] items) => _ = items; public int Length() => IsNull.Length; }
 
-internal sealed class FilledByOut { private readonly int[] _isThere; public FilledByOut(int value) { Fill(out _isThere, value); } private static void Fill(out int[] items, int value) => items = [value]; public int Length() => _isThere.Length; }
+internal sealed class FilledByOut { private readonly int[] _isThereUnseen; public FilledByOut(int value) { Fill(out _isThereUnseen, value); } private static void Fill(out int[] items, int value) => items = [value]; public int Length() => _isThereUnseen.Length; }
 
 [CompilerGenerated]
 internal sealed class WrittenByATool { public int[] IsNull; public int Length() => IsNull.Length; }
@@ -168,17 +169,17 @@ internal sealed class OutOfAnOverride { private readonly int[] _isNull, _isThere
 
 internal sealed class FilledWithNullByOut
 {
-    private readonly int[] _isNull, _isThere;
-    public FilledWithNullByOut(int value) { TryFind(value, out _isNull); FillBehind(out _isThere); }
+    private readonly int[] _isNull, _isThereUnseen;
+    public FilledWithNullByOut(int value) { TryFind(value, out _isNull); FillBehind(out _isThereUnseen); }
     private static bool TryFind(int value, out int[] items) { items = value > 3 ? [value] : null; return items != null; }
     private static void FillBehind(out int[] items) => Fill(out items);
     private static void Fill(out int[] items) => items = [1];
-    public int Length() => _isNull.Length + _isThere.Length;
+    public int Length() => _isNull.Length + _isThereUnseen.Length;
 }
 
 internal sealed class FilledByDotnet { private readonly int[] _isNull; public FilledByDotnet(System.Collections.Generic.Dictionary<int, int[]> all) { all.TryGetValue(1, out _isNull); } public int Length() => _isNull.Length; }
 
-internal sealed class WrittenThroughARef { private int[] _isNull = [1], _isThere = [2]; public void Clear() { Put(ref _isNull, null); Put(ref _isThere); } private static void Put(ref int[] to, int[] items) => to = items; private static void Put(ref int[] to) => to = [3]; public int Length() => _isNull.Length + _isThere.Length; }
+internal sealed class WrittenThroughARef { private int[] _isNull = [1], _isThereUnseen = [2]; public void Clear() { Put(ref _isNull, null); Put(ref _isThereUnseen); } private static void Put(ref int[] to, int[] items) => to = items; private static void Put(ref int[] to) => to = [3]; public int Length() => _isNull.Length + _isThereUnseen.Length; }
 
 internal sealed class WrittenThroughAVariable { private int[] _isNull = [1]; public void Clear() { ref int[] place = ref _isNull; place = null; } public int Length() => _isNull.Length; }
 
@@ -226,10 +227,10 @@ internal sealed class HandedOverInside { private readonly int[] _isThere, _isNul
 
 internal sealed class FilledByAHelper
 {
-    private int[] _isThere, _isThereToo, _isNull;
-    public FilledByAHelper(int size) { Begin(size); _isThereToo = [size]; }
-    private void Begin(int size) { _isThere = new int[size]; if (_isThere.Length > 3) _isNull = _isThere; }
-    public int Length() => _isThere.Length + _isThereToo.Length + _isNull.Length;
+    private int[] _isThereUnseen, _isThereUnseenToo, _isNull;
+    public FilledByAHelper(int size) { Begin(size); _isThereUnseenToo = [size]; }
+    private void Begin(int size) { _isThereUnseen = new int[size]; if (_isThereUnseen.Length > 3) _isNull = _isThereUnseen; }
+    public int Length() => _isThereUnseen.Length + _isThereUnseenToo.Length + _isNull.Length;
 }
 
 internal class Noted { private static readonly List<Noted> s_all = []; protected Noted() { Note(); } private void Note() => s_all.Add(this); public static int Count => s_all.Count; }
@@ -262,10 +263,10 @@ internal abstract class GoneBase { private readonly int _number; protected GoneB
 internal sealed class BeforeItsRates
 {
     public static readonly BeforeItsRates First = new();
-    private static readonly int[] s_isNull = [7, 19], s_isThere = [3];
+    private static readonly int[] s_isNull = [7, 19], s_isThereUnseen = [3];
     private readonly int[] _isNull, _isThere;
     private BeforeItsRates() { _isNull = s_isNull; _isThere = [1]; }
-    public int Length() => _isNull.Length + _isThere.Length + s_isThere.Length;
+    public int Length() => _isNull.Length + _isThere.Length + s_isThereUnseen.Length;
 }
 
 internal sealed class AfterItsRates
@@ -312,7 +313,7 @@ internal sealed class ShownToAStaticMethod { private readonly int[] _isThere, _i
 
 internal sealed class ShownBehindANumber { private readonly int[] _isNull; public int Count { get; } public ShownBehindANumber(bool isAll) { Count = LengthOf(isAll, this); _isNull = [1]; } private static int LengthOf(bool isAll, ShownBehindANumber one) => isAll ? one._isNull.Length : 0; }
 
-internal sealed class OnlyCountedByAStaticMethod { private readonly int[] _isThere; private int _count; public OnlyCountedByAStaticMethod(int value) { Count(this); _isThere = [value]; } private static void Count(OnlyCountedByAStaticMethod one) => one._count++; public int Length() => _isThere.Length + _count; }
+internal sealed class OnlyCountedByAStaticMethod { private readonly int[] _isThereUnseen; private int _count; public OnlyCountedByAStaticMethod(int value) { Count(this); _isThereUnseen = [value]; } private static void Count(OnlyCountedByAStaticMethod one) => one._count++; public int Length() => _isThereUnseen.Length + _count; }
 
 internal sealed class ShownLater { private static int s_seen; private readonly int[] _isNull; public ShownLater(int value) { ShownLater me = null; ref ShownLater place = ref me; me = this; Look(ref place); _isNull = [value]; } private static void Look(ref ShownLater one) => s_seen = one.Length(); public int Length() => _isNull.Length + s_seen; }
 
@@ -332,7 +333,7 @@ internal sealed class AskedAsAnotherType { private readonly object _isThere; pub
 
 internal sealed class CalledBefore { private readonly string _isThere; public int Count { get; } public CalledBefore(string text) { Count = text.IndexOf('.'); _isThere = text; } public int Length() => _isThere.Length; }
 
-internal sealed class FilledInATryWithAFinally { private readonly int[] _isThere; public int Count { get; } public FilledInATryWithAFinally(int value) { try { _isThere = [value]; value = 100 / value; } finally { Count++; } } public int Length() => _isThere.Length; }
+internal sealed class FilledInATryWithAFinally { private readonly int[] _isThereUnseen; public int Count { get; } public FilledInATryWithAFinally(int value) { try { _isThereUnseen = [value]; value = 100 / value; } finally { Count++; } } public int Length() => _isThereUnseen.Length; }
 
 internal sealed class TakenByALocalFunction { private readonly int[] _isThere; public TakenByALocalFunction(int value) { int[] items = [value]; _isThere = Get(); int[] Get() => items; } public int Length() => _isThere.Length; }
 
@@ -399,13 +400,91 @@ internal static class AskedByAnOverride
 internal static class AskedOnOneStaticWay
 {
     private static readonly int s_count;
-    private static readonly int[] s_isNull, s_isThere;
+    private static readonly int[] s_isNull, s_isThereUnseen;
     static AskedOnOneStaticWay()
     {
         if (Environment.ProcessorCount > 3) { s_isNull = [1]; s_count = Count(); }
         else { s_count = Count(); s_isNull = [2]; }
-        s_isThere = [3];
+        s_isThereUnseen = [3];
     }
     private static int Count() => s_isNull.Length;
-    public static int Length() => s_count + s_isThere.Length;
+    public static int Length() => s_count + s_isThereUnseen.Length;
+}
+
+// ---- a write counts only when it is certain that it goes to this field of this object, and has been done when somebody can look ----
+
+internal sealed class FillsAnotherByOut { private int[] _isNull; public FillsAnotherByOut() { _isNull = [1]; } public FillsAnotherByOut(FillsAnotherByOut other) { Fill(out other._isNull); } private static void Fill(out int[] items) => items = [2]; public int Length() => _isNull.Length; }
+
+internal sealed class FillsItselfOrAnother { private int[] _isNull; public FillsItselfOrAnother() { _isNull = [1]; } public FillsItselfOrAnother(FillsItselfOrAnother other) { FillsItselfOrAnother to = other ?? this; to._isNull = [2]; } public int Length() => _isNull.Length; }
+
+internal sealed class FillsOneOfTwo { private int[] _isNull, _isNullToo; public FillsOneOfTwo(bool isFirst) { Fill(out (isFirst ? ref _isNull : ref _isNullToo)); } private static void Fill(out int[] items) => items = [1]; public int Length() => _isNull.Length + _isNullToo.Length; }
+
+internal sealed class TakesFromItself { private readonly int[] _isNull, _isThere; public TakesFromItself(TakesFromItself other) { TakesFromItself from = other ?? this; _isNull = from._isThere; _isThere = [1]; } public int Length() => _isNull.Length + _isThere.Length; }
+
+internal sealed class ShownWhileItIsFilled { private readonly int[] _isNull; public static ShownWhileItIsFilled Last { get; private set; } public ShownWhileItIsFilled(int size) { Fill(out _isNull, this, size); } private static void Fill(out int[] items, ShownWhileItIsFilled one, int size) { Last = one; items = new int[size]; } public int Length() => _isNull.Length; }
+
+internal static class Bell { public static Action Ring { get; set; } = static () => { }; }
+
+internal sealed class FilledBehindABell
+{
+    private static readonly int[] s_isThere, s_isNull;
+    private readonly int[] _isThere, _isNull;
+    static FilledBehindABell() { s_isThere = [1]; Bell.Ring(); s_isNull = [2]; }
+    public FilledBehindABell() { _isThere = s_isThere; _isNull = s_isNull; }
+    public int Length() => _isThere.Length + _isNull.Length;
+}
+
+internal sealed class FilledByACall { private static readonly int[] s_isNull = Filled(); private static int[] Filled() => [1]; public static int Length() => s_isNull.Length; }
+
+internal sealed class ClearedInACondition
+{
+    private readonly int[] _isNull;
+    public ClearedInACondition(int value)
+    {
+        int[] items = [1];
+        try { value = 100 / value; }
+        catch (DivideByZeroException) when (HasAny(items = null)) { throw; }
+        catch (DivideByZeroException) { value = 1; }
+        _isNull = items;
+    }
+    private static bool HasAny(int[] items) => items != null;
+    public int Length() => _isNull.Length;
+}
+
+internal sealed class FilledByItsSetter { private int[] IsThereUnseen { get; set; } public FilledByItsSetter() { IsThereUnseen = [1]; } public int Length() => IsThereUnseen.Length; }
+
+internal interface IClears { static abstract void Clear(ref int[] items); }
+
+internal readonly struct ClearsAll : IClears { public static void Clear(ref int[] items) => items = null; }
+
+internal sealed class ClearedByATypeParameter { private int[] _isNull = [1]; public void Clear<T>() where T : struct, IClears => T.Clear(ref _isNull); public int Length() => _isNull.Length; }
+
+internal static class OfEachType<T> { private static int[] s_isNull; private static readonly int[] s_isThere = [3]; static OfEachType() { if (typeof(T) == typeof(int)) OfEachType<string>.s_isNull = [1]; else s_isNull = [2]; } public static int[] Items => s_isNull; public static int Length() => s_isThere.Length; }
+
+internal sealed class OutOfAnotherType { private readonly int[] _isNull = OfEachType<int>.Items; public int Length() => _isNull.Length; }
+
+internal static class RowByRow { public static IEnumerable<int[]> Rows(int[] first) { yield return first ?? [1]; } }
+
+/// <summary>Each of these finds null in a field that has the name for it, and .NET throws a <c>NullReferenceException</c>.</summary>
+internal static class FoundNull
+{
+    public static int InAnotherObject() => new FillsAnotherByOut(new FillsAnotherByOut()).Length();
+
+    public static int InItselfOrAnother() => new FillsItselfOrAnother(new FillsItselfOrAnother()).Length();
+
+    public static int InTheOtherField() => new FillsOneOfTwo(true).Length();
+
+    public static int InItself() => new TakesFromItself(null).Length();
+
+    public static int WhileItWasFilled() { try { return new ShownWhileItIsFilled(-1).Length(); } catch (OverflowException) { return ShownWhileItIsFilled.Last.Length(); } }
+
+    public static int BehindABell() { FilledBehindABell early = null; Bell.Ring = () => early = new(); _ = new FilledBehindABell(); return early.Length(); }
+
+    public static int BehindACondition() => new ClearedInACondition(0).Length();
+
+    public static int BehindATypeParameter() { var one = new ClearedByATypeParameter(); one.Clear<ClearsAll>(); return one.Length(); }
+
+    public static int InAnotherType() => new OutOfAnotherType().Length();
+
+    public static int BeforeTheFirstRow() { using IEnumerator<int[]> rows = RowByRow.Rows(null).GetEnumerator(); return rows.Current.Length; }
 }

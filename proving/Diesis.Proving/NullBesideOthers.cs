@@ -60,7 +60,7 @@ internal sealed class NullBesideOthers
         /// <summary>It may come from what was read there.</summary>
         WasRead = 8,
 
-        /// <summary>It is a number above 0.</summary>
+        /// <summary>It is a number above 0, and not too large for the length of an array.</summary>
         IsPositive = 16,
 
         /// <summary>It may be a place in any field.</summary>
@@ -151,20 +151,20 @@ internal sealed class NullBesideOthers
         try
         {
             Code read = CodeOf(method, [.. code]);
-            order._mayBeStatic = code.Any(static i => i.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda);
+            order._mayBeStatic = code.Any(static i => i.Operation is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld);
             Value[] known = [.. variables.Select(Known).Concat(Enumerable.Repeat(Other, read.Variables)).Take(read.Variables)];
             if (known.Length > 0 && IsOfClass(method) && !code.Any(static i => CilStack.IsStore(i.Operation) && CilStack.ArgumentOf(i) == 0)) known[0] = known[0] with { Is = known[0].Is | Kinds.IsThis };
             CilType[] types = [.. method.Signature.ParameterTypes, .. locals];
             int first = ArgumentsOf(method) - method.Signature.ParameterTypes.Length;
             for (int i = 0; i < types.Length && first + i < known.Length; i++)
                 if (IsFloat(types[i])) known[first + i] = AsFloat(known[first + i]);
-            bool nullIsInMemory, readIsInMemory;
+            bool nullIsInMemory, readIsInMemory, mayBeStatic;
             do
             {
-                (nullIsInMemory, readIsInMemory) = (order._nullIsInMemory, order._readIsInMemory);
+                (nullIsInMemory, readIsInMemory, mayBeStatic) = (order._nullIsInMemory, order._readIsInMemory, order._mayBeStatic);
                 order.Follow(read, read.At[offset], new State([.. stack.Select(Known)], Numbered(read, known)), Stage.Before, true);
             }
-            while (!order._isUncertain && (nullIsInMemory, readIsInMemory) != (order._nullIsInMemory, order._readIsInMemory));
+            while (!order._isUncertain && (nullIsInMemory, readIsInMemory, mayBeStatic) != (order._nullIsInMemory, order._readIsInMemory, order._mayBeStatic));
         }
         catch (BadImageFormatException)
         {
@@ -355,7 +355,8 @@ internal sealed class NullBesideOthers
             case ILOpCode.Ldnull or ILOpCode.Ldc_i4_0:
                 return Push(new Value(Kinds.Other | Kinds.IsZero), stage);
             case >= ILOpCode.Ldc_i4_1 and <= ILOpCode.Ldc_i4_8:
-            case ILOpCode.Ldc_i4 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i8 when instruction.Operand > 0:
+            // No array can have more elements than that.
+            case ILOpCode.Ldc_i4 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i8 when instruction.Operand is > 0 and <= 0x7FFFFFC7:
                 return Push(new Value(Kinds.Other | Kinds.IsPositive), stage);
             case ILOpCode.Ldobj or ILOpCode.Ldind_ref or (>= ILOpCode.Ldind_i1 and <= ILOpCode.Ldind_r8):
                 return Read(Pop(), null);
@@ -423,11 +424,13 @@ internal sealed class NullBesideOthers
                 _mayBeStatic = true;
                 Field? field = FieldOf(code, instruction);
                 Value there = FromMemory(stage, field);
-                return Push(operation == ILOpCode.Ldsfld && IsOfFloat(field) ? AsFloat(there) : there, stage);
+                if (operation == ILOpCode.Ldsfld && IsOfFloat(field)) there = AsFloat(there);
+                return MayBegin(code.Method, field) ? Fail(there) : Push(there, stage);
             }
             case ILOpCode.Stsfld:
+                _mayBeStatic = true;
                 Keep(Pop());
-                return Show();
+                return MayBegin(code.Method, FieldOf(code, instruction)) ? Fail(null) : Show();
             case ILOpCode.Nop or ILOpCode.Break or ILOpCode.Br or ILOpCode.Br_s or ILOpCode.Constrained or ILOpCode.Readonly or ILOpCode.Tail or ILOpCode.Unaligned or ILOpCode.Volatile:
                 return Go(stage);
             case ILOpCode.Pop or ILOpCode.Switch or ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
@@ -509,13 +512,14 @@ internal sealed class NullBesideOthers
                 variables[to.Variable] = Both(variables[to.Variable], value) with { In = null, Variable = -1, Id = 0, Asks = 0 };
                 return Go(stage);
             }
+            // Nothing could fail since the object was used for the first time. So the write fails, if nothing has before.
+            if (to.IsOfNull && stage != Stage.CouldFail) return [];
             if (value.Has(Kinds.WasRead) && stage == Stage.CouldFail && !to.Has(Kinds.IsNew))
             {
                 if (to.Has(Kinds.Anywhere)) _isUncertain = true;
                 if ((to.In ?? field) is { } written) _written.Add(written);
             }
             Keep(value);
-            if (to.IsOfNull && stage is Stage.Before or Stage.Asked or Stage.HasPlace) return [];
             return Show();
         }
 
@@ -577,6 +581,21 @@ internal sealed class NullBesideOthers
         }
     }
 
+    /// <summary>
+    /// Whether the static constructor of the class can begin at a use of a static field. When it fails, .NET throws a <c>TypeInitializationException</c> there. C# writes one for each class with a value behind a static field. It has begun
+    /// for certain before a static method or a constructor of the same class does, when somebody wrote <c>static C()</c>. Else .NET runs it at a time that it chooses.
+    /// </summary>
+    private static bool MayBegin(CilMethod method, Field? field)
+        => field is not { } known || MayBegin(method, known.Assembly, known.Assembly.Metadata.GetFieldDefinition(known.Handle).GetDeclaringType());
+
+    private static bool MayBegin(CilMethod method, CodeAssembly assembly, TypeDefinitionHandle type)
+    {
+        TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
+        // That of the hidden class for lambdas makes one object and cannot fail.
+        if (!MethodTranslator.HasStaticConstructor(assembly, definition) || LambdaClass.ObjectIn(assembly, type) is not null) return false;
+        return method.Assembly != assembly || method.DeclaringType != type || !(method.IsStatic || method.IsConstructor) || (definition.Attributes & TypeAttributes.BeforeFieldInit) != 0 || definition.GetGenericParameters().Count > 0;
+    }
+
     private static Field? FieldOf(Code code, CilInstruction instruction)
     {
         try
@@ -615,16 +634,22 @@ internal sealed class NullBesideOthers
             if (asked.IsOnlyNull) return [];
             given[0] = asked with { Is = asked.Is & ~Kinds.Null };
         }
+        var after = new List<(Stage, State)>();
+        // The first call of a static method or of a constructor runs the static constructor of the class, and that can fail.
+        if (named is not null && MethodTranslator.MayRunStaticConstructor(named) && MayBegin(code.Method, named.Assembly, named.DeclaringType))
+        {
+            if (AfterFailing(stage) is not { } begun) return after;
+            stage = begun;
+        }
         bool isRead = given.Any(static v => v.Has(Kinds.WasRead)), matters = stage switch
         {
             Stage.Before => given.Any(static v => v.Has(Kinds.Null | Kinds.Place)) || _nullIsInMemory || _isFromWithin,
             Stage.HasRead or Stage.CouldFail => isRead || _readIsInMemory,
             _ => true,
         };
-        var after = new List<(Stage, State)>();
         // Then the call is one thing that can fail, and nothing more. Where it is important whether it can, its code may say that it cannot.
         bool isOneThing = !matters || (named is not null && IsApart(named, isNew, isRead));
-        if (named is not null && NeverFails(named))
+        if (named is not null && (AlwaysGives(named) || AsksOneEnum(code, instruction, named)))
         {
             Add(stage, new Value(Kinds.Other | (isRead ? Kinds.WasRead : 0)));
             return after;
@@ -710,12 +735,44 @@ internal sealed class NullBesideOthers
     }
 
     /// <summary>
-    /// Whether a method of .NET gives something for all that it can be given: those of <c>Math</c> with only <c>float</c> and <c>double</c>, and <c>Enum.HasFlag</c>.
-    /// <c>Clamp</c> wants the limits in their order. <c>HasFlag</c> wants two values of one enum, and has no model for anything else.
+    /// The methods of <c>Math</c> and <c>MathF</c> that give something for all that they can be given, when that is only <c>float</c>s or only <c>double</c>s: they calculate as IEEE 754 says, and give NaN where nothing else fits.
+    /// Everything that is not in this list can fail. <c>Clamp</c> does for limits in the wrong order.
     /// </summary>
-    private static bool NeverFails(CilMethod method)
-        => method is { IsStatic: true, TypeName: "System.Math" or "System.MathF", Name: not "Clamp", Assembly.IsPartOfDotnet: true } && IsFloat(method.Signature.ReturnType) && method.Signature.ParameterTypes.All(IsFloat)
-            || method is { IsStatic: false, TypeName: "System.Enum", Name: "HasFlag", Assembly.IsPartOfDotnet: true };
+    internal static readonly HashSet<string> Calculating =
+    [
+        "Abs", "Acos", "Acosh", "Asin", "Asinh", "Atan", "Atan2", "Atanh", "BitDecrement", "BitIncrement", "Cbrt", "Ceiling", "CopySign", "Cos", "Cosh", "Exp", "Floor", "FusedMultiplyAdd", "IEEERemainder", "Log", "Log10", "Log2",
+        "Max", "MaxMagnitude", "Min", "MinMagnitude", "Pow", "ReciprocalEstimate", "ReciprocalSqrtEstimate", "Round", "Sin", "Sinh", "Sqrt", "Tan", "Tanh", "Truncate",
+    ];
+
+    private static bool AlwaysGives(CilMethod method)
+        => method is { IsStatic: true, TypeName: "System.Math" or "System.MathF", Assembly.IsPartOfDotnet: true } && Calculating.Contains(method.Name) && IsFloat(method.Signature.ReturnType) && method.Signature.ParameterTypes.All(IsFloat);
+
+    /// <summary>
+    /// Whether a call is <c>value.HasFlag(flag)</c> with two values of one enum, and so cannot fail. It throws for null and for a value of another enum. Here both are boxed as the same enum right before the call, with nothing between but a
+    /// number or a variable, and no way leads into the middle of that.
+    /// </summary>
+    private static bool AsksOneEnum(Code code, CilInstruction instruction, CilMethod called)
+    {
+        int at = code.At[instruction.Offset];
+        if (called is not { IsStatic: false, TypeName: "System.Enum", Name: "HasFlag", Assembly.IsPartOfDotnet: true } || at < 3 || instruction.Operation != ILOpCode.Call) return false;
+        if (code.Instructions[(at - 3)..at] is not [{ Operation: ILOpCode.Box } value, var load, { Operation: ILOpCode.Box } flag] || !(load.Operation is >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i8 || IsLoadOfVariable(load))) return false;
+        if (code.Instructions.Any(i => (i.IsBranch ? [(int)i.Operand] : i.Targets ?? []).Any(t => t > value.Offset && t <= instruction.Offset))) return false;
+        return EnumAt(value) is { } one && one.Equals(EnumAt(flag));
+
+        static bool IsLoadOfVariable(CilInstruction one) => !CilStack.IsStore(one.Operation) && one.Operation is not (ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s) && (CilStack.ArgumentOf(one) ?? CilStack.LocalOf(one)) is not null;
+
+        KnownType? EnumAt(CilInstruction box)
+        {
+            try
+            {
+                return KnownType.TryFrom(code.Method.Assembly, CilMethod.TypeAt(code.Method.Assembly, CilStack.TokenOf(box), code.Method.Context)) is { IsEnum: true } type ? type : null;
+            }
+            catch (NotModeledException)
+            {
+                return null;
+            }
+        }
+    }
 
     private static bool IsFloat(CilType type) => type.Is(PrimitiveTypeCode.Single) || type.Is(PrimitiveTypeCode.Double);
 
@@ -758,10 +815,13 @@ internal sealed class NullBesideOthers
 
     /// <summary>
     /// Whether a call of an instance method looks at its object before anything else. Most methods of .NET are followed for that. In a <c>Type</c> this is not needed, and would lead through all of its reflection: the class and its
-    /// base class have no field that could be read late. A virtual method is found by what the object itself says, and for another one .NET asks for null before the call.
+    /// base class have no field that could be read late. A virtual method is found by what the object itself says, and for another one .NET asks for null before the call. <c>Array.CopyTo</c> and <c>List.ToArray</c> lead to code that the
+    /// runtime has in itself. They only read the object, and what was read never comes back into it.
     /// </summary>
     private bool LooksAtObjectFirst(CilMethod method)
-        => !method.IsStatic && method.Assembly.IsPartOfDotnet && method.TypeName is "System.Type" or "System.Reflection.MemberInfo" && InTheirOwnWay(method).All(static m => m.Assembly.IsPartOfDotnet);
+        => !method.IsStatic && method.Assembly.IsPartOfDotnet
+            && ((method.Assembly.NameOf(method.DeclaringType), method.Name) is ("System.Array", "CopyTo") or ("System.Collections.Generic.List`1", "ToArray")
+                || (method.TypeName is "System.Type" or "System.Reflection.MemberInfo" && InTheirOwnWay(method).All(static m => m.Assembly.IsPartOfDotnet)));
 
     /// <summary>The method that a call names, or null when that cannot be told.</summary>
     private static CilMethod? MethodOf(Code code, CilInstruction instruction)

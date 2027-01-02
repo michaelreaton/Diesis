@@ -36,13 +36,10 @@ internal sealed partial class NullsInOldCode
     /// <summary>The methods that may give back a null of their own.</summary>
     private readonly HashSet<MethodDefinitionHandle> _giveNull = [];
 
-    /// <summary>The arguments that are places into which a method may write null.</summary>
-    private readonly Dictionary<MethodDefinitionHandle, ulong> _writeNull = [];
-
     /// <summary>The arguments that are there whenever a method ends, since it has asked for them or used them.</summary>
     private readonly Dictionary<MethodDefinitionHandle, ulong> _checked = [];
 
-    /// <summary>What a constructor does with its object before it ends, and a method that it calls.</summary>
+    /// <summary>What a constructor does with its object before it ends, for one of a class below.</summary>
     private readonly Dictionary<MethodDefinitionHandle, UseOfObject> _uses = [];
 
     /// <summary>Whether .NET runs code for an object of a type when nobody has it any more, also when its constructor did not come to its end.</summary>
@@ -52,8 +49,8 @@ internal sealed partial class NullsInOldCode
     private readonly Dictionary<EntityHandle, (FieldDefinitionHandle? Own, bool MayBeNull, bool IsStatic)> _fields = [];
     private readonly Dictionary<(EntityHandle Token, bool IsVirtual), CalledMethod> _called = [];
 
-    /// <summary>Which arguments of a method can be null, and which are places.</summary>
-    private readonly Dictionary<MethodDefinitionHandle, (ulong CanBeNull, ulong Places)> _shapes = [];
+    /// <summary>Which arguments of a method can be null.</summary>
+    private readonly Dictionary<MethodDefinitionHandle, ulong> _canBeNull = [];
 
     /// <summary>Whether a method has an end. One that only throws has none.</summary>
     private readonly Dictionary<MethodDefinitionHandle, bool> _ends = [];
@@ -62,12 +59,11 @@ internal sealed partial class NullsInOldCode
     private enum FieldSort { Value, Reference, TypeParameter, NeverNull }
 
     [Flags]
-    private enum Kinds { None = 0, MayBeNull = 1, IsNull = 2, IsThis = 4, MayBeThis = 8, IsPlace = 16, SaysThere = 32 }
+    private enum Kinds { None = 0, MayBeNull = 1, IsNull = 2, IsThis = 4, MayBeThis = 8, SaysThere = 16 }
 
     /// <summary>What a value is.</summary>
     /// <param name="Is">
-    /// Whether it may be null for another reason than that an argument is; whether it is null for certain; whether it is the object of the method, or may be it; whether it is the place of a field and not what is in it; and for an answer, whether it is
-    /// yes when the other value is there.
+    /// Whether it may be null for another reason than that an argument is; whether it is null for certain; whether it is the object of the method, or may be it; and for an answer, whether it is yes when the other value is there.
     /// </param>
     /// <param name="Id">Where it comes from, which is the same for all copies: the number of an argument, or behind these the place of an instruction. -1 when it can come from several.</param>
     /// <param name="Arguments">The arguments that it can be, one bit for each. The last bit stands for all from the 64th on.</param>
@@ -78,14 +74,14 @@ internal sealed partial class NullsInOldCode
     {
         public bool IsNull => (Is & Kinds.IsNull) != 0;
         public bool IsThis => (Is & Kinds.IsThis) != 0;
-        public bool IsPlace => (Is & Kinds.IsPlace) != 0;
+        public bool MayBeThis => (Is & Kinds.MayBeThis) != 0;
         public bool SaysThere => (Is & Kinds.SaysThere) != 0;
     }
 
     /// <summary>What is known before an instruction.</summary>
     /// <param name="Stack">The values on the stack.</param>
     /// <param name="Variables">The arguments, and behind them the local variables.</param>
-    /// <param name="Written">In a constructor, the fields that it has written on every way up to there.</param>
+    /// <param name="Written">In a constructor, the fields of its own object, or of its own class, that it has written itself on every way up to there.</param>
     /// <param name="Checked">The arguments that are there on every way up to there.</param>
     private sealed record State(List<Value> Stack, Value[] Variables, ImmutableHashSet<FieldDefinitionHandle> Written, ulong Checked);
 
@@ -98,43 +94,54 @@ internal sealed partial class NullsInOldCode
     /// <param name="Outside">The method when it is a constructor of another assembly.</param>
     private sealed record CalledMethod(MethodDefinitionHandle? Own, bool IsCertain, bool MayGiveNull, FieldDefinitionHandle? Gives, Question Asks, TypeDefinitionHandle? IsConstructorOf, CilMethod? Outside);
 
-    /// <param name="IsOut">Whether code that is not known can see the object: a method lays it somewhere, hands it on, or calls an override.</param>
-    /// <param name="Read">The fields of the object that it reads without having written them before.</param>
-    /// <param name="Written">Those that it has written on each way to its end.</param>
+    /// <param name="IsOut">Whether other code can see the object: the constructor lays it somewhere, hands it on, or calls a method of it.</param>
+    /// <param name="Read">The fields of the object that it reads.</param>
     /// <param name="CanFail">Whether an exception can come before its end.</param>
-    private sealed record UseOfObject(bool IsOut, ImmutableHashSet<FieldDefinitionHandle> Read, ImmutableHashSet<FieldDefinitionHandle> Written, bool CanFail);
+    private sealed record UseOfObject(bool IsOut, ImmutableHashSet<FieldDefinitionHandle> Read, bool CanFail);
 
-    private static readonly UseOfObject NothingKnown = new(true, [], [], true);
+    private static readonly UseOfObject NothingKnown = new(true, [], true);
 
-    /// <summary>What a walk through a method is for: to find the fields that may be null, to find the arguments that it has checked at its end, what it does with its own object, or the arguments about which it asks.</summary>
+    /// <summary>What a walk through a method is for: to find the fields that may be null, to find the arguments that it has checked at its end, what a constructor does with its object, or the arguments about which it asks.</summary>
     private enum Aim { Fields, Checks, Object, Questions }
 
-    private enum Question { None, IsNull, MustBeThere, AreEqual, AreNotEqual }
+    private enum Question
+    {
+        None,
+        IsNull,
+        MustBeThere,
+        AreEqual,
+        AreNotEqual,
+
+        /// <summary>Whether two are equal, for a comparer. One of a program can say anything, so nothing is known from its answer.</summary>
+        AreEqualForAComparer,
+
+        /// <summary>What the code of a function asks.</summary>
+        WhatItRuns,
+    }
 
     public NullsInOldCode(CodeAssembly assembly) => (_assembly, _metadata, _hasFriends) = (assembly, assembly.Metadata, CodeTypes.HasFriends(assembly));
 
     private static ulong BitOf(int argument) => 1UL << Math.Min(argument, 63);
 
-    /// <summary>The fields of an assembly that may be null.</summary>
-    public static HashSet<FieldDefinitionHandle> FieldsOf(CodeAssembly assembly)
+    /// <summary>The fields of the assembly that may be null. All methods are looked at for that, once and in their order in the file, and what is known of a method afterwards does not depend on who asked first.</summary>
+    public HashSet<FieldDefinitionHandle> Fields => field ??= FindFields();
+
+    private HashSet<FieldDefinitionHandle> FindFields()
     {
-        NullsInOldCode nulls = assembly.Nulls;
-        foreach (TypeDefinitionHandle type in assembly.Metadata.TypeDefinitions) nulls.Begin(type);
-        foreach (MethodDefinitionHandle method in assembly.Metadata.MethodDefinitions) nulls.Open(method);
+        foreach (TypeDefinitionHandle type in _metadata.TypeDefinitions) Begin(type);
+        foreach (MethodDefinitionHandle method in _metadata.MethodDefinitions) Open(method);
         try
         {
-            nulls.LookAtAll();
-            nulls.FindReadTooEarly();
-            nulls.LookAtAll();
+            LookAtAll();
         }
         catch (Exception problem) when (IsUnreadable(problem))
         {
             // There is code that not even says what it names.
-            nulls._found.UnionWith(nulls._sorts.Where(static f => f.Value == FieldSort.Reference).Select(static f => f.Key));
+            _found.UnionWith(_sorts.Where(static f => f.Value == FieldSort.Reference).Select(static f => f.Key));
         }
         // One type argument with null says nothing about the others: a `Pair<Item>` has none because there is a `Pair<Item?>`.
-        nulls._found.RemoveWhere(f => nulls._sorts[f] == FieldSort.TypeParameter);
-        return nulls._found;
+        _found.RemoveWhere(f => _sorts[f] == FieldSort.TypeParameter);
+        return _found;
     }
 
     private void LookAtAll()
@@ -159,10 +166,9 @@ internal sealed partial class NullsInOldCode
     private void Distrust(MethodDefinitionHandle method)
     {
         foreach (CilInstruction instruction in CilCode.Read(_assembly.BodyAt(_metadata.GetMethodDefinition(method).RelativeVirtualAddress).GetILReader(), ""))
-            if (instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Ldtoken)
+            if (instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Ldtoken or ILOpCode.Jmp)
                 LetGo(CilStack.TokenOf(instruction));
         if (!_giveNull.Add(method)) return;
-        _writeNull[method] = ulong.MaxValue;
         OpenAll(_callers.GetValueOrDefault(method));
         // One that is called by a constructor is handed its object.
         if (!CilMethod.IsNamedByTheRuntime(_metadata.GetMethodDefinition(method))) return;
@@ -193,8 +199,9 @@ internal sealed partial class NullsInOldCode
             _sorts.Add(field, sort == FieldSort.Reference && said == 1 ? FieldSort.NeverNull : sort);
             if (sort == FieldSort.Value) continue;
             bool isStatic = (definition.Attributes & FieldAttributes.Static) != 0;
-            // A struct is there without a constructor, with null in all of its fields. So is what a static field has before something writes it, which for `[ThreadStatic]` is so in each thread but one.
-            if (said == 2 || isOfPlaces || ((isStruct || isNeverFilled) && !isStatic) || _assembly.ReachesField(_metadata.GetString(definition.Name)) || (isStatic && (!hasInitializer || _assembly.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")))
+            // A struct is there without a constructor, with null in all of its fields. So is what a static field has before something writes it, which for `[ThreadStatic]` is so in each thread but one, and what `Current` of a method with
+            // `yield` gives before the first element.
+            if (said == 2 || _metadata.StringComparer.Equals(definition.Name, "<>2__current") || isOfPlaces || ((isStruct || isNeverFilled) && !isStatic) || _assembly.ReachesField(_metadata.GetString(definition.Name)) || (isStatic && (!hasInitializer || _assembly.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")))
                 || (isSeen && (definition.Attributes & FieldAttributes.InitOnly) == 0 && IsOpenTo((int)(definition.Attributes & FieldAttributes.FieldAccessMask)))) Find(field);
         }
     }
@@ -333,7 +340,7 @@ internal sealed partial class NullsInOldCode
             // For a static one of an interface, the type says which code runs.
             bool isCertain = (!key.Item2 && !(method.IsStatic && (definition.Attributes & MethodAttributes.Virtual) != 0)) || (definition.Attributes & MethodAttributes.Virtual) == 0 || (definition.Attributes & MethodAttributes.Final) != 0 || (_metadata.GetTypeDefinition(type).Attributes & TypeAttributes.Sealed) != 0;
             bool hasCode = definition.RelativeVirtualAddress != 0;
-            known = new CalledMethod(method.Handle, isCertain && hasCode, !(isCertain && hasCode) && !isPromised, _assembly.FieldGivenBy(method.Handle), Question.None,
+            known = new CalledMethod(method.Handle, isCertain && hasCode, !(isCertain && hasCode) && !isPromised, _assembly.FieldGivenBy(method.Handle), hasCode ? Question.None : QuestionOf(method, definition),
                 CilMethod.IsNamedByTheRuntime(definition) && !method.IsStatic ? type : null, null);
         }
         _called.Add(key, known);
@@ -386,19 +393,17 @@ internal sealed partial class NullsInOldCode
         return _metadata.GetString(token.Kind == HandleKind.MethodDefinition ? _metadata.GetMethodDefinition((MethodDefinitionHandle)token).Name : _metadata.GetMemberReference((MemberReferenceHandle)token).Name);
     }
 
-    private (ulong CanBeNull, ulong Places) ShapeOf(MethodDefinitionHandle handle)
+    private ulong CanBeNullAt(MethodDefinitionHandle handle)
     {
-        if (_shapes.TryGetValue(handle, out (ulong, ulong) known)) return known;
+        if (_canBeNull.TryGetValue(handle, out ulong known)) return known;
         MethodDefinition method = _metadata.GetMethodDefinition(handle);
-        (ulong canBeNull, ulong places) = (0, 0);
         int number = (method.Attributes & MethodAttributes.Static) != 0 ? 0 : 1;
         foreach (CilType type in method.DecodeSignature(_assembly.Types, CilContext.None).ParameterTypes)
         {
-            if (type.IsPlace) places |= BitOf(number);
-            else if (type.IsReference || type.Kind == CilTypeKind.Other || type.Is(PrimitiveTypeCode.String) || type.Is(PrimitiveTypeCode.Object)) canBeNull |= BitOf(number);
+            if (!type.IsPlace && (type.IsReference || type.Kind == CilTypeKind.Other || type.Is(PrimitiveTypeCode.String) || type.Is(PrimitiveTypeCode.Object))) known |= BitOf(number);
             number++;
         }
-        _shapes.Add(handle, known = (canBeNull, places));
+        _canBeNull.Add(handle, known);
         return known;
     }
 
@@ -421,8 +426,11 @@ internal sealed partial class NullsInOldCode
     /// <summary>What a method of .NET asks. A type of the program can have the name of one of .NET, and its method can ask for something else.</summary>
     private static Question QuestionOf(CilMethod method, MethodDefinition definition)
     {
-        if (!method.IsStatic || method.Assembly.Name != "System.Private.CoreLib") return Question.None;
-        return (method.Assembly.NameOf(definition.GetDeclaringType()), method.Name) switch
+        if (method.Name == "Invoke" && CodeTypes.IsDelegate(method.Assembly, method.DeclaringType)) return Question.WhatItRuns;
+        if (method.Assembly.Name != "System.Private.CoreLib") return Question.None;
+        string type = method.Assembly.NameOf(definition.GetDeclaringType());
+        if (!method.IsStatic) return type is "System.Collections.Generic.EqualityComparer`1" or "System.Collections.Generic.IEqualityComparer`1" && method.Name == "Equals" ? Question.AreEqualForAComparer : Question.None;
+        return (type, method.Name) switch
         {
             ("System.String", "IsNullOrEmpty" or "IsNullOrWhiteSpace") => Question.IsNull,
             ("System.ArgumentNullException", "ThrowIfNull") or ("System.ArgumentException", "ThrowIfNullOrEmpty" or "ThrowIfNullOrWhiteSpace") => Question.MustBeThere,
@@ -443,7 +451,7 @@ internal sealed partial class NullsInOldCode
         return _checked[method];
     }
 
-    /// <summary>What a method does with the object on which it is called, while the constructor of that one still runs. For a static one, that is its first argument.</summary>
+    /// <summary>What a constructor does with the object, for one of a class below that calls it.</summary>
     private UseOfObject UseIn(MethodDefinitionHandle method)
     {
         if (_uses.TryGetValue(method, out UseOfObject? known)) return known;
@@ -460,7 +468,7 @@ internal sealed partial class NullsInOldCode
         try
         {
             UseOfObject use = constructor.Assembly.Nulls.UseIn(constructor.Handle);
-            return new UseOfObject(use.IsOut, [], [], use.CanFail);
+            return new UseOfObject(use.IsOut, [], use.CanFail);
         }
         catch (Exception problem) when (IsUnreadable(problem))
         {
@@ -569,11 +577,10 @@ internal sealed partial class NullsInOldCode
         /// <summary>For <see cref="Aim.Object"/>, what is known of the object.</summary>
         private bool _isOut, _canFail;
         private ImmutableHashSet<FieldDefinitionHandle> _read = [];
-        private ImmutableHashSet<FieldDefinitionHandle>? _writtenAtEnd;
 
         /// <summary>The arguments that are there at each end, and those that may be null at the beginning.</summary>
         private ulong _checkedAtEnd = ulong.MaxValue, _maybe;
-        private readonly (ulong CanBeNull, ulong Places) _shape = nulls.ShapeOf(handle);
+        private readonly ulong _canBeNull = nulls.CanBeNullAt(handle);
 
         /// <summary>For a constructor, the fields that it has to fill. Null for every other method.</summary>
         private ImmutableHashSet<FieldDefinitionHandle>? _toWrite;
@@ -588,9 +595,8 @@ internal sealed partial class NullsInOldCode
             // Nobody can run a method without code. No compiler makes one.
             if (_code.Count == 0) return;
             _isStatic = (_method.Attributes & MethodAttributes.Static) != 0;
-            if (aim == Aim.Fields) nulls.NoteSteps(handle, _code);
-            // The object with the variables of a lambda gets them from the method that makes it, right behind its constructor.
-            if (aim == Aim.Fields && CilMethod.IsNamedByTheRuntime(_method) && (_isStatic || !nulls._assembly.HasHiddenName(_method.GetDeclaringType())))
+            // The object with the variables of a lambda gets them from the method that makes it, right behind its constructor. And the one without variables is made by a static constructor that does nothing else.
+            if (aim == Aim.Fields && CilMethod.IsNamedByTheRuntime(_method) && !nulls._assembly.HasHiddenName(_method.GetDeclaringType()))
                 _toWrite = [.. nulls._metadata.GetTypeDefinition(_method.GetDeclaringType()).GetFields().Where(f => nulls._sorts[f] is FieldSort.Reference or FieldSort.TypeParameter && !nulls._found.Contains(f) && ((nulls._metadata.GetFieldDefinition(f).Attributes & FieldAttributes.Static) != 0) == _isStatic)];
             _hasFinalizer = _toWrite is not null && !_isStatic && nulls.HasFinalizer(_method.GetDeclaringType());
             _arguments = Math.Max(SignatureOf(nulls._assembly, _method).Parameters + (_isStatic ? 0 : 1), _code.Max(static i => CilStack.ArgumentOf(i) ?? -1) + 1);
@@ -604,15 +610,14 @@ internal sealed partial class NullsInOldCode
                 if (aim == Aim.Fields && instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj && nulls.MethodAt(instruction).Own is { } own) Note(nulls._callers, own, handle);
             }
             foreach (ExceptionRegion region in _regions) _meets.Add(region.TryOffset);
-            _maybe = (nulls._given.GetValueOrDefault(handle) | FromOutside()) & _shape.CanBeNull;
+            _maybe = (nulls._given.GetValueOrDefault(handle) | FromOutside()) & _canBeNull;
             var variables = new Value[_arguments + _code.Max(static i => CilStack.LocalOf(i) ?? -1) + 1];
             for (int i = 0; i < variables.Length; i++)
-                variables[i] = i == 0 && (!_isStatic || aim == Aim.Object) ? new Value(Kinds.IsThis | Kinds.MayBeThis, 0, 0, -1, -1, NoFields) : i < _arguments ? new Value(Kinds.None, i, BitOf(i) & (_shape.CanBeNull | _shape.Places), -1, -1, NoFields) : new Value(Kinds.MayBeNull, -1, 0, -1, -1, NoFields);
+                variables[i] = i == 0 && !_isStatic ? new Value(Kinds.IsThis | Kinds.MayBeThis, 0, 0, -1, -1, NoFields) : i < _arguments ? new Value(Kinds.None, i, BitOf(i) & _canBeNull, -1, -1, NoFields) : new Value(Kinds.MayBeNull, -1, 0, -1, -1, NoFields);
             Come(_code[0].Offset, new State([], variables, NoFields, 0));
             while (_ways.TryPop(out int at)) Follow(at);
-            if (_early.Count > 0) nulls._early[handle] = _early;
             if (aim == Aim.Checks) nulls._checked[handle] = _checkedAtEnd;
-            if (aim == Aim.Object) nulls._uses[handle] = new UseOfObject(_isOut, _read, _writtenAtEnd ?? NoFields, _canFail);
+            if (aim == Aim.Object) nulls._uses[handle] = new UseOfObject(_isOut, _read, _canFail);
             if (aim == Aim.Questions) nulls._questions[handle] = new QuestionsOfMethod(_asked, _askedFields, _handed);
         }
 
@@ -669,7 +674,7 @@ internal sealed partial class NullsInOldCode
 
         private static Value Both(Value one, Value other, ref bool hasChanged)
         {
-            Kinds kinds = ((one.Is | other.Is) & (Kinds.MayBeNull | Kinds.IsPlace | Kinds.MayBeThis)) | (one.Is & other.Is & (Kinds.IsNull | Kinds.IsThis | Kinds.SaysThere));
+            Kinds kinds = ((one.Is | other.Is) & (Kinds.MayBeNull | Kinds.MayBeThis)) | (one.Is & other.Is & (Kinds.IsNull | Kinds.IsThis | Kinds.SaysThere));
             int id = one.Id == other.Id ? one.Id : -1, asks = one.Asks == other.Asks && one.SaysThere == other.SaysThere ? one.Asks : -1, inner = one.Inner == other.Inner ? one.Inner : -1;
             ulong arguments = one.Arguments | other.Arguments;
             ImmutableHashSet<FieldDefinitionHandle> fields = one.Fields.Union(other.Fields);
@@ -678,17 +683,22 @@ internal sealed partial class NullsInOldCode
             return new Value(kinds, id, arguments, asks, inner, fields);
         }
 
-        /// <summary>An exception can come at each instruction of a <c>try</c> block. So a handler gets the variables as they are at any of them.</summary>
+        /// <summary>
+        /// An exception can come at each instruction of a <c>try</c> block. So a handler gets the variables as they are at any of them. And what the condition behind <c>when</c> has done to them stays so when it says no: for the next
+        /// <c>catch</c>, for one further out, and for a <c>finally</c> further in, which runs when all conditions have been asked. So every handler of the method gets that.
+        /// </summary>
         private void Handle(int offset, State state)
         {
+            bool isInCondition = _regions.Any(r => IsCondition(r, offset));
             foreach (ExceptionRegion region in _regions)
             {
-                bool isCondition = region.Kind == ExceptionRegionKind.Filter && offset >= region.FilterOffset && offset < region.HandlerOffset;
-                if (!isCondition && !IsIn(offset, region.TryOffset, region.TryLength)) continue;
-                int handler = region.Kind == ExceptionRegionKind.Filter && !isCondition ? region.FilterOffset : region.HandlerOffset;
+                if (!isInCondition && !IsIn(offset, region.TryOffset, region.TryLength)) continue;
+                int handler = region.Kind == ExceptionRegionKind.Filter && !IsCondition(region, offset) ? region.FilterOffset : region.HandlerOffset;
                 if (handler != offset) Come(handler, state with { Stack = region.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter ? [new Value(Kinds.None, -1, 0, -1, -1, NoFields)] : [] });
             }
         }
+
+        private static bool IsCondition(ExceptionRegion region, int offset) => region.Kind == ExceptionRegionKind.Filter && offset >= region.FilterOffset && offset < region.HandlerOffset;
 
         /// <summary>Whether a <c>finally</c> runs when a way leaves a <c>try</c>. Then the way goes on where the last one of them ends, with what they have put into the variables.</summary>
         private bool LeavesByFinally(int offset, int target, State state)
@@ -710,7 +720,10 @@ internal sealed partial class NullsInOldCode
                 var end = new State([], [.. state.Variables], state.Written, state.Checked);
                 bool hasChanged = false;
                 if (_finished.TryGetValue(i, out State? known))
+                {
                     for (int k = 0; k < end.Variables.Length; k++) end.Variables[k] = Both(known.Variables[k], end.Variables[k], ref hasChanged);
+                    end = end with { Written = known.Written.Intersect(end.Written), Checked = known.Checked & end.Checked };
+                }
                 _finished[i] = end;
                 foreach (((int region, int target), (ImmutableHashSet<FieldDefinitionHandle> written, ulong there)) in _left.ToArray())
                     if (region == i) Come(target, end with { Written = end.Written.Union(written), Checked = end.Checked | there });
@@ -768,19 +781,13 @@ internal sealed partial class NullsInOldCode
         private void End(CilInstruction instruction, State state)
         {
             _checkedAtEnd &= instruction.Operation == ILOpCode.Ret ? state.Checked : 0;
-            if (aim == Aim.Object)
-            {
-                _writtenAtEnd = _writtenAtEnd?.Intersect(state.Written) ?? state.Written;
-                // The one that called gets the object under another name.
-                if (instruction.Operation == ILOpCode.Jmp || (state.Stack is [.., var given] && (given.Is & Kinds.MayBeThis) != 0)) _isOut = true;
-            }
+            if (instruction.Operation == ILOpCode.Jmp) _isOut = true;
             if (aim != Aim.Fields) return;
             // What a method gives that runs in the place of this one is not known here.
             if (instruction.Operation == ILOpCode.Jmp) throw new BadImageFormatException();
             if (_isStatic && _toWrite is not null) foreach (FieldDefinitionHandle field in _toWrite.Except(state.Written)) nulls.Find(field);
             ShowEmpty(state);
             if (state.Stack is not [.., var result]) return;
-            if (result.IsPlace) WriteNull(result);
             bool isNew = (result.Is & Kinds.MayBeNull) != 0 && nulls._giveNull.Add(handle);
             ulong known = nulls._giveArguments.GetValueOrDefault(handle);
             if ((result.Arguments & ~known) != 0) nulls._giveArguments[handle] = known | result.Arguments;
@@ -799,7 +806,6 @@ internal sealed partial class NullsInOldCode
         {
             if (id < 0) return;
             int other = -1;
-            ulong places = _shape.Places;
             for (int i = 0; i < state.Stack.Count; i++) state.Stack[i] = There(state.Stack[i]);
             for (int i = 0; i < state.Variables.Length; i++) state.Variables[i] = There(state.Variables[i]);
             if (id < Math.Min(_arguments, 63)) state = state with { Checked = state.Checked | BitOf(id) };
@@ -809,32 +815,14 @@ internal sealed partial class NullsInOldCode
             {
                 if (value.Id != id) return value;
                 if (value.Inner >= 0) other = value.Inner;
-                return value with { Is = value.Is & ~Kinds.MayBeNull, Arguments = value.Arguments & places };
+                return value with { Is = value.Is & ~Kinds.MayBeNull, Arguments = 0 };
             }
         }
 
-        /// <summary>A place to which something writes that may be null.</summary>
-        private void WriteNull(Value place)
-        {
-            if (aim != Aim.Fields) return;
-            if (place.IsPlace) foreach (FieldDefinitionHandle field in place.Fields) nulls.Find(field);
-            ulong known = nulls._writeNull.GetValueOrDefault(handle), more = place.Arguments & _shape.Places & ~known;
-            if (more == 0) return;
-            nulls._writeNull[handle] = known | more;
-            nulls.OpenAll(nulls._callers.GetValueOrDefault(handle));
-        }
-
-        /// <summary>A value goes where it is not followed. If it is a place, anything can be written there, and an object in its constructor can be looked at before its fields are filled.</summary>
-        private void LetGo(Value value, State state)
-        {
-            WriteNull(value);
-            Show(value, state);
-        }
-
-        /// <summary>Code that is not followed can see a value.</summary>
+        /// <summary>Other code can see a value. If it is the object of a constructor, or may be it, that code can look at it before its fields are filled.</summary>
         private void Show(Value value, State state)
         {
-            if ((value.Is & Kinds.MayBeThis) == 0) return;
+            if (!value.MayBeThis) return;
             _isOut = true;
             ShowEmpty(state);
         }
@@ -848,26 +836,21 @@ internal sealed partial class NullsInOldCode
             if (!state.Written.Contains(OfBase)) foreach (TypeDefinitionHandle above in nulls.Above(_method.GetDeclaringType())) nulls.FindAll(above);
         }
 
-        /// <summary>A field of the object is read.</summary>
-        private void Read(Value from, FieldDefinitionHandle field, State state)
-        {
-            if (aim == Aim.Object && (from.Is & Kinds.MayBeThis) != 0 && !(from.IsThis && state.Written.Contains(field))) _read = _read.Add(field);
-        }
-
-        /// <summary>A method of the object is called while the constructor runs, or the constructor of its base class.</summary>
+        /// <summary>The constructor of the base class is called, or another one of the class itself.</summary>
         private void Use(CalledMethod called, UseOfObject use, ref State state)
         {
             _isOut |= use.IsOut;
-            _read = _read.Union(use.Read.Except(state.Written));
+            _read = _read.Union(use.Read);
             // Another constructor of the class fills the object itself, and is looked at by itself.
-            bool isOfSameClass = called.IsConstructorOf == _method.GetDeclaringType();
-            if (!isOfSameClass)
+            if (called.IsConstructorOf == _method.GetDeclaringType())
             {
-                if (use.CanFail) Fail(state);
-                if (use.IsOut) ShowEmpty(state);
-                if (_toWrite is not null) foreach (FieldDefinitionHandle field in use.Read.Intersect(_toWrite).Except(state.Written)) nulls.Find(field);
+                _canFail |= use.CanFail;
+                if (_toWrite is not null) state = state with { Written = state.Written.Union(_toWrite) };
+                return;
             }
-            state = state with { Written = state.Written.Union(isOfSameClass && _toWrite is not null ? _toWrite : use.Written) };
+            if (use.CanFail) Fail(state);
+            if (use.IsOut) ShowEmpty(state);
+            if (_toWrite is not null) foreach (FieldDefinitionHandle field in use.Read.Intersect(_toWrite).Except(state.Written)) nulls.Find(field);
         }
 
         /// <summary>An exception can come. Then .NET still runs the finalizer, on the object as it is now.</summary>
@@ -879,7 +862,6 @@ internal sealed partial class NullsInOldCode
 
         private void Ask(Value value)
         {
-            if (value.IsPlace) return;
             if (aim == Aim.Fields) foreach (FieldDefinitionHandle field in value.Fields) nulls.Find(field);
             if (aim == Aim.Questions) NoteQuestion(value);
         }
@@ -931,6 +913,7 @@ internal sealed partial class NullsInOldCode
                 case ILOpCode.Box:
                 {
                     Value value = Pop();
+                    Show(value, state);
                     // That of an `int?` or of a type parameter can be null.
                     stack.Add(nulls.IsStruct(CilStack.TokenOf(instruction)) ? New(Kinds.None) : New(Kinds.MayBeNull) with { Fields = value.Fields, Arguments = value.Arguments, Inner = value.Id });
                     return true;
@@ -938,20 +921,20 @@ internal sealed partial class NullsInOldCode
                 case ILOpCode.Isinst:
                 {
                     Value value = Pop();
-                    LetGo(value, state);
+                    Show(value, state);
                     stack.Add(New(Kinds.MayBeNull) with { Inner = value.Id });
                     return true;
                 }
                 case ILOpCode.Ldfld or ILOpCode.Ldsfld:
                 {
                     (FieldDefinitionHandle? own, bool mayBeNull, bool isStatic) = nulls.FieldAt(instruction);
-                    bool isOfThis = false;
+                    bool mayBeOfThis = _isStatic;
                     if (instruction.Operation == ILOpCode.Ldfld)
                     {
                         Value from = Pop();
                         if (!isStatic) Know(from, ref state);
-                        isOfThis = from.IsThis;
-                        if (own is { } known) Read(from, known, state);
+                        mayBeOfThis = from.MayBeThis;
+                        if (mayBeOfThis && own is { } known) _read = _read.Add(known);
                     }
                     if (own is not { } field)
                     {
@@ -959,18 +942,18 @@ internal sealed partial class NullsInOldCode
                         return true;
                     }
                     if (aim == Aim.Fields && nulls._sorts[field] is FieldSort.Reference or FieldSort.TypeParameter) Note(nulls._readers, field, handle);
-                    // A constructor can read what it has not filled yet.
-                    bool isEmpty = _toWrite is not null && (isOfThis || _isStatic) && _toWrite.Contains(field) && !state.Written.Contains(field);
+                    // A constructor can read what it has not filled yet. What may be its object counts as it.
+                    bool isEmpty = _toWrite is not null && mayBeOfThis && _toWrite.Contains(field) && !state.Written.Contains(field);
                     stack.Add(New(isEmpty || nulls._found.Contains(field) ? Kinds.MayBeNull : Kinds.None) with { Fields = [field] });
                     return true;
                 }
                 case ILOpCode.Ldflda or ILOpCode.Ldsflda:
                 {
                     FieldDefinitionHandle? own = nulls.FieldAt(instruction).Own;
-                    if (instruction.Operation == ILOpCode.Ldflda && Pop() is var from && own is { } read) Read(from, read, state);
-                    Value place = New(Kinds.None);
-                    if (aim == Aim.Fields && own is { } field && nulls._sorts[field] != FieldSort.Value) place = place with { Is = Kinds.IsPlace, Fields = [field] };
-                    stack.Add(place);
+                    if (instruction.Operation == ILOpCode.Ldflda && Pop().MayBeThis && own is { } read) _read = _read.Add(read);
+                    // Whoever has the place of a field can write there, and nobody follows where it goes.
+                    if (aim == Aim.Fields && own is { } field) nulls.Find(field);
+                    stack.Add(New(Kinds.None));
                     return true;
                 }
                 case ILOpCode.Stfld or ILOpCode.Stsfld:
@@ -984,22 +967,20 @@ internal sealed partial class NullsInOldCode
                         if (!isStatic) Know(into, ref state);
                         isOfThis = into.IsThis;
                     }
-                    LetGo(value, state);
+                    Show(value, state);
                     if (own is not { } field) return true;
                     if (aim == Aim.Fields && MayBeNull(value)) nulls.Find(field);
                     if (aim == Aim.Questions) NoteHandedOver(value, field);
-                    if ((_toWrite is not null || aim == Aim.Object) && (isOfThis || (_isStatic && isStatic))) state = state with { Written = state.Written.Add(field) };
+                    // Only what goes to this object counts for certain, and with other type arguments a class has other static fields.
+                    if (_toWrite is not null && (_isStatic ? isStatic && nulls.IsOfThisClass(instruction, _method) : isOfThis)) state = state with { Written = state.Written.Add(field) };
                     return true;
                 }
                 case ILOpCode.Stind_ref or ILOpCode.Stobj:
-                {
-                    Value value = Pop(), place = Pop();
-                    LetGo(value, state);
-                    if (MayBeNull(value)) WriteNull(place);
+                    Show(Pop(), state);
+                    Pop();
                     return true;
-                }
                 case ILOpCode.Initobj:
-                    WriteNull(Pop());
+                    Pop();
                     return true;
                 case ILOpCode.Ldind_ref or ILOpCode.Ldobj:
                     Pop();
@@ -1050,7 +1031,7 @@ internal sealed partial class NullsInOldCode
                     return Call(instruction, at, ref state);
             }
             (int takes, int puts) = instruction.Operation == ILOpCode.Calli ? ByPointer(instruction) : CilStack.Of(nulls._assembly, instruction);
-            for (int i = 0; i < takes; i++) LetGo(Pop(), state);
+            for (int i = 0; i < takes; i++) Show(Pop(), state);
             for (int i = 0; i < puts; i++) stack.Add(New(instruction.Operation == ILOpCode.Calli ? Kinds.MayBeNull : Kinds.None));
             return true;
 
@@ -1126,17 +1107,10 @@ internal sealed partial class NullsInOldCode
             for (int i = 0; i < given.Count; i++)
             {
                 if (MayBeNull(given[i])) maybe |= BitOf(i + first);
-                // A method that is called on what is in a place does not write there.
-                if (i == 0 && isOnType) continue;
-                bool isCertain = called is { Own: not null, IsCertain: true };
-                if (!isCertain || (nulls._writeNull.GetValueOrDefault(called.Own!.Value) & BitOf(i + first)) != 0) WriteNull(given[i]);
-                if (_toWrite is not null && given[i].IsPlace && called.Own is { } to && IsOut(to, i + first)) state = state with { Written = state.Written.Union(given[i].Fields) };
                 if (aim == Aim.Questions && called.Own is { } other) NoteHandedOver(given[i], other, i + first);
-                if ((given[i].Is & Kinds.MayBeThis) == 0) continue;
-                if (i > 0 || isNew || !given[i].IsThis || (aim != Aim.Object && _toWrite is null)) LetGo(given[i], state);
-                else if (isCertain) use = nulls.UseIn(called.Own!.Value);
-                else if (called.Outside is { } constructor && IsBaseConstructor(instruction)) use = UseInBase(constructor);
-                else LetGo(given[i], state);
+                // Of all that a constructor calls, only the one of its base class is looked at, and another one of its own. Any other method counts as one that looks at the object and fills nothing.
+                if (i > 0 || !given[i].IsThis || !IsBaseConstructor(instruction)) Show(given[i], state);
+                else use = called is { Own: { } constructor, IsCertain: true } ? nulls.UseIn(constructor) : called.Outside is { } outside ? UseInBase(outside) : NothingKnown;
             }
             // What the constructor of the base class leaves empty when it fails, it says itself.
             if (given is [{ IsThis: true }, ..] && IsBaseConstructor(instruction)) state = state with { Written = state.Written.Add(OfBase) };
@@ -1166,6 +1140,14 @@ internal sealed partial class NullsInOldCode
                     break;
                 case Question.AreEqual or Question.AreNotEqual when given.Count == 2:
                     answer = Compare(given[0], given[1], called.Asks == Question.AreEqual);
+                    break;
+                case Question.AreEqualForAComparer when given.Count == 3:
+                    Compare(given[1], given[2], true);
+                    break;
+                // It may be one of the lambdas that the method makes.
+                case Question.WhatItRuns when aim == Aim.Questions:
+                    foreach (MethodDefinitionHandle code in _code.Where(static i => i.Operation == ILOpCode.Ldftn).Select(i => nulls.MethodAt(i).Own).OfType<MethodDefinitionHandle>())
+                        for (int i = 1; i < given.Count; i++) NoteHandedOver(given[i], code, (nulls._metadata.GetMethodDefinition(code).Attributes & MethodAttributes.Static) != 0 ? i - 1 : i);
                     break;
             }
             if (puts == 0) return true;
@@ -1200,13 +1182,6 @@ internal sealed partial class NullsInOldCode
             if (!nulls._ends.TryGetValue(called, out bool hasEnd))
                 nulls._ends.Add(called, hasEnd = CilCode.Read(nulls._assembly.BodyAt(nulls._metadata.GetMethodDefinition(called).RelativeVirtualAddress).GetILReader(), "").Any(static i => i.Operation is ILOpCode.Ret or ILOpCode.Jmp));
             return !hasEnd;
-        }
-
-        private bool IsOut(MethodDefinitionHandle called, int argument)
-        {
-            MethodDefinition method = nulls._metadata.GetMethodDefinition(called);
-            int number = argument + ((method.Attributes & MethodAttributes.Static) != 0 ? 1 : 0);
-            return method.GetParameters().Select(nulls._metadata.GetParameter).Any(p => p.SequenceNumber == number && (p.Attributes & ParameterAttributes.Out) != 0);
         }
     }
 }

@@ -41,6 +41,8 @@ internal sealed partial class NullsInOldCode
     private ulong AskedBy(MethodDefinitionHandle method)
     {
         if (_askedBy.TryGetValue(method, out ulong known)) return known;
+        // What a method gives back is known when all of them have been looked at.
+        _ = Fields;
         // All methods that can get an argument of this one. What is found here is only kept for this one: for the others there can be more.
         var all = new List<MethodDefinitionHandle> { method };
         var seen = new HashSet<MethodDefinitionHandle>(all);
@@ -116,7 +118,7 @@ internal sealed partial class NullsInOldCode
 
         private void NoteQuestion(Value value)
         {
-            _asked |= value.Arguments & _shape.CanBeNull;
+            _asked |= value.Arguments & _canBeNull;
             _askedFields = _askedFields.Union(value.Fields);
         }
 
@@ -126,7 +128,7 @@ internal sealed partial class NullsInOldCode
 
         private void NoteHandedOver(Value value, MethodDefinitionHandle? method, int number, FieldDefinitionHandle? field)
         {
-            var gift = new Gift(value.Arguments & _shape.CanBeNull, OfLambdas(value), method, number, field);
+            var gift = new Gift(value.Arguments & _canBeNull, OfLambdas(value), method, number, field);
             if (gift.Arguments != 0 || gift.Fields.Count > 0) _handed.Add(gift);
         }
 

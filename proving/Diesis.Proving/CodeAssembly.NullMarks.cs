@@ -19,7 +19,7 @@ internal sealed partial class CodeAssembly
     private const string AllowNull = "System.Diagnostics.CodeAnalysis.AllowNullAttribute", MaybeNull = "System.Diagnostics.CodeAnalysis.MaybeNullAttribute";
 
     /// <summary>What C# says about null in a field.</summary>
-    public int NullMarkOf(FieldDefinitionHandle field) => SaidOfNull(field) is var said && said == 0 && FieldsThatAreNull.Contains(field) ? 2 : said;
+    public int NullMarkOf(FieldDefinitionHandle field) => SaidOfNull(field) is var said && said == 0 && Nulls.Fields.Contains(field) ? 2 : said;
 
     /// <summary>The same without a look at what the code does.</summary>
     public int SaidOfNull(FieldDefinitionHandle field)
@@ -30,9 +30,6 @@ internal sealed partial class CodeAssembly
         if (HasAttribute(attributes, MaybeNull) || HasAttribute(attributes, AllowNull) || MayBeNullBehind(definition, field)) return 2;
         return MarkIn(attributes, "System.Runtime.CompilerServices.NullableAttribute") ?? MarkAround(definition.GetDeclaringType(), IsSeen((int)(definition.Attributes & FieldAttributes.FieldAccessMask)));
     }
-
-    /// <summary>Those of which <see cref="NullsInOldCode"/> finds that they are null at some time.</summary>
-    private HashSet<FieldDefinitionHandle> FieldsThatAreNull => field ??= NullsInOldCode.FieldsOf(this);
 
     /// <summary>What the code of the assembly says about null.</summary>
     public NullsInOldCode Nulls => field ??= new NullsInOldCode(this);

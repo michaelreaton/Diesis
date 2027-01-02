@@ -111,13 +111,13 @@ public class CompiledCodeTests
     private const string WideBools = "Diesis.Samples.WideBools";
 
     /// <summary>Uses of an object that is null, where it is certain which exception comes. The models of two of them have a condition.</summary>
-    private const string OneFailure = "Diesis.Samples.OneFailure";
+    private const string OneFailure = "Diesis.Samples.OneFailure", OneFailureOfReals = "Diesis.Samples.OneFailureOfReals";
 
     /// <summary>Structs that are filled field by field. The model of a method that reads one such struct and fills another has a condition.</summary>
     private const string Filled = "Diesis.Samples.FieldByField";
     private const string FilledWithReals = "Diesis.Samples.FieldByFieldOfReals";
 
-    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or OneFailure or Filled or FilledWithReals;
+    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or OneFailure or OneFailureOfReals or Filled or FilledWithReals;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
     private const string Bits = "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits";
@@ -259,6 +259,8 @@ public class CompiledCodeTests
     [InlineData(WideBools, false, 400, 4200)]
     [InlineData(OneFailure, true, 400, 5000)]
     [InlineData(OneFailure, false, 400, 5000)]
+    [InlineData(OneFailureOfReals, true, 400, 2000)]
+    [InlineData(OneFailureOfReals, false, 400, 2000)]
     [InlineData(Filled, true, 400, 7000)]
     [InlineData(Filled, false, 400, 7000)]
     [InlineData(FilledWithReals, true, 1000, 1500)]

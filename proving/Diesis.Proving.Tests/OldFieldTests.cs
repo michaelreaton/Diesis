@@ -26,23 +26,102 @@ public class OldFieldTests
         CodeAssembly samples = library.Open(CompiledCodeSupport.Samples(optimized));
         MetadataReader metadata = samples.Metadata;
         var wrong = new List<string>();
-        int found = 0, there = 0;
+        int found = 0, there = 0, unseen = 0;
         foreach (TypeDefinitionHandle type in metadata.TypeDefinitions.Where(t => samples.NameOf(t).StartsWith("Diesis.Samples.OldFields.", StringComparison.Ordinal)))
         {
             foreach (FieldDefinitionHandle field in metadata.GetTypeDefinition(type).GetFields())
             {
                 string name = CodeTypes.NameOf(metadata.GetString(metadata.GetFieldDefinition(field).Name)).TrimStart('_');
                 if (name.StartsWith("s_", StringComparison.Ordinal)) name = name[2..];
-                bool? expected = name.Equals("IsNull", StringComparison.OrdinalIgnoreCase) || name == "isNullToo" ? true : name.Equals("IsThere", StringComparison.OrdinalIgnoreCase) || name is "isThereToo" or "IsThereForAll" ? false : null;
+                // It is there, and the code does not show it well enough.
+                bool isUnseen = name.Equals("IsThereUnseen", StringComparison.OrdinalIgnoreCase) || name == "isThereUnseenToo";
+                bool? expected = isUnseen || name.Equals("IsNull", StringComparison.OrdinalIgnoreCase) || name == "isNullToo" ? true : name.Equals("IsThere", StringComparison.OrdinalIgnoreCase) || name is "isThereToo" or "IsThereForAll" ? false : null;
                 if (expected is not { } isNull || samples.NameOf(type).EndsWith(".NumbersOnly", StringComparison.Ordinal)) continue;
-                if (isNull) found++;
+                if (isUnseen) unseen++;
+                else if (isNull) found++;
                 else there++;
                 if (samples.NullMarkOf(field) != (isNull ? 2 : 0)) wrong.Add($"{samples.NameOf(type)}.{name}: {samples.NullMarkOf(field)}");
             }
         }
         Assert.Empty(wrong);
-        Assert.Equal((97, 64), (found, there));
+        Assert.Equal((110, 59, 10), (found, there, unseen));
     }
+
+    /// <summary>What .NET does where no reason is left. Each of these methods comes upon null in a field with the name for it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void In_dotnet_null_is_found_in_these_fields(bool optimized)
+    {
+        Type found = CompiledCodeSupport.LoadCopy(LoadedCopies.New("old-fields"), CompiledCodeSupport.Samples(optimized)).GetType("Diesis.Samples.OldFields.FoundNull", throwOnError: true)!;
+        MethodInfo[] methods = found.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly);
+        Assert.Equal(10, methods.Length);
+        Assert.All(methods, static method => Assert.IsType<NullReferenceException>(Assert.Throws<TargetInvocationException>(() => method.Invoke(null, null)).InnerException));
+    }
+
+    /// <summary>The object behind <c>yield</c> has nothing in <c>Current</c> before the first element.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_a_method_with_yield_gives_first_is_null(bool optimized)
+    {
+        using CodeLibrary library = CodeLibrary.Beside(CompiledCodeSupport.Samples(optimized));
+        CodeAssembly samples = library.Open(CompiledCodeSupport.Samples(optimized));
+        FieldDefinitionHandle current = samples.Metadata.TypeDefinitions.Where(t => samples.NameOf(t).StartsWith("Diesis.Samples.OldFields.RowByRow.", StringComparison.Ordinal)).SelectMany(t => samples.Metadata.GetTypeDefinition(t).GetFields())
+            .Single(f => samples.Metadata.GetString(samples.Metadata.GetFieldDefinition(f).Name) == "<>2__current");
+        Assert.Equal(2, samples.NullMarkOf(current));
+    }
+
+    /// <summary>No compiler writes these. A <c>finally</c> has two ends, and the field is filled before one of them. And a method goes on as another one with <c>jmp</c>, which gets its arguments.</summary>
+    [Theory]
+    [InlineData("one end", false)]
+    [InlineData("two ends, the first one without", true)]
+    [InlineData("two ends, the last one without", true)]
+    [InlineData("jmp", true)]
+    public void A_field_that_is_filled_on_one_way_only_may_be_null_in_written_code_too(string what, bool isNull)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            TwinTypesTests.Save(folder, "Ended", module =>
+            {
+                TypeBuilder shelf = module.DefineType("Shelf", TypeAttributes.Public);
+                FieldBuilder name = shelf.DefineField("_name", typeof(string), FieldAttributes.Private);
+                ConstructorBuilder made = shelf.DefineConstructor(MethodAttributes.Private, CallingConventions.HasThis, [typeof(bool)]);
+                ILGenerator code = made.GetILGenerator();
+                object[] fill = [OpCodes.Ldarg_0, (OpCodes.Ldstr, "none"), (OpCodes.Stfld, name)];
+                Label other = code.DefineLabel();
+                HandWrittenCodeTests.Write(code, [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!)]);
+                code.BeginExceptionBlock();
+                code.BeginFinallyBlock();
+                HandWrittenCodeTests.Write(code, what switch
+                {
+                    "two ends, the first one without" => [OpCodes.Ldarg_1, (OpCodes.Brtrue, other), OpCodes.Endfinally, other, .. fill],
+                    "two ends, the last one without" => [OpCodes.Ldarg_1, (OpCodes.Brfalse, other), .. fill, OpCodes.Endfinally, other],
+                    _ => fill,
+                });
+                code.EndExceptionBlock();
+                code.Emit(OpCodes.Ret);
+                MethodBuilder length = shelf.DefineMethod("Length", MethodAttributes.Public, typeof(int), []);
+                HandWrittenCodeTests.Write(length.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Ldfld, name), (OpCodes.Callvirt, typeof(string).GetProperty("Length")!.GetMethod!), OpCodes.Ret]);
+                MethodBuilder keep = shelf.DefineMethod("Keep", MethodAttributes.Private | MethodAttributes.Static, typeof(void), [shelf, typeof(string)]);
+                HandWrittenCodeTests.Write(keep.GetILGenerator(), [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, name), OpCodes.Ret]);
+                MethodBuilder set = shelf.DefineMethod("Set", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [shelf, typeof(string)]);
+                HandWrittenCodeTests.Write(set.GetILGenerator(), what == "jmp" ? [(OpCodes.Jmp, keep)] : [OpCodes.Ldarg_0, (OpCodes.Ldstr, "other"), (OpCodes.Call, keep), OpCodes.Ret]);
+                MethodBuilder test = shelf.DefineMethod("Try", MethodAttributes.Public | MethodAttributes.Static, typeof(int), []);
+                object[] then = what == "jmp" ? [OpCodes.Dup, OpCodes.Ldnull, (OpCodes.Call, set)] : [];
+                HandWrittenCodeTests.Write(test.GetILGenerator(), [OpCodes.Ldc_I4_0, (OpCodes.Newobj, made), .. then, (OpCodes.Call, length), OpCodes.Ret]);
+                shelf.CreateType();
+            });
+            using CodeLibrary library = TwinTypesTests.Open(folder, "Ended");
+            CodeAssembly read = library.Open(Path.Combine(folder, "Ended.dll"));
+            Assert.True(read.TryFindType("Shelf", out TypeDefinitionHandle type));
+            Assert.Equal(isNull ? 2 : 0, read.NullMarkOf(read.Metadata.GetTypeDefinition(type).GetFields().Single()));
+            TwinTypesTests.InDotnet(folder, "Ended", assembly =>
+            {
+                MethodInfo test = assembly.GetType("Shelf")!.GetMethod("Try")!;
+                if (isNull) Assert.IsType<NullReferenceException>(Assert.Throws<TargetInvocationException>(() => test.Invoke(null, null)).InnerException);
+                else Assert.Equal(4, test.Invoke(null, null));
+            });
+        });
 
     /// <summary>An <c>[UnsafeAccessor]</c> writes to a private field, or calls a private constructor with null, and no instruction names the one or the other.</summary>
     [Theory]
@@ -113,7 +192,20 @@ public class OldFieldTests
             }
         }
         Assert.Empty(wrong);
-        Assert.Equal((29, 11), (asked, taken));
+        Assert.Equal((33, 15), (asked, taken));
+    }
+
+    /// <summary>Here the answer needs to know what another method gives back. It is the same when nobody has asked about a field before, or about another method.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_a_method_asks_does_not_depend_on_what_was_asked_before(bool optimized)
+    {
+        using CodeLibrary library = CodeLibrary.Beside(CompiledCodeSupport.Samples(optimized));
+        CodeAssembly samples = library.Open(CompiledCodeSupport.Samples(optimized));
+        Assert.True(samples.TryFindType("Diesis.Samples.OldParameters.MoreQuestions", out TypeDefinitionHandle type));
+        MethodDefinitionHandle method = samples.Metadata.GetTypeDefinition(type).GetMethods().Single(m => samples.Metadata.GetString(samples.Metadata.GetMethodDefinition(m).Name) == "BehindAnother");
+        Assert.True(samples.Nulls.Asks(method, 0));
     }
 
     /// <summary>The case for null stands in the model, and only where the code asks.</summary>

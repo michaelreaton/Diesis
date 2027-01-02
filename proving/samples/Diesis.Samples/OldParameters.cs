@@ -47,7 +47,7 @@ internal static class Questions
     public static int ThroughAVariable(int[] asked, int[] taken) { int[] one = taken; if (taken.Length > 2) one = asked; return one == null ? -1 : one.Length; }
 }
 
-/// <summary>The same for methods that have no model for another reason, or not the same one in Debug and Release.</summary>
+/// <summary>The same for methods that have no model for another reason, or not the same one in Debug and Release, or of which only the question is tested.</summary>
 internal static class MoreQuestions
 {
     public static int Number(string asked) => asked switch { "one" => 1, "two" => 2, "three" => 3, "four" => 4, "five" => 5, "six" => 6, "seven" => 7, _ => 0 };
@@ -71,6 +71,20 @@ internal static class MoreQuestions
     public static bool IsAnother(int[] taken) { int[] other = Questions.Same([1]); return other == null || other == taken; }
 
     public static bool IsPlace(ref int[] taken) => taken == null;
+
+    public static bool IsPlaceToRead(in int[] taken) => taken == null;
+
+    public static int BehindAnother(int[] asked) => Questions.Same(asked) == null ? -1 : 1;
+
+    public static int ByALambda(int[] taken, int[] asked) { Func<int[], int[], int> length = static (one, other) => other == null ? -1 : one.Length; return length(taken, asked); }
+
+    public static int ByAComparer(Name asked) => EqualityComparer<Name>.Default.Equals(asked, null) ? 1 : 2;
+
+    public static int ComparedWithAnother(Name taken, Name takenToo) => EqualityComparer<Name>.Default.Equals(taken, takenToo) ? 1 : 2;
+
+    public static int ByAnyComparer(IEqualityComparer<Name> taken, Name asked) => taken.Equals(asked, null) ? 1 : 2;
+
+    internal sealed record Name(int Number);
 }
 
 internal sealed class Kept

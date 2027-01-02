@@ -116,6 +116,29 @@ internal sealed class OldAttic
 }
 #nullable restore
 
+/// <summary>Its static constructor can fail. Then .NET throws a <c>TypeInitializationException</c> where the class is used first.</summary>
+internal sealed class Opening
+{
+    public static readonly int Hour;
+    public static int Changes;
+    static Opening() { Hour = 9 / Environment.TickCount; }
+    public static int Later() => 10;
+    private readonly int _hour = 8;
+    public int Sooner() => _hour;
+}
+
+/// <summary>The same for a class with an initializer. C# writes the static constructor.</summary>
+internal static class Closing
+{
+    public static readonly int Hour = 17 / Environment.TickCount;
+}
+
+/// <summary>Two values of any enum. <c>HasFlag</c> throws when they are of two.</summary>
+internal sealed class Kinds(Enum first, Enum second)
+{
+    public readonly Enum First = first, Second = second;
+}
+
 /// <summary>An object is null, and something behind it can fail, too. Which of the two exceptions comes is not certain: on x64, .NET may throw the one of the right side first, although C# reads the left side first.</summary>
 internal static class TwoFailures
 {
@@ -190,6 +213,16 @@ internal static class TwoFailures
     public static void WithoutMarks(OldAttic attic, int[] by, int i) { attic.Chest.Count += by[i]; }
     public static void WritesNoneInAnotherMethod(int count, int[] by, int i) { Chest? chest = count > 5 ? new Chest(count) : null; chest!.Count = CountOfOne(count) + by[i]; }
     public static void TakesTheLimitedValue(Scales? scales, double by) { scales!.Weight = Math.Clamp(scales.Weight, 0, by); }
+    public static void AddsAStaticNumber(Attic attic) { attic.Chest!.Count += Opening.Hour; }
+    public static void AddsWhileAStaticNumberIsWritten(Attic attic) { int count = attic.Chest!.Count; Opening.Changes = 3; attic.Chest.Count = count + 1; }
+    public static void AddsWhatIsInTheStaticPlace(Attic attic) { int count = attic.Chest!.Count; ref int changes = ref Opening.Changes; attic.Chest.Count = count + changes; }
+    public static void AddsAnInitializedNumber(Attic attic) { attic.Chest!.Count += Closing.Hour; }
+    public static void WritesAStaticNumberIntoAStruct(Attic attic) { attic.Chest!.Corner.X = Opening.Hour; }
+    public static void WritesAStaticNumberThroughAReference(Attic attic) { ref int place = ref attic.Chest!.Count; place = Opening.Hour; }
+    public static void AddsWhatAStaticMethodGives(Attic attic) { attic.Chest!.Count += Opening.Later(); }
+    public static void AddsWhatANewObjectGives(Attic attic) { attic.Chest!.Count += new Opening().Sooner(); }
+    public static void AsksForTheFlagOfAnyEnum(Attic attic, Kinds kinds) { if (attic.Chest == null) attic.Chest!.Corner.X = kinds.First.HasFlag(kinds.Second) ? 1 : 0; }
+    public static void AddsTheLengthOfAnArrayThatIsTooLarge(Attic attic) { attic.Chest!.Count += new int[int.MaxValue].Length; }
     public static int CallsItself(int count, int by) { Chest? chest = count > 5 ? new Chest(count) : null; if (count > 0) chest!.Count = CallsItself(count - 1, by) + 10 / by; return chest!.Count; }
 }
 
@@ -230,6 +263,7 @@ internal static class OneFailure
     public static void AddsToItsOwn(Attic attic, int[] by, int i) { attic.Floor = CountIn(attic) + by[i]; }
     public static void AddsANumberToWhatItsPropertyHas(Attic attic, int value) { attic.Count += value; }
     public static void AfterAQuestion(Attic attic, int[] by, int i) { if (attic.Chest is { } chest) chest.Count += by[i]; }
+    public static void AsksBeforeALoop(Attic attic, int[] by) { if (attic.Chest is not { } chest) return; for (int i = 0; i < by.Length; i++) chest.Count += by[i]; }
     public static void AsksATeller(Attic attic, Teller teller, int[] by, int i) { attic.Chest!.Count = teller.CountOf(attic.Chest) + by[i]; }
     public static void AfterAQuestionInAMethod(Attic attic, int[] by, int i) { AddIfAny(attic.Chest, by, i); }
     public static void AfterAnAnswerThatIsKept(Attic attic, int[] by, int i) { AddIfItWasThere(attic.Chest, by, i); }
@@ -239,15 +273,33 @@ internal static class OneFailure
     public static int ReadsTheNameOfAType(bool isThere, int[] by, int i) { Type? type = isThere ? typeof(int) : null; return type!.Name.Length + by[i]; }
     public static void WritesTheNameOfAType(Attic attic, bool isThere, int[] by, int i) { Type? type = isThere ? typeof(int) : null; attic.Chest!.Count = type!.Name.Length + by[i]; }
     public static bool AsksAType(bool isThere, int[] by, int i) { Type? type = isThere ? typeof(Corner) : null; return type!.IsValueType && by[i] > 0; }
+    public static int MakesAnotherOne(Attic attic, int[] by, int i) => new Chest(attic.Chest!.Count + by[i]).Count;
+    public static int ReadsWithASpan(Attic attic, int[] by, int i) { ReadOnlySpan<int> row = by; return CountIn(attic) + row[i]; }
+    // For every number it ends soon, since a test runs it.
+    public static int CallsItselfWithoutNull(int count, int by) => (count & 7) == 0 ? typeof(int).Name.Length : CallsItselfWithoutNull((count & 7) - 1, by) + typeof(int).Name.Length / by;
+}
+
+/// <summary>The same with numbers that have a point.</summary>
+internal static class OneFailureOfReals
+{
     public static void HalvesAsADouble(Attic attic) { attic.Chest!.Count = (int)(attic.Chest.Count / 2.0); }
     public static void DividesAsADouble(Attic attic, double by) { attic.Chest!.Count = (int)(attic.Chest.Count / by); }
     public static void DividesADouble(Scales? scales, double by) { scales!.Weight /= by; }
     public static void DividesByADouble(Scales? scales, Scales by) { scales!.Weight = 1 / by.Weight / scales.Weight; }
     public static void DividesInAMethod(Scales? scales, double by) { scales!.Share(-by * 2); }
-    public static int MakesAnotherOne(Attic attic, int[] by, int i) => new Chest(attic.Chest!.Count + by[i]).Count;
-    public static int ReadsWithASpan(Attic attic, int[] by, int i) { ReadOnlySpan<int> row = by; return CountIn(attic) + row[i]; }
     public static void TakesTheAbsoluteValue(Scales? scales, double by) { scales!.Weight = Math.Abs(scales.Weight - by); }
-    public static int CallsItselfWithoutNull(int count, int by) => count <= 0 ? typeof(int).Name.Length : CallsItselfWithoutNull(count - 1, by) + typeof(int).Name.Length / by;
+}
+
+/// <summary>
+/// An object is null, or it is certain that it is not, and nothing else can come before the <c>NullReferenceException</c>. All of these are right, and Diesis refuses them: it does not keep what it knows of the field of an object in a loop, which
+/// objects are others than the one that is null, and what has happened first.
+/// </summary>
+internal static class RefusedAllTheSame
+{
+    public static void AddsInALoopBehindAQuestion(Attic attic, int[] by) { if (attic.Chest == null) return; for (int i = 0; i < by.Length; i++) attic.Chest.Count += by[i]; }
+    public static void MakesTheNextOne(Attic attic, int[] by, int i) { attic.Chest = new Chest(1) { Least = attic.Chest!.Least + by[i] }; }
+    public static int WritesAnotherFieldAndReadsIt(Attic attic, int[] by, int i) { int count = attic.Chest!.Count; attic.Chest.Least = count + by[i]; return attic.Chest.Least; }
+    public static void WritesIntoOneThatIsThere(Chest? chest, Chest other, int[] by, int i) { other.Count = chest!.Count + by[i]; }
 }
 
 /// <summary>
@@ -282,6 +334,13 @@ internal static class Questions
     public static void OpenChangesByReference(Chest first, Chest? none, int[] by, int i) { none!.Count = OfTheChanged(first, none) + by[i]; }
     public static void OpenHasATypeOfTheProgram(Attic attic, Type? none, int[] by, int i) { attic.Floor = PartsOf(none) + by[i]; }
 
+    public static void OpenIsInAStaticFieldByThen(Chest? none, int[] by, int i) { Look(none); s_kept = none; AddToTheKept(by, i); }
+    public static void CertainIsNoStaticField(Chest? none, int[] by, int i) { Look(none); AddToNone(by, i); }
+
+    private static Chest? s_kept;
+    private static void Look(Chest? chest) { _ = chest!.Least; }
+    private static void AddToTheKept(int[] by, int i) { s_kept!.Count += by[i]; }
+    private static void AddToNone(int[] by, int i) { by[0] += by[i]; }
     private static int PartsOf(Type? type) => type!.Namespace!.Length;
     private static int TakeFrom(Desk desk, Chest? chest, int[] by, int i) => desk.Take(chest, by, i);
     private static int TakeFrom(Larder larder, Chest? chest, int[] by, int i) => larder.Take(chest, by, i);

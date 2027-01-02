@@ -3459,7 +3459,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a call of the method can be what runs the static constructor of its type. In a type without the mark for "any time before the first field" it can, except on an object of a class: it has run before that was made.</summary>
-    private static bool MayRunStaticConstructor(CilMethod method)
+    internal static bool MayRunStaticConstructor(CilMethod method)
     {
         if (!method.IsStatic && !method.IsConstructor && !CodeTypes.IsStruct(method.Assembly, method.DeclaringType)) return false;
         TypeDefinition type = method.Assembly.Metadata.GetTypeDefinition(method.DeclaringType);
