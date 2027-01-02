@@ -462,9 +462,14 @@ internal static partial class WhoDecidesSamples
         public virtual IShape Make() => new Triangle();
     }
 
-    public sealed class MadeInside(Maker maker)
+    private sealed class Steady : IInner
     {
-        private readonly IShape _shape = Of(maker);
+        public IShape Make() => new Triangle();
+    }
+
+    public sealed class MadeInside(Maker? maker)
+    {
+        private readonly IShape _shape = maker is null ? Of(new Steady()) : Of(maker);
 
         private static IShape Of(IInner inner) => inner.Make();
 
