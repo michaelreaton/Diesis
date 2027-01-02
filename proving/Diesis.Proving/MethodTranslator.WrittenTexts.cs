@@ -153,7 +153,7 @@ internal sealed partial class MethodTranslator
     /// <summary>Stores a part in such an array. Its length and the place of the part stand in the code, so nothing can fail. One of which nothing is known goes in as the empty text, and then nothing is known of the whole.</summary>
     private bool IsStoredAsPart(ModelValue value, CodeState state)
     {
-        if (state.Stack.Count < 2 || state.Stack[^2].Place is not { Path.IsEmpty: true } place || !_arraysOfParts.Contains(place.Variable) || state.Variable(place.Variable) is not { } array || !state.Stack[^1].IsLiteral) return false;
+        if (state.Stack.Count < 2 || state.Stack[^2].Place is not { Path.IsEmpty: true } place || !_arraysOfParts.Contains(place.Variable) || state.Variable(place.Variable) is not { } array || !state.Stack[^1].IsLiteral || state.Stack[^1].Type != ModelType.Bits32) return false;
         ModelValue whole = array;
         while (whole.Operation == ModelOperation.SetElement) whole = whole.Arguments[0];
         if (whole.Operation != ModelOperation.NewArray || !whole.Arguments[0].IsLiteral || state.Stack[^1].Literal >= whole.Arguments[0].Literal) return false;

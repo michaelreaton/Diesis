@@ -771,6 +771,8 @@ public class CompiledCodeTests
     [InlineData("AfterLoop", "a method that calls itself in a loop or after one")]
     [InlineData("InTry", "a method that calls itself in a try block")]
     [InlineData("OfText", "a method that calls itself with a place, an array or an object")]
+    [InlineData("OfObject", "a method that calls itself with a place, an array or an object")]
+    [InlineData("OfAnotherObject", "a method that calls itself with a place, an array or an object")]
     [InlineData("CaughtAround", "a call that can fail in a try block")]
     public void What_a_model_cannot_say_about_a_method_that_calls_itself_is_refused_by_name(string method, string construct)
     {

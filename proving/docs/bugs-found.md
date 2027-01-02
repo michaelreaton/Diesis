@@ -3,7 +3,7 @@
 What the search for bugs in public .NET libraries with Diesis has found so far. Each line links to the public report, which has a small
 example. We repeated each bug in the running library, in its newest version of that day, before reporting it.
 
-So far there are 21 reports. Nine are repaired, six of them in a version that is out, and one more is confirmed. For three of the other eleven, somebody has
+So far there are 21 reports. Nine are repaired, six of them in a version that is out, and one more is confirmed. For four of the other eleven, somebody has
 proposed a repair. We tried each repair that is out with the example of its report and with many other inputs, and found nothing wrong any more.
 
 **State** says what the maintainers have answered: *open* means that nobody has confirmed the report yet, *confirmed* that a maintainer
@@ -49,7 +49,7 @@ Diesis did not find them: for several of these methods it has no model.
 | NodaMoney | [Splitting an amount gives very unequal shares, and the last one can be negative](https://github.com/RemyDuijkeren/NodaMoney/issues/126) | 27 Dec 2026 | open. A [repair](https://github.com/RemyDuijkeren/NodaMoney/pull/128) is proposed |
 | NodaMoney | [A currency that is not registered ends the program with a stack overflow](https://github.com/RemyDuijkeren/NodaMoney/issues/127) | 27 Dec 2026 | open |
 | Math.NET Numerics | [The variance of an `int[]` overflows for ordinary values](https://github.com/mathnet/mathnet-numerics/issues/1177) | 27 Dec 2026 | open. A [repair](https://github.com/mathnet/mathnet-numerics/pull/1180) is proposed |
-| Qowaiv | [An age is wrong by a year around some birthdays when a leap year is involved](https://github.com/Qowaiv/Qowaiv/issues/832) | 27 Dec 2026 | open |
+| Qowaiv | [An age is wrong by a year around some birthdays when a leap year is involved](https://github.com/Qowaiv/Qowaiv/issues/832) | 27 Dec 2026 | open. A [repair](https://github.com/Qowaiv/Qowaiv/pull/840) is proposed |
 | EWSoftware.PDI | [Days in January before week 1 are counted as week 1](https://github.com/EWSoftware/PDI/issues/28) | 27 Dec 2026 | [released](https://github.com/EWSoftware/PDI/releases/tag/v2026.12.28.0) in 2026.12.28 the next day |
 | DateTimeExtensions | [Some public holidays of Ireland, Turkey and Britain count as working days](https://github.com/joaomatossilva/DateTimeExtensions/issues/297) | 27 Dec 2026 | open. Repairs are proposed for [Turkey](https://github.com/joaomatossilva/DateTimeExtensions/pull/298) and [Ireland](https://github.com/joaomatossilva/DateTimeExtensions/pull/299) |
 | DNTPersianUtils.Core | [The question for the last day of a month is always answered with no](https://github.com/VahidN/DNTPersianUtils.Core/issues/121) | 27 Dec 2026 | [released](https://www.nuget.org/packages/DNTPersianUtils.Core/7.1.2) in 7.1.2 on 28 Dec |

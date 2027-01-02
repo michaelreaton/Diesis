@@ -279,14 +279,6 @@ internal sealed partial class ValueChecker
         return code;
     }
 
-    // Decode a direct recursor call, or a decision-tree / self-recursive matcher
-    // forwarding to recursors and single-node casesOn/ite/dite/match wrappers.
-    private CasesCode? CasesFor(NameId name, bool directOnly = false)
-    {
-        ConstantInfo? info = CasesDeclaration(name);
-        return info is null ? null : CasesForInfo(info, directOnly);
-    }
-
     private bool TreeCurrent(CasesCode code)
     {
         if (!ReferenceEquals(_env.Find(code.Owner.Name), code.Owner)) return false;
@@ -1378,30 +1370,6 @@ internal sealed partial class ValueChecker
         return n.Loose == 0 && (n.Flags & ExprTraits.HasLevelParam) == 0 && !_a.HasFVar(e);
     }
 
-    /// <summary>
-    /// Reduces a saturated application of a cases-shaped or self-recursive definition
-    /// whose major premises reach constructors. The result is the one the delta steps,
-    /// the recursor steps and the beta steps through the wrappers would produce. Any
-    /// other outcome leaves the ordinary unfolding to the caller.
-    /// </summary>
-    // Modes for TryReduceCases:
-    //   0 = full Whnf (arbitrary delta + core steps)
-    //   1 = strict one-delta + WhnfCore(cheapProj: true) (IsOneDeltaCore only)
-    //   2 = multi-step Abbrev + WhnfCore(cheapProj: true) when opposite LazyDelta side is non-Abbrev
-    private bool TryReduceCases(uint val, out uint result, byte deltaMode = 0)
-    {
-        result = 0;
-        ref readonly ValNode n = ref base.ValueAt(val);
-        if (n.Kind != ValKind.NeuApp) return false;
-        uint headVal = n.A;
-        ref readonly ValNode hn = ref base.ValueAt(headVal);
-        if (hn.Kind != ValKind.NeuConst) return false;
-        ConstantInfo? info = FindConstant(new NameId((int)hn.A));
-        if (info is null) return false;
-        var args = new SpineCaseArgs((int)n.B, (int)n.C);
-        return TryReduceCasesCore(info, hn.B, ref args, [], out result, deltaMode, headVal, !base.IsOpen(val));
-    }
-
     private bool TryReduceCasesWithInfo(
         uint val, uint headVal, ConstantInfo info, uint levelListId, int spineStart, int spineLen,
         out uint result, byte deltaMode = 0)
@@ -1596,7 +1564,7 @@ internal sealed partial class ValueChecker
         }
     }
 
-    // The selection made by TryReduceCases. Trailing arguments of an
+    // Selects the branch of a cases function. Trailing arguments of an
     // enclosing unfolded call follow the call's own extra arguments.
     private bool TryReduceCasesCore<T>(
         ConstantInfo info, uint levelListId, ref T args, ReadOnlySpan<uint> tail, out uint result,
