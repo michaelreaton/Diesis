@@ -176,8 +176,10 @@ internal static partial class CodeTypes
     /// <summary>The number type under an enum, else the type itself.</summary>
     public static CilType Underlying(CilType type)
     {
-        if (type.Kind != CilTypeKind.Named || type.Assembly is not { } from) return type;
-        (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(type.Handle);
+        // An enum inside of a generic type is generic, too.
+        CilType declared = type.Kind == CilTypeKind.Generic ? type.Element! : type;
+        if (declared.Kind != CilTypeKind.Named || declared.Assembly is not { } from) return type;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = from.Resolve(declared.Handle);
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(handle);
         if (BaseOf(assembly, definition) != "System.Enum") return type;
         foreach (FieldDefinitionHandle field in definition.GetFields())
@@ -189,7 +191,21 @@ internal static partial class CodeTypes
     }
 
     public static bool IsStruct(CodeAssembly assembly, TypeDefinitionHandle type)
-        => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.ValueType";
+        // `System.Enum` itself is a class, though what is derived from it is not.
+        => BaseOf(assembly, assembly.Metadata.GetTypeDefinition(type)) == "System.ValueType" && !(assembly.Name == "System.Private.CoreLib" && assembly.NameOf(type) == "System.Enum");
+
+    /// <summary>Whether a type is a number, an enum or a struct, so that a variable of it has the value itself.</summary>
+    public static bool IsStruct(CilType type)
+    {
+        if (type.Kind == CilTypeKind.Primitive) return type.Primitive is not (PrimitiveTypeCode.String or PrimitiveTypeCode.Object or PrimitiveTypeCode.Void);
+        if (type.Kind == CilTypeKind.Generic) type = type.Element!;
+        if (type.Kind != CilTypeKind.Named) return false;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
+        return IsStruct(assembly, handle) || BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) == "System.Enum";
+    }
+
+    /// <summary>The same for a struct that is no number, in which objects can stand.</summary>
+    public static bool IsStructWithFields(CilType type) => type.Kind != CilTypeKind.Primitive && IsStruct(type);
 
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
     public static bool IsRefStruct(CodeAssembly assembly, TypeDefinitionHandle type)
@@ -208,7 +224,7 @@ internal static partial class CodeTypes
         return IsDelegate(assembly, handle);
     }
 
-    private static string BaseOf(CodeAssembly assembly, TypeDefinition type)
+    public static string BaseOf(CodeAssembly assembly, TypeDefinition type)
     {
         if (type.BaseType.IsNil) return "";
         string name = assembly.NameOf(type.BaseType);
@@ -221,6 +237,7 @@ internal static partial class CodeTypes
     /// <param name="arguments">What stands for its type parameters.</param>
     public static ModelRecord RecordOf(CodeAssembly assembly, TypeDefinitionHandle handle, IReadOnlyList<CilType> arguments)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         (TypeDefinitionHandle, string) key = (handle, CilContext.KeyOf(arguments));
         if (assembly.Records.TryGetValue(key, out ModelRecord? known)) return known;
         MetadataReader metadata = assembly.Metadata;
@@ -424,6 +441,7 @@ internal static partial class CodeTypes
     public static FieldDefinitionHandle? OwnFieldOf(CodeAssembly assembly, EntityHandle token)
     {
         if (token.Kind == HandleKind.FieldDefinition) return (FieldDefinitionHandle)token;
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         CilType owner = OwnerOfField(assembly, token);
         CodeAssembly home;
         TypeDefinitionHandle type;
@@ -602,6 +620,33 @@ internal static partial class CodeTypes
 
         static bool IsList(CilType type) => type.Kind == CilTypeKind.Generic && type.Element!.Text == Collections + "List`1" && IsOfNet(type.Element);
     }
+
+    /// <summary>Whether code of another assembly can have a class that is below a type.</summary>
+    /// <param name="type">The type.</param>
+    /// <param name="isNetOne">Whether all of .NET counts as one assembly. Its assemblies are friends of each other.</param>
+    public static bool IsForOthers(CilType type, bool isNetOne = true)
+    {
+        if (type.Kind == CilTypeKind.AnyClass || type.Is(PrimitiveTypeCode.Object)) return true;
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic)) return false;
+        // Any method can be given to a delegate.
+        if (IsDelegate(type)) return true;
+        (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!);
+        MetadataReader metadata = assembly.Metadata;
+        bool forFriends = !(isNetOne && assembly.IsPartOfDotnet) && HasFriends(assembly);
+        for (TypeDefinition around = metadata.GetTypeDefinition(handle); ; around = metadata.GetTypeDefinition(around.GetDeclaringType()))
+        {
+            TypeAttributes visible = around.Attributes & TypeAttributes.VisibilityMask;
+            if (!(visible is TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily or TypeAttributes.NestedFamORAssem || (forFriends && visible is not TypeAttributes.NestedPrivate))) return false;
+            if (around.GetDeclaringType().IsNil) break;
+        }
+        // Who cannot call a constructor cannot derive from a class, and nobody can from one that is sealed.
+        TypeDefinition definition = metadata.GetTypeDefinition(handle);
+        return (definition.Attributes & TypeAttributes.Sealed) == 0 && ((definition.Attributes & TypeAttributes.Interface) != 0 || definition.GetMethods().Select(metadata.GetMethodDefinition).Any(m => metadata.GetString(m.Name) == ".ctor"
+            && (m.Attributes & MethodAttributes.MemberAccessMask) is var access && (access is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem || (forFriends && access is not (MethodAttributes.Private or MethodAttributes.PrivateScope)))));
+    }
+
+    /// <summary>Whether an object of a class that a caller has written can stand behind a type. From some types only the compiler derives, and the classes that it makes have no methods of their own for what these have.</summary>
+    public static bool IsOfCallers(CilType type) => IsForOthers(type) && type is not { Kind: CilTypeKind.Named, Text: "System.Delegate" or "System.MulticastDelegate" or "System.Array" };
 
     public static bool HasFriends(CodeAssembly assembly)
         => assembly.HasAttributeOfDotnet(assembly.Metadata.GetAssemblyDefinition().GetCustomAttributes(), "System.Runtime.CompilerServices.InternalsVisibleToAttribute");

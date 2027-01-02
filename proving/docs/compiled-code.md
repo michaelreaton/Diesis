@@ -143,7 +143,7 @@ missed some that the old tests had found, all in the few lines between the prove
 that overrides it, and then runs everything around it on every input. That is cheap without the slow calculation. With both, nothing that the old tests had found was missed.
 
 **A method that C# cannot name in a test**, such as one of an internal class, goes into `AboutNames` as a text: `["System.Collections.HashHelpers.FastMod"]`. If several fit, the test fails and lists
-them, and you add the types of the parameters or the assembly: `"Shop.Pricing.Clamp(int, int), Shop"`. A name that fits nothing is an error too, and no old test covers it up. An old test can only
+them, and you add the types of the parameters or the assembly: `"Shop.Pricing.Clamp(int, int), Shop"`. A name that fits nothing is an error too, and no old test covers it up. A generic method is named with its types, or with `T` for every class: `"Shop.Box<int>.Has"`, `"Shop.Box<T>.Has"`. An old test can only
 reach an internal method of .NET by reflection, which cannot be read off its code. Leave `Otherwise` out for such a claim, and let the old test be a test of its own.
 
 ## Which slow tests a proof could replace
@@ -318,7 +318,7 @@ status is 0 when each claim is proved and each assembly is the build that the te
 | `double`, `float` | `Dotnet.Double` and `Dotnet.Single`, `decimal` is `Dotnet.Decimal`: see [below](#numbers-with-a-rounding-of-their-own) |
 | `DateTime.AddDays`, `AddHours`, `AddMinutes`, `AddSeconds`, `AddMilliseconds`, `AddMicroseconds` and `TimeSpan.FromDays` … `FromMicroseconds` with a whole number | exact 64-bit arithmetic, preserving all bits and `DateTimeKind`, when the compiled code shows a whole number (a conversion from an integer or a whole constant). Precision-losing 64-bit conversions on `AddMicroseconds` and `TimeSpan.FromMinutes` … `FromMicroseconds`, and constant `double.NaN` on `DateTime.Add…`, are refused by name; other `double` arguments keep their `Dotnet.Double` model |
 | an object that nothing can change after its constructor, such as most records | its fields, as for a struct. Two variables may have the same one |
-| `int?`, `(int, long)`, generic types and methods | a structure or a definition for each choice of type arguments: `Stack_of_int.Pop`. `GetValueOrDefault()` of a `T?` whose struct has an object in it has a model only after a question whether there is one, as in `a ?? b`, `a?.Field` and `a is { } b`: behind a null, .NET has a struct with null in it |
+| `int?`, `(int, long)`, generic types and methods | a structure or a definition for each choice of type arguments: `Stack_of_int.Pop`. You name the types: `diesis --model Shop.dll "Shop.Stack<int>.Pop"`. With `Shop.Stack<T>.Pop` there is [one model for every class](generic-methods.md), which works in [one memory](one-memory.md). `GetValueOrDefault()` of a `T?` whose struct has an object in it has a model only after a question whether there is one, as in `a ?? b`, `a?.Field` and `a is { } b`: behind a null, .NET has a struct with null in it |
 | `typeof(T)` where `T` is known | evaluated at translation time: `==`, `!=`, `Equals`, `ReferenceEquals`, `TypeHandle`, `IsValueType`, `IsEnum`, `IsPrimitive`, `IsArray`, `IsSZArray`, `IsClass`, `IsInterface`, `IsAbstract`, `IsSealed`, `IsByRefLike`, `IsNested`, `IsGenericType`, `IsGenericTypeDefinition`, `IsConstructedGenericType`, `ContainsGenericParameters`, `IsPointer`, `IsByRef`, `IsGenericParameter`, `Name`, `Namespace`, `BaseType`, `GetElementType`, `GetEnumUnderlyingType`, `GetGenericTypeDefinition`, `Type.GetTypeCode`, `Nullable.GetUnderlyingType`, passing a known `Type` to a helper, and round-trip `box`/`unbox.any` on the exact same non-nullable value type |
 | a struct or class with fields | a `structure` with a field for each of them, those of a base class first. Fields without a model are left out, and the comment above the structure names them. A type, method or field with the name of a word that the models use themselves (`Array`, `BitVec`, `Bool`, `Compiled`, `Dotnet`, `Nat`, `Unit`, `decide`, `max`, `min`) has a prime behind it: `Array'`. With `LayoutKind.Explicit` this is so only when no field lies over another, which the translator checks |
 | a method of an object, an array or object as an argument, `ref`, `out`, `in` | the model is given what is in the place, and gives back what is there afterwards, behind the result: `Outcome (Bool × Stock)` |
@@ -419,6 +419,10 @@ A `private` field to which no code of its assembly makes a reference is asked fo
 
 `Span<int> few = stackalloc int[4]` is a span over a new array of zeros, for whole numbers, `char`, `bool`, `double` and `float`, when the size is a number in the code. Refused are a size that is calculated, a list of values
 behind `stackalloc`, a `stackalloc` in a loop, a pointer to the memory, and a method with `SkipLocalsInit`, in which the memory begins with anything.
+
+### All objects in one memory
+
+Two names for one array, an object that leads back to itself, a pointer: a usual model has no place for these. [Models with one memory](one-memory.md) do.
 
 ### Two places and not one
 

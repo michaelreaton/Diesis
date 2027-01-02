@@ -103,6 +103,9 @@ internal sealed class ThrowStep(string exception, (CodeAssembly Assembly, System
     public bool IsAskedBefore { get; init; }
 }
 
+/// <summary>Nothing comes after this: the program is ended here, or the thread waits for ever. So the method has no result and no exception.</summary>
+internal sealed class StopStep : ModelStep;
+
 internal sealed class ChoiceStep(ModelValue condition, StepPlace first, StepPlace second) : ModelStep
 {
     public ModelValue Condition { get; } = condition;
@@ -135,6 +138,94 @@ internal sealed class CallStep(CilMethod? method, ModelValue[] arguments, ModelV
     public override IEnumerable<StepPlace> Places => [Rest];
 
     public override IEnumerable<ModelValue> Values => Arguments;
+}
+
+/// <summary>Another method is called, and works in the memory. How it goes on depends on how the call ends.</summary>
+internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, ModelValue result, ModelValue memory, StepPlace next, ModelValue exception, ModelValue memoryOfFailed, StepPlace failed) : ModelStep
+{
+    public CilMethod Method { get; } = method;
+
+    /// <summary>The names of the classes that stand for its type parameters, where it has a model for any class. Then the memory, and then the parameters.</summary>
+    public IReadOnlyList<ModelValue> Arguments { get; } = arguments;
+
+    /// <summary>The variable for what the call returns.</summary>
+    public ModelValue Result { get; } = result;
+
+    /// <summary>The variable for the memory after it has returned.</summary>
+    public ModelValue Memory { get; } = memory;
+
+    public StepPlace Next { get; } = next;
+
+    /// <summary>Whether the method runs only for objects of one class. When it has no model, nobody knows what the call does for these.</summary>
+    public bool IsForOneClass { get; init; }
+
+    /// <summary>Where the call is in the code.</summary>
+    public CodeOrigin Origin { get; init; }
+
+    /// <summary>For a method with a model for any class, the types that stand for its type parameters, as the caller has them.</summary>
+    public IReadOnlyList<CilType> Types { get; init; } = [];
+
+    /// <summary>For a method that runs only for objects of one class, that class.</summary>
+    public CilType? ForClass { get; init; }
+
+    /// <summary>For a method that runs only when a delegate calls it, the method as the delegate has it.</summary>
+    public CilMethod? ForCode { get; init; }
+
+    /// <summary>For an unknown call of which the object decides what runs, what the code has asked for before. Null for any other call.</summary>
+    public AskedFor? Asked { get; init; }
+
+    /// <summary>
+    /// For an unknown call of a method of .NET that only hands on to objects that it is given, which of <see cref="Arguments"/> these are, each with the type behind which it stands: they decide what it does, and not the method that it is named after. Null for any other call.
+    /// </summary>
+    public IReadOnlyList<(int Argument, CilType? Type)>? DecidedBy { get; init; }
+
+    /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
+    public string? Unknown { get; set; }
+
+    /// <summary>For an unknown call, what it asks outside of all code that can be read, in a few words. Null when that is not known of it, or when its code could be read.</summary>
+    public string? Asks { get; init; }
+
+    /// <summary>For an unknown call, the objects to which it gets references with which one can write. Only of these a text can say something else after it. Null when nobody knows them.</summary>
+    public IReadOnlyList<ModelValue>? Written { get; init; } = [];
+
+    /// <summary>For an unknown call, whether it makes a new object and gives that.</summary>
+    public bool IsNew { get; init; }
+
+    /// <summary>For an unknown call, whether it is no call of the code but all that comes from there on. It is given all that the method has then.</summary>
+    public bool IsRest { get; init; }
+
+    /// <summary>For an unknown call, whether it runs code that is no method: the code at an address, or the condition of a <c>catch</c>. Then the step has the method with it, whose parameters are not those of the code.</summary>
+    public bool IsOfNoMethod { get; init; }
+
+    /// <summary>For an unknown call, whether it runs the code at an address. This is the last thing that it is given.</summary>
+    public bool IsByAddress { get; init; }
+
+    /// <summary>For an unknown call, whether it only calculates: nobody knows what comes out, but all objects stay as they are.</summary>
+    public bool KeepsAll { get; init; }
+
+    /// <summary>The types of what the call is given, when these are not the ones of the parameters of its method. A call for a type that is not known is given the place of its struct.</summary>
+    public IReadOnlyList<CilType>? GivenTypes { get; init; }
+
+    /// <summary>Whether it is only said of something that the call cannot have changed it because nobody kept its address, when another call was given a reference to it before.</summary>
+    public bool EndsAddresses { get; set; }
+
+    /// <summary>What the call cannot have changed, though nobody knows all that it does.</summary>
+    public IReadOnlyList<UntouchedCells> Untouched { get; set; } = [];
+
+    /// <summary>The variable for the number of the exception that it throws.</summary>
+    public ModelValue Exception { get; } = exception;
+
+    /// <summary>The variable for the memory after it has thrown.</summary>
+    public ModelValue MemoryOfFailed { get; } = memoryOfFailed;
+
+    public StepPlace Failed { get; } = failed;
+
+    /// <summary>Whether nothing is done with the exception but to leave it to the caller.</summary>
+    public bool LeavesException => Failed.Step is ReturnStep { Result: { Operation: ModelOperation.EndThrows } end } && end.Arguments[0] == Exception && end.Arguments[1] == MemoryOfFailed;
+
+    public override IEnumerable<StepPlace> Places => [Next, Failed];
+
+    public override IEnumerable<ModelValue> Values => [.. Arguments, .. Written ?? [], .. Untouched.SelectMany(u => new[] { Arguments[0], u.Object })];
 }
 
 /// <summary>Several ways lead to the same steps, with different values.</summary>

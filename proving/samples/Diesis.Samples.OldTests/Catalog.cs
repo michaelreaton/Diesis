@@ -38,6 +38,7 @@ internal static class Catalog
         nameof(OldTests.OverloadOfLong) => static _ => OldTests.OverloadOfLong(),
         nameof(OldTests.OverloadOfOtherRange) => static _ => OldTests.OverloadOfOtherRange(),
         nameof(OldTests.EitherOfInt) => static _ => OldTests.EitherOfInt(),
+        nameof(OldTests.EitherOfTexts) => static _ => OldTests.EitherOfTexts(),
         nameof(OldTests.EitherOfLong) => static _ => OldTests.EitherOfLong(),
         nameof(OldTests.EitherThroughHelper) => static _ => OldTests.EitherThroughHelper(),
         nameof(OldTests.SignWhileOthersRun) => static _ => OldTests.SignWhileOthersRun(),

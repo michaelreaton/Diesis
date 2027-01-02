@@ -62,33 +62,45 @@ internal sealed class LoadedCode : IDisposable
     }
 
     /// <summary>The method that a text names, as in <c>Shop.Pricing.Clamp</c>, <c>Shop.Pricing.Clamp(int, int)</c> or <c>Shop.Pricing.Clamp, Shop</c>.</summary>
-    /// <param name="text">The name with its namespace and class. <c>new</c> is a constructor.</param>
+    /// <param name="text">The name with its namespace and class. <c>new</c> is a constructor. For a generic method it says what stands for the type parameters, see <see cref="MethodName"/>.</param>
     /// <param name="claimed">Assemblies to look into before all others that the program can load.</param>
     /// <param name="problem">Why there is not exactly one, or empty.</param>
     /// <exception cref="IOException">An assembly of the program could not be read.</exception>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     public CilMethod? Named(string text, IReadOnlyCollection<Assembly> claimed, out string problem)
     {
-        int comma = text.IndexOf(',', text.LastIndexOf(')') + 1);
-        string wanted = Plain(comma < 0 ? text : text[..comma]), path = wanted.Split('(')[0];
+        int comma = text.IndexOf(',', Math.Max(text.LastIndexOf(')'), text.LastIndexOf('>')) + 1);
         string? only = comma < 0 ? null : text[(comma + 1)..].Trim();
+        MethodName name;
+        try
+        {
+            name = MethodName.Read(Plain(comma < 0 ? text : text[..comma]));
+        }
+        catch (NotModeledException unclosed)
+        {
+            problem = unclosed.Message;
+            return null;
+        }
+        string path = name.Plain;
         int dot = path.LastIndexOf('.');
         CilMethod[] found = [];
+        NotModeledException? refused = null;
         if (dot > 0 && dot < path.Length - 1 && only != "")
         {
             string type = path[..dot], method = path[(dot + 1)..] is "new" ? ".ctor" : path[(dot + 1)..];
             IEnumerable<Assembly> where = only is null ? claimed.Concat(AssemblyNames.With(type, method).Select(Load))
                 : claimed.FirstOrDefault(a => a.GetName().Name == only) is { } known ? [known]
                 : TryLoad(only) is { } loaded ? [loaded] : [];
-            found = [.. where.DistinctBy(static a => a.ManifestModule.ModuleVersionId).Select(Read).SelectMany(a => a.Metadata.TypeDefinitions
-                .Where(t => AssemblyNames.IsNamed(a.Metadata, t, type)).SelectMany(t => CilMethod.OfType(a, t)))
-                .Where(m => m.Name == method && (wanted.Length == path.Length || Plain(m.Display) == wanted))];
+            IEnumerable<CilMethod> named = where.DistinctBy(static a => a.ManifestModule.ModuleVersionId).Select(Read).SelectMany(a => a.Metadata.TypeDefinitions
+                .Where(t => AssemblyNames.IsNamed(a.Metadata, t, type)).SelectMany(t => CilMethod.OfType(a, t))).Where(m => m.Name == method);
+            found = name.HasTypes ? [.. name.ChooseAmong(named, one => refused ??= one)] : [.. named.Where(m => name.Parameters.Length == 0 || Plain(m.Display) == path + name.Parameters)];
         }
         problem = found switch
         {
+            [] when refused is not null => refused.Message,
             [] => $"There is no method {text}{(only is null ? " in the assemblies that this program can load" : "")}. The text has to have the namespace, the class and the method. "
                 + "After it can come the types of the parameters as in C#, and the assembly behind a comma.",
-            [{ IsOpen: true }] => $"{text} has type parameters. Name it in About or AboutTypes, with the types that stand for them.",
+            [{ IsOpen: true }] => $"{text} has type parameters. Say what stands for them: <T> behind the name for every class, or a type as in <int>. With types it can also be in About or AboutTypes.",
             [_] => "",
             _ => $"{text} can be any of these. The test has to say which one:\n  " + string.Join("\n  ", found.Select(static m => $"\"{m.Display}, {m.Assembly.Name}\"")),
         };
@@ -168,7 +180,7 @@ internal sealed class LoadedCode : IDisposable
 
     /// <summary>The method that a model is named after, in one of some assemblies or in one that they refer to.</summary>
     public CilMethod? Find(string model, IEnumerable<CodeAssembly> assemblies)
-        => OneIn(assemblies, a => LeanNames.MethodsOf(a, model), model, "two methods with one name in Lean");
+        => OneIn(assemblies, a => LeanNames.MethodsOf(a, model).Concat(LeanNames.MethodsForAnyClass(a, model)), model, "two methods with one name in Lean");
 
     /// <summary>
     /// What some assemblies have of a name, or else those that they refer to, and so on. It does not matter which ones were read before: those are there for other claims, and can have the same name for something else.

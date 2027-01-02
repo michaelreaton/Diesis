@@ -55,6 +55,21 @@ internal enum ModelTypeKind
 
     /// <summary>A delegate. No model has one: the translator knows the method that it runs, and what it runs it on.</summary>
     Function,
+
+    /// <summary>All objects there are, with what is in them, for a model of the second kind.</summary>
+    Memory,
+
+    /// <summary>How a call ends that works in a memory. <see cref="ModelType.Element"/> is the type of its result.</summary>
+    End,
+
+    /// <summary>The cells of a new object, as they are before anybody has written to them.</summary>
+    Cells,
+
+    /// <summary>The names of some types.</summary>
+    Names,
+
+    /// <summary>A method that is called before its own definition: <see cref="ModelType.Parts"/> is what it is given, and <see cref="ModelType.Element"/> how it ends.</summary>
+    Method,
 }
 
 /// <summary>The type of a value in a model.</summary>
@@ -67,6 +82,9 @@ internal sealed record ModelType(ModelTypeKind Kind, int Width = 0, ModelRecord?
     public static readonly ModelType Opaque = new(ModelTypeKind.Opaque);
     public static readonly ModelType Address = new(ModelTypeKind.Address);
     public static readonly ModelType Function = new(ModelTypeKind.Function);
+    public static readonly ModelType Memory = new(ModelTypeKind.Memory);
+    public static readonly ModelType Cells = new(ModelTypeKind.Cells);
+    public static readonly ModelType Names = new(ModelTypeKind.Names);
     /// <summary>The place of the list, the number of the element that comes next, and whether there was one at the last step.</summary>
     public static readonly ModelType Enumerator = new(ModelTypeKind.Enumerator, 0, new ModelRecord("", "", [new("list", Address, null), new("next", new(ModelTypeKind.Bits, 32), null), new("open", Bool, null)], []));
 
@@ -105,6 +123,11 @@ internal sealed record ModelType(ModelTypeKind Kind, int Width = 0, ModelRecord?
     };
 
     public static ModelType ArrayOf(ModelType element) => new(ModelTypeKind.Array, 0, null, null, element);
+
+    public static ModelType EndOf(ModelType result) => new(ModelTypeKind.End, 0, null, null, result);
+
+    public static ModelType MethodOf(IEnumerable<ModelType> given, ModelType end)
+        => new(ModelTypeKind.Method, 0, new ModelRecord("", "", [.. given.Select(static (p, i) => new ModelField(i.ToString(CultureInfo.InvariantCulture), p, null))], []), null, end);
 
     public static ModelType OptionalOf(ModelType content) => new(ModelTypeKind.Optional, 0, null, null, content);
 

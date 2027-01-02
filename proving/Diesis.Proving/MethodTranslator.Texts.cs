@@ -109,10 +109,10 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a method is one of the comparisons that .NET writes out where they are called when the other text is a constant. All but the <c>static</c> one fail for null.</summary>
-    private static bool ComparesWithAText(CilMethod callee)
+    internal static bool ComparesWithAText(CilMethod callee)
         => callee is { TypeName: "System.String", Name: "Equals" or "StartsWith" or "EndsWith", Assembly.Name: "System.Private.CoreLib" } && callee.Signature.ParameterTypes is [var first, ..] && IsString(first);
 
-    private static string OutOfOrder(CilMethod callee) => $"string.{callee.Name} with a constant text after an operand that has an effect";
+    internal static string OutOfOrder(CilMethod callee) => $"string.{callee.Name} with a constant text after an operand that has an effect";
 
     /// <summary>The calls that some way comes to, and those that .NET may run before the operands to their left and that fail there for null.</summary>
     private readonly HashSet<int> _calls = [], _comesFirst = [];
@@ -136,6 +136,7 @@ internal sealed partial class MethodTranslator
                 if (call.Operation is not (ILOpCode.Call or ILOpCode.Callvirt) || lowest > depth - CilStack.Of(_assembly, call).Takes) continue;
                 if ((_comesFirst.Contains(call.Offset) || !_calls.Contains(call.Offset)) && NamedBy(call) is { } callee && ComparesWithAText(callee) && !IsOfTwoTextsAsTheyAre(callee, call)) throw Refuse(OutOfOrder(callee), call);
             }
+            // Where a way comes to such a call, most of them have no model at all.
             foreach (CilInstruction call in _blocks.Code)
                 if (call.Operation == ILOpCode.Call && !_calls.Contains(call.Offset) && NamedBy(call) is { } callee && (IsReplacedForReals(callee) || IsLogarithm(callee)) && _blocks.LeadsTo(offset, call.Offset, without: -1))
                     throw Refuse(callee.Name is "Min" or "Max" ? LeavesOut : "a method that the runtime replaces", call);
@@ -145,22 +146,8 @@ internal sealed partial class MethodTranslator
         bool IsOfTwoTextsAsTheyAre(CilMethod callee, CilInstruction call)
             => callee.IsStatic && callee.Signature.ParameterTypes.Length is var given && _blocks.IsLoadedAsItIs(call.Offset, given - 1, _calls.Contains(call.Offset)) && _blocks.IsLoadedAsItIs(call.Offset, given - 2, _calls.Contains(call.Offset));
 
-        // .NET leaves an operand of some of these out, with all that it does, when the other one is a constant that is not a number: of MathF.Min, Math.MinMagnitude, Vector128.Max and more. Its list of them is written nowhere.
-        // Where a way comes to such a call, most of them have no model at all. One with a single operand, such as Math.Abs, has none that could be left out. For a type parameter the code names the method of an interface.
-        static bool IsReplacedForReals(CilMethod callee)
-            => (callee.IsIntrinsic || CodeTypes.IsInterface(callee.Assembly, callee.DeclaringType) || callee.Assembly.HasAttribute(callee.Assembly.Metadata.GetTypeDefinition(callee.DeclaringType).GetCustomAttributes(), "System.Runtime.CompilerServices.IntrinsicAttribute"))
-                && callee.Signature.ParameterTypes.Length > (callee.IsStatic ? 1 : 0) && callee.Signature.ParameterTypes.Any(MayBeReal);
-
         // .NET fails for a negative number before it comes to what stands to the left. For a type parameter, that is known only when the program runs.
         static bool IsLogarithm(CilMethod callee) => IsSignedLogarithm(callee) || (callee.Name == "Log2" && CodeTypes.IsInterface(callee.Assembly, callee.DeclaringType));
-
-        static bool MayBeReal(CilType type) => type.Kind switch
-        {
-            CilTypeKind.Primitive => type.Primitive is PrimitiveTypeCode.Double or PrimitiveTypeCode.Single,
-            CilTypeKind.Generic => type.Element!.IsValueType && CodeTypes.ElementOfSpan(type) is null,
-            CilTypeKind.Named => type.IsValueType && (type.Text != "System.RuntimeTypeHandle" || !IsCoreNamed(type)) && CodeTypes.Underlying(type).Kind != CilTypeKind.Primitive,
-            _ => type.Kind == CilTypeKind.Other,
-        };
 
         CilMethod? NamedBy(CilInstruction call)
         {
@@ -173,6 +160,25 @@ internal sealed partial class MethodTranslator
                 return null;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a method is one that the runtime replaces and that takes several operands, one of which may be a real number. .NET leaves an operand of some of these out, with all that it does, when the other one is a constant that is not a
+    /// number: of <c>MathF.Min</c>, <c>Math.MinMagnitude</c>, <c>Vector128.Max</c> and more. Its list of them is written nowhere.
+    /// </summary>
+    /// <remarks>One with a single operand, such as <c>Math.Abs</c>, has none that could be left out. For a type parameter the code names the method of an interface.</remarks>
+    internal static bool IsReplacedForReals(CilMethod callee)
+    {
+        return callee.Signature.ParameterTypes.Length > (callee.IsStatic ? 1 : 0) && callee.Signature.ParameterTypes.Any(MayBeReal)
+            && (callee.IsIntrinsic || CodeTypes.IsInterface(callee.Assembly, callee.DeclaringType) || callee.Assembly.HasAttribute(callee.Assembly.Metadata.GetTypeDefinition(callee.DeclaringType).GetCustomAttributes(), "System.Runtime.CompilerServices.IntrinsicAttribute"));
+
+        static bool MayBeReal(CilType type) => type.Kind switch
+        {
+            CilTypeKind.Primitive => type.Primitive is PrimitiveTypeCode.Double or PrimitiveTypeCode.Single,
+            CilTypeKind.Generic => type.Element!.IsValueType && CodeTypes.ElementOfSpan(type) is null,
+            CilTypeKind.Named => type.IsValueType && (type.Text != "System.RuntimeTypeHandle" || !IsCoreNamed(type)) && CodeTypes.Underlying(type).Kind != CilTypeKind.Primitive,
+            _ => type.Kind == CilTypeKind.Other,
+        };
     }
 
     /// <summary>A call of a method of <c>string</c>. Null when it is of something else, or of one that is read from its code.</summary>

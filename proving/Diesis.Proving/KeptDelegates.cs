@@ -24,6 +24,7 @@ internal static partial class KeptDelegates
     /// <summary>Those of an assembly.</summary>
     public static HashSet<FieldDefinitionHandle> In(CodeAssembly assembly)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         var made = new Dictionary<FieldDefinitionHandle, Made>();
         var others = new HashSet<FieldDefinitionHandle>();
         foreach (MethodDefinitionHandle handle in assembly.Metadata.MethodDefinitions)

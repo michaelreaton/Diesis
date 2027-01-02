@@ -4,13 +4,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Diesis.Cli;
 using Diesis.Cli.Compare;
 
 namespace Diesis.Proving;
 
 /// <summary>Checks a proof file and writes, for each theorem about compiled code, the claim as a test has to state it.</summary>
-internal static class ClaimsCommand
+internal static partial class ClaimsCommand
 {
     public const string Usage = "       diesis --claims <proofs.ndjson[.gz]> [<Theorem>...]";
 
@@ -67,13 +68,28 @@ internal static class ClaimsCommand
         }
     }
 
+    /// <summary>What stands in the name of a model for every class.</summary>
+    private const string ForAny = "_of_any_";
+
+    [GeneratedRegex(@"_of((?:_any_[A-Za-z0-9]+)+)(?=\.|$)")]
+    private static partial Regex TypesForAny();
+
+    /// <summary>A method for every class as a claim names it: <c>Shop.Box&lt;T&gt;.Has</c>. Behind the name of a method that shares it with others stand the types of its parameters. The claim says then which methods there are.</summary>
+    internal static string NameForAnyClass(string model)
+        => TypesForAny().Replace((LeanNames.WithoutMemory(model) ?? model)[(LeanNames.Models.Length + 1)..], static types => $"<{types.Groups[1].Value["_any_".Length..].Replace("_any_", ", ", StringComparison.Ordinal)}>");
+
     /// <summary>A test as a person copies it into a project. The old test and the exact methods are for them to fill in: a proof file knows neither.</summary>
     internal static string Text(string theorem, StatementAboutCode statement)
     {
         const string Quotes = "\"\"\"";
         string models = string.Join(", ", statement.Models.Select(static m => m[(LeanNames.Models.Length + 1)..]));
+        // No C# can name a type or a method for every class. A text can.
+        string[] forAll = [.. statement.Named.Where(static m => m.Contains(ForAny, StringComparison.Ordinal)).Select(static m => $"\"{NameForAnyClass(m)}\"").Distinct()];
         // C# writes `(uint, uint)` and `int?` in another way than Lean, and such a type is not what a claim is about.
-        IEnumerable<string> owners = statement.Owners.Where(static o => o.Length > 0 && !(o.StartsWith("System.", StringComparison.Ordinal) && o.Contains("_of_", StringComparison.Ordinal))).Select(static o => $"typeof({o})");
+        string[] owners = [.. statement.Owners.Where(static o => o.Length > 0 && !(o.StartsWith("System.", StringComparison.Ordinal) && o.Contains("_of_", StringComparison.Ordinal)) && !o.Contains(ForAny, StringComparison.Ordinal))
+            .Where(o => forAll.Length == 0 || statement.Named.Any(m => !m.Contains(ForAny, StringComparison.Ordinal) && m.StartsWith($"{LeanNames.Models}.{o}", StringComparison.Ordinal))).Select(static o => $"typeof({o})")];
+        string about = (forAll.Length == 0 ? "" : $"AboutNames = [{string.Join(", ", forAll)}],\n    ")
+            + (forAll.Length > 0 && owners.Length == 0 ? "" : $"AboutTypes = [{string.Join(", ", owners)}],   // or About = [Type.Method], AboutNames = [\"Namespace.Type.Method\"]\n    ");
         return $$"""
             // About {{models}}
             [Fact]
@@ -84,8 +100,7 @@ internal static class ClaimsCommand
             {{statement.InLines("        ")}}
                     {{Quotes}},
                 Fingerprint = "{{statement.Fingerprint}}",
-                AboutTypes = [{{string.Join(", ", owners)}}],   // or About = [Type.Method], AboutNames = ["Namespace.Type.Method"]
-                Otherwise = _ => OldTest(),
+                {{about}}Otherwise = _ => OldTest(),
             });
 
             """.ReplaceLineEndings("\n");

@@ -35,7 +35,7 @@ internal static class VirtualMethods
     /// <param name="type">Which one it is there.</param>
     /// <param name="arguments">What stands for the type parameters of the class.</param>
     /// <param name="called">The method that the call names. It has to be virtual.</param>
-    /// <returns>Null when the class has no such method.</returns>
+    /// <returns>Null when the class has no such method, or when it is one of a class that nobody knows, see <see cref="FromTheRoot"/>.</returns>
     /// <exception cref="NotModeledException">The code does something that the compiler of C# never writes.</exception>
     public static CilMethod? On(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments, CilMethod called)
     {
@@ -114,16 +114,19 @@ internal static class VirtualMethods
         _ => throw new NotModeledException("a damaged token"),
     };
 
-    /// <summary>A class and all that it is derived from, <c>object</c> first.</summary>
+    /// <summary>A class and all that it is derived from, <c>object</c> first. When the file with one of them is not there, that one is the first: what is above it nobody knows.</summary>
     internal static List<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType> Arguments)> FromTheRoot(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments)
     {
         var all = new List<(CodeAssembly Assembly, TypeDefinitionHandle Type, IReadOnlyList<CilType> Arguments)>();
+        // What is above its class is not known, and a struct does not say either which methods it has itself.
+        if (assembly.IsMissing && CodeTypes.IsStruct(assembly, type)) throw new NotModeledException($"the methods of {assembly.NameOf(type)}, whose file is not there");
         for (;;)
         {
             all.Insert(0, (assembly, type, arguments));
             EntityHandle below = assembly.Metadata.GetTypeDefinition(type).BaseType;
             if (below.IsNil) return all;
             CilType declared = CilMethod.TypeAt(assembly, below, new CilContext(arguments, []));
+            if (MissingLibrary.IsNobody(declared)) return all;
             CilType named = declared.Kind == CilTypeKind.Generic ? declared.Element! : declared;
             // The root is a type that a signature writes in its own way.
             if (named.Is(PrimitiveTypeCode.Object)) (assembly, type) = assembly.Library.Load("System.Private.CoreLib") is var core && core.TryFindType("System.Object", out TypeDefinitionHandle root) ? (core, root) : throw new NotModeledException("a damaged token");

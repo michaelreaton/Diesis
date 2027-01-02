@@ -26,6 +26,9 @@ internal enum CilTypeKind
 
     /// <summary>Anything else: a reference, a pointer, a type parameter, an array with several dimensions, a function pointer.</summary>
     Other,
+
+    /// <summary>What stands for a type parameter in a model for all classes at once: a class, an interface, an array or a delegate, and nobody says which. See <see cref="AnyClass"/>.</summary>
+    AnyClass,
 }
 
 /// <summary>A type as a signature names it.</summary>
@@ -50,7 +53,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>Whether a variable of the type has a reference to an array or an object, or is a span, which stands for its array. Only the type in a signature says so, and not one that an instruction names.</summary>
     public bool IsReference => Kind switch
     {
-        CilTypeKind.Array => true,
+        CilTypeKind.Array or CilTypeKind.AnyClass => true,
         CilTypeKind.Named => !IsValueType,
         CilTypeKind.Generic => !Element!.IsValueType || CodeTypes.ElementOfSpan(this) is not null || CodeTypes.ElementOfMemory(this) is not null,
         _ => false,
@@ -62,7 +65,16 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
     /// <summary>For an array that is not of the kind <see cref="CilTypeKind.Array"/>, how many dimensions it has. One is another type than <c>T[]</c>: its numbers may begin anywhere, and C# has no word for it.</summary>
     public int Dimensions { get; init; }
 
+    /// <summary>Whether it is an array, with one dimension or with more.</summary>
+    public bool IsAnyArray => Kind == CilTypeKind.Array || Dimensions > 0;
+
     public ImmutableArray<CilType> Arguments { get; init; } = [];
+
+    /// <summary>For a function pointer, what the code behind it takes, and then what it gives. For .NET two of them are one type when these are the same, whatever marks as <c>in</c> say.</summary>
+    public ImmutableArray<CilType> Called { get; init; } = [];
+
+    /// <summary>For a function pointer, whether it leads to code outside of .NET. In which way that is called makes no other type.</summary>
+    public bool IsUnmanaged { get; init; }
 
     /// <summary>The type that a signature marks this one with, as for <c>in</c>, and whether a caller has to know the mark.</summary>
     public (CilType Type, bool IsRequired)? Modifier { get; init; }
@@ -97,8 +109,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
             CilTypeKind.Named => Assembly is null ? ("name", Text) : ("type", Assembly.IdentityOf(Handle)),
             CilTypeKind.Array => ("array", ""),
             CilTypeKind.Generic => ("generic", ""),
-            // What it takes and gives is not in the text, so nobody can tell two of them apart.
-            _ when Text == CilTypeReader.FunctionPointer => throw new NotModeledException("a type that is told from others by a function pointer"),
+            _ when Called.Length > 0 => ("code", IsUnmanaged ? "unmanaged" : ""),
             _ when Dimensions > 0 => ("dimensions", Dimensions.ToString(CultureInfo.InvariantCulture)),
             _ when IsPlace => ("place", ""),
             _ => ("other", Text),
@@ -107,6 +118,7 @@ internal sealed record CilType(CilTypeKind Kind, string Text)
         text.Append(CultureInfo.InvariantCulture, $"({kind} {own.Length}:{own}");
         Element?.WriteKey(text);
         foreach (CilType argument in Arguments) argument.WriteKey(text);
+        foreach (CilType given in Called) given.WriteKey(text);
         if (Modifier is { } mark)
         {
             text.Append(mark.IsRequired ? " has to know " : " may know ");
@@ -165,8 +177,10 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     public CilType GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
         => Named(handle, assembly.NameOf(handle), rawTypeKind);
 
+    /// <summary>A name in a file can begin with the mark of an open type parameter, though no compiler writes one. Then nobody could tell the two apart by their texts.</summary>
     private CilType Named(EntityHandle handle, string name, byte rawTypeKind)
     {
+        if (name.StartsWith(AnyClass.Mark)) throw new NotModeledException("a type whose name begins with an exclamation mark");
         // .NET takes both for one type. A signature has to use the short form, and every compiler does.
         if (rawTypeKind != 0 && CodeTypes.HasShortForm(assembly, handle, name)) throw new NotModeledException($"a signature with {name} in place of its short form");
         return new(CilTypeKind.Named, name) { Handle = handle, Assembly = assembly, IsValueType = rawTypeKind == (byte)SignatureTypeKind.ValueType };
@@ -194,13 +208,12 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
     private static NotModeledException TooLong() => new("a type with a name of more than a hundred thousand letters");
 
     public CilType GetGenericInstantiation(CilType genericType, ImmutableArray<CilType> typeArguments)
-        => typeArguments.Sum(static t => (long)Unmarked(t).Text.Length) > MostLetters
-            ? throw TooLong()
-            : new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments))
-            {
-                Element = genericType,
-                Arguments = typeArguments,
-            };
+    {
+        long letters = 0;
+        foreach (CilType argument in typeArguments) letters += Unmarked(argument).Text.Length;
+        if (letters > MostLetters) throw TooLong();
+        return new(CilTypeKind.Generic, CodeTypes.TextOf(genericType.Text, typeArguments)) { Element = genericType, Arguments = typeArguments };
+    }
 
     /// <summary>.NET loads no array with more dimensions, or with none.</summary>
     private const int MostDimensions = 32;
@@ -220,10 +233,17 @@ internal sealed class CilTypeReader(CodeAssembly assembly) : ISignatureTypeProvi
 
     public CilType GetPinnedType(CilType elementType) => Other("pinned " + elementType.Text, elementType);
 
-    /// <summary>The text of every type of a function pointer.</summary>
+    /// <summary>The text of every type of a function pointer. What it takes and gives is in <see cref="CilType.Called"/>.</summary>
     public const string FunctionPointer = "function pointer";
 
-    public CilType GetFunctionPointerType(MethodSignature<CilType> signature) => Other(FunctionPointer, null);
+    public CilType GetFunctionPointerType(MethodSignature<CilType> signature)
+        => Other(FunctionPointer, null) with { Called = [.. signature.ParameterTypes.Append(signature.ReturnType).Select(WithoutMark)], IsUnmanaged = signature.Header.CallingConvention != SignatureCallingConvention.Default };
+
+    private CilType WithoutMark(CilType type)
+    {
+        while (type.Modifier is not null) type = type.IsPlace ? GetByReferenceType(type.Element!) : type.Element ?? GetPrimitiveType(type.Primitive);
+        return type;
+    }
 
     public CilType GetGenericMethodParameter(CilContext genericContext, int index)
         => index < genericContext.OfMethod.Count ? genericContext.OfMethod[index] : Other($"!!{index}", null);

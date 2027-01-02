@@ -233,6 +233,8 @@ internal sealed class OldTests
 
     public static void EitherOfInt() => Require(Either.Of(true, 3, 4) == 3 && Either.Of(false, 3, 4) == 4);
 
+    public static void EitherOfTexts() => Require(Either.Of(true, "a", "b") == "a" && Either.Of(false, "a", "b") == "b");
+
     public static void EitherOfLong() => Require(Either.Of(true, 3L, 4L) == 3L && Either.Of(false, 3, 4) == 4);
 
     public static void EitherThroughHelper() => Require(One(3, 4) == 3);

@@ -131,7 +131,12 @@ internal sealed class ProvedCode
     }
 
     /// <summary>The type of a method, and a type itself, as the code calls it.</summary>
-    private string OwnerOf(string model) => OwnerOfMethod(DeclarationOf(LeanNames.WithoutCondition(model)) is null ? model : LeanNames.WithoutCondition(model));
+    private string OwnerOf(string model)
+    {
+        string plain = DeclarationOf(LeanNames.WithoutCondition(model)) is null ? model : LeanNames.WithoutCondition(model);
+        // A method can be called `inMemory` too. Only a model of the other kind begins with a memory.
+        return OwnerOfMethod(LeanNames.WithoutMemory(plain) is { } method && DeclarationOf(plain) is ExportedDefinition known && DomainAt(known.Type, 0) == "Dotnet.Memory" ? method : plain);
+    }
 
     private string OwnerOfMethod(string model)
         => model[(LeanNames.Models.Length + 1)..(DeclarationOf(model) is ExportedInductive ? model.Length : Math.Max(model.LastIndexOf('.'), LeanNames.Models.Length + 1))];

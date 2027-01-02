@@ -46,6 +46,7 @@ internal sealed partial class StaticFields
     /// <param name="calls">Where it calls the others.</param>
     public static bool BeginsItsObject(CodeAssembly from, List<CilInstruction> code, ImmutableArray<ExceptionRegion> regions, int[] calls)
     {
+        using CodeLibrary.StrictUse strict = from.Library.Strict();
         try
         {
             return new ArrayUses(from, null, isDeep: false).BeginsItsObject(code, regions, calls);
@@ -64,6 +65,7 @@ internal sealed partial class StaticFields
     private bool MayWrite(CodeAssembly from, CodeAssembly home, FieldDefinitionHandle field)
     {
         if (_mayWrite.TryGetValue((from, home, field), out bool known)) return known;
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
         string type = home.NameOf(definition.GetDeclaringType());
         IEnumerable<EntityHandle> named = from.FieldsNamed[home.Metadata.GetString(definition.Name)].Where(IsOfType).Select(static r => (EntityHandle)r);

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Methods that call something of which only the running program knows what it is, for the models with one memory. They stand in an assembly of their own, because a model asks the whole assembly what a
+    delegate or an object can be, and because the code that runs there has to come from somewhere else. One build of the tests has them with optimization or without it (SamplesOptimize): without it
+    a method is longer, and more of them stay calls in a model.
+  -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Samples.Calls</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <SamplesOptimize Condition="'$(SamplesOptimize)' == ''">true</SamplesOptimize>
+    <Optimize>$(SamplesOptimize)</Optimize>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)samples-$(SamplesOptimize)/</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Diesis.Proving.Tests" />
+  </ItemGroup>
+
+</Project>

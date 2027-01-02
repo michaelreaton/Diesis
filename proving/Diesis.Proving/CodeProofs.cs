@@ -237,9 +237,9 @@ public sealed class CodeProofs
                 found.Named.Add(method);
             }
             CodeAssembly[] places = [.. assemblies.Select(code.Read).Concat(found.Named.Select(static m => m.Assembly)).Distinct()];
-            foreach (CilMethod method in claim.About.Select(m => code.MethodOf(m.Method)).Concat(found.Named))
+            foreach (CilMethod method in claim.About.Select(m => code.MethodOf(m.Method)).Concat(found.Named).Select(AsStated))
             {
-                string name = models.AddWithCondition(method);
+                string name = IsInMemory(method) ? models.AddInMemory(method) : models.AddWithCondition(method);
                 if (!statement.Models.Contains(name))
                     return new ClaimResult(ClaimStatus.NotProved, $"{claim.Theorem} says nothing about {name}.");
             }
@@ -279,16 +279,16 @@ public sealed class CodeProofs
         }
 
         // A method that others call may have a model that is right for their calls only. No statement may speak of it without the condition for that.
-        if (models.Methods.FirstOrDefault(m => m.Model.HasConditions && statement.Named.Any(n => n == m.Name || LeanNames.IsPartOf(n, m.Name))) is { Model: { } some })
+        if (models.Methods.Where(m => statement.Named.Any(n => n == m.Name || LeanNames.IsPartOf(n, m.Name))).Select(static m => CodeModels.WithConditionsOf(m.Model)).FirstOrDefault(static m => m.HasConditions) is { } some)
             return new ClaimResult(ClaimStatus.CodeChanged, new NotModeledException(MethodTranslator.WhyNotForAll(some), some.Method.Display).Message
-                + $" For calls where that is not so there is {LeanNames.Of(some.Method)}{LeanNames.When}, which asks for it in the statement.");
+                + $" For calls where that is not so there is {some.Name}{LeanNames.When}, which asks for it in the statement.");
         if (proof.Differs(models.Structures, models.Definitions) is { } difference) return new ClaimResult(ClaimStatus.CodeChanged, difference);
         if (rounds.Except(Names(models)).FirstOrDefault() is { } missing)
             return new ClaimResult(ClaimStatus.CodeChanged, $"{claim.Theorem} speaks about {missing}, and {(missing.EndsWith(LeanNames.OneCall, StringComparison.Ordinal) ? "that method does not call itself" : "there is no such loop")}.");
         foreach ((MethodModel model, string name) in models.Methods)
         {
             found.Modeled.Add(name, ReplacedTest.UseOf(model.Method));
-            if (model.HasConditions) found.Modeled.TryAdd(name + LeanNames.When, ReplacedTest.UseOf(model.Method));
+            if (CodeModels.WithConditionsOf(model).HasConditions) found.Modeled.TryAdd(name + LeanNames.When, ReplacedTest.UseOf(model.Method));
         }
         found.Types = [.. models.Types];
         found.Stated = [.. models.Methods.Where(IsNamed).Select(static m => m.Model.Method)];
@@ -300,7 +300,16 @@ public sealed class CodeProofs
 
         static bool IsOf(string model, string type) => model == type || model.StartsWith(type + ".", StringComparison.Ordinal);
 
-        bool IsNamed((MethodModel Model, string Name) method) => statement.Named.Contains(method.Name) || (method.Model.HasConditions && statement.Named.Contains(method.Name + LeanNames.When));
+        bool IsNamed((MethodModel Model, string Name) method) => statement.Named.Contains(method.Name) || (statement.Named.Contains(method.Name + LeanNames.When) && CodeModels.WithConditionsOf(method.Model).HasConditions);
+
+        // The theorem decides which of the two kinds it is about. For every class there is only this one.
+        bool IsInMemory(CilMethod method) => AnyClass.IsIn(method) || SpeaksInMemory(LeanNames.Of(method));
+
+        bool SpeaksInMemory(string name) => statement.Models.Any(m => LeanNames.WithoutMemory(m) == name);
+
+        // C# has to name a method with types. A theorem about every class is one about `Sort<string>`, too.
+        CilMethod AsStated(CilMethod method)
+            => !SpeaksInMemory(LeanNames.Of(method)) && AnyClass.InPlaceOfClasses(method) is { } forAll && SpeaksInMemory(LeanNames.Of(forAll)) ? forAll : method;
     }
 
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
@@ -317,9 +326,10 @@ public sealed class CodeProofs
     /// </summary>
     private static bool AddOther(string name, CodeModels models, LoadedCode code, CodeAssembly[] assemblies)
     {
-        if (code.Find(name, assemblies) is { } method) models.AddWithCallees(method);
+        if (code.Find(name, assemblies) is { } method && !AnyClass.IsIn(method)) models.AddWithCallees(method);
         // When it needs no condition any more, there is no such name, and the statement is about other code.
         else if (name.EndsWith(LeanNames.When, StringComparison.Ordinal) && code.Find(LeanNames.WithoutCondition(name), assemblies) is { } asking) return models.AddWithCondition(asking) == name;
+        else if (LeanNames.WithoutMemory(name) is { } plain && code.Find(plain, assemblies) is { } inMemory) return models.AddInMemory(inMemory) is var asked && (asked == name || asked == name + LeanNames.When);
         else if (code.FindRecord(name, assemblies) is { } fields) models.Add(fields);
         else return false;
         return true;

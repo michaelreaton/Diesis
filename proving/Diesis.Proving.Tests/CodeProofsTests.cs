@@ -463,6 +463,14 @@ public class CodeProofsTests
     [InlineData("System.Math.Sign, System.Private.CoreLib", "\"System.Math.Sign(int), System.Private.CoreLib\"")]
     [InlineData("System.Math.Sign", "can be any of these")]
     [InlineData("Diesis.Samples.Either.Of, Diesis.Samples", "has type parameters")]
+    [InlineData("Diesis.Samples.Either.Of<T>, Diesis.Samples", "says nothing about Compiled.Diesis.Samples.Either.Of_of_any_T.inMemory.")]
+    [InlineData("Diesis.Samples.Either.Of<>(bool, T, T), Diesis.Samples", "says nothing about Compiled.Diesis.Samples.Either.Of_of_any_T.inMemory.")]
+    [InlineData("Diesis.Samples.Either.Of<long>, Diesis.Samples", "says nothing about Compiled.Diesis.Samples.Either.Of_of_long.")]
+    [InlineData("Diesis.Samples.Either.Of<int, int>, Diesis.Samples", "There is no method")]
+    [InlineData("Diesis.Samples.Either.Of<Money>, Diesis.Samples", "the type Money, which is not there")]
+    [InlineData("Diesis.Samples.Either.Of<long, Diesis.Samples", "a name with a bracket that is not closed")]
+    [InlineData("Diesis.Samples.Stack<T>.Pop, Diesis.Samples", "the type parameter T, for which only a struct can stand")]
+    [InlineData("Diesis.Samples.Stack<string>.Pop, Diesis.Samples", "<string>, which .NET does not let stand")]
     public void A_name_that_fits_no_method_or_several_is_an_error_and_no_old_test_runs(string name, string message)
     {
         ClaimResult result = AboutNames(name);

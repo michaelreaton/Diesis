@@ -72,6 +72,7 @@ internal sealed partial class StaticFields
     /// <exception cref="NotModeledException">It can change, or its value is not known.</exception>
     public (ModelValue Value, CilMethod? Initializer) ValueOf(CodeAssembly home, FieldDefinitionHandle field, CilMethod reader, Func<CilMethod, MethodModel> models)
     {
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
         if ((definition.Attributes & FieldAttributes.Static) == 0) throw new NotModeledException("a damaged token");
         if ((definition.Attributes & FieldAttributes.InitOnly) == 0) throw new NotModeledException("a static field that can change");
@@ -102,6 +103,7 @@ internal sealed partial class StaticFields
 
     private TypeFields FieldsOf(CodeAssembly home, TypeDefinitionHandle type, Func<CilMethod, MethodModel> models)
     {
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         if (_types.TryGetValue((home, type), out TypeFields? fields))
         {
             // Who asks while the static constructor runs may find the field without its value.
@@ -540,6 +542,7 @@ internal sealed partial class StaticFields
     public bool IsOnlyRead(CodeAssembly home, FieldDefinitionHandle field, bool isMadeByRun = false, bool isDeep = false)
     {
         if (_onlyRead.TryGetValue((home, field, isMadeByRun, isDeep), out bool known)) return known;
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         CilType? element = home.Metadata.GetFieldDefinition(field).DecodeSignature(home.Types, CilContext.None) switch
         {
             { Kind: CilTypeKind.Array } array => array.Element,

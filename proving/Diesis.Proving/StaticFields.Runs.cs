@@ -32,6 +32,7 @@ internal sealed partial class StaticFields
     /// </exception>
     public ConstructorRun RunOf(CodeAssembly home, TypeDefinitionHandle type, IReadOnlyList<CilType> arguments)
     {
+        using CodeLibrary.StrictUse strict = home.Library.Strict();
         (CodeAssembly, TypeDefinitionHandle, string) key = (home, type, CilContext.KeyOf(arguments));
         if (_runs.TryGetValue(key, out RunOfType? known)) return known.Run ?? throw new NotModeledException(known.Problem ?? "a static constructor that needs its own type");
         _runs.Add(key, known = new RunOfType());

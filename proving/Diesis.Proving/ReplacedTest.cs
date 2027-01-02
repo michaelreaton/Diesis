@@ -48,7 +48,7 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     public string Key { get; init; } = $"{Text} of {Owner}";
 
     /// <summary>Whether this is what a model was made of. Two names in the code can be one in Lean, so the name of the model is not enough.</summary>
-    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Key == modeled.Key);
+    public bool Is(CodeUse modeled) => Owner == modeled.Owner && (IsOpen ? Token == modeled.Token : Key == modeled.Key || (Token == modeled.Token && modeled.Method is { } many && Method is { } one && AnyClass.Covers(many, one)));
 
     /// <summary>
     /// For a method of the compiler: whether another use says what this one says. <c>==</c> of a record works with no field itself. It calls <c>Equals</c>, which does, or which a person has written. But when only <c>==</c> ran,
@@ -118,6 +118,7 @@ internal sealed partial class ReplacedTest
     /// <param name="claimed">The methods a claim is about. Those that stand beside the test are used by it and not part of it.</param>
     public static IReadOnlyCollection<CodeUse> Read(CodeAssembly own, IEnumerable<MethodDefinitionHandle> tests, IEnumerable<TypeDefinitionHandle> objects, Func<string, bool> isProject, IEnumerable<CilMethod> claimed)
     {
+        using CodeLibrary.StrictUse strict = own.Library.Strict();
         var read = new ReplacedTest(own, isProject, claimed);
         foreach (MethodDefinitionHandle test in tests) read.ReachFromOutside(test);
         foreach (TypeDefinitionHandle type in objects) read.Make(type);
@@ -452,6 +453,7 @@ internal sealed partial class ReplacedTest
     public static CodeUse? UseOfFields(CilMethod method)
     {
         if (method.Address == 0) return null;
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         var fields = new List<FieldDefinitionHandle>();
         var through = new List<int>();
         foreach (CilInstruction instruction in CilCode.Read(method.Assembly.BodyAt(method.Address).GetILReader(), method.Display))
@@ -490,6 +492,7 @@ internal sealed partial class ReplacedTest
 
     public static CodeUse UseOf(CilMethod method)
     {
+        using CodeLibrary.StrictUse strict = method.Assembly.Library.Strict();
         string? model = null;
         try
         {

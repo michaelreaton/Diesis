@@ -24,6 +24,7 @@ internal static class FieldPlaces
     /// <summary>Whether each field of a type with offsets has a place for itself. A field of which the size is not known here makes the answer no.</summary>
     public static bool AreApart(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         return MayHaveOffsets(assembly, definition) && Explicit(assembly, definition, mayRefer: true, Deep) is not null;
     }
@@ -38,10 +39,11 @@ internal static class FieldPlaces
     /// </summary>
     public static bool AreLoaded(CodeAssembly assembly, TypeDefinitionHandle type)
     {
+        using CodeLibrary.StrictUse strict = assembly.Library.Strict();
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if (!MayHaveOffsets(assembly, definition)) return false;
         var places = new List<(int Start, int End, bool IsObject)>();
-        (int Start, string Form)? both = null;
+        (int Start, string Form, CilType Type)? both = null;
         foreach (FieldDefinition field in InstanceFields(assembly, definition))
         {
             CilType content = LoadedTypes.Unmarked(field.DecodeSignature(assembly.Types, CilContext.None));
@@ -56,14 +58,18 @@ internal static class FieldPlaces
             {
                 if (start < 0 || start > Most || start % 8 != 0) return false;
                 if (IsOneReference(content)) places.Add((start, start + 8, true));
-                else if (assembly.Library.LoadedTypes.FormOf(content) is not { } form || (both is not null && both != (start, form))) return false;
-                else both = (start, form);
+                else if (assembly.Library.LoadedTypes.FormOf(content) is not { } form || (both is var (there, other, before) && (there != start || (other != form && !HaveOneShape(content, before))))) return false;
+                else both ??= (start, form, content);
             }
         }
         // How much room such a struct needs is not known here.
-        if (both is var (first, _) && places.Any(p => p.End > first)) return false;
+        if (both is var (first, _, _) && places.Any(p => p.End > first)) return false;
         return !places.Any(o => o.IsObject && places.Any(p => !p.IsObject && p.Start < o.End && o.Start < p.End));
     }
+
+    /// <summary>Whether two types are one generic struct, of which each part is the same with the type arguments of both. .NET orders the fields of a struct by what they are, so the order is the same, too.</summary>
+    private static bool HaveOneShape(CilType a, CilType b)
+        => a.Kind == CilTypeKind.Generic && b.Kind == CilTypeKind.Generic && a.Element!.SameAs(b.Element!) && a.Element.Assembly is { } from && MemoryLayouts.AreOneShape(from.Library.MemoryLayouts.Of(a), from.Library.MemoryLayouts.Of(b));
 
     /// <summary>So many structs may lie in each other. A damaged file could have one that contains itself.</summary>
     private const int Deep = 16;

@@ -84,6 +84,7 @@ internal sealed partial class CodeAssembly
 
     private (bool OfObjects, bool OfTypes) FindMadeAgain()
     {
+        using CodeLibrary.StrictUse strict = Library.Strict();
         var constructors = new Dictionary<int, (EntityHandle Type, bool IsStatic)>();
         foreach (MethodDefinitionHandle handle in Metadata.MethodDefinitions)
             if (Metadata.GetMethodDefinition(handle) is var method && IsStaticOne(method.Name) is { } isStatic) constructors.Add(MetadataTokens.GetToken(handle), (method.GetDeclaringType(), isStatic));

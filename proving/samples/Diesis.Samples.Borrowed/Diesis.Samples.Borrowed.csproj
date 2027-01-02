@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Methods that use another library. The tests make their models with the file of that library and without it, for a build with optimization and one without it (SamplesOptimize). -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Samples.Borrowed</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <SamplesOptimize Condition="'$(SamplesOptimize)' == ''">true</SamplesOptimize>
+    <Optimize>$(SamplesOptimize)</Optimize>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)samples-$(SamplesOptimize)/</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Diesis.Samples.Elsewhere\Diesis.Samples.Elsewhere.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -487,6 +487,6 @@ internal sealed partial class MethodTranslator
             && given[format] is { Origin: Origin.Literal, Text: { } text } && IsSafeCompositeFormat(text, count) && given.Skip(format + 1).All(g => IsWrittenInMessage(g, hasProvider && given[0].Origin == Origin.InvariantCulture));
     }
 
-    private static bool HasStaticConstructor(CodeAssembly assembly, TypeDefinition type)
+    public static bool HasStaticConstructor(CodeAssembly assembly, TypeDefinition type)
         => type.GetMethods().Any(m => assembly.Metadata.GetString(assembly.Metadata.GetMethodDefinition(m).Name) == ".cctor");
 }
