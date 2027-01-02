@@ -390,11 +390,14 @@ public sealed class LargeFilesTests : IDisposable
         finally { foreach (string name in names) Environment.SetEnvironmentVariable(name, null); }
     }
 
-    [Fact]
-    public void Two_runs_do_not_write_into_one_report()
+    /// <summary>The second row is a program that would share the report. So there it is this one that has to refuse.</summary>
+    [Theory]
+    [InlineData(FileShare.None)]
+    [InlineData(FileShare.ReadWrite)]
+    public void Two_runs_do_not_write_into_one_report(FileShare other)
     {
         Begin();
-        using (new FileStream(Report, FileMode.Create, FileAccess.ReadWrite, FileShare.None)) Assert.Equal(2, Ask());
+        using (new FileStream(Report, FileMode.Create, FileAccess.ReadWrite, other)) Assert.Equal(2, Ask());
         Assert.Equal(0, Asked);
     }
 
