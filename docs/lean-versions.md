@@ -17,7 +17,7 @@ and separate fixes whenever a performance change also affects a verdict.
 | 4.37.1 | [6be762c](https://github.com/leanprover/lean4/tree/6be762c4573d467cf3159beda61a8e74cc269a36) | `artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll` |
 | 4.38.0-rc1 | [4b0b4e9](https://github.com/leanprover/lean4/tree/4b0b4e960f459d46bcc702df65fcda065cba602f) | `artifacts/lean-4.38.0-rc1/bin/Diesis.Cli/release/diesis.dll` |
 
-Use SDK 11.0.100 as pinned in `global.json`. Pass the same property to restore, build
+Use SDK 11.0.101 as pinned in `global.json`. Pass the same property to restore, build
 and test. The default paths stay unchanged. Other builds have separate intermediate
 and output directories. Unknown selections fail the build.
 

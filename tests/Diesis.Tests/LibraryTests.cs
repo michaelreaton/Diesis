@@ -27,8 +27,12 @@ public sealed class LibraryTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-library-").FullName;
 
+    // Small files, and several threads from the start of each.
+    public LibraryTests() => CheckExport.FirstThreadStepsForTesting = 0;
+
     public void Dispose()
     {
+        CheckExport.FirstThreadStepsForTesting = null;
         CheckExport.BeforeDeclarationForTesting = null;
         Directory.Delete(_dir, recursive: true);
     }

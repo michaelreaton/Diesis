@@ -136,7 +136,19 @@ internal sealed class ExportText
 /// <summary>Runs the real entry point with the console captured.</summary>
 internal static class Cli
 {
+    /// <remarks>
+    /// A small file is finished by the first thread before the others are needed. A test that asks for several threads is about them,
+    /// so here they check every file from its start. Only the command of the Arena, and <see cref="RunAsUsual"/>, run as the program does.
+    /// </remarks>
     public static (int Exit, string Out, string Err) Run(params string[] args)
+    {
+        if (args is ["--arena-export", ..] || CheckExport.FirstThreadStepsForTesting is not null) return RunAsUsual(args);
+        CheckExport.FirstThreadStepsForTesting = 0;
+        try { return RunAsUsual(args); }
+        finally { CheckExport.FirstThreadStepsForTesting = null; }
+    }
+
+    public static (int Exit, string Out, string Err) RunAsUsual(params string[] args)
     {
         TextWriter stdout = Console.Out, stderr = Console.Error;
         var output = new StringWriter { NewLine = "\n" };

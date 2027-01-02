@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Diesis.Cli.Session;
+using Diesis.Cli;
 using Diesis.Kernel;
 using Xunit;
 
@@ -24,7 +25,14 @@ public sealed class ProofSessionTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-session-").FullName;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    // Small files, and several threads from the start of each.
+    public ProofSessionTests() => CheckExport.FirstThreadStepsForTesting = 0;
+
+    public void Dispose()
+    {
+        CheckExport.FirstThreadStepsForTesting = null;
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private ProofSession Open(string export, CheckOptions? options = null)
     {

@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import tarfile
@@ -35,6 +36,7 @@ class ArenaTests(unittest.TestCase):
         self.fetched.append(name)
         if name == "results.json":
             rows = [dict(name=n, outcome=o, sha256=hashlib.sha256(f"{s} {n}\n".encode()).hexdigest()) for n, (o, s) in self.tests.items()]
+            rows[0]["timeout"] = 70
             to.write_text(json.dumps(dict(meta=dict(git_revision="0" * 40, timestamp="now"), tests=rows)))
             return
         with tarfile.open(to, "w:gz") as archive:
@@ -57,6 +59,11 @@ class ArenaTests(unittest.TestCase):
         status, text = self.run_all("out")
         self.assertEqual(status, 0, text)
         self.assertIn("3 of 3 as expected, 0 wrong, 0 not covered", text)
+
+    def test_the_list_has_the_limit_of_each_test(self):
+        self.call("sync")
+        tests = json.loads((self.data / "current.json").read_text())["tests"]
+        self.assertEqual({"good/one": 70, "bad/two": None, "library": None}, {t["name"]: t["timeout"] for t in tests})
 
     def test_a_wrong_verdict_fails(self):
         for outcome, answer in [("accept", 1), ("accept", 2), ("reject", 0), ("reject", 2), ("either", 3)]:
@@ -82,6 +89,35 @@ class ArenaTests(unittest.TestCase):
         (self.work / "built/any-name.ndjson").write_text("2 library changed\n")
         self.assertEqual(self.call("sync")[0], 1)
 
+    def test_a_folder_of_built_files_has_a_whole_path(self):
+        """A program that gets the path from the list can run in another folder, where the same name is another file."""
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        self.publish(self.tests, offered=["good/one", "bad/two"])
+        Path("built").mkdir()
+        Path("built/library.ndjson").write_text("2 library\n")
+        self.data.mkdir()
+        (self.data / "extra.txt").write_text("built\n")
+        self.assertEqual(self.call("sync")[0], 0)
+        paths = {test["name"]: test["path"] for test in json.loads((self.data / "current.json").read_text())["tests"]}
+        self.assertEqual(paths["library"], str(Path.cwd() / "built/library.ndjson"))
+
+    def test_a_file_put_in_the_place_of_another_is_read_again(self):
+        # With the size and the time of the first one, as `cp -p` leaves it.
+        self.call("sync")
+        self.data.joinpath("extra.txt").write_text(f"{self.work / 'built'}\n")
+        (self.work / "built").mkdir()
+        file, other = self.work / "built/library.ndjson", self.work / "other"
+        self.publish(self.tests | {"late": ("reject", 1)}, offered=["good/one"])
+        file.write_text("1 late\n")
+        self.call("sync")
+        other.write_text("0 late\n")
+        os.utime(other, ns=(file.stat().st_atime_ns, file.stat().st_mtime_ns))
+        other.rename(file)
+        status, text = self.call("sync")
+        self.assertEqual(status, 1, text)
+        self.assertIn("late", text)
+
     def test_new_and_changed_tests_are_named(self):
         self.call("sync")
         self.publish({"good/one": ("accept", 2), "bad/two": ("reject", 1), "bad/three": ("reject", 1)})
@@ -101,6 +137,13 @@ class ArenaTests(unittest.TestCase):
         self.call("sync")
         self.call("sync")
         self.assertEqual(self.fetched, ["results.json", "lean-arena-tests.tar.gz", "results.json"])
+
+    def test_each_mode_is_told_to_the_script(self):
+        (self.tree / "scripts/arena-check.sh").write_text('env | grep "^DIESIS_" | grep -v "^DIESIS_ARENA_BIN=" || true\n' + RUNNER)
+        for mode, expected in [("native", ""), ("managed", "DIESIS_ARENA_CPUINFO=/dev/null\n"), ("steps0", "DIESIS_FIRST_THREAD_STEPS=0\n")]:
+            status, text = self.call("run", self.tree, mode, self.work / mode)
+            self.assertEqual(status, 0, text)
+            self.assertEqual((self.work / mode / "good_one.out").read_text(), expected)
 
     def test_bad_arguments_run_nothing(self):
         for args in [(), ("run",), ("run", self.tree, "fast", self.work / "out")]:

@@ -127,6 +127,7 @@ public sealed class Checker(string folder)
 
             Exception Refused(string reason, bool isDeclined) => isDeclined && !order.UsesUndeclaredSorry(declarations, i) && !order.DeclaresQuotientsTwice(file) ? new DeclinedException(reason) : new RejectedException(reason);
         }
+        if (!holdsTrees && new FileNames(trees).Fault(file, declarations) is { } fault) throw new RejectedException(fault);
         return Acceptance.Of(machine, file);
     }
 }

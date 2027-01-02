@@ -474,7 +474,7 @@ worker lie on pages of 2 MB. As on the Arena, with eight collector heaps and 16 
 Mathlib goes from 118.25 to 115.76 billion instructions, and the processor time falls by
 7.1% ± 1.7. This costs memory: the peak is 8.9 GB. Still longer sessions reach
 114.8 billion, but need 11.4 GB, which is too close to the 16 GB of that machine.
-The room is made for the last round only. `--check-export` has about 500 short rounds before
+The room is made for the last round only. With `DIESIS_FIRST_THREAD_STEPS=0`, as up to 2.3.0 with `--check-export`, there are about 500 short rounds before
 it on Mathlib, and a worker clears its whole table after each. With the large tables, reading and
 these rounds took 102 seconds of processor time in place of 77 in 1.6.0. With small ones they take 73.
 
@@ -723,8 +723,8 @@ no answer can change.
   one change: 31.6, 36.9 and 35.4 seconds for Mathlib, and 5.4, 7.6 and 6.4
   for the first 100,000 declarations. An earlier pair of measurements gave
   38.3, 40.1 and 38.8, and 6.5, 6.9 and 5.5. Without the change the reductions
-  are 9.9% and 5.3%. `--check-export` shares every round from its start, as
-  before.
+  are 9.9% and 5.3%. Up to 2.3.0 `--check-export` shared every round from its
+  start.
 * A run over a small file asks for 512 MB of address space that it never
   touches. Without it the 480 small inputs take 238 billion instructions
   together, with it 136 billion (measured before the last change).

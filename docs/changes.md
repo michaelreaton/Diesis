@@ -109,6 +109,23 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
   can be filled like that also in a method with `SkipLocalsInit`.
 
+**One way of checking for everybody.** `diesis --arena-export`, the command for the Lean Kernel Arena, checked a file in another order than
+`diesis --check-export`: the first thread began alone, and in a large file types were admitted ahead of the checks that they rest on. So what the Arena measures was not
+what you got. Now every command does what only that one did, and `--arena-export` differs in two things: it reads some old and handmade first lines that the Arena's tests have, and
+it prints less about a file that is accepted. On a sample of 100,000 declarations of Mathlib, `--check-export` with eight workers now takes 11.6 billion instructions in place of
+14.2, and 2.4 GB of memory in place of 2.3 (the middle of four runs each, in turn, Lean 4.36.0, native build). With one worker nothing changes.
+`DIESIS_FIRST_THREAD_STEPS=0` still hands out the work to the threads from the first step on, except where fewer declarations are ready than there are threads.
+`scripts/arena-check.sh` runs the same program with the same command for every file and no longer has modes. `DIESIS_ARENA_LATENCY` does nothing now. Called without a file, the script ends with 70 and no longer with 1, which
+would have said that a file was rejected.
+
+**Built with .NET 11.0.1.** `global.json` and both entries in the Arena name SDK 11.0.101, the newest patch, in place of 11.0.100. So the native programs have the code of .NET 11.0.1 in them. Whoever builds
+Diesis needs this SDK. The Lean model of Diesis Largo is the same with both.
+
+**Diesis Largo refuses some export files that it accepted** ([297](https://github.com/michaelreaton/Diesis/issues/297)). In none of them was a theorem wrong, but Lean refuses them, and now
+[Largo](../proving/largo/DETAILS.md#the-answers) does too: a file that uses `Nat`, `False` or another basic constant and never declares it, a second `sorryAx`, a recursor whose counts are wrong where a
+type has nested types and the recursor doesn't say that it is unsafe, and names of variables or in `all` that are not in the file. A safe declaration that uses a constructor or a recursor of an unsafe type, and an unknown word for
+the safety of a definition, are now `rejected` and no longer `declined`.
+
 **The classes of the kernel are no longer public.** The package `Diesis.Kernel` brings `Diesis.Core.dll` and `Diesis.Load.dll` with it, which [are no interface](what-it-checks.md#known-gaps). A C# program that
 used their classes itself could make the kernel call a false statement a theorem: by adding a constant without a check, by taking back terms that a constant still named, with a number that is no term, or by
 declaring something in the middle of a check. That took such a program. A file cannot do it, and `diesis`, the GitHub action, `ProofChecker` and `ProofSession` never did. Now everything that checks, adds or

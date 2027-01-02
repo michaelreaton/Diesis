@@ -95,7 +95,7 @@ jobs:
 
       # Here, because a change that touches only documentation runs no other job.
       - name: Check that what we report about ourselves agrees
-        run: python3 -B scripts/test_check_reports.py && python3 -B scripts/test_update_reports.py && python3 scripts/check-reports.py
+        run: python3 -B scripts/test_check_reports.py && python3 -B scripts/test_update_reports.py && python3 scripts/check-reports.py && python3 -B scripts/arena-ready.py texts
 
   linux-profiles:
     name: Linux, Lean ${{ matrix.lean }}${{ matrix.places && ', places noted' || '' }}
@@ -188,7 +188,7 @@ jobs:
         run: ./scripts/check-no-suppressions.ps1
 
       - name: Check Arena kernel selection and exit statuses
-        run: bash scripts/test-arena-launcher.sh
+        run: bash scripts/test-arena-launcher.sh && python3 -B scripts/test_arena_tests.py && python3 -B scripts/test_arena_ready.py
 
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

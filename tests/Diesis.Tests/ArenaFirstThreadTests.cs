@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using Diesis.Cli;
 using Xunit;
@@ -12,9 +13,10 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// The Arena's mode starts on the thread that admits and goes on to the others only when the
+/// A check on several threads starts on the thread that admits and goes on to the others only when the
 /// file has taken enough steps. Where a declaration is checked must change no verdict, no
-/// count and no exit status, wherever the change from one thread to several falls.
+/// count and no exit status, wherever the change from one thread to several falls. And the command of
+/// the Arena has to check a file as every other command does.
 /// </summary>
 public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
@@ -43,6 +45,7 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
         CheckExport.BeforeRoundForTesting = null;
         CheckExport.ValueRoomForTesting = null;
         CheckExport.FirstThreadMsForTesting = null;
+        CheckExport.FirstThreadStepsForTesting = null;
         Environment.SetEnvironmentVariable(Steps, null);
         Directory.Delete(_dir, recursive: true);
     }
@@ -148,18 +151,68 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
         }
     }
 
-    [Fact]
-    public void Only_the_arena_mode_starts_on_one_thread()
+    // The run as the program makes it, with what the threads did: for each round whether it was the last, what the tables of its
+    // workers were made for, and the line that says what was checked before an admission.
+    private (int Exit, List<string> Way) Way(string? steps, params string[] args)
+    {
+        var way = new List<string>();
+        int before = CheckExport.RoundThreadsStarted;
+        CheckExport.BeforeRoundForTesting = (last, checker) => way.Add($"last {last}, short {checker.ShortRounds}, room {checker.ValueRoom}, terms {checker.ForkRunTerms}");
+        Environment.SetEnvironmentVariable(Steps, steps);
+        try
+        {
+            (int exit, string output, _) = Cli.WithKernel(UseValueChecker, () => Cli.RunAsUsual(args));
+            way.Add($"threads started {CheckExport.RoundThreadsStarted - before} times");
+            way.AddRange(Regex.Matches(output, @"^.*declarations registered and.*$", RegexOptions.Multiline).Select(static m => Regex.Replace(m.Value, @"[\d.]+s", "")));
+            way.AddRange(Counts(output[Math.Max(0, output.IndexOf(Again, StringComparison.Ordinal))..]));
+            way.Add(output.Contains(Again, StringComparison.Ordinal) ? "again on one thread" : "once");
+            return (exit, way);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Steps, null);
+            CheckExport.BeforeRoundForTesting = null;
+        }
+    }
+
+    /// <summary>What is measured in the Arena has to be the check that everybody gets.</summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("0", null)]
+    [InlineData("1", null)]
+    [InlineData("150", null)]
+    [InlineData(null, 1 << 21)] // the sessions of a large file
+    [InlineData("0", 1 << 21)]
+    [InlineData("1", 1 << 21)]
+    public void The_command_of_the_Arena_checks_a_file_as_the_plain_one_does(string? steps, int? room)
+    {
+        CheckExport.FirstThreadMsForTesting = long.MaxValue;
+        CheckExport.ValueRoomForTesting = room;
+        string prelude = Path.Combine(_dir, "prelude.ndjson");
+        File.WriteAllText(prelude, LeanCorePrelude.Text());
+        foreach ((Func<string> write, int expected) in ((Func<string>, int)[])[(() => prelude, 0), (() => WriteDefinitions(bad: -1), 0), (() => WriteDefinitions(bad: 100), 1)])
+        {
+            string path = write();
+            (int plain, List<string> way) = Way(steps, "--check-export", path, "--jobs", "4");
+            (int arena, List<string> wayInArena) = Way(steps, "--arena-export", path, "--jobs", "4");
+            Assert.Equal((expected, expected), (plain, arena));
+            Assert.Equal(way, wayInArena);
+        }
+    }
+
+    [Theory]
+    [InlineData("--check-export")]
+    [InlineData("--arena-export")]
+    public void A_small_file_is_finished_by_the_first_thread(string command)
     {
         string path = WriteDefinitions(bad: -1);
         CheckExport.FirstThreadMsForTesting = long.MaxValue;
 
         int before = CheckExport.RoundThreadsStarted;
-        Assert.Equal(0, Run(null, "--check-export", path, "--jobs", "4").Exit);
-        int between = CheckExport.RoundThreadsStarted;
-        Assert.True(between > before);
-        Assert.Equal(0, Run(null, "--arena-export", path, "--jobs", "4").Exit);
-        Assert.Equal(between, CheckExport.RoundThreadsStarted);
+        Assert.Equal(0, Cli.WithKernel(UseValueChecker, () => Cli.RunAsUsual(command, path, "--jobs", "4")).Exit);
+        Assert.Equal(before, CheckExport.RoundThreadsStarted);
+        Assert.Equal(0, Run("0", command, path, "--jobs", "4").Exit);
+        Assert.True(CheckExport.RoundThreadsStarted > before);
     }
 
     /// <summary>
@@ -169,6 +222,8 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
     [Fact]
     public void Only_the_last_round_has_the_tables_of_a_long_session()
     {
+        // Every round is handed out from its start, so there are short ones.
+        CheckExport.FirstThreadStepsForTesting = 0;
         string path = Path.Combine(_dir, "rounds.ndjson");
         File.WriteAllText(path, LeanCorePrelude.Text());
         var rounds = new List<(bool Last, bool Short)>();
@@ -193,11 +248,16 @@ public abstract class ArenaFirstThreadTestsBase(ValueKernelClassGuard guard) : D
         Assert.Equal(0, Run(null, "--check-export", WriteDefinitions(bad: -1), "--jobs", "2").Exit);
         Assert.Equal([(true, false)], rounds);
 
-        // The Arena's mode keeps its tables as they were.
-        rounds.Clear();
-        Assert.Equal(0, Run("0", "--arena-export", path, "--jobs", "2").Exit);
-        Assert.NotEmpty(rounds);
-        Assert.All(rounds, r => Assert.False(r.Short));
+        // As a file is checked otherwise, no short round comes before the last one once the threads are needed.
+        CheckExport.FirstThreadStepsForTesting = null;
+        foreach (string command in (string[])["--check-export", "--arena-export"])
+        {
+            rounds.Clear();
+            Environment.SetEnvironmentVariable(Steps, "1");
+            Assert.Equal(0, Cli.WithKernel(UseValueChecker, () => Cli.RunAsUsual(command, path, "--jobs", "2")).Exit);
+            Assert.NotEmpty(rounds);
+            if (UseValueChecker) Assert.Equal([(true, false)], rounds);
+        }
     }
 
     [Theory]

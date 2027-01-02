@@ -4,8 +4,9 @@
   arena-tests.py DATA sync                 fetch the published test list, find every test under DATA by its checksum,
                                            write DATA/current.json. Fails if a test is missing.
   arena-tests.py DATA run TREE MODE OUT    sync, then run every test through TREE/scripts/arena-check.sh with the
-                                           builds in TREE/arena-bin. MODE is native, managed or steps0 (managed, first
-                                           thread without steps of its own). Fails on a missing test or a wrong verdict.
+                                           builds in TREE/arena-bin. MODE is native (as in the Arena), managed (as on a processor
+                                           that cannot run the native code) or steps0 (native, and several threads from the
+                                           first step on). Fails on a missing test or a wrong verdict.
 
 A test counts as held only if the SHA-256 of its file is the published one, so a changed test is found as well as a new
 one. Tests in the Arena's repository that no published run has used yet count as missing. Files the Arena does not offer
@@ -17,7 +18,7 @@ import collections, fcntl, hashlib, json, os, subprocess, sys, tarfile, tempfile
 SITE, REPO = "https://arena.lean-lang.org/", "https://github.com/leanprover/lean-kernel-arena"
 SOURCES = ("tests", "tutorial", "renovation", "invalid-utf8", "templates")
 STATUSES = {"accept": (0,), "reject": (1,), "either": (0, 1, 2)}
-MODES = {"native": {"DIESIS_ARENA_LATENCY": "native"}, "managed": {}, "steps0": {"DIESIS_FIRST_THREAD_STEPS": "0"}}
+MODES = {"native": {}, "managed": {"DIESIS_ARENA_CPUINFO": "/dev/null"}, "steps0": {"DIESIS_FIRST_THREAD_STEPS": "0"}}
 
 
 def digest(path):
@@ -47,15 +48,15 @@ def fetch_published(data):
 
 
 def held_files(data):
-    """Checksum to path. index.json keeps size and time, so that a large file is read once."""
+    """Checksum to path. index.json keeps what tells a file from every other one, so that a large one is read once. The paths are whole ones, for programs that run in another folder."""
     index = data / "index.json"
     seen = {mark[0]: (sha, mark) for sha, mark in json.loads(index.read_text()).items()} if index.exists() else {}
     extra = (data / "extra.txt").read_text().splitlines() if (data / "extra.txt").exists() else []
     known = {}
     for folder in [data / "fetched", *(Path(line) for line in extra if line)]:
-        for path in folder.rglob("*.ndjson"):
+        for path in folder.resolve().rglob("*.ndjson"):
             stat = path.stat()
-            mark = [str(path), stat.st_size, stat.st_mtime_ns]
+            mark = [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_ctime_ns]
             sha, old = seen.get(str(path), (None, None))
             known[sha if old == mark else digest(path)] = mark
     index.write_text(json.dumps(known))
@@ -80,10 +81,11 @@ def sync(data):
         fcntl.flock(lock, fcntl.LOCK_EX)
         results, current = fetch_published(data), data / "current.json"
         files = held_files(data)
-        tests = [dict(name=t["name"], outcome=t["outcome"], sha256=t["sha256"], path=files.get(t["sha256"])) for t in results["tests"]]
+        tests = [dict(name=t["name"], outcome=t["outcome"], sha256=t["sha256"], path=files.get(t["sha256"]), timeout=t.get("timeout")) for t in results["tests"]]
         before = {t["name"]: t["sha256"] for t in json.loads(current.read_text())["tests"]} if current.exists() else {}
         meta = results["meta"]
-        current.write_text(json.dumps(dict(revision=meta["git_revision"], date=meta["timestamp"], tests=tests), indent=1))
+        found = dict(revision=meta["git_revision"], date=meta["timestamp"], tests=tests)
+        current.write_text(json.dumps(found, indent=1))
         missing = [t["name"] for t in tests if not t["path"]]
         missing += [f"not in a published run yet: {line}" for line in unpublished(data, meta["git_revision"])]
     print(f"Arena run of {meta['timestamp']}: {len(tests)} tests,", dict(collections.Counter(t["outcome"] for t in tests)))
@@ -93,11 +95,12 @@ def sync(data):
     for name in missing:
         print("MISSING", name)
     print(f"{len(missing)} NOT COVERED" if missing else "ALL HELD", meta["git_revision"][:8], flush=True)
-    return tests, missing
+    return dict(found, missing=missing)
 
 
 def run(data, tree, mode, out):
-    tests, missing = sync(data)
+    found = sync(data)
+    tests, missing = found["tests"], found["missing"]
     out.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DIESIS_", "COMPLUS_", "DOTNET_"))}
     env.update(MODES[mode], DOTNET_PROCESSOR_COUNT="8", DIESIS_ARENA_BIN=str(tree / "arena-bin"))
@@ -124,7 +127,7 @@ def run(data, tree, mode, out):
 
 def main(args):
     if len(args) == 2 and args[1] == "sync":
-        return 1 if sync(Path(args[0]).resolve())[1] else 0
+        return 1 if sync(Path(args[0]).resolve())["missing"] else 0
     if len(args) == 5 and args[1] == "run" and args[3] in MODES:
         return 0 if run(Path(args[0]).resolve(), Path(args[2]).resolve(), args[3], Path(args[4]).resolve()) else 1
     print(__doc__, file=sys.stderr)

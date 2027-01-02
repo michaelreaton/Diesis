@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Diesis.Cli;
 using Diesis.Kernel;
 using Xunit;
 
@@ -21,8 +22,12 @@ public abstract class SessionComparison : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-session-").FullName;
 
+    // Small files, and several threads from the start of each where a test asks for them.
+    protected SessionComparison() => CheckExport.FirstThreadStepsForTesting = 0;
+
     public void Dispose()
     {
+        CheckExport.FirstThreadStepsForTesting = null;
         Directory.Delete(_dir, recursive: true);
         GC.SuppressFinalize(this);
     }

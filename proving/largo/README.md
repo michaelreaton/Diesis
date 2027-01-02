@@ -45,6 +45,10 @@ bash proving/largo/check.sh check
 
 This makes the model of the compiled machine again, compares it with [Compiled.lean](Proofs/Compiled.lean), and lets Lean check everything. It needs the .NET SDK, elan and git, and about a quarter of an hour on four processors, much of it for con-leche's own proofs. Lean gets con-leche from GitHub. The theorem is `Allegro.accepted_is_stored` in [Stored.lean](Proofs/Stored.lean).
 
+Other checkers than Lean have read the proof, too. On 1 January 2027 we wrote out its three theorems with everything that they rest on, 536 MB, and [Diesis](../../README.md), con-leche and
+[nanoda](https://github.com/ammkrn/nanoda_lib) accepted all of it, nanoda with no other axioms than `propext`, `Classical.choice` and `Quot.sound`.
+[One command](../../CONTRIBUTING.md#before-an-entry-goes-to-the-lean-kernel-arena) does that again before each entry in the Arena.
+
 ## Numbers
 
 Measured on 31 December 2026. The files are the 514 tests that the [Lean Kernel Arena](https://arena.lean-lang.org) had on 27 December and 50 more that were offered to it. The checker ran with one thread, on a computer that was overloaded with other work. The 557 small tests had the Arena's limits as seconds of processor time, or 100 s where it has none, and 14.5 GiB for the objects of .NET. Six of them first took longer than that by the clock, and not when they ran alone. The 7 large files had 16 GiB for the whole process, and we compared their times with the Arena's limits afterwards. The small ones ran with the checker of commit cc086c30, the last one that changed it, and the large ones with earlier ones of the same day: Mathlib with 64fabe85, the others with d34bf5c3. [What changed after them](DETAILS.md#what-it-accepts)

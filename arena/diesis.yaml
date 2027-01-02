@@ -1,0 +1,60 @@
+description: |
+  Diesis is an independent Lean checker written in C# on .NET 11. There is a build
+  for the rules of Lean 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1, all from one source.
+  The first line of an export chooses between them, and a build declines an export
+  that is not for its rules.
+
+  It checks definitions and theorems with interned values and closures.
+  It derives recursors, compares the exported rules with the derived ones
+  and checks built-in declarations before using their reduction rules.
+
+  Every export goes through the same program and the same command. For everybody else,
+  `diesis --check-export FILE --jobs 8 --second off` uses the same kernel and shares the
+  work in the same way. The reader can reject a malformed record before anything is
+  checked. What was read is checked by up to eight workers. If they do not accept it, it
+  is checked again on one thread, which decides the verdict.
+
+  How the work is shared depends on the size. With more than 1,048,576 terms the workers
+  start at once, and types are admitted ahead of the checks that they rest on. A smaller
+  export begins on the first thread, and can be finished there within 131,072 steps and
+  one second. With some 13 million terms behind the last built-in declaration, those of
+  related names are checked together, too. None of the Arena's wrong exports has so many
+  terms. So @large-tests@ of them were put into a right export with @large-terms@ terms,
+  and @larger-tests@ into one with @larger-terms@, at the beginning, in the middle and
+  at the end. Each was rejected, and a part of it that is right was accepted at the same
+  place.
+
+  The [design notes](https://github.com/michaelreaton/Diesis/blob/@REV@/docs/design.md)
+  describe the reduction order, universe comparisons and differences from Lean.
+language: csharp
+url: https://github.com/michaelreaton/Diesis
+version: "@VERSION@"
+rev: "@REV@"
+threads: 8
+# The Arena shell provides .NET 10. Use the SDK pinned in global.json,
+# verified against Microsoft's .NET 11 release metadata.
+build: |
+  set -eu
+  sdk=11.0.101
+  sha512=295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06
+  mkdir -p .dotnet
+  curl -fsSL --proto '=https' --proto-redir '=https' -o sdk.tar.gz \
+    "https://builds.dotnet.microsoft.com/dotnet/Sdk/$sdk/dotnet-sdk-$sdk-linux-x64.tar.gz"
+  echo "$sha512  sdk.tar.gz" | sha512sum -c -
+  tar -xzf sdk.tar.gz -C .dotnet
+  rm sdk.tar.gz
+  export DOTNET_ROOT="$PWD/.dotnet" DOTNET_CLI_HOME="$PWD/.dotnet-home"
+  export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+  export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 PATH="$DOTNET_ROOT:$PATH"
+  for profile in 4.36.0 4.37.0 4.37.1 4.38.0-rc1; do
+    .dotnet/dotnet publish src/Diesis.Cli --disable-build-servers -c Release \
+      -p:LeanVersion="$profile" -o "arena-bin/$profile"
+  done
+  # NativeAOT, linked with the C compiler of the Arena shell
+  bash scripts/arena-native.sh x86-64-v3
+run: |
+  export DOTNET_ROOT="$PWD/.dotnet" DOTNET_CLI_HOME="$PWD/.dotnet-home"
+  export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+  export PATH="$DOTNET_ROOT:$PATH"
+  # A CPU without x86-64-v3 runs the managed build of the same source.
+  exec bash scripts/arena-check.sh "$IN"

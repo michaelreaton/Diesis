@@ -85,18 +85,18 @@ public static class Program
                 jobs = parsed;
             }
 
-            CheckHost? host = null;
-            int second = Array.IndexOf(args, "--second", 2);
-            if (second >= 0)
+            double second = SecondOpinion.UsualLimit;
+            int secondAt = Array.IndexOf(args, "--second", 2);
+            if (secondAt >= 0)
             {
-                if (second + 1 >= args.Length || SecondOpinion.ParseLimit(args[second + 1]) is not { } limit)
+                if (secondAt + 1 >= args.Length || SecondOpinion.ParseLimit(args[secondAt + 1]) is not { } limit)
                 {
                     Console.Error.WriteLine("usage: --second takes off, all, or a number of seconds such as 10s");
                     return CheckExport.ExitUsage;
                 }
 
-                host = new CheckHost(limit);
-                args = [.. args[..second], .. args[(second + 2)..]];
+                second = limit;
+                args = [.. args[..secondAt], .. args[(secondAt + 2)..]];
             }
 
             if (arena && args.Length != 2)
@@ -124,7 +124,7 @@ public static class Program
             {
                 // Compute the identity before memory pressure can prevent hashing the build.
                 if (gate?.JsonPath is not null) _ = KernelIdentity.Value;
-                return CheckExport.RunCli(args[1], gate, jobs, memoryLimit, arena, host);
+                return CheckExport.RunCli(args[1], gate, jobs, memoryLimit, new CheckHost(second) { ReadsArenaHeaders = arena });
             });
             if (gate?.JsonPath is not null && !gate.ReportWritten)
                 Gate.WriteBareReport(gate, exit, $"the run ended with exit status {exit} before the gate judged it; the output says why");

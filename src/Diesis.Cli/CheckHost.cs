@@ -32,6 +32,13 @@ internal class CheckHost
 
     public virtual TextWriter Error => Console.Error;
 
+    /// <summary>
+    /// For <c>--arena-export</c>: reads some old and hand-made headers that the Arena's files have
+    /// (<see cref="ExportReaderOptions"/>), and prints less about a file that is accepted. Nothing else may depend on it: what is
+    /// measured there is the check that everybody gets.
+    /// </summary>
+    public bool ReadsArenaHeaders { get; init; }
+
     /// <summary>Whether anybody reads the counts and timings of the report.</summary>
     public virtual bool WantsReport => true;
 

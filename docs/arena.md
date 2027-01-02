@@ -56,6 +56,45 @@ the kernel checked 812,809 declarations and admitted four axioms after
 checking their types. It reported zero failures and zero budget declines.
 <!-- end of the Arena -->
 
+## What depends on the size of a file
+
+The Arena runs `scripts/arena-check.sh`, which starts the same program with the same command for every file. `diesis --check-export FILE --jobs 8 --second off` checks a file with the same kernel and shares the work
+in the same way, for everybody, if the first line of the file names the Lean version of that build. The Arena's command also takes some older and handmade first lines, and prints less. Without `--jobs` there is one worker,
+and without `--second off` a second kernel checks a small file again, for at most ten seconds of processor time. The kernel's rules are the same for every file, too. But how the work is shared among eight workers, and how much each of them remembers, depends on the file. Everything that we know of:
+
+| What | When | What it changes |
+|---|---|---|
+| The first thread checks the file alone | with at most 1,048,576 terms, until it has taken 131,072 steps or one second | A file that is finished within both is accepted or refused before there are workers |
+| The workers start at once, types are admitted ahead of the checks that they rest on, and declarations that say the same are checked once | with more than 1,048,576 terms, and in a smaller file once the first thread has used up its share | The order of the checks, and which thread makes them |
+| An admission ahead is given up and made again after the checks | after three seconds | The order |
+| Declarations of related names are checked together | from 12.8 million terms on behind the last built-in | The order. A check that takes more than 1,048,576 steps is put off to the end, in the order of the file |
+| This order is prepared while the file is registered | from 25.7 million terms on | Which thread prepares it |
+| Terms of one shape get a common number, which the memories use as a key | from 524,288 terms on, if there is memory for it and the processor has BMI2 and SSE4.2 | What is found again |
+| Workers keep more before they begin with an empty memory | from about 16.8 million terms on with eight workers, by how much memory is free | What is found again. Larger tables are used from 1,048,576 terms on |
+
+The first thread looks at its steps and at the time only between two declarations, so the last one that it begins can take longer. Where fewer declarations are ready to be checked than there are workers, the first thread checks
+them, in a file of every size.
+
+The reader can reject a malformed record before anything is checked, and a first line that it does not understand is declined. None of the above is asked before anything else is rejected: if the workers do not accept a file, one thread checks it again from the beginning, and only that run can reject. So what has to be shown is that the workers never
+accept what one thread refuses. Why that is so is written in [the design notes](design.md#11-checking-on-several-threads). It is not proved.
+
+**What we tried.** The wrong exports of the Arena are small: the longest has 87,709 lines, and a line has at most one term. So we put them into large right ones with [a program for that](../tools/Diesis.LargeFiles/README.md), each at the beginning,
+in the middle and at the end, and ran the command of our entry. Beside each, at the same place, went a part of the same export that is right, which has to be accepted: as many of its lines as
+the command accepts alone, as far as a search for the first wrong line finds them.
+
+Measured on 1 January 2027 with the program that the Arena's command builds from commit `c47d285e`:
+
+| The right file | Its terms | What went in | Wrong ones rejected | Right parts accepted |
+|---|---:|---|---:|---:|
+| 50 copies of `init-prelude` | 1,166,993 | 236 of the Arena's 237 wrong exports | 708 of 708 | 708 of 708 |
+| 50 copies of the same for Lean 4.36.0 | 1,118,850 | 114 wrong exports of our own | 342 of 342 | 342 of 342 |
+| 60 copies of `init-prelude` | 1,400,233 | 118 wrong exports of our own | 354 of 354 | 354 of 354 |
+| The first 100,000 declarations of Mathlib | 13,409,849 | 4 of the Arena's wrong exports | 12 of 12 | 12 of 12 |
+| 1,120 copies of `init-prelude` | 26,123,673 | 3 of the Arena's wrong exports | 9 of 9 | 9 of 9 |
+
+One wrong export could not be put in: `renovation/169_byteArrayNotString` has a line that is no record of the format. Into the two largest files only a few went, because of the time that it takes.
+Our entry says what was measured for the commit that it names.
+
 The [experiment log](history/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 

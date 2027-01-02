@@ -197,6 +197,30 @@ it found in other libraries, and its place in the Arena. So each release, and ea
 release goes into `main`. The workflow that publishes the packages runs it again before anything else. CI runs it without `--release` for each
 change, and asks whether all places say the same.
 
+## Before an entry goes to the Lean Kernel Arena
+
+What is proved and what is tested has to be the very run that is submitted. So one command checks all of it, for one commit:
+
+```bash
+python3 scripts/arena-ready.py run diesis COMMIT --data DATA --work WORK
+python3 scripts/arena-ready.py run diesis-largo COMMIT --data DATA --work WORK
+```
+
+It clones the commit, builds it with the `build` lines of [the entry](arena/diesis.yaml), and uses its `run` lines for every test that the Arena has, and for wrong files inside of large right ones.
+For Diesis Largo it also makes the Lean model of the assembly that was just built, compares it with the one that the proof is about, lets Lean check the proof, and has other checkers than Lean
+check it again. It writes the file for the Arena and the numbers for the pull request only if everything has passed, and takes no number from another commit.
+`python3 scripts/arena-ready.py --help` explains the steps.
+
+The commit has to have this script as it is here, and `WORK` must not lie below a folder with settings for .NET, such as a clone of this repository. Nothing in the clone may change after the build. The script looks at
+all of it, with .NET, before it writes an answer down, and reads all of it again at the end. The Arena has to have the same tests at the end as at the beginning.
+
+An entry comes from one call that ran from its clone to the last check. So `WORK` has to be a new folder, and the script refuses one that is there. After a run that was ended, or in which something failed, begin again with
+another folder. If the answer was wrong, take it seriously before you do. `--steps` does some of the steps, to try something, and never writes an entry.
+One check inside of the largest file needs about 5 GB, and two of them run at a time unless `--large-side-by-side` says something else.
+
+Change the texts of the entries in `arena/` and not in the pull request. Each sentence needs a line in [arena/evidence.md](arena/evidence.md) that says where it is proved, tested or measured.
+CI fails without one.
+
 ## Everything else
 
 [`docs/what-it-checks.md`](docs/what-it-checks.md) has the known gaps, and [`docs/arena.md`](docs/arena.md) the measured state.

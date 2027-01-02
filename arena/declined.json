@@ -1,0 +1,15 @@
+{
+  "diesis": [
+    "bugs/let-slot-retry"
+  ],
+  "diesis-largo": [
+    "bad-prelude/forged-list-utf8encode-false",
+    "bad-prelude/nat-add-native",
+    "bad-prelude/nat-as-axiom-lit",
+    "bad-prelude/nat-in-prop-lit",
+    "bad-prelude/nat-lor-sampled",
+    "bad-prelude/nat-univ-poly-lit",
+    "bad-prelude/str-wrong-ctor-lit",
+    "cedar"
+  ]
+}

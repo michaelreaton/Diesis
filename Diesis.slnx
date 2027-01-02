@@ -15,6 +15,7 @@
     <Project Path="tests/Diesis.Tests/Diesis.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/Diesis.LargeFiles/Diesis.LargeFiles.csproj" />
     <Project Path="tools/Diesis.LeanAgreement/Diesis.LeanAgreement.csproj" />
   </Folder>
 </Solution>

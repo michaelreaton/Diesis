@@ -25,7 +25,10 @@ internal sealed class UnsafeException(string message, params int[] names) : Exce
 }
 
 /// <summary>Reads what lean4export writes (format 3) and makes a tree of each declaration. Nothing is proved about this class.</summary>
-/// <remarks>What is compared here, and what is left to the check, is decided as in con-leche's own reader (ConLeche/Frontend/ExportC.lean), so that both give the same trees.</remarks>
+/// <remarks>
+/// What is compared here, and what is left to the check, is decided as in con-leche's own reader (ConLeche/Frontend/ExportC.lean), so that both give the same trees.
+/// Some lines that it takes are refused by Lean, and so this reader refuses them, too: where a recursor of nested types has wrong counts, and where the name of a variable or a name in <c>all</c> is not there.
+/// </remarks>
 public sealed class ExportFile
 {
     private static readonly string[] s_common = ["levelParams", "name", "type"];
@@ -190,9 +193,9 @@ public sealed class ExportFile
         }
         if (!line.Is("{\"ie\":"u8) || !line.Number(out index)) return false;
         if (line.Is(",\"lam\":"u8)) return Binder(ref line, out one, out two) && line.Is("}}"u8) && line.IsAtEnd && _terms.TryAdd(index, _trees.Tree(5, one, two));
-        if (!line.Is(",\"letE\":{\"body\":"u8) || !line.Number(out one) || !line.Is(",\"name\":"u8) || !line.Number(out _) || !(line.Is(",\"nondep\":false,\"type\":"u8) || line.Is(",\"nondep\":true,\"type\":"u8))) return false;
+        if (!line.Is(",\"letE\":{\"body\":"u8) || !line.Number(out one) || !line.Is(",\"name\":"u8) || !line.Number(out int name) || !(line.Is(",\"nondep\":false,\"type\":"u8) || line.Is(",\"nondep\":true,\"type\":"u8))) return false;
         return line.Number(out two) && line.Is(",\"value\":"u8) && line.Number(out three) && line.Is("}}"u8) && line.IsAtEnd
-            && _terms.TryFind(one, out one) && _terms.TryFind(two, out two) && _terms.TryFind(three, out three) && _terms.TryAdd(index, _trees.Tree(7, two, three, one));
+            && _terms.TryFind(one, out one) && _terms.TryFind(two, out two) && _terms.TryFind(three, out three) && _names.TryFind(name, out _) && _terms.TryAdd(index, _trees.Tree(7, two, three, one));
     }
 
     /// <summary>The end of a line about a term, with the index of the term.</summary>
@@ -207,8 +210,8 @@ public sealed class ExportFile
     {
         (type, body) = (0, 0);
         return line.Is("{\"binderInfo\":\""u8) && (line.Is("default"u8) || line.Is("implicit"u8) || line.Is("strictImplicit"u8) || line.Is("instImplicit"u8))
-            && line.Is("\",\"body\":"u8) && line.Number(out body) && line.Is(",\"name\":"u8) && line.Number(out _) && line.Is(",\"type\":"u8) && line.Number(out type)
-            && _terms.TryFind(body, out body) && _terms.TryFind(type, out type);
+            && line.Is("\",\"body\":"u8) && line.Number(out body) && line.Is(",\"name\":"u8) && line.Number(out int name) && line.Is(",\"type\":"u8) && line.Number(out type)
+            && _terms.TryFind(body, out body) && _terms.TryFind(type, out type) && _names.TryFind(name, out _);
     }
 
     // Names, levels and terms.
@@ -267,9 +270,11 @@ public sealed class ExportFile
             case "forallE":
                 m = new Members(value, ["binderInfo", "body", "name", "type"]);
                 if (Text(m["binderInfo"]) is not ("default" or "implicit" or "strictImplicit" or "instImplicit")) throw new RejectedException("an unknown kind of binder");
+                Name(m["name"]);
                 return _trees.Tree(content.Name == "lam" ? 5 : 6, Term(m["type"]), Term(m["body"]));
             case "letE":
                 m = new Members(value, ["body", "name", "type", "value"], ["nondep"]);
+                Name(m["name"]);
                 return _trees.Tree(7, Term(m["type"]), Term(m["value"]), Term(m["body"]));
             case "proj":
                 m = new Members(value, ["idx", "struct", "typeName"]);
@@ -308,14 +313,19 @@ public sealed class ExportFile
                 m = new Members(value, [.. s_common, "safety", "value"], ["all", "hints"]);
                 int hint = Hint(m);
                 constant = Constant(m);
-                if (Text(m["safety"]) != "safe") throw new UnsafeException("a definition that is not safe", _trees.Part(constant, 0));
+                string safety = Text(m["safety"]);
+                if (safety is not ("safe" or "unsafe" or "partial")) throw new RejectedException("an unknown kind of safety");
+                LookUpAll(m);
+                if (safety != "safe") throw new UnsafeException("a definition that is not safe", _trees.Part(constant, 0));
                 return _trees.Tree(1, constant, Term(m["value"]), hint);
             case "thm":
                 m = new Members(value, [.. s_common, "value"], ["all"]);
+                LookUpAll(m);
                 return _trees.Tree(2, Constant(m), Term(m["value"]));
             case "opaque":
                 m = new Members(value, [.. s_common, "isUnsafe", "value"], ["all"]);
                 constant = Constant(m);
+                LookUpAll(m);
                 if (m.Truth("isUnsafe") == true) throw new UnsafeException("an unsafe opaque constant", _trees.Part(constant, 0));
                 return _trees.Tree(3, constant, Term(m["value"]));
             case "quot":
@@ -328,6 +338,12 @@ public sealed class ExportFile
             default:
                 throw new RejectedException($"no declaration is a {kind}");
         }
+    }
+
+    /// <summary>Nobody uses the list of what was declared together, but Lean asks whether its names are there.</summary>
+    private void LookUpAll(Members m)
+    {
+        if (m.Has("all")) Names(m, "all");
     }
 
     private int Constant(Members m) => _trees.Tree(0, Name(m["name"]), _trees.List(Names(m, "levelParams")), Term(m["type"]));
@@ -353,7 +369,7 @@ public sealed class ExportFile
         Members[] recursors = [.. Objects(m["recs"]).Select(r => new Members(r, [.. s_common, "all", "isUnsafe", "k", "numIndices", "numMinors", "numMotives", "numParams", "rules"]))];
         Members[][] rulesOf = [.. recursors.Select(r => Objects(r["rules"]).Select(one => new Members(one, ["ctor", "nfields", "rhs"])).ToArray())];
         foreach (JsonElement constructor in types.SelectMany(t => Objects(t["ctors"]))) Number(constructor);
-        if (types.Any(t => t.Truth("isUnsafe") == true)) throw new UnsafeException("an unsafe inductive type", [.. types.Select(t => Name(t["name"]))]);
+        if (types.Any(t => t.Truth("isUnsafe") == true)) throw new UnsafeException("an unsafe inductive type", [.. types.Concat(constructors).Concat(recursors).Select(x => Name(x["name"]))]);
         int[] flags = [.. types.Select(t => s_flags.Count(t.Has))];
         if (flags.Any(f => f != 0 && f != s_flags.Length) || flags.Distinct().Count() > 1) throw new RejectedException("the inductive types have not all the same flags");
         BigInteger[] counts = [.. types.Select(t => Number(t["numParams"])).Distinct()];
@@ -388,6 +404,9 @@ public sealed class ExportFile
             BigInteger minors = Number(r["numMinors"]);
             BigInteger indices = Number(r["numIndices"]);
             BigInteger before = Number(r["numParams"]) + motives + minors;
+            // Each nested type has a recursor of its own, so there are as many motives as recursors. How many minor premises it brings is not in the file: the check finds the sum of the three.
+            // Lean does not look at a recursor that says it is unsafe, and how the sum is divided changes nothing that is checked here.
+            if (r.Truth("isUnsafe") != true && (Number(r["numParams"]) != parameters || motives != recursors.Length)) throw new RejectedException("a recursor has other counts than its block");
             if (!isNested) CheckCounts(r, parameters, motives, minors, indices, types, typeNames, constructors.Length);
             List<int> rules = [];
             foreach (Members rule in rulesOf[i])

@@ -17,9 +17,9 @@ import Allegro.Texts
 open Dotnet ConLeche ConLeche.Rules ConLeche.Expr Depth
 
 /-!
-Every way to use the rules and the interpreter: any calls, in any order, with any numbers. `tools/reachable.py` writes this file from the C# source, so that no public method is left out.
+Every way to use the rules and the interpreter: any calls, in any order, with any numbers. A script wrote this file from the C# source. `ReachedTests.cs` looks at the compiled class and fails if a method is missing here.
 
-These only tell something: IsNumber, GetNumber, Tag, Branches, Branch, Cells, Answers, HasNoRule, ValueAtWork, Unread, Used, PairAt, Term, Fact, LevelFact, Constant, NumberOf.
+These only tell something: NodeCount, FactCount, IsNumber, GetNumber, Tag, Branches, Branch, Cells, Answers, HasNoRule, ValueAtWork, Unread, Used, PairAt, Term, Fact, LevelFact, Constant, NumberOf.
 -/
 
 namespace Allegro
