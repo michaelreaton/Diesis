@@ -105,6 +105,25 @@ internal sealed partial class StaticFields
         return true;
     }
 
+    /// <summary>Whether a <c>static readonly</c> field has <c>StringComparer.OrdinalIgnoreCase</c>, or <c>StringComparer.Ordinal</c>. Both are objects of .NET that nobody can change. Null when it has neither, and when it is not known what it has.</summary>
+    /// <param name="home">The assembly with the field.</param>
+    /// <param name="field">The field.</param>
+    /// <param name="reader">The method that reads it. A part of a static constructor is told nothing: the field may have no value yet.</param>
+    public bool? IgnoresCase(CodeAssembly home, FieldDefinitionHandle field, CilMethod reader)
+    {
+        FieldDefinition definition = home.Metadata.GetFieldDefinition(field);
+        if (reader.Initializer is not null || (definition.Attributes & (FieldAttributes.Static | FieldAttributes.InitOnly)) != (FieldAttributes.Static | FieldAttributes.InitOnly)
+            || home.Metadata.GetTypeDefinition(definition.GetDeclaringType()).GetGenericParameters().Count > 0 || home.HasAttributeOfDotnet(definition.GetCustomAttributes(), "System.ThreadStaticAttribute")) return null;
+        try
+        {
+            return RunOf(home, definition.GetDeclaringType(), []).IgnoresCase(field) is { } ignoresCase && !MayBeWritten(home, field) ? ignoresCase : null;
+        }
+        catch (NotModeledException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>The numbers that single parts of a constructor calculate, when it is known that all of it ends. A part finds nothing of the other fields but such numbers.</summary>
     private Dictionary<FieldDefinitionHandle, (ModelValue Value, CilMethod? Initializer)> PartsOf(CodeAssembly home, TypeDefinitionHandle type, Func<CilMethod, MethodModel> models)
     {

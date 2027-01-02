@@ -100,9 +100,12 @@ internal sealed partial class MethodTranslator
         TypeDefinition def = constructor.Assembly.Metadata.GetTypeDefinition(constructor.DeclaringType);
         if (def.GetGenericParameters().Count > 0 || HasSerializationParameter(constructor))
             throw Refuse("an exception with a type of its own", instruction);
-        if (!IsPureExceptionConstructor(constructor))
+        CilType[] types = [.. constructor.Signature.ParameterTypes];
+        var given = new int[types.Length];
+        for (int i = types.Length - 1; i >= 0; i--) given[i] = MostOfPart(Pop(state, instruction), types[i]);
+        if (!IsPureExceptionConstructor(constructor, given))
             throw Refuse("an exception with a type of its own", instruction);
-        for (int i = 0; i < constructor.Signature.ParameterTypes.Length; i++) Pop(state, instruction);
+        RequireRoom(_mostInException <= MostInShort, AnyText, instruction);
         Push(state, MakeExceptionValue(ReflectedName(constructor.Assembly, constructor.DeclaringType), (constructor.Assembly, constructor.DeclaringType)));
         return true;
     }
@@ -172,7 +175,7 @@ internal sealed partial class MethodTranslator
         // Whoever calls this method has to throw what it gives as well.
         _usedThrowOnlyMessages |= model.UsesThrowOnlyMessages;
         if (model.Written.Count > 0 || model.WrittenPlaces.Count > 0) throw Refuse("an exception from a method that changes state", instruction);
-        if (_handled.Count > 0) RequireRoom(model, instruction);
+        RequireRoom(model, instruction);
         TakeConditionsOf(callee, model, given, state, instruction);
 
         var arguments = new Dictionary<ModelValue, ModelValue>();
@@ -256,9 +259,7 @@ internal sealed partial class MethodTranslator
                 {
                     if (call.Method is not null)
                     {
-                        MethodModel sub = _models(call.Method);
-                        RequireNothingCaught(ThrownBy(sub), instruction);
-                        RequireRoom(sub, instruction);
+                        RequireNothingCaught(ThrownBy(_models(call.Method)), instruction);
                     }
                     else if (call.Function is not null)
                     {
