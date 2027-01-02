@@ -200,6 +200,59 @@ class Ready(unittest.TestCase):
                 self.assertIn("tests: FAILED", text)
                 self.assertIn(said, text)
 
+    def counted(self):
+        """How often the checker has run on each test, from a checker that writes it down."""
+        return {path.name.removesuffix(".ndjson.ran"): len(path.read_text()) for path in self.data.glob("*.ran")}
+
+    def test_tests_that_were_cut_off_go_on_and_say_so(self):
+        self.write("checker.sh", 'printf x >> "$1.ran"\n' + CHECKER)
+        self.commit()
+        self.publish(TESTS | {"good/one": ("accept", 137)})
+        status, text = self.run_entry("--steps", "texts,build,tests")
+        self.assertIn("good/one (exit 137)", text)
+        kept = self.work / "diesis/tests.jsonl"
+        kept.write_text(kept.read_text() + '{"name": "good/o')
+        self.publish(TESTS)
+        status, text = self.run_entry()
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.counted(), {"good-one": 2, "bad-two": 1, "init-prelude": 1, "odd-three": 1})
+        self.assertIn("good/one gave no answer at first and ran again: exit 137 after", (self.work / "diesis.md").read_text())
+        found = json.loads((self.work / "diesis/ready.json").read_text())["steps"]["tests"]
+        self.assertEqual((found["tests"], list(found["again"])), (4, ["good/one"]))
+
+    def test_a_wrong_answer_is_not_asked_for_again(self):
+        self.write("checker.sh", 'printf x >> "$1.ran"\n' + CHECKER)
+        self.commit()
+        for name, tests in [("accepts", TESTS | {"bad/two": ("reject", 0)}), ("rejects", TESTS | {"good/one": ("accept", 1)})]:
+            with self.subTest(name):
+                self.publish(tests)
+                self.run_entry(work=self.top / name)
+                self.publish(TESTS)
+                before = self.counted()
+                status, text = self.run_entry(work=self.top / name)
+                self.assertEqual(status, 1, text)
+                self.assertIn("1 of 4 tests: " + ("bad/two (exit 0)" if name == "accepts" else "good/one (exit 1)"), text)
+                self.assertEqual(self.counted(), before)
+
+    def test_no_result_of_another_build_or_another_test_counts(self):
+        self.write("checker.sh", 'printf x >> "$1.ran"\n' + CHECKER)
+        self.commit()
+        self.publish(TESTS | {"good/one": ("accept", 137)})
+        self.run_entry("--steps", "texts,build,tests")
+        self.publish(TESTS)
+        rows = json.loads((self.data / "current.json").read_text())
+        rows["tests"][1]["timeout"] = 50
+        (self.data / "current.json").write_text(json.dumps(rows))
+        self.run_entry("--steps", "tests", "--side-by-side", "1")
+        self.assertEqual(self.counted(), {"good-one": 2, "bad-two": 2, "init-prelude": 1, "odd-three": 1})
+        state = json.loads((self.work / "diesis/ready.json").read_text())
+        del state["steps"]["tests"]
+        (self.work / "diesis/ready.json").write_text(json.dumps(state))
+        with (self.work / "diesis/src/arena-bin/checker").open("a") as file:
+            file.write("# another one\n")
+        self.run_entry("--steps", "tests")
+        self.assertEqual(self.counted(), {"good-one": 3, "bad-two": 3, "init-prelude": 2, "odd-three": 2})
+
     def test_a_declined_test_has_to_be_named_and_a_named_one_has_to_be_declined(self):
         self.write("arena/declined.json", '{"diesis": ["good/one"]}')
         self.commit()

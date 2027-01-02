@@ -15,7 +15,7 @@
           model    diesis-largo: the Lean model of the assembly that was just built is the one that the proof is about
           proof    diesis-largo: Lean checks that proof (proving/largo/check.sh)
           second   diesis-largo: the proof is written out, and checked again by programs other than Lean: Diesis (--fast names its builds), con-leche and nanoda, which Lean brings along
-        A step that has passed is not done again. WORK belongs to one commit and one text of the entry, and a result of another one never counts.
+        A step that has passed is not done again, and tests and large go on where they were cut off. WORK belongs to one commit and one text of the entry, and a result of another one never counts.
         When all have passed, WORK/ENTRY.yaml is the file for the Arena and WORK/ENTRY.md has the numbers for the pull request.
         The exit status is 0 only then."""
 import argparse
@@ -31,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -213,6 +214,11 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def lines_of(path):
+    with path.open("rb") as file:
+        return sum(1 for _ in file)
+
+
 class Run:
     """One entry, at one commit."""
 
@@ -267,7 +273,10 @@ class Run:
 
     def build(self):
         shell(self.fields["build"], self.tree, self.log / "build.txt")
-        return dict(files={str(path.relative_to(self.tree)): digest(path) for path in sorted((self.tree / "arena-bin").rglob("*")) if path.is_file() and path.suffix in ("", ".dll")})
+        return dict(files=self.built())
+
+    def built(self):
+        return {str(path.relative_to(self.tree)): digest(path) for path in sorted((self.tree / "arena-bin").rglob("*")) if path.is_file() and path.suffix in ("", ".dll")}
 
     def tests(self):
         tool = runpy.run_path(str(self.tree / "scripts/arena-tests.py"))
@@ -277,9 +286,29 @@ class Run:
         may_decline = set(json.loads((self.tree / "arena/declined.json").read_text())[self.name])
         lines, out = self.fields["run"], self.log / "tests"
         out.mkdir(exist_ok=True)
+        # A run that was cut off goes on where it stopped. What it found counts only for the same build and the same test.
+        # A wrong answer stays one, and is not asked for again. Only what ended without an answer runs again, and the result names it.
+        built = hashlib.sha256(json.dumps(self.built()).encode()).hexdigest()
+        kept, writing = self.work / "tests.jsonl", threading.Lock()
+        whole = re.sub(r"[^\n]+\Z", "", kept.read_text() if kept.exists() else "")
+        kept.write_text(whole)  # without a last line that was cut off
+        before = [row for row in map(json.loads, whole.splitlines()) if row["built"] == built]
+        again = collections.defaultdict(list)
 
         def one(test):
-            row = dict(test, **measured(lines, self.tree, test["path"], out / (test["name"].replace("/", "_") + ".txt"), test.get("timeout")))
+            for row in before:
+                if {key: row.get(key) for key in test} != test:
+                    continue
+                if row["good"] and not row["late"] or row["exit"] in (0, 1) and not row["good"]:
+                    return row
+                again[test["name"]].append(f"exit {row['exit']} after {row['seconds']} s")
+            row = ran(test)
+            with writing, kept.open("a") as file:
+                file.write(json.dumps(row) + "\n")
+            return row
+
+        def ran(test):
+            row = dict(test, built=built, **measured(lines, self.tree, test["path"], out / (test["name"].replace("/", "_") + ".txt"), test.get("timeout")))
             limit = test.get("timeout")
             row["late"] = bool(limit) and row["seconds"] > limit and row["cpu"] > limit
             row["good"] = row["exit"] in tool["STATUSES"][test["outcome"]] or (row["exit"] == 2 and test["name"] in may_decline)
@@ -300,7 +329,7 @@ class Run:
         named = sorted(r["name"] for r in rows if r["exit"] == 2 and r["outcome"] != "either")
         if set(named) != may_decline:
             raise Failed(f"arena/declined.json names {sorted(may_decline)}, and declined were {named}")
-        return dict(tests=len(rows), declined=declined, accepted=sum(r["exit"] == 0 for r in rows), rejected=sum(r["exit"] == 1 for r in rows),
+        return dict(tests=len(rows), again=dict(sorted(again.items())), declined=declined, accepted=sum(r["exit"] == 0 for r in rows), rejected=sum(r["exit"] == 1 for r in rows),
                     revision=json.loads((self.options.data / "current.json").read_text())["revision"],
                     libraries={r["name"]: {k: r.get(k) for k in ("seconds", "cpu", "mb", "instructions", "timeout")} for r in rows if "/" not in r["name"]})
 
@@ -317,7 +346,7 @@ class Run:
         tests = json.loads(current.read_text())["tests"]
         small = next(t["path"] for t in tests if t["name"] == LARGE_OF)
         # A line defines at most one term.
-        longest = max((sum(1 for _ in open(t["path"], "rb")), t["name"]) for t in tests if t["outcome"] == "reject")
+        longest = max((lines_of(Path(t["path"])), t["name"]) for t in tests if t["outcome"] == "reject")
         if longest[0] > WORKERS_FROM:
             raise Failed(f"{longest[1]} has {longest[0]:,} lines, and the entry says that the wrong exports of the Arena are small")
         found = {}
@@ -412,6 +441,7 @@ class Run:
         numbers = [f"Commit {self.commit}. All of this was run with a build of this commit by the lines of the entry.", "",
                    f"- {tests['tests']} tests of the Arena at revision {tests['revision'][:8]}: {tests['accepted']} accepted, {tests['rejected']} rejected, "
                    f"{len(tests['declined'])} declined{' (' + ', '.join(tests['declined']) + ')' if tests['declined'] else ''}, all as expected.", ""]
+        numbers += [f"- {name} gave no answer at first and ran again: {', '.join(ends)}." for name, ends in tests.get("again", {}).items()] + [""] * bool(tests.get("again"))
         numbers += ["| Library | Instructions | By the clock | Processors | Memory |", "|---|---:|---:|---:|---:|"]
         for name, row in tests["libraries"].items():
             count = f"{row['instructions'] / 1e9:,.2f} billion" if row["instructions"] else "not counted"
