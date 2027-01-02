@@ -102,22 +102,29 @@ internal sealed partial class ClassesGiven
     }
 
     /// <summary>What the callers of a method hand over.</summary>
-    private Answer OfArgument(Question asked, Func<Question, Answer> ask)
+    /// <param name="asked">The method and the argument.</param>
+    /// <param name="ask">Asks for the answer of another method or field, as far as it is known by now.</param>
+    /// <param name="again">Which calls are looked at in this round. All of them when it is null.</param>
+    private Answer OfArgument(Question asked, Func<Question, Answer> ask, CallsAgain? again = null)
     {
         CilMethod method = asked.Method!;
         int argument = asked.Argument!.Value;
         bool isNet = method.Assembly.IsPartOfDotnet, isVisible = IsForOthers(method), isForOthers = isVisible && !asked.IsHeld && !asked.IsReached;
         // How the code of .NET itself uses it says nothing about a program.
         bool isOnlyOfProgram = asked.IsHeld || (isVisible && isNet && !asked.IsForAll);
-        if (!_callers.TryGetValue((method, isOnlyOfProgram), out CallersOf? callers)) _callers.Add((method, isOnlyOfProgram), callers = CallersIn(method, isOnlyOfProgram));
+        CallersOf callers = CallersOfOne(method, isOnlyOfProgram);
         Answer found = isForOthers ? Both(Answer.Choice, callers.Missing) : callers.Missing;
-        foreach ((CilMethod caller, Site site, bool isOfFamily, bool isThis) in callers.Found)
+        foreach (int number in again?.Of(callers.Found.Count) ?? Enumerable.Range(0, callers.Found.Count))
         {
+            (CilMethod caller, Site site, bool isThis) = callers.Found[number];
+            Func<Question, Answer> askFor = again is null ? ask : one => ask(again.For(number, one));
             int at = argument - (site.Operation == ILOpCode.Newobj ? 1 : 0);
-            // What a method does to its own object, or to one of its own family, whoever holds the object has asked for.
-            bool isHeld = asked.IsHeld && (isOfFamily || isThis);
+            // When the program has called a method of .NET, and this has led to another one, then what calls this one in .NET was called by the program as well.
+            bool isOfCall = asked is { IsHeld: true, IsReached: true } && method.IsStatic && caller.Assembly.IsPartOfDotnet;
+            // What a method does to its own struct, whoever has the struct has asked for. Another one can be anybody's.
+            bool isHeld = isOfCall ? caller.IsStatic : asked.IsHeld && isThis && !method.IsStatic;
             // Each call is a question of its own. Then one that gets another answer does not ask the others again.
-            found = Both(found, at < 0 ? Answer.Of(MemoryCode.TypeOf(method)) : Crossed(caller, method, WithArguments(ask(new Question(caller, null, default, "") { Call = site.Offset, Given = at, IsHeld = isHeld }), caller, ask, isHeld)));
+            found = Both(found, at < 0 ? Answer.Of(MemoryCode.TypeOf(method)) : Crossed(caller, method, WithArguments(askFor(new Question(caller, null, default, "") { Call = site.Offset, Given = at, IsHeld = isHeld, IsReached = isOfCall }), caller, askFor, isHeld, isReached: isOfCall)));
         }
         // Somebody calls it in a way that nobody sees, or else it does not matter.
         if (callers.Found.Count == 0 && callers.Missing.Lost is null && !isForOthers && (asked.IsReached || !asked.IsHeld)) found = Both(found, Answer.NotFollowed($"an argument of {method.Display}, which nobody calls"));
@@ -126,16 +133,22 @@ internal sealed partial class ClassesGiven
     }
 
     /// <summary>The calls of a method.</summary>
-    /// <param name="Found">Who calls it, the call, whether the caller stands in the same type as the method, and whether it calls it on its own object.</param>
+    /// <param name="Found">Who calls it, the call, and whether the caller calls it on its own object.</param>
     /// <param name="Missing">What is said of the calls that are not among them. Nothing when there are none.</param>
-    private sealed record CallersOf(List<(CilMethod Caller, Site Site, bool IsOfFamily, bool IsThis)> Found, Answer Missing);
+    private sealed record CallersOf(List<(CilMethod Caller, Site Site, bool IsThis)> Found, Answer Missing);
 
     private readonly Dictionary<(CilMethod, bool), CallersOf> _callers = [];
+
+    private CallersOf CallersOfOne(CilMethod method, bool isOnlyOfProgram)
+    {
+        if (!_callers.TryGetValue((method, isOnlyOfProgram), out CallersOf? known)) _callers.Add((method, isOnlyOfProgram), known = CallersIn(method, isOnlyOfProgram));
+        return known;
+    }
 
     private CallersOf CallersIn(CilMethod method, bool isOnlyOfProgram)
     {
         Answer missing = Answer.None;
-        var found = new List<(CilMethod, Site, bool, bool)>();
+        var found = new List<(CilMethod, Site, bool)>();
         CilType[] ofType = OrOpen([.. method.Context.OfType], method.Assembly.Metadata.GetTypeDefinition(method.DeclaringType).GetGenericParameters().Count, static (types, i) => types.GetGenericTypeParameter(CilContext.None, i));
         CilType[] ofMethod = OrOpen([.. method.TypeArguments], method.Assembly.Metadata.GetMethodDefinition(method.Handle).GetGenericParameters().Count, static (types, i) => types.GetGenericMethodParameter(CilContext.None, i));
         foreach (CodeAssembly assembly in method.Assembly.Library.Program.Append(method.Assembly).Distinct())
@@ -153,8 +166,7 @@ internal sealed partial class ClassesGiven
             {
                 var open = new CilMethod(assembly, handle);
                 // The code of .NET has objects of its own, which are not the one that is asked about.
-                bool isOfFamily = IsOneFamily(open, method);
-                if (isOnlyOfProgram && assembly.IsPartOfDotnet && !isOfFamily) continue;
+                if (isOnlyOfProgram && assembly.IsPartOfDotnet && !IsOneFamily(open, method)) continue;
                 if (ShapeIn(open) is not { } shape)
                 {
                     missing = Both(missing, Answer.NotFollowed($"an argument of {method.Display}, as {open.Display} cannot be followed"));
@@ -171,7 +183,7 @@ internal sealed partial class ClassesGiven
                         foreach (CilContext context in isOne ? For([.. ofType, .. ofMethod]) : WaysTo(named, method) is { } ways ? ways.SelectMany(w => For([.. w, .. ofMethod])) : [CilContext.None])
                         {
                             var caller = new CilMethod(assembly, handle, context);
-                            found.Add((caller, site, isOfFamily, site.Operation != ILOpCode.Newobj && IsThis(caller, shape, site.Given[0])));
+                            found.Add((caller, site, site.Operation != ILOpCode.Newobj && site.Given.Length > 0 && IsThis(caller, shape, site.Given[0])));
                         }
                     }
                     catch (Exception problem) when (problem is NotModeledException or BadImageFormatException)

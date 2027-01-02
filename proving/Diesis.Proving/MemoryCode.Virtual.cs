@@ -21,6 +21,9 @@ internal sealed partial class MemoryCode
     /// <summary>Of a method that more classes have, as <c>ToString</c>, a model would be a list of classes.</summary>
     private const int MostClasses = 40;
 
+    /// <summary>With more classes than this, a list that is not whole is left out. Nobody knows what runs for the others, however long it is, and each class in it brings all that its method calls.</summary>
+    private const int MostOfSome = 8;
+
     /// <summary>The question whether the object on the stack is exactly of the type that is noted for the instruction.</summary>
     public const long AskForClass = -9;
 
@@ -105,7 +108,8 @@ internal sealed partial class MemoryCode
             if (!isOnlyOne)
             {
                 _code[ways[k]] = _code[ways[k]] with { Operand = _next };
-                if (!CodeTypes.IsStruct(one.Class))
+                // Any array comes here, and not only one of this class.
+                if (!CodeTypes.IsStruct(one.Class) && !one.Class.IsAnyArray)
                 {
                     Write(origin, ILOpCode.Ldloc, self);
                     _typesAt.Add(_next, one.Class);
@@ -162,8 +166,15 @@ internal sealed partial class MemoryCode
             if (AsSeenBy(called, one) is not { } method || RunBy(method, one) is not { } runs) return null;
             all.Add(new KnownClass(one, runs));
         }
-        return [.. all];
+        return [.. WithOneArray(all)];
     }
+
+    /// <summary>
+    /// The same with one array for all, and that one behind the other classes. What runs does not depend on which array it is, see <see cref="FindRunByArray"/>, so a call asks whether the object is an array at all. Then a <c>uint[]</c> that stands
+    /// behind <c>int[]</c> is none of which nobody knows what it does. Who knows that an object is of one of the other classes does not have to know that this one is no array.
+    /// </summary>
+    private static IEnumerable<KnownClass> WithOneArray(List<KnownClass> classes)
+        => classes.Where(static c => !c.Class.IsAnyArray).Concat(classes.Where(static c => c.Class.IsAnyArray).Take(1));
 
     /// <summary>The classes that an object behind a type can have, as far as the code knows them, with the method of each.</summary>
     private List<KnownClass> ClassesFor(CilMethod called, CilType on, CodeOrigin origin)
@@ -194,9 +205,9 @@ internal sealed partial class MemoryCode
         foreach (CodeAssembly assembly in assemblies.Where(static a => !a.IsPartOfDotnet).OrderBy(static a => a.Name, StringComparer.Ordinal))
             foreach (CilType one in assembly.Classes.Behind(on)) if (!IsHiddenFrom(origin.Method, one) && assembly.Library.Origins.CanBeAt(origin.Method, origin.Offset, one)) Try(one);
         // And those of which the code shows that they come there, wherever they are declared.
-        ImmutableArray<CilType> shown = ShownAt(origin).Classes;
-        if (found.Count + shown.Length <= MostClasses) foreach (CilType one in shown) Try(one, isShown: true);
-        return found.Count > MostClasses ? found[..least] : found;
+        ClassesGiven.Answer shown = ShownAt(origin);
+        if (found.Count + shown.Classes.Length <= MostClasses && (shown.IsKnown || shown.Classes.Length <= MostOfSome)) foreach (CilType one in shown.Classes) Try(one, isShown: true);
+        return [.. WithOneArray(found.Count > MostClasses ? found[..least] : found)];
 
         void Try(CilType one, bool isShown = false)
         {
@@ -234,7 +245,7 @@ internal sealed partial class MemoryCode
     /// <summary>The method with the types that the class itself writes. A class with <c>IComparer&lt;string&gt;</c> can stand behind <c>IComparer&lt;T&gt;</c>, and then runs its method for that. One that has the interface in two ways is left out.</summary>
     public static CilMethod? AsSeenBy(CilMethod called, CilType one)
     {
-        if (called.Context.OfType.Count == 0 || one.Kind == CilTypeKind.Array || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
+        if (called.Context.OfType.Count == 0 || one.IsAnyArray || (!AnyClass.IsIn(called) && !AnyClass.IsIn(one))) return called;
         CilType[] ways = [.. MemoryTranslator.ThatFit(one, TypeOf(called)).Distinct(CodeLibrary.ByHome)];
         return ways is [var only] ? new CilMethod(called.Assembly, called.Handle, called.Context with { OfType = only.Arguments }) : null;
     }
@@ -244,7 +255,7 @@ internal sealed partial class MemoryCode
     /// <param name="called">The method that it names.</param>
     /// <param name="exact">The class of the object.</param>
     public CilMethod? RunsFor(CilInstruction call, CilMethod called, CilType exact)
-        => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && (exact.Kind is CilTypeKind.Named or CilTypeKind.Generic || exact.Kind == CilTypeKind.Primitive) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)
+        => _unknown[call.Offset].IsOfAnyClass && !called.IsStatic && (exact.Kind is CilTypeKind.Named or CilTypeKind.Generic or CilTypeKind.Primitive || exact.IsAnyArray) && !CodeTypes.IsDelegate(called.Assembly, called.DeclaringType)
             && AsSeenBy(called, exact) is { } method && RunBy(method, exact) is { } runs && !IsRent(runs) ? runs : null;
 
     /// <summary>The method that runs when a virtual one is called on an object of exactly this class. Null when nobody knows what it does.</summary>
@@ -270,7 +281,7 @@ internal sealed partial class MemoryCode
     {
         try
         {
-            if (type.Kind == CilTypeKind.Array) return FindRunByArray(called);
+            if (type.IsAnyArray) return FindRunByArray(called);
             if (CodeTypes.IsStruct(type)) return CilMethod.InsteadOf(called, type);
             (CodeAssembly assembly, TypeDefinitionHandle handle) = CilMethod.DefinitionOf(type, called.Assembly);
             CilMethod wanted = called.TypeArguments.Count == 0 ? called : new CilMethod(called.Assembly, called.Handle, called.Context with { OfMethod = [] });
@@ -453,7 +464,7 @@ internal sealed partial class MemoryCode
         for (int k = 0; k < classes.Count; k++)
         {
             _code[ways[k]] = _code[ways[k]] with { Operand = _next };
-            if (!CodeTypes.IsStruct(classes[k].Class))
+            if (!CodeTypes.IsStruct(classes[k].Class) && !classes[k].Class.IsAnyArray)
             {
                 Write(origin, ILOpCode.Ldloc, self);
                 _typesAt.Add(_next, classes[k].Class);

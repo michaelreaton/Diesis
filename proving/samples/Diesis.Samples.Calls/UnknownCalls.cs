@@ -802,6 +802,15 @@ internal static class SystemSamples
         return Stopwatch.GetTimestamp() == long.MinValue ? -1 : Array[0];
     }
 
+    private static readonly Lock s_own = new();
+
+    /// <summary>When only one thread runs, nobody else has the lock, and nothing waits for it.</summary>
+    public static int KeepsAllInALock(int n)
+    {
+        lock (s_own) Array[0] = n;
+        return Array[0];
+    }
+
     public static int IsOnOneThread(int n)
     {
         int thread = Environment.CurrentManagedThreadId;

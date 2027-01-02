@@ -4,14 +4,17 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Diesis.Samples.Calls;
 
 /// <summary>Methods with calls of which nobody knows what they do. The class that a method stands in says who decides it.</summary>
-internal static class WhoDecidesSamples
+internal static partial class WhoDecidesSamples
 {
     internal abstract class Animal
     {
@@ -49,10 +52,34 @@ internal static class WhoDecidesSamples
         int Size();
     }
 
+    public class Drawn
+    {
+        public int Lines = 1;
+    }
+
+    /// <summary>Anybody can derive from it.</summary>
+    public class Figure : Drawn
+    {
+        public virtual int Sides() => Lines;
+    }
+
     /// <summary>What it is for an object is seen only where the text is made, in .NET.</summary>
     internal sealed class Named(string name)
     {
         public override string ToString() => name;
+    }
+
+    private sealed class Packed(object what)
+    {
+        public readonly object What = what;
+    }
+
+    /// <summary>It writes everything in its own way.</summary>
+    private sealed class Provider : IFormatProvider, ICustomFormatter
+    {
+        public object? GetFormat(Type? formatType) => formatType == typeof(ICustomFormatter) ? this : null;
+
+        public string Format(string? format, object? arg, IFormatProvider? formatProvider) => "a part";
     }
 
     /// <summary>Without a text there is an exception in the place of the object, and both would be the first that is made.</summary>
@@ -185,6 +212,17 @@ internal static class WhoDecidesSamples
         public string Say() => of.Say() + of.Say();
     }
 
+    /// <summary>It has a field of the same name and in the same place as the next one, but always with the same in it.</summary>
+    public sealed class Fixed
+    {
+        internal readonly ISay Of = new Spoken();
+    }
+
+    public sealed class Quoted(ISay of)
+    {
+        internal readonly ISay Of = of;
+    }
+
     /// <summary>A tree, of which only the last branch has something.</summary>
     public sealed class Branch
     {
@@ -296,12 +334,23 @@ internal static class WhoDecidesSamples
     }
 
     /// <summary>The object that decides came from outside.</summary>
-    internal static class ByCaller
+    internal static partial class ByCaller
     {
+        /// <summary>An object behind the class above can be a figure.</summary>
+        public static int OfClassAbove(Drawn one) => ByNobody.SidesOf(one);
+
+        /// <summary>A figure that a caller has written can be a shape as well.</summary>
+        public static int OfShapeThatIsFigure(IShape one) => ByNobody.SidesOf(one);
+
         /// <summary>The hash of a text is made by .NET, with a number that it draws once.</summary>
         public static int OfNames(Dictionary<string, IShape> shapes) => shapes["a"].Corners();
 
         public static int OfArgument(IShape shape) => shape.Corners();
+
+        /// <summary>The method that is called asks for two classes that have a field of this name, and one of them has always the same in it.</summary>
+        public static string OfFieldOfOneName(Quoted one) => ByNobody.Quote(one);
+
+        public static string OfFieldOfOneNameBack(Quoted one, int which) => ByNobody.QuoteBack(one, which);
 
         public static int OfAnotherMethod(IShape shape) => Loop(shape, 3);
 
@@ -373,6 +422,21 @@ internal static class WhoDecidesSamples
         /// <summary>The object is of a class that is known, but what is in it is theirs.</summary>
         public static string OfSealedExtra(Ticket ticket) => string.Concat(ticket.Extra, "!");
 
+        /// <summary>.NET fills the hole, and it asks the object for its text.</summary>
+        public static string OfHole(object given) => $"{given}!";
+
+        /// <summary>One of a sealed class has gone another way before.</summary>
+        public static string OfHoleOfOthers(object given) => given is Ticket ticket ? ticket.Itself() : $"{given}!";
+
+        public static string OfFormat(object given) => string.Format(CultureInfo.InvariantCulture, "{0}!", given);
+
+        public static string OfProvider(IFormatProvider provider, object given) => string.Format(provider, "{0}!", given);
+
+        /// <summary>Both of these only have what .NET writes numbers with.</summary>
+        public static string OfOneOfTwoProviders(bool isFirst, object given) => string.Format(isFirst ? CultureInfo.InvariantCulture : NumberFormatInfo.InvariantInfo, "{0}!", given);
+
+        /// <summary>The message of the exception has the texts of both.</summary>
+        public static void OfMessage<T>(T value, T most) where T : class, IComparable<T> => ArgumentOutOfRangeException.ThrowIfGreaterThan(value, most);
 
         public static string OfBoth(object given, string name, bool isGiven) => string.Concat(isGiven ? given : new Named(name), "!");
     }
@@ -406,7 +470,7 @@ internal static class WhoDecidesSamples
     }
 
     /// <summary>The code that is there decides, and a model could say what it does.</summary>
-    internal static class ByCode
+    internal static partial class ByCode
     {
         public static string OfWhatItMade(Album album) => album.First;
 
@@ -421,12 +485,40 @@ internal static class WhoDecidesSamples
 
         /// <summary>Only .NET has classes behind this one. Nobody here asks for all of them.</summary>
         public static int OfIterators(IEnumerable<int> all) => all.ToList().Count;
+
+        /// <summary>.NET asks the object for its text, and the model does not ask for its class there.</summary>
+        public static string OfHole(bool isFirst, string name) => $"{(isFirst ? new Named(name) : new Triangles(1))}!";
+
+        /// <summary>The object is theirs, and what the provider does is known here.</summary>
+        public static string OfProvider(object given) => string.Format(new Provider(), "{0}!", given);
+
+        /// <summary>Nobody else can have a class behind this type.</summary>
+        public static string OfSealedInHole(object given) => Filled((Ticket)given);
+
+        /// <summary>The same where another method has the object as one of any class, puts it somewhere or gives it back.</summary>
+        public static string OfSealedFromField(object given) => $"{new Packed((Ticket)given).What}!";
+
+        public static string OfSealedFromArray(object given)
+        {
+            object[] all = [(Ticket)given];
+            return Filled(all[0]);
+        }
+
+        private static string Filled(object given) => $"{given}!";
     }
 
     /// <summary>No way leads to the call.</summary>
-    internal static class ByNobody
+    internal static partial class ByNobody
     {
         public static bool OfComparer(Reader reader) => reader.AreOne("a", "A");
+
+        /// <summary>.NET keeps the numbers of all such objects in a table of its own. It has made the table itself, and with no comparer.</summary>
+        public static int OfThisThread(int number)
+        {
+            using var own = new ThreadLocal<int>(() => number + 1);
+            own.Value += 3;
+            return own.Value;
+        }
 
         public static string OfNumber(int number) => string.Concat((object)number, "!");
 
@@ -437,12 +529,38 @@ internal static class WhoDecidesSamples
         /// <summary>What is spoken is no echo, for which the other method asks as well, and which would say what somebody else says.</summary>
         public static string OfSealedSaid(Spoken one, int times) => Said(one, times);
 
+        public static string OfFixedQuote(Fixed one) => Quote(one);
+
+        public static string OfFixedQuoteBack(Fixed one, int which) => QuoteBack(one, which);
+
+        /// <summary>A cast gives the object itself, so that what is read from the one field and from the other is one value.</summary>
+        internal static string QuoteBack(object one, int which) => which == 1 ? ((Quoted)one).Of.Say() : which == 2 ? ((Fixed)one).Of.Say() : which == 3 ? ((Quoted)one).Of.Say() + "!" : "";
+
+        internal static string Quote(object one) => one is Fixed fixedOne ? fixedOne.Of.Say() : one is Quoted quoted ? quoted.Of.Say() : "";
+
         internal static string Said(ISay one, int times)
         {
             string all = "";
             for (int i = 0; i < times; i++) all += one.Say();
             return all;
         }
+
+        /// <summary>A <c>uint[]</c> can stand there as well, and it does the same.</summary>
+        public static int OfArray(int[] all) => Total(all);
+
+        /// <summary>A list of a class that a caller has written can have a <c>Count</c> of its own, but it is no figure.</summary>
+        public static int OfOtherClass(List<int> all) => SidesOf(all);
+
+        public static int OfArrayAsObject(int[] all) => SidesOf(all);
+
+        internal static int Total(IEnumerable<int> all)
+        {
+            int sum = 0;
+            foreach (int one in all) sum += one;
+            return sum;
+        }
+
+        internal static int SidesOf(object one) => one is Figure figure ? figure.Sides() : 0;
 
         public static string OfTexts(List<string> texts) => string.Concat((object)texts[0], "!");
 
@@ -483,7 +601,30 @@ internal static class WhoDecidesSamples
 
         public static int OfFieldWithOne() => new Keeper(Newly<Triangle>()).Corners();
 
+        /// <summary>The code knows the class from the cast on.</summary>
+        public static string OfSealedResult(object given) => $"{AsTicket(given)}!";
+
+        private static object AsTicket(object given) => (Ticket)given;
+
         public static int OfOwnDelegate() => Twice(static () => 3);
+
+        public static string OfNetworkName(string name) => new IdnMapping().GetAscii(name);
+
+        public static string OfReadableName(string name) => new IdnMapping().GetUnicode(name);
+
+        public static string OfTwoParts(string text) => text.Normalize(NormalizationForm.FormD);
+
+        public static int OfLanguage(string text) => CultureInfo.InvariantCulture.CompareInfo.GetHashCode(text, CompareOptions.IgnoreCase);
+
+        public static string OfParent(string name) => new CultureInfo(name).Parent.Name;
+
+        public static int OfManySigns(string text) => text.LastIndexOfAny(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+
+        public static int OfDebugger(string text)
+        {
+            Debugger.Log(1, "a", text);
+            return text.Length;
+        }
 
         private static int Twice(Func<int> next)
         {

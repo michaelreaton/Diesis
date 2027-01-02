@@ -35,6 +35,34 @@ internal static unsafe class Handles
         finally { Marshal.FreeHGlobal(block); }
     }
 
+    private static int UpToFive(int n) => n > 5 ? throw new RefusedException(n) : n;
+
+    /// <summary>The address of a block is a number here, before a handler takes an exception and in the handler, and then both ways meet.</summary>
+    public static int WithItsAddress(int n)
+    {
+        nint block = Marshal.AllocHGlobal(4);
+        var kept = new TwoNumbers { First = block };
+        try { n = UpToFive(n); }
+        catch (RefusedException) { kept.Second = block; n = -1; }
+        Marshal.WriteInt32(block, n);
+        int there = Marshal.ReadInt32(block);
+        Marshal.FreeHGlobal(block);
+        return there;
+    }
+
+    /// <summary>The same when nobody asks for the address but the handler.</summary>
+    public static int AddressInAHandler(int n)
+    {
+        nint block = Marshal.AllocHGlobal(4);
+        var kept = new TwoNumbers();
+        try { n = UpToFive(n); }
+        catch (RefusedException) { kept.First = block; n = -1; }
+        Marshal.WriteInt32(block, n);
+        int there = Marshal.ReadInt32(block);
+        Marshal.FreeHGlobal(block);
+        return there;
+    }
+
     public static long Summed(int n)
     {
         int count = n & 7;

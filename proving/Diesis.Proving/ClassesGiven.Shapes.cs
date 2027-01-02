@@ -59,7 +59,9 @@ internal sealed partial class ClassesGiven
         Written,
     }
 
-    /// <summary>What else is done with an array than to read and to write its elements. Then there are others who can write there.</summary>
+    /// <summary>
+    /// What else is done with an object than to read and to write what is in it. Then there can be others who do that. What is none of these is no use, as when it is compared with null.
+    /// </summary>
     [Flags]
     private enum Uses
     {
@@ -68,11 +70,20 @@ internal sealed partial class ClassesGiven
         /// <summary>The method returns it.</summary>
         Returned = 1,
 
-        /// <summary>It is written to a field.</summary>
+        /// <summary>It is written to a field: <see cref="Shape.Stores"/>.</summary>
         Stored = 2,
 
-        /// <summary>Anything else.</summary>
+        /// <summary>Anything else, and all that is done with the place where it stands.</summary>
         Other = 4,
+
+        /// <summary>A call is given it: <see cref="Shape.Calls"/>.</summary>
+        Called = 8,
+
+        /// <summary>It gets another type: <see cref="Shape.Made"/>.</summary>
+        Cast = 16,
+
+        /// <summary>It is written to an element of an array: <see cref="Shape.Elements"/>.</summary>
+        InArray = 32,
     }
 
     private readonly record struct Origin(From Kind, int Number = 0);
@@ -83,7 +94,7 @@ internal sealed partial class ClassesGiven
     /// <summary>What the code of a method says of the objects that go through it. Types are as the file names them, so one shape is enough for all types that stand for the type parameters.</summary>
     /// <param name="Returned">What it returns.</param>
     /// <param name="Variables">What is written to each argument and then to each local. The order of the writes is not looked at.</param>
-    /// <param name="Made">The instructions that make an object, and what they name.</param>
+    /// <param name="Made">The instructions that make an object, what they name, and where they are.</param>
     /// <param name="Calls">The calls.</param>
     /// <param name="Fields">The fields that it names, and in what. A static field is in nothing.</param>
     /// <param name="Stores">What is written to which field, and in what.</param>
@@ -95,7 +106,7 @@ internal sealed partial class ClassesGiven
     /// <param name="Through">What is written to the place that an argument is, for each of them.</param>
     /// <param name="Used">What else is done with what comes from somewhere.</param>
     /// <param name="Empty">Which of the objects that it makes are arrays without an element.</param>
-    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, (EntityHandle Method, EntityHandle? Constrained)[] Codes,
+    private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From, int Offset)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, (EntityHandle Method, EntityHandle? Constrained)[] Codes,
         Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty)
     {
         /// <summary>What comes from some places, without the variables and the places between them.</summary>
@@ -122,7 +133,7 @@ internal sealed partial class ClassesGiven
         var variables = new HashSet<Origin>[arguments + locals];
         for (int i = 0; i < variables.Length; i++) variables[i] = i < arguments ? [new Origin(From.Argument, i)] : [];
         var returned = new HashSet<Origin>();
-        var made = new List<(ILOpCode, EntityHandle, Origin[])>();
+        var made = new List<(ILOpCode, EntityHandle, Origin[], int)>();
         var calls = new List<Site>();
         var fields = new List<(EntityHandle, Origin[])>();
         var stores = new List<(EntityHandle, Origin[], Origin[])>();
@@ -204,7 +215,7 @@ internal sealed partial class ClassesGiven
                     return;
                 case ILOpCode.Stelem or ILOpCode.Stelem_ref:
                 {
-                    Origin[] value = PopObject();
+                    Origin[] value = PopObject(Uses.InArray);
                     Pop();
                     elements.Add((Pop(), value));
                     return;
@@ -225,19 +236,19 @@ internal sealed partial class ClassesGiven
                     return;
                 case ILOpCode.Box:
                 {
-                    Origin[] of = PopObject();
+                    Origin[] of = PopObject(Uses.Cast);
                     Push([Make(now, CilStack.TokenOf(now), of)]);
                     return;
                 }
                 case ILOpCode.Castclass or ILOpCode.Unbox_any:
                 {
-                    Origin[] of = PopObject();
+                    Origin[] of = PopObject(Uses.Cast);
                     Push([Make(now, CilStack.TokenOf(now), of)]);
                     return;
                 }
                 case ILOpCode.Isinst:
                 {
-                    Origin[] of = PopObject();
+                    Origin[] of = PopObject(Uses.Cast);
                     Push([Make(now, CilStack.TokenOf(now), of), new Origin(From.Null)]);
                     return;
                 }
@@ -316,7 +327,8 @@ internal sealed partial class ClassesGiven
             // Some methods do with a place nothing but what an instruction does.
             if (given.Length > 0 && WhatIsDoneTo(assembly, token) is { } done)
             {
-                for (int k = 1; k < given.Length; k++) GiveAway(given[k]);
+                // Where the place is the one of a field, this is the same as to write to the field.
+                for (int k = 1; k < given.Length; k++) GiveAway(given[k], k == 1 && Array.TrueForAll(given[0], static o => o.Kind == From.PlaceOfField) ? Uses.Stored : Uses.Other);
                 if (done != Access.Reads) Write(given[0], given[1]);
                 if (puts > 0) Push(StandsAt(given[0]));
                 return;
@@ -332,7 +344,7 @@ internal sealed partial class ClassesGiven
             {
                 // The object that stands there is called, and nobody puts another one there.
                 if (k == 0 && constrained is not null) given[0] = StandsAt(given[0]);
-                foreach (Origin one in given[k]) Use(one, Uses.Other);
+                foreach (Origin one in given[k]) Use(one, Uses.Called);
                 if (!Array.Exists(given[k], static o => IsPlace(o) || o.Kind == From.Variable)) continue;
                 lent.Add((calls.Count, k + (now.Operation == ILOpCode.Newobj ? 1 : 0)));
                 Write(given[k], [new Origin(From.Written, lent.Count - 1)]);
@@ -344,7 +356,7 @@ internal sealed partial class ClassesGiven
 
         Origin Make(CilInstruction now, EntityHandle type, Origin[]? from = null)
         {
-            made.Add((now.Operation, type, from ?? []));
+            made.Add((now.Operation, type, from ?? [], now.Offset));
             return new Origin(From.Made, made.Count - 1);
         }
 
@@ -383,8 +395,8 @@ internal sealed partial class ClassesGiven
 
         void Use(Origin one, Uses how)
         {
-            if (IsPlace(one)) one = At(one);
-            if (one.Kind is From.Made or From.Result or From.Field or From.Variable or From.Behind) used[one] = used.GetValueOrDefault(one) | how;
+            if (IsPlace(one)) (one, how) = (At(one), Uses.Other);
+            if (one.Kind is From.Made or From.Result or From.Field or From.Argument or From.Variable or From.Behind) used[one] = used.GetValueOrDefault(one) | how;
         }
 
         void Write(Origin[] to, Origin[] value)

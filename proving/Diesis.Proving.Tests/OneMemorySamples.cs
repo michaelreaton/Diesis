@@ -957,6 +957,15 @@ internal static unsafe class OneMemorySamples
 
     public static int PlaceOfEither(byte[] a, byte b, byte c) => a.AsSpan().IndexOfAny(b, c);
 
+    /// <summary>For more than five characters .NET has three ways, and the lengths decide between them.</summary>
+    public static int PlaceOfMany(string a, char b) => a.IndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int PlaceOfManyBehind(string a, char b) => (new string('-', 40) + a).IndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int LastPlaceOfMany(string a, char b) => (a + new string('-', 40)).LastIndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int PlaceOfNoneOfMany(string a, char b) => (new string('e', 30) + a).AsSpan().IndexOfAnyExcept([b, 'e', 'i', 'o', 'u', 'a', 'y']);
+
     /// <summary>How long an array is that was made here, no call can change.</summary>
     public static int LastOfThree(int a)
     {
@@ -1158,7 +1167,7 @@ internal static unsafe class OneMemorySamples
 
     private static string WritesARow(int a, string b) => string.Format("{0}{1}{2}{3}", a, b, "c", "d");
 
-    /// <summary>No run has this one either, nor the two below it, nor the one that reads bytes as characters.</summary>
+    /// <summary>No run has this one either, nor those below it that take five of four or as much as another text, nor the one that reads bytes as characters.</summary>
     private static string WritesTwoOfOne(string a)
     {
         object? one = a;
@@ -1170,6 +1179,23 @@ internal static unsafe class OneMemorySamples
         var four = new Four<object?>();
         four[0] = a;
         return string.Format("{0}{1}{2}{3}{4}", MemoryMarshal.CreateReadOnlySpan(ref four[0], 5));
+    }
+
+    private static object? ClearsAllOfFour(object? a)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        MemoryMarshal.CreateSpan(ref four[0], 4).Clear();
+        return four[1];
+    }
+
+    /// <summary>No element is read here, so only the number of them can say that one is not there.</summary>
+    private static object? ClearsFiveOfFour(object? a)
+    {
+        var four = new Four<object?>();
+        four[1] = a;
+        MemoryMarshal.CreateSpan(ref four[0], 5).Clear();
+        return four[1];
     }
 
     /// <summary>The span begins where the text does, and is as long as another one.</summary>

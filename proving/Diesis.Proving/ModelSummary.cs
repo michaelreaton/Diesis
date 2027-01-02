@@ -88,7 +88,10 @@ internal sealed class ModelSummary
     public Dictionary<ModelValue, List<Used>> Sources { get; } = [];
 
     /// <summary>A value with the memory in which it is used, when there is one.</summary>
-    public readonly record struct Used(ModelValue Value, ModelValue? Memory);
+    /// <param name="Value">The value.</param>
+    /// <param name="Memory">The memory.</param>
+    /// <param name="Place">For what a method returns, the end with it.</param>
+    public readonly record struct Used(ModelValue Value, ModelValue? Memory, ModelValue? Place = null);
 
     /// <summary>The memory before a call by the variables for the one behind it.</summary>
     private readonly Dictionary<ModelValue, ModelValue> _before = [];
@@ -171,6 +174,6 @@ internal sealed class ModelSummary
             End(end.Arguments[2]);
         }
         else if (end.Operation == ModelOperation.EndThrows) Thrown.Add(new Used(end.Arguments[0], end.Arguments[1]));
-        else if (end.Operation == ModelOperation.EndValue && end.Arguments.Count > 1) Returned.Add(new Used(end.Arguments[0], end.Arguments[1]));
+        else if (end.Operation == ModelOperation.EndValue && end.Arguments.Count > 1) Returned.Add(new Used(end.Arguments[0], end.Arguments[1], end));
     }
 }

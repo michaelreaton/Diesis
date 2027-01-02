@@ -134,6 +134,7 @@ internal sealed partial class MemoryTranslator
     private void Return(MemoryState state, CilInstruction instruction, StepPlace at)
     {
         ModelValue? value = null;
+        MemorySlot? given = null;
         if (!_returns.Type.Is(PrimitiveTypeCode.Void))
         {
             StepPlace? there = at;
@@ -143,10 +144,13 @@ internal sealed partial class MemoryTranslator
             if (Holds) returned = Released(returned, null, state.Memory, state);
             if (_returns.Leaves.Length > 0) value = _values.Tuple([.. Written(Narrow(returned, _returns, instruction), state, instruction)]);
             PassOn(returned, _returns);
+            given = returned;
         }
         if (state.Stack.Count > 0) throw Refuse("values that are left on the stack", instruction);
         LeaveOwnLock(state, ref at);
-        at.Step = new ReturnStep(_values.EndValue(_result, value, WithoutFrame(state.Memory, state)));
+        ModelValue end = _values.EndValue(_result, value, WithoutFrame(state.Memory, state));
+        if (given is not null) NoteSeen(end, given, state);
+        at.Step = new ReturnStep(end);
     }
 
     /// <summary>The parts of a value that goes to somebody else. A part that .NET has not cleared and nobody has written is whatever was there, and the variable with it gets a place in memory.</summary>
@@ -662,9 +666,8 @@ internal sealed partial class MemoryTranslator
     {
         if (state.Stack is not [.., { Kind: StackKind.Object, Leaves: [{ } number] }]) return;
         (CilType owner, CodeAssembly assembly, FieldDefinitionHandle handle, _) = FieldAt(instruction);
-        _notes.Fields.TryAdd(number, (assembly, handle, owner));
+        _notes.Add(number, AccessBy(instruction, FieldLayout(instruction), 0));
         ClassesGiven.Answer answer = assembly.Library.ClassesGiven.In(assembly, handle, owner.Arguments);
-        if (answer.IsKnown && _notes.Classes.TryAdd(number, answer.Classes) && answer.Codes.Length > 0) _notes.Codes.TryAdd(number, answer.Codes);
         NoteClass(number, answer, [], state);
         NoteSealed(state.Stack[^1], state);
     }
@@ -711,6 +714,7 @@ internal sealed partial class MemoryTranslator
         if (For(layout, value, state, ref at) is not { } sure) return;
         ModelValue?[] leaves = Narrow(sure, layout, instruction);
         if (!Write(state, place, layout, leaves, value.Source, instruction, ref at)) at = null;
+        else if (place.Variable is null) NoteSeen(state.Memory, value, state);
     }
 
     // ---- arrays ---------------------------------------------------------------------------
@@ -866,8 +870,12 @@ internal sealed partial class MemoryTranslator
                 return;
 
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.AskForClass:
-                PushBool(state, IsExactly(state, PopObject(state, instruction), _code.TypeAt(instruction)!, instruction));
+            {
+                ModelValue number = PopObject(state, instruction);
+                CilType type = _code.TypeAt(instruction)!;
+                PushBool(state, type.IsAnyArray ? IsArray(state, number, type, instruction) : IsExactly(state, number, type, instruction));
                 return;
+            }
             case ILOpCode.Ckfinite when instruction.Operand == MemoryCode.IsOfThatClass:
             {
                 ModelValue number = PopObject(state, instruction);
@@ -1219,6 +1227,7 @@ internal sealed partial class MemoryTranslator
         if (!AskForRoom(array.Single, array.Layout?.Type is { Kind: CilTypeKind.Array } type ? type : null, value.Single, instruction, state, ref at)) return;
         KeepClass(value, state);
         Write(state, place, element, [value.Single], ValueSource.Own, instruction, ref at);
+        NoteSeen(state.Memory, value, state);
         // From here on somebody can find the one that is written.
         state.Forget([value.Single]);
         if (!state.Filled.TryGetValue(array.Single, out ImmutableDictionary<ulong, ModelValue>? filled)) return;

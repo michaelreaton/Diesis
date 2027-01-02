@@ -82,7 +82,7 @@ let v1 : Array (BitVec 16) := (Dotnet.Text.of #[45#16] /- "-" -/).units
 
 Whether .NET makes a new text or gives one that is there is a part of it: `a + null` is `a` itself, and `7.ToString()` gives the same object twice.
 
-A hole with an object runs the `ToString()` of its class, when that is known, and is a call that nobody knows otherwise.
+A hole with an object runs the `ToString()` of its class, when that is known, and is a call that nobody knows otherwise. After a cast to a `sealed` class it is known.
 
 **The culture.** How a negative number begins, what separates the parts of a date, and how letters and the order of texts go in a culture is not in the code. The model reads the sign of a number from the object that .NET has for the culture of the thread,
 and asks an opaque function for what the library of the system says. `CultureInfo.InvariantCulture` is known where no such library is asked. A model that asks the culture of the thread has the condition `Dotnet.PlainCulture`.
@@ -151,7 +151,7 @@ Of the memory at the beginning:
 
 Of what happens beside the call, by conditions that a theorem has to name:
 
-- `Dotnet.OneThread`: no other thread writes to what the method reads, or reads what it writes. A thread that the method starts begins when the method has ended. A model asks for it where the code has `lock`, `volatile`, `Interlocked` or a method of
+- `Dotnet.OneThread`: no other thread writes to what the method reads, or reads what it writes. So no lock has to wait. A thread that the method starts begins when the method has ended. A model asks for it where the code has `lock`, `volatile`, `Interlocked` or a method of
   `Monitor` or `Thread`, and where it calls code that nobody knows and that could start a thread.
 - `Dotnet.ReturnedArraysRest`: nobody uses an array any more that was given back to an `ArrayPool`.
 - `Dotnet.StructsApart`: no struct is copied to a place that lies partly over the one where it was read, on a way that the model does not show. Only code with `Unsafe`, `MemoryMarshal` or pointers asks for it. Where the model shows it, nobody knows what the copy has in the part that belongs to both.

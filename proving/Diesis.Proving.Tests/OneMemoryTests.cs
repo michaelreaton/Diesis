@@ -140,6 +140,8 @@ public sealed class OneMemoryTests : IDisposable
     [InlineData("WritesARow", false)]
     [InlineData("WritesTwoOfOne", true)]
     [InlineData("WritesFiveOfFour", true)]
+    [InlineData("ClearsAllOfFour", false)]
+    [InlineData("ClearsFiveOfFour", true)]
     [InlineData("ReadsAsMuchAsAnother", true)]
     // A span that the code makes of a whole text or array is as long as that.
     [InlineData("ReadsAText", false)]
