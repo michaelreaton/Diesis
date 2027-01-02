@@ -501,7 +501,7 @@ public sealed class ProposeTests
     [InlineData("AnOrderHasTenCharactersWrong", null, "NO: ProposedTexts.AnOrderHasTenCharactersWrong(\"order-eu\") returns false")]
     [InlineData("AnOrderHasNoSpaceWrong", null, "NO: ProposedTexts.AnOrderHasNoSpaceWrong(\"order- -eu\") returns false")]
     [InlineData("Parts", "PartsWrong", "NO: ProposedTexts.Parts(\"JPY\") gives 1, but PartsWrong gives 100")]
-    [InlineData("Sum", "SumWrong", ") throws System.InvalidOperationException, but SumWrong gives new Diesis.Proving.Tests.Priced { Cents = 0, Currency = \"")]
+    [InlineData("Sum", "SumWrong", ") throws System.InvalidOperationException, but SumWrong gives new Diesis.Proving.Tests.Priced(0, \"")]
     public void A_wrong_claim_about_texts_gets_an_example_with_texts(string first, string? second, string says)
     {
         string[] names = [.. new[] { first, second }.OfType<string>().Select(static n => "Diesis.Proving.Tests.ProposedTexts." + n)];
@@ -597,7 +597,7 @@ public sealed class ProposeTests
 
     [Theory]
     [InlineData("OrMinusOne", "OrMinusOneAsked", "same", "For every object a: ")]
-    [InlineData("WriteFirst", "WriteFirstAgain", "same", "For every int _x, int _y, where x and y are different places: ")]
+    [InlineData("WriteFirst", "WriteFirstAgain", "same", "For every int x, int y, where x and y are different places: ")]
     [InlineData("Count", "CountList", "same", "For every int[] a: ")]
     [InlineData("Count", "CountSpan", "same", "For every int[] a: ")]
     [InlineData("OfShort", "ToShort", "back", "For every short a: ")]
@@ -613,18 +613,18 @@ public sealed class ProposeTests
         Assert.Equal(CheckExport.ExitAccepted, exit);
     }
 
-    /// <summary>Without a word about the kind of the claim. Where C# has two types for the same content, the sentence says so.</summary>
+    /// <summary>Without a word about the kind of the claim. Where C# has two types for the same content, the sentence says so, and has no call where C# makes the one into the other by no way of its own.</summary>
     [Theory]
-    [InlineData("Count", "CountList", "CountList takes a as System.Collections.Generic.List<int> with the same content.")]
+    [InlineData("Count", "CountList", "CountList takes a as System.Collections.Generic.List<int> with the same content.", "a", "the method ProposedLookalikes.CountList(System.Collections.Generic.List<int>) with a")]
     [InlineData("Count", "CountSpan", "CountSpan takes a as System.ReadOnlySpan<int> with the same content.")]
     [InlineData("Copied", "CopiedToAList", "Its result is System.Collections.Generic.List<int> with the same content.")]
     [InlineData("Note", "NoteInAny", "NoteInAny takes a as System.Collections.Generic.IDictionary<int, int> with the same content.", "a, b")]
-    public void Two_methods_that_take_the_same_content_are_compared_without_asking_for_it(string first, string second, string says, string given = "a")
+    public void Two_methods_that_take_the_same_content_are_compared_without_asking_for_it(string first, string second, string says, string given = "a", string? inWords = null)
     {
         string type = typeof(ProposedLookalikes).FullName!;
         (int exit, string text) = Propose($"{type}.{first}", $"{type}.{second}");
         Assert.Equal(CheckExport.ExitAccepted, exit);
-        Assert.Contains($"ProposedLookalikes.{first}({given}) gives the same as ProposedLookalikes.{second}({given}), or throws the same exception.", text, StringComparison.Ordinal);
+        Assert.Contains($"ProposedLookalikes.{first}({given}) gives the same as {inWords ?? $"ProposedLookalikes.{second}({given})"}, or throws the same exception.", text, StringComparison.Ordinal);
         Assert.Contains(says, text, StringComparison.Ordinal);
     }
 

@@ -44,7 +44,7 @@ internal sealed partial class ClaimSearch
             else if (value.Operation == ModelOperation.Real && value.Type == ModelType.Single) _reals.Add(BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal));
             else if (value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal] is var asked && (asked == RealFunction.IsWhiteSpace || asked == RealFunction.UnicodeCategory)) numbers.UnionWith(OfEachKind);
             else if (value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal] is var compares && compares.ComparesTexts) _ignoresCase = true;
-            else if (value is { Operation: ModelOperation.Text, Name: { } text } && value.Type == ModelType.Characters) _texts.Add(text);
+            else if (value is { Operation: ModelOperation.Text, Name: { } text } && (value.Type == ModelType.Characters || value.Type == ModelType.Text)) _texts.Add(text);
         }
         foreach (ClaimLimit limit in claim.Limits)
             if (limit.Edge is var (_, number)) numbers.Add((UInt128)(number & ((BigInteger.One << 128) - 1)));
@@ -140,20 +140,26 @@ internal sealed partial class ClaimSearch
                 {
                     object[] like = [.. others[_random.Next(others.Length)]];
                     if (like.Length > 0 && _random.Next(2) == 0 && _random.Next(like.Length) is var at) like[at] = Any(type.Parts[at].Type, Math.Min(size, 4), -1, null);
-                    return like;
+                    return ThatCanBe(type, like);
                 }
-                return type.Parts.Select(p => Any(p.Type, Math.Min(size, 4), -1, null)).ToArray();
+                return ThatCanBe(type, [.. type.Parts.Select(p => Any(p.Type, Math.Min(size, 4), -1, null))]);
             }
             case ModelTypeKind.Bits:
                 return Bits(type.Width, number, before);
             case ModelTypeKind.Characters:
                 return AnyText(size);
+            // The key of a dictionary. It is never null.
+            case ModelTypeKind.Text:
+                return AnyText(size) as string ?? "";
             case ModelTypeKind.Unit:
                 return Array.Empty<object>();
             default:
                 throw new InvalidOperationException($"No value of the kind {type.Kind}.");
         }
     }
+
+    /// <summary>An <c>int?</c> without a value has the default there in .NET. What breaks a claim with something else there is no example against it.</summary>
+    private static object[] ThatCanBe(ModelType type, object[] parts) => type.Record is { IsNullable: true } && parts[0] is false ? [false, ModelRunner.Value(new ModelValues().Zero(type.Parts[1].Type), [])] : parts;
 
     private int LengthLikeANumber(int size)
     {
@@ -284,7 +290,7 @@ internal sealed partial class ClaimSearch
             case object[] parts:
                 for (int i = 0; i < parts.Length; i++)
                     foreach (object simpler in Simpler(parts[i], type.Parts[i].Type))
-                        yield return (object[])[.. parts[..i], simpler, .. parts[(i + 1)..]];
+                        yield return ThatCanBe(type, [.. parts[..i], simpler, .. parts[(i + 1)..]]);
                 break;
         }
     }
