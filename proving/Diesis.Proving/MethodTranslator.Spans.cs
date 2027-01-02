@@ -92,6 +92,8 @@ internal sealed partial class MethodTranslator
     /// <summary>Makes a fresh variable holding an immutable backing array (such as characters of a <c>string</c> or constant file data).</summary>
     private void MakeImmutableSpan(ModelValue array, CilType type, CilInstruction instruction, CodeState state)
     {
+        // It shows what is there.
+        NeedsNoRoom();
         Make(array, type, instruction, state);
         _immutableArrays.Add(state.Stack[^1].Place!.Variable);
     }
@@ -149,6 +151,7 @@ internal sealed partial class MethodTranslator
         if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
         if (!sourceImmutable) _placesOfParts.Add(content.Type);
+        NeedsNoRoom();
         Push(state, _values.Address(_values.PartOf(array, start, length)));
         return true;
     }
@@ -237,6 +240,7 @@ internal sealed partial class MethodTranslator
     {
         if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
+        NeedsNoRoom();
         Make(_values.PartOf(content, start, length), type, instruction, state);
         int sliceVar = state.Stack[^1].Place!.Variable;
         _slices.Add(sliceVar);
@@ -449,11 +453,15 @@ internal sealed partial class MethodTranslator
                 return PartOf(Self(), start, count, selfType, instruction, state, ref place);
             }
             case ("ToArray", 0):
-                Make(Read(state, Self(), instruction), returns, instruction, state);
+            {
+                ModelValue content = Read(state, Self(), instruction);
+                RequireRoom(HasFew(content) || IsOfOneArray(content, isThere: true), AnyLength, instruction);
+                Make(content, returns, instruction, state);
                 NoteExactType(state);
                 return true;
+            }
             case ("ToString", 0) when selfElem.Is(PrimitiveTypeCode.Char):
-                Push(state, _values.TextOf(Read(state, Self(), instruction)));
+                PushText(Read(state, Self(), instruction), state, instruction);
                 return true;
             case ("Clear", 0) when isSpan:
             {
@@ -541,12 +549,23 @@ internal sealed partial class MethodTranslator
         }
         if (callee.TypeArguments.Count == 0 && types.Length == 3
             && IsCharReadOnlySpan(types[0]) && IsCharReadOnlySpan(types[1]) && types[2].Text == "System.StringComparison"
-            && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf")
+            && callee.Name is "Equals" or "StartsWith" or "EndsWith" or "Contains" or "IndexOf" or "LastIndexOf" or "CompareTo")
         {
-            RequireOrdinal(callee, Pop(state, instruction), instruction);
+            ModelValue comparison = Pop(state, instruction);
+            bool ignoresCase = IgnoresCase(callee, comparison, instruction);
             ModelValue second = SpanOf(Pop(state, instruction), state, instruction);
             ModelValue first = SpanOf(Pop(state, instruction), state, instruction);
             if (place is null) return false;
+            if (callee.Name == "CompareTo")
+            {
+                Push(state, _values.Calculate(RealFunction.Order(TextOrder.Spans, ignoresCase), Read(state, first, instruction), Read(state, second, instruction)));
+                return true;
+            }
+            if (ignoresCase)
+            {
+                CompareSpansIgnoringCase(callee, Read(state, first, instruction), Read(state, second, instruction), instruction, state, ref place);
+                return true;
+            }
             string targetName = callee.Name switch
             {
                 "Equals" => "SequenceEqual",
@@ -561,13 +580,14 @@ internal sealed partial class MethodTranslator
             return true;
         }
         if (callee.TypeArguments is [var elemArg] && types.Length >= 3
-            && types[^1] is { Kind: CilTypeKind.Generic, Element.Text: "System.Collections.Generic.IEqualityComparer`1" } cmpType
+            && types[^1] is { Kind: CilTypeKind.Generic, Element.Text: EqualityComparer } cmpType
             && cmpType.Arguments[0].SameAs(elemArg)
             && TrySearchElement(elemArg) is not null
             && FindSpanSearchWithoutComparer(callee) is { } noComparer)
         {
             ModelValue comparer = Pop(state, instruction);
-            if (comparer != _null && comparer != _comparer) throw Refuse("a comparer that is not that of .NET", instruction);
+            // For texts, the comparer of .NET compares as `StringComparer.Ordinal` does.
+            if (comparer != _null && comparer != _comparer && !(comparer == _ordinal && IsString(elemArg))) throw Refuse("a comparer that is not that of .NET", instruction);
             int argCount = types.Length - 1;
             var args = new ModelValue[argCount];
             for (int i = argCount - 1; i >= 0; i--)

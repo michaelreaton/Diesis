@@ -257,6 +257,7 @@ public class WaysThatMeetTests
         ["FormatArrays"] = (static () => With(static s => s.FormatArrays = new() { [Carrier] = [One] }), static s => s.FormatArrays is null or { Count: 0 }),
         ["MessageHandlers"] = (static () => With(static s => s.MessageHandlers = new() { [1] = true }), static s => s.MessageHandlers is null or { Count: 0 }),
         ["BegunTexts"] = (static () => With(static s => s.BegunTexts = [0]), static s => s.BegunTexts.IsEmpty),
+        ["Written"] = (static () => With(static s => s.Written = s.Written.SetItem(0, 5)), static s => s.Written.IsEmpty),
         // Here to know less is that something was done.
         ["LocalHasEffect"] = (static () => With(static s => s.LocalHasEffect[0] = true), static s => s.LocalHasEffect[0]),
         ["stackHasEffect"] = (static () => State(stackHasEffect: true), static s => s.StackHasEffect[0]),
@@ -318,6 +319,18 @@ public class WaysThatMeetTests
         Assert.False(With(s => s.FormatArrays = new() { [Carrier] = [.. first.Select(static i => i == 0 ? One : Two)] }).IsSameAs(With(s => s.FormatArrays = new() { [Carrier] = [.. second.Select(static i => i == 0 ? One : Two)] })));
         Assert.Null(CodeState.WhereTheyMeet([With(s => s.FormatArrays = new() { [Carrier] = [One] }), With(s => s.FormatArrays = new() { [Carrier] = [Two] })], [One], [One], [One], [One]).FormatArrays);
         Assert.Null(CodeState.WhereTheyMeet([With(s => s.MessageHandlers = new() { [0] = true }), With(s => s.MessageHandlers = new() { [0] = false })], [One], [One], [One], [One]).MessageHandlers);
+    }
+
+    /// <summary>An interpolated text that one way made longer is as long as on that way, whichever comes first.</summary>
+    [Fact]
+    public void Where_two_ways_meet_a_text_can_be_as_long_as_the_longer_one()
+    {
+        CodeState few = With(static s => s.Written = s.Written.SetItem(0, 5)), many = With(static s => s.Written = s.Written.SetItem(0, 700).SetItem(1, 3));
+        Assert.False(few.IsSameAs(many));
+        Assert.False(few.IsSameAs(With(static s => s.Written = s.Written.SetItem(0, 6))));
+        Assert.False(few.IsSameAs(With(static s => s.Written = s.Written.SetItem(1, 5))));
+        foreach (CodeState[] ways in (CodeState[][])[[few, many], [many, few], [few, many, few]])
+            Assert.Equal([new KeyValuePair<int, int>(0, 700)], CodeState.WhereTheyMeet(ways, [One], [One], [One], [One]).Written);
     }
 
     /// <summary>Within a block, how much was done and where the code of a value begins is not a difference between two ways.</summary>

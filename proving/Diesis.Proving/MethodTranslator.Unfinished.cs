@@ -104,7 +104,7 @@ internal sealed partial class MethodTranslator
             || model.Written.Where((number, i) => IsIt(given[number], variable) ? Part(i + before).Parts.Any(p => MayHave(p.Type, own)) : MayHave(Part(i + before), own)).Any();
 
         bool LeadsTo(ModelValue value)
-            => value.Place is not { } place ? value == _opaque || IsFunction(value) || HasFunction(value.Type)
+            => value.Place is not { } place ? IsAnyText(value) || IsFunction(value) || HasFunction(value.Type)
                 : state.Variable(place.Variable) is not { } there || HasRoom(_values.At(there, place.Path.AsSpan()).Type);
 
         bool HasRoom(ModelType type)

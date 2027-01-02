@@ -54,8 +54,13 @@ internal sealed partial class MethodTranslator
                 ReadData(instruction, state);
                 return;
             }
-            (ModelValue known, CilMethod? initializer) = home.Library.StaticFields.ValueOf(home, field, _method, _models);
             CilType type = definition.DecodeSignature(home.Types, CilContext.None);
+            if (!isPlace && IsForComparer(type) && home.Library.StaticFields.IgnoresCase(home, field, _method) is { } ignoresCase)
+            {
+                Push(state, ignoresCase ? _ignoringCase : _ordinal);
+                return;
+            }
+            (ModelValue known, CilMethod? initializer) = home.Library.StaticFields.ValueOf(home, field, _method, _models);
             MixAll(known.Type);
             _makesOfBits |= HasNumberOfBits(known);
             if (isPlace)

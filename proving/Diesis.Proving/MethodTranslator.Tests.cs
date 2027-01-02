@@ -53,7 +53,7 @@ internal sealed partial class MethodTranslator
             // What the class of a test has in its fields was put there by code that is not read.
             if (parameter.IsThis || parameter.IsTested || parameter.Type.Is(PrimitiveTypeCode.Object))
             {
-                arguments[i] = _opaque;
+                arguments[i] = _unknown.OfAnyLength();
                 continue;
             }
             ModelValue input = _values.Variable(TypeOfParameter(parameter), parameter.Name);
@@ -143,7 +143,7 @@ internal sealed partial class MethodTranslator
         for (int i = given.Length - 1; i >= 0; i--) given[i] = Pop(state, instruction);
         if (callee.Name == "get_Shared")
         {
-            Push(state, _opaque);
+            Push(state, _unknown.OfAnyLength());
             return true;
         }
         Pop(state, instruction);

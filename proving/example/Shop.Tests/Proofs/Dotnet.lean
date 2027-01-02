@@ -1514,4 +1514,119 @@ def Double.sortsBefore (a b : Double) : Bool := unordered a a || !unordered a b 
 def Single.sortsBefore (a b : Single) : Bool := unordered a a || !unordered a b && !lt b a
 def Decimal.le (a b : Decimal) : Bool := !lt b a
 
+/-! ### Texts without regard to case
+
+`StringComparison.OrdinalIgnoreCase` compares two texts by the upper case of their characters, one by one. For ASCII that is the same everywhere. For all others .NET asks the library of the computer on which it runs (ICU, or
+Windows), or a table of its own, and these grow with Unicode. So the upper case of such a character is an unknown function here: the same one always gives the same.
+
+Three things are the same on all of them, and the definitions have them: no character outside of ASCII has one of ASCII as its upper case (the long s and the i without a dot stay what they are), half of a character without its
+other half stays what it is and is the upper case of nothing else, and the upper case of a character with two halves has two halves.
+-/
+
+/-- The ways to ask .NET which of two texts comes first: `string.Compare`, `string.CompareOrdinal`, `Compare` of a `StringComparer`, and `CompareTo` of two spans. -/
+inductive Way where
+  | compare
+  | compareOrdinal
+  | comparer
+  | spans
+
+namespace Unicode
+/-- What the computer has as the upper case of a character of 16 bits that is not in ASCII. Only that it is always the same is known. -/
+opaque upperOfUnit (c : BitVec 16) : BitVec 16
+
+/-- The same for a character with two halves. -/
+opaque upperOfPair (high low : BitVec 16) : BitVec 16 × BitVec 16
+
+/-- The first half of a character. -/
+def isHigh (c : BitVec 16) : Bool := (0xd800#16).ule c && c.ult 0xdc00#16
+
+/-- The second half of a character. -/
+def isLow (c : BitVec 16) : Bool := (0xdc00#16).ule c && c.ult 0xe000#16
+
+/-- The upper case of one unit that stands alone. -/
+def upperUnit (c : BitVec 16) : BitVec 16 :=
+  if c.ult 0x80#16 then (if (0x61#16).ule c && c.ule 0x7a#16 then c - 0x20#16 else c)
+  else if isHigh c || isLow c || (upperOfUnit c).ult 0x80#16 || isHigh (upperOfUnit c) || isLow (upperOfUnit c) then c else upperOfUnit c
+
+/-- The upper case of a character with two halves. -/
+def upperPair (high low : BitVec 16) : BitVec 16 × BitVec 16 :=
+  if isHigh (upperOfPair high low).1 && isLow (upperOfPair high low).2 then upperOfPair high low else (high, low)
+
+/-- The upper case of a text, which is as long as the text. -/
+def upper : List (BitVec 16) → List (BitVec 16)
+  | [] => []
+  | [c] => [upperUnit c]
+  | c :: d :: rest => if isHigh c && isLow d then (upperPair c d).1 :: (upperPair c d).2 :: upper rest else upperUnit c :: upper (d :: rest)
+
+/-- Whether two texts are equal for `StringComparison.OrdinalIgnoreCase`. A search asks this of the part that it has cut out, where half of a character at the edge stands alone. -/
+def sameIgnoringCase (a b : Array (BitVec 16)) : Bool := upper a.toList == upper b.toList
+
+/-- Which of two texts comes first, by the first units that differ. Nothing where both of these are 0xd800 or more: there, a character with two halves comes last on one system and not on another. -/
+def order : List (BitVec 16) → List (BitVec 16) → Option Ordering
+  | [], [] => some .eq
+  | [], _ :: _ => some .lt
+  | _ :: _, [] => some .gt
+  | x :: a, y :: b => if x = y then order a b else if (0xd800#16).ule x && (0xd800#16).ule y then none else some (if x.ult y then .lt else .gt)
+
+/-- The number for two texts that are not equal. .NET promises only whether it is below zero or above, and not that two ways to ask give the same one. -/
+opaque orderNumber (way : Way) (a b : Text) : BitVec 32
+
+/-- Which of two texts comes first where the computer decides it, because both have a character from `U+D800` on at the first place at which they differ. In whatever way .NET is asked, it is the same one. -/
+opaque isFirst (a b : Text) : Bool
+
+/-- This number where it is below zero, and another one that is where it is not. -/
+def belowZero (number : BitVec 32) : BitVec 32 := if number.slt 0#32 then number else 0xffffffff#32
+
+/-- The same for a number above zero. -/
+def aboveZero (number : BitVec 32) : BitVec 32 := if (0#32).slt number then number else 1#32
+
+/-- What each of these ways gives with `StringComparison.OrdinalIgnoreCase`: 0 for equal texts only, and otherwise a number of which no more than the sign is known. -/
+def compareIgnoringCase (way : Way) (a b : Array (BitVec 16)) : BitVec 32 :=
+  match order (upper a.toList) (upper b.toList) with
+  | some .eq => 0#32
+  | some .lt => belowZero (orderNumber way (.of a) (.of b))
+  | some .gt => aboveZero (orderNumber way (.of a) (.of b))
+  | none => if isFirst (.of a) (.of b) then belowZero (orderNumber way (.of a) (.of b)) else aboveZero (orderNumber way (.of a) (.of b))
+
+/-- What it gives for null and a text. Null comes before every text, and no more is known of this number either. -/
+def compareNull (way : Way) (text : Array (BitVec 16)) : BitVec 32 := belowZero (orderNumber way .null (.of text))
+
+/-- The same for a text and null. -/
+def compareWithNull (way : Way) (text : Array (BitVec 16)) : BitVec 32 := aboveZero (orderNumber way (.of text) .null)
+end Unicode
+
+/-! ### Texts in the order of the numbers of their characters
+
+`StringComparison.Ordinal`, `StringComparer.Ordinal` and `string.CompareOrdinal`. Which text comes first is the same on every computer. The number that says so is not: two versions of .NET give different ones, and so do a `string`
+and a span with the same characters. Only its sign is promised, so each way to ask has a number of its own.
+-/
+
+namespace Ordinal
+/-- Which of two texts comes first: the one with the smaller number where they differ first, and when one is the beginning of the other, the shorter one. -/
+def order : List (BitVec 16) → List (BitVec 16) → Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | x :: a, y :: b => if x = y then order a b else if x.ult y then .lt else .gt
+
+/-- The number that .NET gives for two texts that are not equal. -/
+opaque number (way : Way) (a b : Text) : BitVec 32
+
+/-- 0 for what is equal, and otherwise this number where its sign is right. -/
+def signed (order : Ordering) (number : BitVec 32) : BitVec 32 :=
+  match order with
+  | .eq => 0#32
+  | .lt => Unicode.belowZero number
+  | .gt => Unicode.aboveZero number
+
+/-- What each of these ways gives for two texts, or for two spans with such characters. -/
+def compare (way : Way) (a b : Array (BitVec 16)) : BitVec 32 := signed (order a.toList b.toList) (number way (.of a) (.of b))
+
+/-- For null and a text. Null comes before every text. -/
+def compareNull (way : Way) (text : Array (BitVec 16)) : BitVec 32 := Unicode.belowZero (number way .null (.of text))
+
+/-- For a text and null. -/
+def compareWithNull (way : Way) (text : Array (BitVec 16)) : BitVec 32 := Unicode.aboveZero (number way (.of text) .null)
+end Ordinal
+
 end Dotnet
