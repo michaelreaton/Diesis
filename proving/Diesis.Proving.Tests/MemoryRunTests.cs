@@ -227,14 +227,16 @@ public class MemoryRunTests
             (s_keptLetter, s_keptObject) = (loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("At")!, loaded.GetType("Diesis.Samples.Memory.KeptLetter")!.GetField("One")!);
             foreach (CilMethod method in MethodsOf(assembly, "Diesis.Samples.Memory.Unfinished"))
             {
+                // The one that stands in a file of Lean. It knows the lambda that gets the characters.
                 CodeModels.InMemoryWithCallees(method);
+                CilMethod closest = CodeModels.Closest(method);
                 var call = new RealCall(loaded.ManifestModule.ResolveMethod(MetadataTokens.GetToken(method.Handle))!);
                 int asked = 0;
                 var runs = new MemoryRuns(library, loaded) { MayRun = static _ => true, Asked = names => asked += names.Count };
                 foreach (Delegate act in method.Signature.ParameterTypes[0].Text == "System.Action" ? [WritesAnX, WritesNothing, ThrowsAfterAnX] : new Delegate[] { WritesInto })
                     foreach (int n in (int[])[0, 1, -3])
                     {
-                        (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(CodeModels.InMemoryOf(method), call, () =>
+                        (MemoryRunOutcome outcome, string about) = runs.CompareInPieces(CodeModels.InMemoryOf(closest), call, () =>
                         {
                             s_keptLetter.SetValue(null, null);
                             s_keptObject.SetValue(null, null);
@@ -244,7 +246,7 @@ public class MemoryRunTests
                     }
                 Assert.True(asked > 0, $"{method.Name}: no code that nobody knows has run.");
                 // The call is given nothing of the text. So what it can change there the model has to say of the text itself.
-                MemoryCallStep unknown = Assert.Single(CodeModels.InMemoryWithCallees(method).SelectMany(static g => g).SelectMany(static m => MethodTranslator.EveryPlace(CodeModels.InMemoryOf(m).Root)).Select(static p => p.Step).OfType<MemoryCallStep>(), static c => c.Unknown is not null);
+                MemoryCallStep unknown = Assert.Single(CodeModels.InMemoryWithCallees(closest).SelectMany(static g => g).SelectMany(static m => MethodTranslator.EveryPlace(CodeModels.InMemoryOf(m).Root)).Select(static p => p.Step).OfType<MemoryCallStep>(), static c => c.Unknown is not null);
                 Assert.Empty(unknown.Written ?? []);
                 Assert.Equal(method.Name != "OfAnArray", TextOf(method).Contains(".finishText ", StringComparison.Ordinal));
             }
