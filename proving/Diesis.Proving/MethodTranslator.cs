@@ -956,7 +956,8 @@ internal sealed partial class MethodTranslator
     {
         if (EnumeratorsOf(state).Any(e => ListOf(e).IsIn(from))) throw Refuse("a list that is given away while a loop goes through it");
         _leftHere.Add(from.Variable);
-        _hasMovedAPart |= _copiesOfParts.Any(c => c.Copy.Variable == from.Variable);
+        // The array has another name from here on, and `_copiesOfParts` the old one.
+        _hasMovedAPart |= _copiesOfParts.Any(c => c.Copy.Variable == from.Variable || c.Array.Place.IsIn(from));
         for (int i = 0; i < state.Arguments.Length; i++) state.Arguments[i] = Moved(state.Arguments[i]);
         for (int i = 0; i < state.Locals.Length; i++) state.Locals[i] = Moved(state.Locals[i]);
         for (int i = 0; i < state.Stack.Count; i++) state.Stack[i] = Moved(state.Stack[i])!;
@@ -1104,8 +1105,6 @@ internal sealed partial class MethodTranslator
     {
         ModelPlace place = PlaceOf(address, instruction);
         if (value == _null) throw Refuse("a place that is given null", instruction);
-        if (_staticFields.ContainsValue(place.Variable)) throw Refuse("a change in an array of a static field", instruction);
-        if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
         RequireWritable(place, state, instruction);
         if (_givenAway.Contains(place.Variable)) throw Refuse("a change in an array or object that a list or dictionary has", instruction);
         if (EnumeratorsOf(state).Any(e => ListOf(e) is var list && (list.IsIn(place) || place.IsIn(list)))) throw Refuse("a change in a list while a loop goes through it", instruction);
@@ -2207,7 +2206,7 @@ internal sealed partial class MethodTranslator
                 ModelValue value = Pop(state, instruction);
                 ModelValue into = Pop(state, instruction);
                 ModelPlace whole = PlaceOf(into, instruction);
-                if (_readOnly.Contains(whole.Variable)) throw Refuse("a change in an object that does not change", instruction);
+                RequireWritable(whole, state, instruction);
                 ModelType changed = Read(state, into, instruction).Type;
                 (int number, ModelField field) = FieldAt(changed, instruction);
                 RequireNotFinished(whole, changed, field, instruction);
@@ -2967,7 +2966,6 @@ internal sealed partial class MethodTranslator
             // An object that was there still is.
             else if (left.Type.IsOptional && place is not null && given[model.Written[i]]!.Place is { } at && Known(_values.IsNone(_values.At(state.Variable(at.Variable)!, at.Path.AsSpan())), place) == _values.False) left = _values.Some(_values.Content(left));
             ModelPlace written = given[model.Written[i]]!.Place ?? throw Refuse("a change in an object that does not change", instruction);
-            if (_readOnly.Contains(written.Variable)) throw Refuse("a change in an object that does not change", instruction);
             RequireNothingReplaced(callee, written, left.Type, state, instruction);
             if (_values.At(state.Variable(written.Variable) ?? left, written.Path.AsSpan()) is var whole && whole.Type != left.Type && whole.Type.Record is { IsObject: true })
             {
@@ -3005,7 +3003,7 @@ internal sealed partial class MethodTranslator
         }
         else if (returns.IsReference)
         {
-            if (given.Length == 0 && CodeTypes.ElementOfSpan(returns) is not null) _tables.Add(MadeAt(instruction, state));
+            if (given.Length == 0 && IsReadOnlySpan(returns)) _tables.Add(MadeAt(instruction, state));
             NoteResult(returned, resultThere);
             // An object that nothing can change is a value. Only a new one has a place, since what follows with sets its fields.
             if (returned.Type is { CanBeNull: true, IsReference: false } && resultThere is not { There: [], Whole: [] }) Push(state, returned);
@@ -3107,7 +3105,7 @@ internal sealed partial class MethodTranslator
         (int number, ModelField field) = FieldAt(content.Type, callee.Assembly, CilStack.TokenOf(written), instruction);
         // The model of the method is for an object that is there.
         if (!field.Type.LeadsToReference && !(field.Type.IsOptional && value == _null)) return false;
-        if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
+        RequireWritable(place, state, instruction);
         SetReference(place.Below(number), field.Type, field.Name, value, instruction, state);
         return true;
     }

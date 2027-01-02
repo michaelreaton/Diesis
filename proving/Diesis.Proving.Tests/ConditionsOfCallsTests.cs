@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -26,6 +27,7 @@ public sealed class ConditionsOfCallsTests
         using System.Linq;
         using System.Runtime.CompilerServices;
         using System.Runtime.InteropServices;
+        using System.Text;
 
         public sealed class Box { public int It; public int Other; }
         public sealed class Holder(Box item) { public Box Item = item; }
@@ -180,6 +182,20 @@ public sealed class ConditionsOfCallsTests
             public static int AfterAnExceptionInTheList(List<Box> a, int n) { Risk(a[0], n); return 1; }
             public static int AfterAnExceptionInTheListLeaves() { var x = One(); try { AfterAnExceptionInTheList([x], 0); } catch (InvalidOperationException) { } return x.It; }
 
+            // A method without parameters gives a new array each time, and a method of .NET writes.
+            public static int ANewSpan() { var s = NewNumbers(); return PeekSpans(s, s); }
+            public static int ANewSpanIs() => ANewSpan();
+            public static int PartsOfANewSpan() { var s = NewNumbers(); return PeekSpans(s.Slice(0, 1), s.Slice(0, 2)); }
+            public static int PartsOfANewSpanIs() => PartsOfANewSpan();
+            public static int LowerCase(ReadOnlySpan<char> a, Span<char> b) => Ascii.IsValid(a) ? MemoryExtensions.ToLowerInvariant(a, b) : 0;
+            public static int LowerCaseIs() { char[] x = ['B', 'A']; return LowerCase(x, x); }
+            public static int LowerCaseOfANewSpan() { var s = NewSpan(); return Ascii.IsValid(s) ? MemoryExtensions.ToLowerInvariant(s, s) : 0; }
+            public static int LowerCaseOfANewSpanIs() => LowerCaseOfANewSpan();
+            public static int LowerCaseOfAPart() { var s = NewSpan(); return Ascii.IsValid(s) ? MemoryExtensions.ToLowerInvariant(s.Slice(0, 1), s.Slice(0, 2)) : 0; }
+            public static int LowerCaseOfAPartIs() => LowerCaseOfAPart();
+            public static int LowerCaseWithoutRoom() { var s = NewSpan(); return Ascii.IsValid(s) ? MemoryExtensions.ToLowerInvariant(s, s.Slice(0, 1)) : 0; }
+            public static int LowerCaseWithoutRoomIs() => LowerCaseWithoutRoom();
+
             // Here no two things can be one, and each has another reason.
             public static int WithNull(Box a) => PeekMaybe(a, null);
             public static int WithNullIs() => WithNull(One());
@@ -206,7 +222,21 @@ public sealed class ConditionsOfCallsTests
             public static int AText(Span<char> a) => PeekText(a, "1");
             public static int ATextIs() => AText(new[] { '1' });
 
+            public static int TwoNewSpans() { Span<int> s = NewNumbers(), t = NewNumbers(); return PeekSpans(s, t); }
+            public static int TwoNewSpansIs() => TwoNewSpans();
+            public static int LowerCaseOfTwo() { Span<char> s = NewSpan(), t = NewSpan(); return Ascii.IsValid(s) ? MemoryExtensions.ToLowerInvariant(s, t) : 0; }
+            public static int LowerCaseOfTwoIs() => LowerCaseOfTwo();
+            public static int ATableOfAMethod(Span<int> a) => PeekRead(a, NewRead());
+            public static int ATableOfAMethodIs() => ATableOfAMethod(new[] { 1 });
+            public static int WrittenByAnother() { var s = NewNumbers(); Put(s, 2); return s[0]; }
+            public static int WrittenByAnotherIs() => WrittenByAnother();
+
             private static Box One() => new() { It = 1 };
+            private static Span<char> NewSpan() => new[] { 'B', 'A' };
+            private static Span<int> NewNumbers() => new[] { 1, 1 };
+            private static ReadOnlySpan<int> NewRead() { int[] made = [1, 1]; return made; }
+            private static void Put(Span<int> a, int n) => a[0] = n;
+            private static int PeekRead(Span<int> a, ReadOnlySpan<int> b) { int old = a[0]; a[0] = 9; int seen = b[0]; a[0] = old; return seen; }
             public static Memory<int> Show(Box x) => new Over<int>(() => new Span<int>(ref x.It)).Memory;
             private static Memory<T> Inside<T>(object x) where T : struct => new Over<T>(() => new Span<T>(ref Unsafe.Unbox<T>(x))).Memory;
         }
@@ -256,6 +286,12 @@ public sealed class ConditionsOfCallsTests
         APartOfOneHere: 9, no model: two references that may be to one place
         ATrimmedPart: 9, no model: two references that may be to one place
         AfterACaughtException: 9, no model: a call that can fail in a try block
+        ANewSpan: 9, no model: two references that may be to one place
+        PartsOfANewSpan: 9, no model: two references that may be to one place
+        LowerCase: InvalidOperationException, a and b
+        LowerCaseOfANewSpan: InvalidOperationException, no model: two references that may be to one place
+        LowerCaseOfAPart: InvalidOperationException, no model: two references that may be to one place
+        LowerCaseWithoutRoom: InvalidOperationException, no model: two references that may be to one place
         WithNull: 1, no condition
         TwoParts: 1, no condition
         TwoFields: 1, no condition
@@ -268,6 +304,10 @@ public sealed class ConditionsOfCallsTests
         ANewObject: 1, no condition
         ATable: 1, no condition
         AText: 1, no condition
+        TwoNewSpans: 1, no condition
+        LowerCaseOfTwo: 2, no condition
+        ATableOfAMethod: 1, no condition
+        WrittenByAnother: 2, no condition
         """;
 
     [Fact]
@@ -278,7 +318,15 @@ public sealed class ConditionsOfCallsTests
         foreach (MethodInfo caller in running.GetType("Samples")!.GetMethods(BindingFlags.Static | BindingFlags.Public).Where(static m => m.Name.EndsWith("Is", StringComparison.Ordinal)))
         {
             string name = caller.Name[..^2], needs;
-            object? gives = caller.Invoke(null, null);
+            object? gives;
+            try
+            {
+                gives = caller.Invoke(null, null);
+            }
+            catch (TargetInvocationException problem)
+            {
+                gives = problem.InnerException!.GetType().Name;
+            }
             try
             {
                 needs = Needs(CodeModels.ModelOf(Assert.Single(CodeModels.Find(assembly, "Samples." + name))));
@@ -288,7 +336,7 @@ public sealed class ConditionsOfCallsTests
                 needs = $"no model: {problem.Construct}";
             }
             found.AppendLine(null, $"{name}: {gives}, {needs}");
-            if (Equals(gives, 9) && needs == Nothing) wrong.Add(name);
+            if ((Equals(gives, 9) || gives is string) && needs == Nothing) wrong.Add(name);
         }
         Assert.Empty(wrong);
         Assert.Equal(Expected, found.ToString().TrimEnd().ReplaceLineEndings("\n"), ignoreLineEndingDifferences: true);
@@ -365,7 +413,7 @@ public sealed class ConditionsOfCallsTests
         Run($"{Code}\npublic static class Made\n{{\n{code}}}\n", (running, assembly) =>
         {
             Type box = running.GetType("Box")!, holder = running.GetType("Holder")!, pair = running.GetType("Pair")!;
-            (int models, int conditions, int seenTwice) = (0, 0, 0);
+            (int models, int conditions, int seenTwice, int notNamed) = (0, 0, 0, 0);
             List<string> wrong = [];
             foreach (MethodInfo method in running.GetType("Made")!.GetMethods(BindingFlags.Static | BindingFlags.Public))
             {
@@ -386,11 +434,15 @@ public sealed class ConditionsOfCallsTests
                 {
                     object[] boxes = [NewBox(), NewBox()];
                     object[] given = [.. names.Select((n, i) => For(n, boxes[(way >> i) & 1]))];
-                    bool holds = model.DifferentPlaces().All(p => !Behind(At(p.First), boxes).Intersect(Behind(At(p.Second), boxes), ReferenceEqualityComparer.Instance).Any());
+                    bool holds = Hold(static name => name);
                     // `Peek` gives 1 for two boxes, and the sum of all that is taken away.
                     if (Equals(0, method.Invoke(null, given))) continue;
                     seenTwice++;
                     if (holds) wrong.Add($"{method.Name}, {Convert.ToString(way, 2)}: {Needs(model)}");
+                    // A model that says `h` in place of `h.Item` has to be found here as well.
+                    if (Hold(static name => name.Split('.')[0])) notNamed++;
+
+                    bool Hold(Func<string, string> named) => model.DifferentPlaces().All(p => !Behind(At(named(p.First)), boxes).Intersect(Behind(At(named(p.Second)), boxes), ReferenceEqualityComparer.Instance).Any());
 
                     // What a condition says by its name, as `h.Item`.
                     object At(string name) => name.Split('.').Skip(1).Aggregate(given[Array.IndexOf(names, name.Split('.')[0])], static (whole, field) => whole.GetType().GetField(field)!.GetValue(whole)!);
@@ -398,7 +450,7 @@ public sealed class ConditionsOfCallsTests
             }
             Assert.True(wrong.Count == 0, $"{wrong.Count} times a box is seen twice and the conditions hold:\n{string.Join('\n', wrong.Take(20))}\n{code}");
             // Otherwise nothing was asked.
-            Assert.Equal((205, 147, 418), (models, conditions, seenTwice));
+            Assert.Equal((205, 147, 418, 338), (models, conditions, seenTwice, notNamed));
 
             object For(string name, object one) => name switch
             {
@@ -441,7 +493,8 @@ public sealed class ConditionsOfCallsTests
 
             object Shown(object one) => running.GetType("Samples")!.GetMethod("Show")!.Invoke(null, [one])!;
 
-            // All that a reference leads to. A struct is no object that two could have, and a memory is over the number of one of the boxes.
+            // What a condition says with a name, and no more. Of an object that is the object and not what is in its fields, which have names of their own. The elements of a list have none. A struct is no object that two could have, and a memory is
+            // over the number of one of the boxes.
             IEnumerable<object> Behind(object whole, object[] boxes)
             {
                 switch (whole)
@@ -452,8 +505,7 @@ public sealed class ConditionsOfCallsTests
                         object[] over = [.. boxes.Where(b => Equals(2, box.GetField("It")!.GetValue(b)))];
                         memory.Span[0]--;
                         return over;
-                    case var _ when whole.GetType() == box: return [whole];
-                    default: return whole.GetType().GetFields().SelectMany(f => Behind(f.GetValue(whole)!, boxes)).Concat(whole is ValueType ? [] : [whole]);
+                    default: return whole is ValueType ? [] : [whole];
                 }
             }
         });
@@ -529,6 +581,194 @@ public sealed class ConditionsOfCallsTests
     private const string New = "new Box { It = 1 }";
 
     private static readonly string[] Parameters = ["List<Box> l", "Box[] r", "Box b", "Pair p", "Holder h", "Holder g", "Memory<int> m", "Pocket k"];
+
+    /// <summary>
+    /// The same with arrays and spans, and with the methods of .NET that write: what is written and what is read comes from the parameters, from the method itself, or from a method without parameters, and may be a part of something. Each method in
+    /// <c>Writers</c> writes, sees whether what it reads is another now, and puts back what was there. Whenever the conditions hold, the model has to end as .NET does, also with an exception since the two overlap.
+    /// </summary>
+    [Fact]
+    public void A_method_that_writes_with_a_method_of_NET_ends_as_its_model_where_the_conditions_hold()
+    {
+        const int Count = 600;
+        var random = new Random(319);
+        string code = string.Concat(Enumerable.Range(0, Count).Select(i => OfSpans(random, i)));
+        Run($"{Writers}\npublic static class Made\n{{\n{code}}}\n", (running, assembly) =>
+        {
+            Type sheet = running.GetType("Sheet")!, leaf = running.GetType("Leaf")!;
+            var models = new CodeModels();
+            List<(MethodInfo, MethodModel)> asked = [];
+            foreach (MethodInfo method in running.GetType("Made")!.GetMethods(BindingFlags.Static | BindingFlags.Public).Where(static m => m.Name.StartsWith('M')))
+            {
+                CilMethod read = Assert.Single(CodeModels.Find(assembly, "Made." + method.Name));
+                try
+                {
+                    models.AddWithCallees(read);
+                    asked.Add((method, CodeModels.ModelOf(read)));
+                }
+                catch (NotModeledException)
+                {
+                    // Nothing is said about it.
+                }
+            }
+            var runner = new ModelRunner(models);
+            (int conditions, int differs, int notNamed) = (0, 0, 0);
+            List<string> wrong = [];
+            foreach ((MethodInfo method, MethodModel model) in asked)
+            {
+                if (model.Apart.Count > 0) conditions++;
+                object?[] leaves = CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, method), new Random(1), 1).First();
+                string[] names = [.. method.GetParameters().Select(static p => p.Name!)];
+                for (int way = 0; way < 1 << names.Length; way++)
+                {
+                    char[][] arrays = [['C', 'B', 'A'], ['C', 'B', 'A']];
+                    object[] given = [.. names.Select((n, i) => For(n, arrays[(way >> i) & 1]))];
+                    bool holds = Hold(static name => name), holdsOfWhole = Hold(static name => name.Split('.')[0]);
+                    int next = 0;
+                    string? changed = null;
+                    (ModelValue[] inputs, ModelValue? result, string? exception) = CompiledCodeSupport.RunCompiled(model, method, leaves, place => changed = place, instead: _ => given[next++]);
+                    if (runner.Agrees(model, inputs, result, exception, out string ends) && changed is null) continue;
+                    differs++;
+                    if (holds) wrong.Add($"{method.Name}, {Convert.ToString(way, 2)}: {Needs(model)}: the model {ends}, .NET {exception ?? "gives something else"}{(changed is null ? "" : $" and changes {changed}")}");
+                    if (holdsOfWhole) notNamed++;
+
+                    bool Hold(Func<string, string> named) => model.DifferentPlaces().All(p => !Behind(At(named(p.First))).Intersect(Behind(At(named(p.Second))), ReferenceEqualityComparer.Instance).Any());
+
+                    object At(string name) => name.Split('.').Skip(1).Aggregate(given[Array.IndexOf(names, name.Split('.')[0])], static (whole, field) => whole.GetType().GetField(field)!.GetValue(whole)!);
+                }
+            }
+            Assert.True(wrong.Count == 0, $"{wrong.Count} times a model ends in another way and the conditions hold:\n{string.Join('\n', wrong.Take(20))}\n{code}");
+            Assert.Equal((215, 105, 222, 92), (asked.Count, conditions, differs, notNamed));
+
+            object For(string name, char[] one) => name switch
+            {
+                "a" or "c" => one,
+                "m" => one.AsMemory(),
+                "l" => new List<char[]> { one },
+                _ => With(name == "s" ? sheet : leaf, one),
+            };
+
+            static object With(Type type, char[] one)
+            {
+                object made = Activator.CreateInstance(type)!;
+                FieldInfo all = type.GetField("All")!;
+                all.SetValue(made, all.FieldType == typeof(char[]) ? (object)one : one.AsMemory());
+                return made;
+            }
+
+            // As above.
+            static IEnumerable<object> Behind(object whole) => whole switch
+            {
+                List<char[]> some => some.Cast<object>().Prepend(whole),
+                Memory<char> memory => MemoryMarshal.TryGetArray(memory, out ArraySegment<char> shown) ? [shown.Array!] : [],
+                ValueType => [],
+                _ => [whole],
+            };
+        });
+    }
+
+    /// <summary>Such a method. Everything in it has three elements, and a part of it two or more.</summary>
+    private static string OfSpans(Random random, int number)
+    {
+        List<string> arrays = ["a", "a", "c", "s.All", "l[0]"], spans = ["m.Span", "f.All.Span"], lines = [];
+        int pieces = random.Next(4);
+        for (int i = 0; i < pieces; i++)
+        {
+            switch (random.Next(9))
+            {
+                case 0 or 1 or 2:
+                    lines.Add($"Span<char> t{i} = {Span()};");
+                    spans.Add($"t{i}");
+                    spans.Add($"t{i}");
+                    break;
+                case 3:
+                    lines.Add($"char[] x{i} = {OneOf(["Writers.NewArray()", "['C', 'B', 'A']", $"{Span()}.ToArray()"])};");
+                    arrays.Add($"x{i}");
+                    arrays.Add($"x{i}");
+                    break;
+                case 4:
+                    lines.Add($"var s{i} = new Sheet {{ All = {OneOf(arrays)} }};");
+                    arrays.Add($"s{i}.All");
+                    break;
+                case 5:
+                    lines.Add($"var l{i} = new List<char[]> {{ {OneOf(arrays)} }};");
+                    arrays.Add($"l{i}[0]");
+                    break;
+                case 6:
+                    lines.Add($"{Span()}.{OneOf(["Clear()", "Fill('x')", "Reverse()", "Sort()"])};");
+                    break;
+                default:
+                    // Often the same one, or a part of it. Of the two that a method without parameters gives, .NET has made two.
+                    string to = $"t{i}", from = random.Next(2) == 0 ? Read() : random.Next(2) == 0 ? to : $"{to}.Slice(0, 2)";
+                    lines.Add($"Span<char> {to} = {Span()}; if (Ascii.IsValid({from})) MemoryExtensions.{OneOf(["ToLowerInvariant", "ToUpperInvariant"])}({from}, {to});");
+                    spans.Add(to);
+                    break;
+            }
+        }
+        lines.Add(random.Next(3) == 0 ? $"seen += Writers.{OneOf(OfArrays)}({OneOf(arrays)}, {Read()});" : $"seen += Writers.{OneOf(OfParts)}({Span()}, {Read()});");
+        lines.Add($"return (seen * 7) + Writers.Sum({Read()});");
+        string code = string.Join(' ', lines), takes = string.Join(", ", SpanParameters.Where(t => Regex.IsMatch(code, $@"\b{t.Split(' ')[1]}\b(?!\()")));
+        return $"    public static int M{number}({takes}) {{ int seen = 0; {code} }}\n";
+
+        string Span() => random.Next(8) switch
+        {
+            0 or 1 => "Writers.NewSpan()",
+            2 => $"{OneOf(arrays)}.AsSpan()",
+            3 => $"{OneOf(arrays)}.AsSpan(0, 2)",
+            4 => $"{OneOf(arrays)}.AsSpan(1, 2)",
+            5 => $"{OneOf(spans)}.Slice(0, 2)",
+            _ => OneOf(spans),
+        };
+
+        string Read() => random.Next(8) switch
+        {
+            0 => "Writers.NewRead()",
+            1 => "Writers.Table",
+            2 => "\"CBA\"",
+            _ => Span(),
+        };
+
+        string OneOf(IReadOnlyList<string> all) => all[random.Next(all.Count)];
+    }
+
+    private static readonly string[] SpanParameters = ["char[] a", "char[] c", "Memory<char> m", "Sheet s", "Leaf f", "List<char[]> l"],
+        OfParts = ["Fill", "Clear", "Reverse", "Sort", "CopyTo", "TryCopyTo", "TextCopyTo", "Lower", "Upper"], OfArrays = ["ArrayFill", "ArrayClear", "ArrayReverse", "ArraySort", "ArrayCopy", "ArrayCopyTo"];
+
+    private const string Writers = """
+        using System;
+        using System.Collections.Generic;
+        using System.Text;
+
+        public sealed class Sheet { public char[] All; }
+        public struct Leaf { public Memory<char> All; }
+
+        public static class Writers
+        {
+            public static Span<char> NewSpan() => new[] { 'C', 'B', 'A' };
+            public static char[] NewArray() => ['C', 'B', 'A'];
+            public static ReadOnlySpan<char> NewRead() { char[] made = ['C', 'B', 'A']; return made; }
+            public static ReadOnlySpan<char> Table => ['C', 'B', 'A'];
+
+            public static int Fill(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); int seen = Sum(b); a.Fill('x'); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int Clear(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); int seen = Sum(b); a.Clear(); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int Reverse(Span<char> a, ReadOnlySpan<char> b) { int seen = Sum(b); a.Reverse(); seen -= Sum(b); a.Reverse(); return seen; }
+            public static int Sort(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); int seen = Sum(b); a.Sort(); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int CopyTo(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(), other = new char[a.Length]; int seen = Sum(b); other.AsSpan().CopyTo(a); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int TryCopyTo(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); int seen = Sum(b); "xy".AsSpan().TryCopyTo(a); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int TextCopyTo(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); int seen = Sum(b); "xy".CopyTo(a); seen -= Sum(b); old.AsSpan().CopyTo(a); return seen; }
+            public static int ArrayFill(char[] a, ReadOnlySpan<char> b) { char[] old = a.AsSpan().ToArray(); int seen = Sum(b); Array.Fill(a, 'x'); seen -= Sum(b); old.CopyTo(a, 0); return seen; }
+            public static int ArrayClear(char[] a, ReadOnlySpan<char> b) { char[] old = a.AsSpan().ToArray(); int seen = Sum(b); Array.Clear(a); seen -= Sum(b); old.CopyTo(a, 0); return seen; }
+            public static int ArrayReverse(char[] a, ReadOnlySpan<char> b) { int seen = Sum(b); Array.Reverse(a); seen -= Sum(b); Array.Reverse(a); return seen; }
+            public static int ArraySort(char[] a, ReadOnlySpan<char> b) { char[] old = a.AsSpan().ToArray(); int seen = Sum(b); Array.Sort(a); seen -= Sum(b); old.CopyTo(a, 0); return seen; }
+            public static int ArrayCopy(char[] a, ReadOnlySpan<char> b) { char[] old = a.AsSpan().ToArray(), other = new char[a.Length]; int seen = Sum(b); Array.Copy(other, a, a.Length); seen -= Sum(b); Array.Copy(old, a, a.Length); return seen; }
+            public static int ArrayCopyTo(char[] a, ReadOnlySpan<char> b) { char[] old = a.AsSpan().ToArray(), other = new char[a.Length]; int seen = Sum(b); other.CopyTo(a, 0); seen -= Sum(b); old.CopyTo(a, 0); return seen; }
+
+            // .NET throws when the two overlap.
+            public static int Lower(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); if (!Ascii.IsValid(b)) return 0; MemoryExtensions.ToLowerInvariant(b, a); old.AsSpan().CopyTo(a); return 0; }
+            public static int Upper(Span<char> a, ReadOnlySpan<char> b) { char[] old = a.ToArray(); if (!Ascii.IsValid(b)) return 0; MemoryExtensions.ToUpperInvariant(b, a); old.AsSpan().CopyTo(a); return 0; }
+
+            public static int Sum(ReadOnlySpan<char> b) { int sum = 0; for (int i = 0; i < b.Length; i++) sum = (sum * 31) + b[i]; return sum; }
+        }
+        """;
 
     private static void Run(string code, Action<Assembly, CodeAssembly> ask)
     {

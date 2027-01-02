@@ -118,7 +118,7 @@ internal sealed partial class MethodTranslator
     /// <summary>The places that have a copy of a part of an array, and the array. Who changes the array changes the part as well, so whatever is asked about the copy is asked about the array.</summary>
     private readonly List<(ModelPlace Copy, Traced Array)> _copiesOfParts = [];
 
-    /// <summary>Whether such a copy is in a field, a list or a dictionary now. There nobody can tell which array it is a part of. In a model in which a part is a place it has its name there, or is refused.</summary>
+    /// <summary>Whether such a copy is in a field, a list or a dictionary now, or the array of one. Then nobody can tell which array it is a part of. In a model in which a part is a place it has its name there, or is refused.</summary>
     private bool _hasMovedAPart;
 
     /// <summary>The boxes that are known: the number of the parameter that has one, or null for one that was made here.</summary>
@@ -172,7 +172,8 @@ internal sealed partial class MethodTranslator
             if (callee is not null && IsBox(callee.Parameters[parameter])) return BoxGiven(whole);
             ModelPlace place = PlaceOf(whole, instruction);
             // The caller may have a place for what can be null. The path to what is there begins behind that question.
-            if (TypeIn(place, state) is { IsOptional: true }) path = path.Insert(0, 0);
+            ModelType? there = TypeIn(place, state);
+            while (there is { IsOptional: true }) (path, there) = (path.Insert(0, 0), there.Element);
             foreach (int field in path)
             {
                 // Only damaged code hands over an object that does not have the fields of the parameter's type.
@@ -246,7 +247,7 @@ internal sealed partial class MethodTranslator
         ModelPlace Whole() => place with { Path = place.Path[..from] };
     }
 
-    /// <summary>Whether a variable is for something that nobody writes to. A part of an array that can change is none, also when another way through the method has a text there.</summary>
+    /// <summary>Whether a variable is for something that nobody writes to, since <see cref="RequireWritable"/> refuses it. A part of an array that can change is none, also when another way through the method has a text there.</summary>
     private bool IsNeverWritten(int variable, CodeState state)
         => _staticFields.ContainsValue(variable) || _tables.Contains(variable) || (_immutableArrays.Contains(variable) && !_copiesOfParts.Any(c => c.Copy.Variable == variable))
             || (_readOnly.Contains(variable) && state.Variable(variable) is { Type.HoldsReference: false });
@@ -285,7 +286,8 @@ internal sealed partial class MethodTranslator
     private Settled AreApart(Traced a, Traced b, CilInstruction call, bool isEnd)
     {
         if (_hasMovedAPart || a.Source is Source.Unknown or Source.Replaced || b.Source is Source.Unknown or Source.Replaced) return Settled.NoModel;
-        // What a called method writes here, `RequireChangesKnown` refuses. So it can only be the other one, and nobody has a reference with which that would be this.
+        // A condition is there because one of the two is written, and that is refused for these. So it is the other one, and nobody has a reference with which that would be this. Of two of them, which can be one, nothing is known.
+        if (IsNotWritten(a) && IsNotWritten(b)) return Settled.NoModel;
         if (a.Source == Source.NeverWritten || b.Source == Source.NeverWritten) return WhyApart.NeverWritten;
         if (a.Source == Source.BoxMadeHere || b.Source == Source.BoxMadeHere) return WhyApart.NewBox;
         if ((a.Source == Source.BoxOfCaller && b.IsInItself) || (b.Source == Source.BoxOfCaller && a.IsInItself)) return WhyApart.TwoObjects;
@@ -318,6 +320,8 @@ internal sealed partial class MethodTranslator
             (Source.BoxOfCaller, Source.Caller) => new Settled(null, new PlacesApart(a.Parameter, [], ParameterOf(b), FieldsOf(AsAWhole(b)))),
             _ => Settled.NoModel,
         };
+
+        static bool IsNotWritten(Traced one) => one.Source is Source.NeverWritten or Source.BoxMadeHere or Source.BoxOfCaller;
 
         bool WasGivenAway(Traced one) => _givenAway.Contains(one.Place.Variable);
 

@@ -318,7 +318,7 @@ internal sealed partial class MethodTranslator
         }
         if (CodeTypes.ElementOfMemory(TypeAt(into, instruction)) is null || TypeOf(named, instruction) != Read(state, into, instruction).Type)
             throw Refuse("a value of another type than its place", instruction);
-        if (_readOnly.Contains(place.Variable)) throw Refuse("a change in an object that does not change", instruction);
+        RequireWritable(place, state, instruction);
         RequireNoMemoryOnStack(place, state, instruction);
         if (HoldersOf(place, state))
         {

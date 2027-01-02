@@ -99,8 +99,12 @@ internal sealed partial class MethodTranslator
     private ModelValue Search(CilMethod search, ModelValue[] arguments, CilInstruction instruction, ref StepPlace place, CodeState? state = null, ModelValue?[]? places = null)
     {
         MethodModel model = ModelOfOneThatKeepsNothing(search, instruction);
-        if (state is not null && places is not null) TakeConditionsOf(search, model, places, state, instruction);
-        else if (model.Apart.Count > 0 || model.SteadyInterfaces.Count > 0 || model.NeedsUsualKeys) throw Refuse(OnePlace, instruction);
+        if (state is not null && places is not null)
+        {
+            TakeConditionsOf(search, model, places, state, instruction);
+            NoteWritesOf(search, model, places, state, instruction);
+        }
+        else if (model.WrittenPlaces.Count > 0 || model.Apart.Count > 0 || model.SteadyInterfaces.Count > 0 || model.NeedsUsualKeys) throw Refuse(OnePlace, instruction);
         if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
         if (_handled.Count > 0) RequireRoom(model, instruction);
         _callIsHarmless = !HasEffect(model);
