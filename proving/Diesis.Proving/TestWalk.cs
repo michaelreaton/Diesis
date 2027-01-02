@@ -291,7 +291,9 @@ internal sealed class TestWalk(MethodsOfObjects program, CilMethod method, bool 
             case ILOpCode.Ldfld or ILOpCode.Ldflda:
                 Births whole = state.Pop();
                 CilType field = FieldAt(instruction, whole, out CodeAssembly home);
-                stack.Add(FieldOf(operation == ILOpCode.Ldflda, field, !program.IsHome(home) && IsAllKnown(whole)));
+                // See the static field of such a delegate.
+                stack.Add(operation == ILOpCode.Ldfld && CodeTypes.OwnFieldOf(_from, CilStack.TokenOf(instruction)) is { } ofObject && _from.DelegatesKeptByObjects.Contains(ofObject) ? []
+                    : FieldOf(operation == ILOpCode.Ldflda, field, !program.IsHome(home) && IsAllKnown(whole)));
                 return;
             case ILOpCode.Ldsfld or ILOpCode.Ldsflda:
                 CilType shared = FieldAt(instruction, null, out CodeAssembly holds);

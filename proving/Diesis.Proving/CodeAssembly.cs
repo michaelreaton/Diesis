@@ -170,7 +170,12 @@ internal sealed partial class CodeAssembly : IDisposable
     public HashSet<FieldDefinitionHandle> FieldsWrittenOnce => field ??= FindFieldsWrittenOnce();
 
     /// <summary>The own static fields in which the compiler keeps a delegate.</summary>
-    public HashSet<FieldDefinitionHandle> KeptDelegates => field ??= Proving.KeptDelegates.In(this);
+    public HashSet<FieldDefinitionHandle> KeptDelegates => AllKeptDelegates.OfClasses;
+
+    /// <summary>The own fields in which an object with captured variables keeps a delegate of a method of itself.</summary>
+    public HashSet<FieldDefinitionHandle> DelegatesKeptByObjects => AllKeptDelegates.OfObjects;
+
+    private KeptDelegates AllKeptDelegates => field ??= Proving.KeptDelegates.In(this);
 
     /// <summary>For each own static field, the methods of this assembly that read it.</summary>
     public Dictionary<FieldDefinitionHandle, HashSet<MethodDefinitionHandle>> UsesOfStaticFields => field ??= FindUsesOfStaticFields();

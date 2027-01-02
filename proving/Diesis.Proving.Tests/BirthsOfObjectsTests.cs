@@ -11,9 +11,11 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -106,6 +108,11 @@ public class BirthsOfObjectsTests
     [InlineData("OfADelegateForTheProject", "Ask(System.Delegate)", "Rule()", ADelegate + "System.Func<int>")]
     [InlineData("OfAnActionForNet", "Bell()", ADelegate + "System.Action")]
     [InlineData("OfALambdaForEachType", OfAGift, NewGift, NewPrice, "System.Activator.CreateInstance<Gift>" + Anything, ADelegate + "System.Func<int>")]
+    [InlineData("OfALambdaInALoop", OfAGift, NewGift)]
+    [InlineData("OfLambdasInTwoLoops", OfAGift, NewGift)]
+    [InlineData("OfALambdaInALambda", OfAGift, NewGift)]
+    [InlineData("OfALambdaInAnAsyncLoop", OfAGift, NewGift)]
+    [InlineData("OfALambdaInAGenericLoop", OfAGift, NewGift)]
     [InlineData("OfAnExpression", OfAPrice, OfASale, NewSale, "typeof(Price)", "System.Linq.Expressions.Expression.Call" + Anything, "System.Linq.Expressions.Expression.Lambda<System.Func<Price, int>>" + Anything, "System.Linq.Expressions.Expression.Parameter" + Anything, "System.Linq.Expressions.Expression<System.Func<Price, int>>.Compile" + Anything, "System.Reflection.MethodBase.GetMethodFromHandle" + Anything, ADelegate + "System.Func<Price, int>", "an object that the test does not make", AnObject + "System.Linq.Expressions.Expression", AnObject + "System.Linq.Expressions.Expression<System.Func<Price, int>>", AnObject + "System.Linq.Expressions.MethodCallExpression", AnObject + "System.Linq.Expressions.ParameterExpression", AnObject + "System.Reflection.MethodInfo")]
     // No instruction names the method itself.
     [InlineData("OfAnObjectForATypeParameter", OfAPrice, NewPrice, OfASale, "System.Activator.CreateInstance<Price>" + Anything)]
@@ -719,6 +726,31 @@ public class BirthsOfObjectsTests
             Assert.Equal(["Shop.Sell()", "Wrong.get_ParamName()"], UsesOf(folder, "Tests.Use", "Project"));
         });
 
+    /// <summary>A task of the project says itself in which context it goes on, and nothing in the test names that.</summary>
+    [Fact]
+    public void A_task_of_the_project_can_go_on_in_a_context_of_the_project()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo later = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Desk", TypeAttributes.Public, typeof(SynchronizationContext));
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                Method(type, "Post", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(void), [typeof(SendOrPostCallback), typeof(object)]);
+                type.CreateType();
+                type = module.DefineType("Shop", OnlyShared);
+                Method(type, "Later", Shared, typeof(Task), [], (OpCodes.Ldnull, null));
+                later = type.CreateType().GetMethod("Later")!;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(void), [], (OpCodes.Call, later), (OpCodes.Callvirt, typeof(Task).GetMethod("Wait", [])!));
+                type.CreateType();
+            });
+            Assert.Equal(["Desk.Post(System.Threading.SendOrPostCallback, object)", "Shop.Later()"], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
     /// <summary>A class of the project can have the name of a number, and an interface for the one is not the interface for the other.</summary>
     [Fact]
     public void An_object_with_an_interface_for_two_types_of_one_name_has_it_twice()
@@ -836,6 +868,146 @@ public class BirthsOfObjectsTests
             }
         });
         return (item!, gift!, price!);
+    }
+
+    /// <summary>
+    /// The compiler lets the object that has the variables of a lambda keep the delegate, too, when the method makes it again and again. What is there is known when it can only be the lambda of this object. Code of a person can look
+    /// almost the same.
+    /// </summary>
+    [Theory]
+    [InlineData("the compiler's", true)]
+    [InlineData("the same in another method", true)]
+    [InlineData("another method of the object", false)]
+    [InlineData("read by somebody else", false)]
+    [InlineData("through a reference", false)]
+    [InlineData("a class of a person", false)]
+    [InlineData("a field for everybody", false)]
+    [InlineData("a static field", false)]
+    [InlineData("kept in another field", false)]
+    [InlineData("asked the other way round", false)]
+    [InlineData("for another object", false)]
+    [InlineData("another object is asked", false)]
+    [InlineData("an object that a method gives", false)]
+    [InlineData("a method of the class above", false)]
+    [InlineData("a method for another type", false)]
+    [InlineData("made after a jump", false)]
+    [InlineData("a jump into the question", false)]
+    [InlineData("more behind the new one", false)]
+    [InlineData("another variable is read", false)]
+    public void A_lambda_that_its_object_keeps_is_known_when_nobody_can_put_another_one_there(string way, bool isKnown)
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo price = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Shop", OnlyShared);
+                Method(type, "Price", Shared, typeof(int), [], (OpCodes.Ldc_I4_5, null));
+                price = type.CreateType().GetMethod("Price")!;
+            });
+            SaveProgram(folder, "Written", module => WriteKept(module, way, price));
+            Assert.Equal(["Shop.Price()", .. isKnown ? Array.Empty<string>() : [ADelegate + "System.Func<int>"]], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
+    private static void WriteKept(ModuleBuilder module, string way, MethodInfo price)
+    {
+        const MethodAttributes OfObject = MethodAttributes.Assembly | MethodAttributes.HideBySig;
+        ConstructorInfo make = typeof(Func<int>).GetConstructors()[0];
+        bool isGeneric = way == "a method for another type";
+        TypeBuilder above = module.DefineType("Above", TypeAttributes.Public);
+        above.DefineDefaultConstructor(MethodAttributes.Public);
+        MethodInfo ofAbove = Method(above, "Lambda", OfObject, typeof(int), [], (OpCodes.Call, price));
+        above.CreateType();
+        TypeBuilder type = module.DefineType("Variables", TypeAttributes.Public, above), tests = module.DefineType("Tests", OnlyShared);
+        if (isGeneric) type.DefineGenericParameters("T");
+        if (way != "a class of a person") type.SetCustomAttribute(new CustomAttributeBuilder(typeof(CompilerGeneratedAttribute).GetConstructor([])!, []));
+        ConstructorInfo begin = type.DefineDefaultConstructor(MethodAttributes.Public);
+        FieldInfo kept = type.DefineField("Kept", typeof(Func<int>), way switch { "a field for everybody" => FieldAttributes.Public, "a static field" => FieldAttributes.Assembly | FieldAttributes.Static, _ => FieldAttributes.Assembly }),
+            alsoKept = type.DefineField("AlsoKept", typeof(Func<int>), FieldAttributes.Assembly);
+        MethodInfo lambda = way == "a method of the class above" ? ofAbove : Method(type, "Lambda", OfObject, typeof(int), [], (OpCodes.Call, price)), another = Method(type, "Another", OfObject, typeof(int), [], (OpCodes.Call, price));
+        Type exactly = type;
+        if (isGeneric)
+        {
+            exactly = type.MakeGenericType(typeof(int));
+            (begin, kept, lambda) = (TypeBuilder.GetConstructor(exactly, begin), TypeBuilder.GetField(exactly, kept), TypeBuilder.GetMethod(type.MakeGenericType(typeof(string)), lambda));
+        }
+        MethodBuilder gives = Method(tests, "Give", Shared, exactly, [], (OpCodes.Newobj, begin));
+        ILGenerator code = tests.DefineMethod("Use", Shared, typeof(int), [typeof(int)]).GetILGenerator();
+        LocalBuilder one = code.DeclareLocal(exactly), two = code.DeclareLocal(exactly), made = code.DeclareLocal(typeof(Func<int>)), other = code.DeclareLocal(typeof(Func<int>));
+        code.Emit(OpCodes.Newobj, begin);
+        code.Emit(OpCodes.Stloc, one);
+        code.Emit(OpCodes.Newobj, begin);
+        code.Emit(OpCodes.Stloc, two);
+        Ask(code, lambda, one, made, way == "kept in another field" ? alsoKept : kept);
+        code.Emit(OpCodes.Callvirt, typeof(Func<int>).GetMethod("Invoke")!);
+        code.Emit(OpCodes.Ret);
+        switch (way)
+        {
+            case "the same in another method" or "another method of the object" or "kept in another field":
+                code = tests.DefineMethod("Again", Shared, typeof(Delegate), [exactly]).GetILGenerator();
+                (one, made) = (code.DeclareLocal(exactly), code.DeclareLocal(typeof(Func<int>)));
+                Ask(code, way == "another method of the object" ? another : lambda, one, made, kept);
+                code.Emit(OpCodes.Ret);
+                break;
+            case "read by somebody else" or "through a reference":
+                Method(tests, "Read", Shared, typeof(void), [exactly], (OpCodes.Ldarg_0, null), (way == "through a reference" ? OpCodes.Ldflda : OpCodes.Ldfld, kept), (OpCodes.Pop, null));
+                break;
+            case "made after a jump":
+                code = tests.DefineMethod("Jump", Shared, typeof(void), [exactly, typeof(Func<int>)]).GetILGenerator();
+                made = code.DeclareLocal(typeof(Func<int>));
+                Label isMade = code.DefineLabel();
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldarg_1);
+                code.Emit(OpCodes.Ldarg_1);
+                code.Emit(OpCodes.Brtrue_S, isMade);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Pop);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Ldftn, lambda);
+                code.Emit(OpCodes.Newobj, make);
+                code.MarkLabel(isMade);
+                code.Emit(OpCodes.Dup);
+                code.Emit(OpCodes.Stloc, made);
+                code.Emit(OpCodes.Stfld, kept);
+                code.Emit(OpCodes.Ret);
+                break;
+        }
+        type.CreateType();
+        tests.CreateType();
+
+        void Ask(ILGenerator code, MethodInfo method, LocalBuilder one, LocalBuilder made, FieldInfo into)
+        {
+            Label isThere = code.DefineLabel(), isAsked = code.DefineLabel();
+            if (way == "a jump into the question")
+            {
+                code.Emit(OpCodes.Ldnull);
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Brtrue_S, isAsked);
+                code.Emit(OpCodes.Pop);
+            }
+            Object(way == "another object is asked" ? two : one);
+            code.Emit(OpCodes.Ldfld, kept);
+            code.Emit(OpCodes.Dup);
+            code.Emit(way == "asked the other way round" ? OpCodes.Brfalse_S : OpCodes.Brtrue_S, isThere);
+            code.MarkLabel(isAsked);
+            code.Emit(OpCodes.Pop);
+            Object(one);
+            Object(way == "for another object" ? two : one);
+            code.Emit(OpCodes.Ldftn, method);
+            code.Emit(OpCodes.Newobj, make);
+            code.Emit(OpCodes.Dup);
+            code.Emit(OpCodes.Stloc, made);
+            code.Emit(OpCodes.Stfld, into);
+            code.Emit(OpCodes.Ldloc, way == "another variable is read" ? other : made);
+            if (way == "more behind the new one") code.Emit(OpCodes.Nop);
+            code.MarkLabel(isThere);
+
+            void Object(LocalBuilder variable)
+            {
+                if (way == "an object that a method gives") code.Emit(OpCodes.Call, gives);
+                else code.Emit(OpCodes.Ldloc, variable);
+            }
+        }
     }
 
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type result, Type[] parameters, params (OpCode Code, MemberInfo? Member)[] code)

@@ -541,6 +541,63 @@ public static class BirthsOfObjects
         return KeptFor<Births.Price>.Cost();
     }
 
+    /// <summary>The lambda needs the gift. So the object that has the gift keeps the delegate from one round to the next.</summary>
+    public static int OfALambdaInALoop()
+    {
+        var gift = new Births.Gift();
+        int cost = 0;
+        for (int i = 0; i < 3; i++) cost += Enumerable.Range(0, 3).Sum(_ => gift.Cost());
+        return cost;
+    }
+
+    /// <summary>Each lambda is kept where its variables are: in this round, or outside the loops.</summary>
+    public static int OfLambdasInTwoLoops()
+    {
+        var gift = new Births.Gift();
+        int cost = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            int round = i;
+            for (int j = 0; j < 2; j++) cost += Enumerable.Range(0, 3).Sum(n => n > round ? gift.Cost() : 0) + Enumerable.Range(0, 3).Sum(round > 0 ? _ => gift.Cost() : n => n - gift.Cost());
+        }
+        return cost;
+    }
+
+    public static int OfALambdaInALambda()
+    {
+        var gift = new Births.Gift();
+        Func<int, int> sum = n => Enumerable.Range(0, n).Sum(_ => gift.Cost());
+        return sum(1) + sum(2);
+    }
+
+    public static int OfALambdaInAnAsyncLoop()
+    {
+        return Sum(new Births.Gift()).GetAwaiter().GetResult();
+
+        static async Task<int> Sum(Births.Gift gift)
+        {
+            int sum = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                await Task.Yield();
+                sum += Enumerable.Range(0, 3).Sum(_ => gift.Cost());
+            }
+            return sum;
+        }
+    }
+
+    public static int OfALambdaInAGenericLoop()
+    {
+        return Count(new Births.Gift()) + Count("one");
+
+        static int Count<T>(T one)
+        {
+            int count = 0;
+            for (int i = 0; i < 3; i++) count += Enumerable.Repeat(one, 2).Count(other => ReferenceEquals(other, one) && one is Births.Gift gift && gift.Cost() == 0);
+            return count;
+        }
+    }
+
     internal static object OfAnyNew<T>() where T : new() => new T()!;
 
     internal static object OfANewObjectOfNet() => OfAnyNew<Container>();
