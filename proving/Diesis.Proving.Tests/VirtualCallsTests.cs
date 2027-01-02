@@ -134,6 +134,8 @@ public class VirtualCallsTests
     [InlineData("FeeBeforeAText", "Tariff")]
     [InlineData("OrderedWhileItIsAsked", "Tariff")]
     [InlineData("AnyThatIsAsked", "Tariff")]
+    [InlineData("NewOrGivenOfOnePlace", "Tariff")]
+    [InlineData("ThrowsNeverHere", "Tariff")]
     public void The_condition_names_the_class_of_every_object_that_is_given(string method, string expected)
     {
         foreach (bool optimized in (bool[])[true, false])
@@ -211,7 +213,6 @@ public class VirtualCallsTests
     [InlineData("OfAChangedName", Another)]
     [InlineData("OfAStaticField", Another)]
     [InlineData("OfAPlainStaticField", Another)]
-    [InlineData("NewOrGivenOfOnePlace", "a reference that is changed")]
     [InlineData("OfARecordBelow", Another)]
     [InlineData("ThrowsWithoutSaying", "the type object")]
     [InlineData("SaysLess", "an exception from a method that says less")]

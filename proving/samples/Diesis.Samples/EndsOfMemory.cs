@@ -155,6 +155,38 @@ public class NeverFinishesException : Exception
     }
 }
 
+/// <summary>An exception that writes a number as the names of an enum 512 times. As a number it would be short.</summary>
+public class RepeatsLongNamesException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public RepeatsLongNamesException(int which) : base("x")
+    {
+        string all = $"{(LongNames)which}";
+        all = all + all + all + all;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        Names = all + all;
+    }
+
+    /// <summary>The names.</summary>
+    public string Names { get; }
+}
+
+/// <summary>A text and a number.</summary>
+internal struct NamedRow
+{
+    public string Name;
+    public int Row;
+}
+
+/// <summary>Two numbers.</summary>
+internal struct RowAndPart
+{
+    public int First;
+    public int Second;
+}
+
 /// <summary>An exception with short texts from everywhere: a static field, one of two, and one that is given to another constructor.</summary>
 public class SaysShortThingsException : Exception
 {
@@ -464,6 +496,79 @@ internal static class EndsOfMemory
         catch (Exception) { return 2; }
     }
 
+    // ---- beside structs that are filled field by field, and parts of arrays ---------------
+
+    private static void Divide(out RowAndPart rows, int a, int by)
+    {
+        rows.First = a;
+        rows.Second = a / by;
+    }
+
+    public static int FillsAStruct(int a, int by)
+    {
+        try
+        {
+            Divide(out RowAndPart rows, a, by);
+            return rows.First - rows.Second;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int FillsAStructWithAText(string name, int by)
+    {
+        try
+        {
+            NamedRow row = default;
+            row.Name = name;
+            row.Row = 10 / by;
+            return row.Name.Length + row.Row;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int SaysAShortNameOfAStruct(int row)
+    {
+        NamedRow named = default;
+        named.Name = row > 5 ? "many" : "few";
+        named.Row = row;
+        try { throw new ArgumentException($"{named.Name} {named.Row}"); }
+        catch (ArgumentException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
+    public static int WritesThroughAPart(int[] rows, int from, int by)
+    {
+        try
+        {
+            Span<int> rest = rows.AsSpan(from);
+            rest[0] = 7;
+            return 10 / by;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesAnArrayOfAPart(int[] rows, int from)
+    {
+        try
+        {
+            Span<int> rest = rows.AsSpan(from);
+            rest[0] = 7;
+            return rest.ToArray().Length;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int AddsUpTheRest(int[] rows, int by)
+    {
+        try
+        {
+            int sum = 0;
+            for (ReadOnlySpan<int> rest = rows; rest.Length > 0; rest = rest[1..]) sum += rest[0];
+            return sum / by;
+        }
+        catch (Exception) { return -1; }
+    }
+
     /// <summary>Here .NET can reach a limit, and the method goes on.</summary>
     public static class Refused
     {
@@ -644,6 +749,14 @@ internal static class EndsOfMemory
         public static int SaysAFormatAgainAndAgain(int row) { try { string text = string.Format(CultureInfo.InvariantCulture, "{0}{0}{0}{0}", row); text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int SaysTheLongerFirst(int row) { string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text; try { text = row > 5 ? many : text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text + text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int SaysTheLongerLast(int row) { string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text; try { text = row > 5 ? text : many; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text + text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+
+        public static int ThrowsWithLongNames(int which) { try { throw new RepeatsLongNamesException(which); } catch (RepeatsLongNamesException) { return 1; } catch (Exception) { return 2; } }
+
+        // Beside a struct with a text in it, and a part of an array.
+        public static int JoinsInAStruct(string a, string b) { try { NamedRow row = default; row.Name = a + b; row.Row = 1; return row.Name.Length + row.Row; } catch (Exception) { return -1; } }
+        public static int SaysANameOfAStruct(string name, int row) { NamedRow named = default; named.Name = name; named.Row = row; try { throw new ArgumentException("no " + named.Name); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+        public static int JoinsBesideAPart(int[] rows, string a, string b) { try { rows.AsSpan(1)[0] = 7; return (a + b).Length; } catch (Exception) { return -1; } }
+        public static int SaysAPart(char[] a, int from) { Span<char> rest = a.AsSpan(from); rest[0] = 'x'; try { throw new ArgumentException("no " + rest.ToString()); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
 
         // Each way divides, so that they meet in a step of their own.
         public static int DividesWithTheLongerFirst(int row)

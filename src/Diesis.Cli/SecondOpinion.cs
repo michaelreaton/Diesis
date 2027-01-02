@@ -5,6 +5,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Threading;
+using Diesis.Load;
 using Diesis.Second;
 
 namespace Diesis.Cli;
@@ -64,7 +65,20 @@ internal static class SecondOpinion
     /// <param name="host">Where the report goes, and who may stop the check.</param>
     /// <param name="ownRule">The reason of the first kernel, if it refused the file for a rule that Lean does not have.</param>
     public static (int Exit, string Line) Join(string path, (long Size, DateTime Written)? before, int exit, string line, double seconds, CheckHost host, string? ownRule = null)
-        => Join(() => File.OpenRead(path), before?.Size ?? 0, () => before is not null && Stamp(path) == before, exit, line, seconds, host, ownRule);
+        => Join(() => CompressedExport.Open(path), before is { } file && seconds > 0 ? LengthOf(path, file.Size) : 0, () => before is not null && Stamp(path) == before, exit, line, seconds, host, ownRule);
+
+    // Of a compressed file it is the text that takes the time. A file that cannot be opened any more is reported where the second kernel opens it.
+    private static long LengthOf(string path, long size)
+    {
+        try
+        {
+            return CompressedExport.LengthOf(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return size;
+        }
+    }
 
     /// <summary>The same for a text that may be in memory.</summary>
     /// <param name="open">Opens the text at its beginning.</param>

@@ -18,7 +18,7 @@ namespace Diesis.Proving.Tests;
 public class CompiledCodeRuleTests
 {
     private readonly ModelValues _values = new();
-    private readonly List<(ModelValue Before, ModelValue After)> _rules = [];
+    private readonly List<(ModelValue Before, ModelValue After, ModelValue? When)> _rules = [];
     private int _made = 1_000_000;
 
     [Fact]
@@ -34,7 +34,7 @@ public class CompiledCodeRuleTests
             for (int i = 0; i < _rules.Count; i++)
             {
                 string name = "rule" + i.ToString(CultureInfo.InvariantCulture);
-                (LeanTerm statement, string text) = Statement(name, _rules[i].Before, _rules[i].After);
+                (LeanTerm statement, string text) = Statement(name, _rules[i].Before, _rules[i].After, _rules[i].When);
                 if (!known.TryGetValue(terms.Name(name), out ExportedTheorem? theorem) || !file.Exprs.StructurallyEqual(terms.Of(statement), theorem.Type))
                     missing.Append(text);
             }
@@ -182,6 +182,40 @@ public class CompiledCodeRuleTests
         }
 
         ListTexts();
+        ListParts();
+    }
+
+    /// <summary>
+    /// What is written into a part of an array is written into the array. That is only so when the part is inside of the array, and what is written inside of the part: here the condition is that the questions which .NET asks
+    /// before have that answer.
+    /// </summary>
+    private void ListParts()
+    {
+        ModelValue a = _values.Variable(ModelType.ArrayOf(ModelType.Bits32), "a"), b = _values.Variable(a.Type, "b"), e = _values.Variable(ModelType.Bits32, "e"), zero = _values.Literal(32, 0);
+        ModelValue i = _values.Variable(ModelType.Bits32, "i"), j = _values.Variable(ModelType.Bits32, "j"), s = _values.Variable(ModelType.Bits32, "s"), n = _values.Variable(ModelType.Bits32, "n"), m = _values.Variable(ModelType.Bits32, "m");
+        ModelValue p = _values.Variable(ModelType.Bool, "p"), fresh = Raw(ModelOperation.NewArray, a.Type, n, zero), copied = Raw(ModelOperation.Copy, a.Type, b, i, a, j, n), into = Raw(ModelOperation.Copy, a.Type, a, s, fresh, zero, n);
+        Rule(Raw(ModelOperation.Length, ModelType.Bits32, fresh), _values.Length(_values.NewArray(ModelType.Bits32, n)));
+        Rule(Raw(ModelOperation.InRange, ModelType.Bool, i, fresh), _values.InRange(i, _values.NewArray(ModelType.Bits32, n)));
+        ModelValue isInBoth = _values.And(IsPart(b, i, n), IsPart(a, j, n));
+        Rule(Raw(ModelOperation.Length, ModelType.Bits32, copied), _values.Length(_values.Copy(b, i, a, j, n)), isInBoth);
+        Rule(Raw(ModelOperation.InRange, ModelType.Bool, m, copied), _values.InRange(m, _values.Copy(b, i, a, j, n)), isInBoth);
+        Rule(Raw(ModelOperation.Add, i.Type, i, zero), _values.Sum(i, zero));
+        Rule(Raw(ModelOperation.Add, i.Type, zero, i), _values.Sum(zero, i));
+        Rule(Raw(ModelOperation.Add, i.Type, _values.Literal(32, 5), _values.Literal(32, 7)), _values.Sum(_values.Literal(32, 5), _values.Literal(32, 7)));
+
+        ModelValue part = _values.PartOf(a, s, n), isPart = IsPart(a, s, n), isIn = _values.And(isPart, _values.Compare(ModelOperation.UnsignedLess, i, n));
+        Written(part, isPart);
+        Written(_values.SetElement(part, i, e), isIn);
+        Written(_values.Copy(b, i, part, j, m), _values.And(isPart, _values.And(IsPart(b, i, m), Fits(n, j, m))));
+        Written(_values.Select(p, _values.SetElement(part, i, e), part), isIn);
+
+        // What .NET asks before: whether so many elements are there from a place on.
+        ModelValue IsPart(ModelValue array, ModelValue start, ModelValue count) => Fits(_values.Length(array), start, count);
+
+        ModelValue Fits(ModelValue size, ModelValue start, ModelValue count) => _values.And(_values.Not(_values.Compare(ModelOperation.UnsignedLess, size, start)),
+            _values.Not(_values.Compare(ModelOperation.UnsignedLess, _values.Binary(ModelOperation.Subtract, size, start), count)));
+
+        void Written(ModelValue value, ModelValue when) => Rule(Raw(ModelOperation.Copy, a.Type, value, zero, a, s, n), _values.WithPart(a, s, n, value), when);
     }
 
     private void ListTexts()
@@ -281,7 +315,7 @@ public class CompiledCodeRuleTests
         }
     }
 
-    private void Rule(ModelValue before, ModelValue after) => _rules.Add((before, after));
+    private void Rule(ModelValue before, ModelValue after, ModelValue? when = null) => _rules.Add((before, after, when));
 
     /// <summary>A value as it is written, without any rule.</summary>
     private ModelValue Raw(ModelOperation operation, ModelType type, params ModelValue[] arguments) => new(operation, type, arguments, 0, null, _made++);
@@ -294,13 +328,15 @@ public class CompiledCodeRuleTests
 
     // ---- statements --------------------------------------------------------------------------
 
-    private static (LeanTerm Term, string Text) Statement(string name, ModelValue before, ModelValue after)
+    private (LeanTerm Term, string Text) Statement(string name, ModelValue before, ModelValue after, ModelValue? when)
     {
         var binders = new Dictionary<ModelValue, LeanBinder>();
-        LeanTerm a = Term(before, binders), b = Term(after, binders);
+        LeanTerm a = Term(before, binders), b = Term(after, binders), condition = when is null ? a : Term(when, binders);
         LeanTerm equation = LeanTerm.Apply(LeanTerm.Const("Eq", 1), LeanSyntax.TypeOf(before.Type), a, b);
         string variables = string.Concat(binders.Values.Select(static v => $"({v.Name} : {v.Type.Write()}) "));
-        return (LeanTerm.Arrow([.. binders.Values], equation), $"theorem {name} {variables}: ({a.Write()}) = ({b.Write()}) := by rule\n");
+        if (when is null) return (LeanTerm.Arrow([.. binders.Values], equation), $"theorem {name} {variables}: ({a.Write()}) = ({b.Write()}) := by rule\n");
+        var holds = new LeanBinder("h", LeanTerm.Apply(LeanTerm.Const("Eq", 1), LeanSyntax.TypeOf(ModelType.Bool), condition, Term(_values.True, binders)));
+        return (LeanTerm.Arrow([.. binders.Values, holds], equation), $"theorem {name} {variables}(h : ({condition.Write()}) = true) : ({a.Write()}) = ({b.Write()}) := by rule\n");
     }
 
     private static string Text(ModelValue value) => Term(value, []).Write();

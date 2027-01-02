@@ -17,6 +17,10 @@ namespace Diesis.Proving;
 internal sealed partial class MethodTranslator
 {
     private const string Interpolation = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
+
+    /// <summary>Such a text has an array of .NET that it gives back at its end, and a copy would do so again. After that two others get one and the same array.</summary>
+    private const string CopyOfInterpolation = "a copy of an interpolated text";
+
     private const string Culture = "System.Globalization.CultureInfo";
     private const string FormatProvider = "System.IFormatProvider";
 
@@ -55,21 +59,25 @@ internal sealed partial class MethodTranslator
                 throw Refuse($"the method {callee.Display}", instruction);
         }
         for (int i = 0; i < types.Length; i++) Pop(state, instruction);
-        int variable = RequireInterpolation(Pop(state, instruction), instruction);
-        switch (callee.Name)
+        int variable = VariableOfText(Pop(state, instruction), instruction);
+        if (callee.IsConstructor)
         {
-            case ".ctor":
-                state.Written = state.Written.SetItem(variable, 0);
-                break;
-            case "ToStringAndClear":
-                Push(state, Finish(state, variable, instruction));
-                break;
-            default:
-                // A text can have a width, too.
-                AddTo(state, variable, callee.Name == "AppendLiteral" ? MostOfPart(given[0]) : MostOfPart(given[0], callee.TypeArguments is [var written] ? written : types[0]) + MostFormatAlignment, instruction);
-                break;
+            BeginText(variable, state);
+            return true;
         }
+        RequireBegun(variable, state, instruction);
+        // A text can have a width, too.
+        if (callee.Name == "ToStringAndClear") Push(state, Finish(state, variable, instruction));
+        else AddTo(state, variable, callee.Name == "AppendLiteral" ? MostOfPart(given[0]) : MostOfPart(given[0], callee.TypeArguments is [var written] ? written : types[0]) + MostFormatAlignment, instruction);
         return true;
+    }
+
+    /// <summary>An interpolated text begins in a local variable. Nothing of what was there before is left.</summary>
+    private static void BeginText(int variable, CodeState state)
+    {
+        state.BegunTexts = state.BegunTexts.Add(variable);
+        state.Written = state.Written.SetItem(variable, 0);
+        state.MessageHandlers?.Remove(variable);
     }
 
     /// <summary>The same first step where the code is in a <c>try</c>: the compiler makes the value first and stores it then.</summary>
@@ -79,7 +87,7 @@ internal sealed partial class MethodTranslator
         CilType[] types = [.. constructor.Signature.ParameterTypes];
         if (!IsStartOfInterpolation(types, [.. state.Stack.TakeLast(types.Length)])) throw Refuse($"the method {constructor.Display}", instruction);
         foreach (CilType _ in types) Pop(state, instruction);
-        Push(state, _unknown.OfAnyLength());
+        Push(state, _begunText);
         NeedsNoRoom();
         return true;
     }
@@ -99,7 +107,8 @@ internal sealed partial class MethodTranslator
         }
         if (callee is not { TypeName: "System.String", Name: "Create" } || callee.Signature.ParameterTypes is not [var provider, { IsPlace: true } text]
             || provider.Text != FormatProvider || text.Element?.Text != Interpolation) return false;
-        int variable = RequireInterpolation(Pop(state, instruction), instruction);
+        int variable = VariableOfText(Pop(state, instruction), instruction);
+        RequireBegun(variable, state, instruction);
         if (!IsCulture(Pop(state, instruction))) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
         Push(state, Finish(state, variable, instruction));
         return true;
@@ -107,12 +116,18 @@ internal sealed partial class MethodTranslator
 
     private bool IsCulture(ModelValue value) => value == _culture || value == _invariantCulture || value == _null;
 
-    /// <returns>The number of that variable.</returns>
-    private int RequireInterpolation(ModelValue address, CilInstruction instruction)
+    /// <summary>The local variable in which an interpolated text is put together.</summary>
+    /// <returns>Its number among all variables, with those of the parameters before it.</returns>
+    private int VariableOfText(ModelValue address, CilInstruction instruction)
     {
-        int variable = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
-        if (variable < 0 || variable >= _localTypes.Length || _localTypes[variable].Text != Interpolation) throw Refuse("an interpolated text in another place than a variable", instruction);
-        return _parameters.Count + variable;
+        int local = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
+        return local >= 0 && local < _localTypes.Length && _localTypes[local].Text == Interpolation ? _parameters.Count + local : throw Refuse("an interpolated text in another place than a variable", instruction);
+    }
+
+    /// <summary>Before its constructor has run, a variable has in it what was there before, and .NET would write to wherever that leads. The C# compiler always begins with the constructor.</summary>
+    private void RequireBegun(int variable, CodeState state, CilInstruction instruction)
+    {
+        if (!state.BegunTexts.Contains(variable)) throw Refuse(Unwritten, instruction);
     }
 
     // ---- five parts or more with a plus ---------------------------------------------------
@@ -284,27 +299,6 @@ internal sealed partial class MethodTranslator
 
     private static bool IsWrittenByDotnet(CilType type)
         => IsNumber(type) || type.Is(PrimitiveTypeCode.String) || type.Is(PrimitiveTypeCode.Boolean) || type.Is(PrimitiveTypeCode.Char) || !CodeTypes.Underlying(type).SameAs(type);
-
-    /// <summary>Whether a call in the constructor of an exception only writes a text, as in <c>: Exception($"no row {row}")</c>.</summary>
-    /// <param name="called">The method.</param>
-    /// <param name="onVariable">Whether it is called on a variable of the constructor.</param>
-    /// <param name="given">What it takes.</param>
-    private static bool OnlyWritesText(CilMethod called, bool onVariable, CtorSlot[] given)
-    {
-        string? literal = given is [.., { Kind: CtorSlotKind.Literal } last] ? last.Text : null;
-        if (!onVariable || called.IsStatic || called.Assembly.Name != "System.Private.CoreLib") return false;
-        CilType[] types = [.. called.Signature.ParameterTypes];
-        if (called.TypeName != Interpolation) return called.Name == "ToString" && types.Length == 0 && Numbers.Contains(called.TypeName);
-        return called.Name switch
-        {
-            ".ctor" => types.Length == 2 && given.All(static g => g is { Kind: CtorSlotKind.Number, Number: >= 0 and <= MostHandlerInitialCount }),
-            "AppendLiteral" => literal is not null,
-            "AppendFormatted" => (called.TypeArguments is [var only] ? IsWrittenByDotnet(SomeOf(only)) : types[0].Is(PrimitiveTypeCode.String))
-                && (types.Length == 1 || (types.Length == 2 && IsString(types[1]) && literal is not null && HasFormat(SomeOf(called.TypeArguments is [var one] ? one : types[0]), literal))),
-            "ToStringAndClear" => true,
-            _ => false,
-        };
-    }
 
     private static bool IsNumber(CilType type)
         => type.Text is "System.Decimal" or "System.Int128" or "System.UInt128" ? type.Kind == CilTypeKind.Named && type.Assembly is { } from && from.Resolve(type.Handle).Assembly.Name == "System.Private.CoreLib"

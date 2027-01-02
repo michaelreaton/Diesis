@@ -105,7 +105,6 @@ internal static class RefusedArrayMethods
     public static void TurnsRows(int[][] rows) => Array.Reverse(rows);
     public static void TurnsAListOfRows(List<int[]> rows) => rows.Reverse();
     public static void ClearsRows(int[][] rows) => Array.Clear(rows, 0, 1);
-    public static void TurnsASlice(Span<int> values) => values[1..].Reverse();
     public static bool HasASack(List<Sack> sacks, Sack sack) => sacks.Contains(sack);
     public static int WhileWalking(List<int> values) { int sum = 0; foreach (int x in values) { sum += x; values.Reverse(); } return sum; }
 }

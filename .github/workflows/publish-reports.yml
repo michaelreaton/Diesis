@@ -115,8 +115,9 @@ jobs:
           if [[ "$ARENA" != success ]]; then
             echo "- \`scripts/update-reports.py\` did not write the newest results of the Lean Kernel Arena: it could not get them, or they have something for which it has no words. [The log]($HERE/actions/runs/$RUN) says what." >> needs.md
           fi
-          known="$(gh issue list --state all --author 'app/github-actions' --limit 100 --json number,title,state \
-            --jq 'map(select(.title == env.TITLE))[0] // empty | "\(.number) \(.state)"')"
+          # Not "gh issue list": it asks the search of GitHub, which does not find what this bot wrote. An open issue goes before a closed one.
+          known="$(gh api --paginate --slurp "repos/$GH_REPO/issues?creator=github-actions%5Bbot%5D&state=all&per_page=100" \
+            | jq -r '[.[][] | select(.title == env.TITLE and .pull_request == null)] | (map(select(.state == "open")) + .)[0] // empty | "\(.number) \(.state | ascii_upcase)"')"
           read -r number state <<< "$known"
           if [[ ! -s needs.md ]]; then
             if [[ "${state:-}" == OPEN ]]; then gh issue close "$number" --comment 'Nothing is left to look at.'; fi

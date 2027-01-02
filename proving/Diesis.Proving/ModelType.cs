@@ -238,15 +238,33 @@ internal sealed class ModelRecord(string name, string about, IReadOnlyList<Model
 /// <summary>A place where a value is: a variable of the code, then the fields and array elements that lead from it to the value.</summary>
 internal sealed record ModelPlace(int Variable, ImmutableArray<PlaceStep> Path)
 {
+    /// <summary>
+    /// Whether a <c>ReadOnlySpan&lt;T&gt;</c> gave the reference to this place, or to what this place is in. What is there can be a text, or a table in the file of the program. C# lets nobody write through such a reference.
+    /// </summary>
+    public bool IsReadOnly { get; init; }
+
     public ModelPlace Below(PlaceStep step) => this with { Path = Path.Add(step) };
 
     public ModelPlace Below(int field) => Below(new PlaceStep(field, null));
 
     /// <summary>Whether this is another place or somewhere in it.</summary>
     public bool IsIn(ModelPlace other) => Variable == other.Variable && Path.AsSpan().StartsWith(other.Path.AsSpan());
+
+    /// <summary>For a part of an array the array, and for anything else the same place. Whoever has a part has the array: a write through the one is seen through the other.</summary>
+    public ModelPlace Shown => Path is [.., { IsPart: true }] ? this with { Path = Path[..^1] } : this;
 }
 
 /// <summary>From a value to a part of it.</summary>
 /// <param name="Field">The number of a field.</param>
-/// <param name="Index">For an element of an array, which one.</param>
-internal readonly record struct PlaceStep(int Field, ModelValue? Index);
+/// <param name="Index">For an element of an array, which one. For a part of one, where it begins.</param>
+/// <param name="Count">For a part of an array, how many elements it has. It can only be the last step: an element of a part is an element of the array.</param>
+internal readonly record struct PlaceStep(int Field, ModelValue? Index, ModelValue? Count = null)
+{
+    public bool IsPart => Count is not null;
+
+    /// <summary>The type of what is there, in something of a type.</summary>
+    public ModelType In(ModelType type) => IsPart ? type : Index is null && !type.IsOptional ? type.Parts[Field].Type : type.Element!;
+
+    /// <summary>The same step with other numbers in it.</summary>
+    public PlaceStep With(Func<ModelValue, ModelValue> other) => this with { Index = Index is null ? null : other(Index), Count = Count is null ? null : other(Count) };
+}

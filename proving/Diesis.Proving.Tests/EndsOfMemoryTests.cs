@@ -29,8 +29,8 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
     public void What_is_short_or_caught_as_something_else_keeps_its_model(bool optimized)
     {
         (int methods, int failed) = IgnoringCaseTests.CompareWithDotnet(Samples, optimized, output);
-        // Three of them are called by others.
-        Assert.Equal(40, methods);
+        // Four of them are called by others.
+        Assert.Equal(47, methods);
         Assert.True(failed > 50, $"{failed} runs with an exception");
     }
 
@@ -90,6 +90,11 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
     [InlineData("SaysTheLongerLast", Text)]
     [InlineData("DividesWithTheLongerFirst", Text)]
     [InlineData("DividesWithTheLongerLast", Text)]
+    [InlineData("ThrowsWithLongNames", Text)]
+    [InlineData("JoinsInAStruct", Text)]
+    [InlineData("SaysANameOfAStruct", Text)]
+    [InlineData("JoinsBesideAPart", Text)]
+    [InlineData("SaysAPart", Text)]
     [InlineData("MakesZeros", Array)]
     [InlineData("MakesAList", Array)]
     [InlineData("MakesADictionary", Array)]

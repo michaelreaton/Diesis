@@ -656,9 +656,6 @@ internal sealed partial class MethodTranslator
     /// <summary>An interpolated text is finished, and becomes one of which nothing is known.</summary>
     private ModelValue Finish(CodeState state, int variable, CilInstruction instruction) => NewUnknownText(state.Written.GetValueOrDefault(variable, Long), instruction);
 
-    private static ImmutableDictionary<int, int> MeetWritten(CodeState[] states)
-        => states[0].Written.Where(w => states.All(s => s.Written.ContainsKey(w.Key))).ToImmutableDictionary(static w => w.Key, w => states.Max(s => s.Written[w.Key]));
-
     /// <summary>Whether these are the characters of one text, or some of them in a row. No text is longer than .NET allows.</summary>
     private static bool IsOfOneText(ModelValue units)
         => units.Operation == ModelOperation.Units || (units is { Operation: ModelOperation.Copy, Arguments: [var from, _, { Operation: ModelOperation.NewArray } made, { IsLiteral: true, Literal: var at }, var many] }

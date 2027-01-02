@@ -49,7 +49,9 @@ group() ( # NAME
             try PROVED ProposedSpans.RunningTotal --claim first-part
             try NO ProposedSpans.TotalOfAll --claim first-part
             try NO ProposedSpans.ASpanKeepsWhatWasThere
-            theorems=(RunningTotal_of_first_part)
+            for name in AWriteIntoAPartIsInTheArray ANumberInTheMiddleIsReadBack; do try PROVED "ProposedSpans.$name"; done
+            for name in AWriteIntoAPartIsBehindIt ANumberInTheMiddleIsReadBackwards; do try NO "ProposedSpans.$name"; done
+            theorems=(RunningTotal_of_first_part AWriteIntoAPartIsInTheArray_holds ANumberInTheMiddleIsReadBack_holds)
             ;;
         questions)
             try PROVED .OldEveryNumber

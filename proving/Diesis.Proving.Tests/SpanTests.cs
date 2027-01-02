@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Buffers.Binary;
 using System.Linq;
 using Diesis.Cli;
 using Xunit;
@@ -51,6 +52,42 @@ internal static class ProposedSpans
         ReadOnlySpan<int> all = values;
         return all.Length < 2 || all.Slice(1)[0] == values[1];
     }
+
+    public static bool AWriteIntoAPartIsInTheArray(int[] given, int at, int value)
+    {
+        int[] values = given.AsSpan().ToArray();
+        if (at < 0 || at >= values.Length) return true;
+        Span<int> rest = values.AsSpan(at);
+        rest[0] = value;
+        return values[at] == value;
+    }
+
+    /// <summary>Wrong: the part begins with the element at this place, and not with the one behind it.</summary>
+    public static bool AWriteIntoAPartIsBehindIt(int[] given, int at, int value)
+    {
+        int[] values = given.AsSpan().ToArray();
+        if (at < 0 || at >= values.Length - 1) return true;
+        Span<int> rest = values.AsSpan(at);
+        rest[0] = value;
+        return values[at + 1] == value;
+    }
+
+    public static bool ANumberInTheMiddleIsReadBack(byte[] given, int at, uint number)
+    {
+        byte[] into = given.AsSpan().ToArray();
+        if (at < 0 || at > into.Length - 4) return true;
+        BinaryPrimitives.WriteUInt32BigEndian(into.AsSpan(at), number);
+        return BinaryPrimitives.ReadUInt32BigEndian(into.AsSpan(at)) == number;
+    }
+
+    /// <summary>Wrong: it was written with its first byte in front.</summary>
+    public static bool ANumberInTheMiddleIsReadBackwards(byte[] given, int at, uint number)
+    {
+        byte[] into = given.AsSpan().ToArray();
+        if (at < 0 || at > into.Length - 4) return true;
+        BinaryPrimitives.WriteUInt32BigEndian(into.AsSpan(at), number);
+        return BinaryPrimitives.ReadUInt32LittleEndian(into.AsSpan(at)) == number;
+    }
 }
 
 /// <summary>Spans over arrays: <see cref="CompiledCodeTests"/> compares the samples with .NET, and here is what has no model.</summary>
@@ -72,17 +109,13 @@ public class SpanTests
     }
 
     [Theory]
-    [InlineData("WriteToAPart", "a part of an array in a method that changes such an array")]
-    [InlineData("WriteBehindAPart", "a part of an array in a method that changes such an array")]
-    [InlineData("WriteBehindAPartInACall", "a part of an array in a method that changes such an array")]
     [InlineData("Rest", "a part of an array that is given back")]
     [InlineData("WriteBehindAResult", "a part of an array that is given back")]
-    [InlineData("ClearAPart", "a part of an array in a method that changes such an array")]
-    [InlineData("Shorter", "a reference that is changed")]
-    [InlineData("ShorterInALoop", "a loop that changes which array or object a variable has")]
+    [InlineData("KeptInAList", "an array or object that others have in a list or dictionary")]
+    [InlineData("TwoPartsOfOne", "two references that may be to one place")]
+    [InlineData("OfTwoArrays", "a loop that changes which array or object a variable has")]
     [InlineData("TwoSpans", "two references that may be to one place")]
     [InlineData("ByReference", "a reference to a span")]
-    [InlineData("Nothing", "a reference to a span")]
     [InlineData("OfObjects", "the type object")]
     [InlineData("OnTheStackOfAnySize", "the instruction conv.u")]
     [InlineData("NumbersOnTheStack", "the instruction unaligned")]

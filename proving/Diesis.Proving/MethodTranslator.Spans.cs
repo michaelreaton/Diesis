@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -12,12 +14,27 @@ namespace Diesis.Proving;
 /// <remarks>
 /// A span or <c>Memory&lt;T&gt;</c> over all of an array is the array: a variable with one has the same place, so what is written through one is read through the other. A span or memory
 /// over a part of a mutable array is a copy of that part. That is right as long as nothing is written to the slice or to any array that could back it, so a method that slices a mutable
-/// array and writes to a non-isolated array of that type is refused. Fresh local arrays that are never sliced and immutable backing arrays (from strings or constant data) are disjoint.
+/// array and writes to a non-isolated array of that type has no such model. Fresh local arrays that are never sliced and immutable backing arrays (from strings or constant data) are disjoint.
+/// For a method that has no model with copies, a part is a place in the array: where it begins, and how many elements it has. Whatever is written through it is written to the array.
 /// </remarks>
 internal sealed partial class MethodTranslator
 {
     /// <summary>The types of the mutable arrays of which the method has a part, and the types of what it writes to.</summary>
     private readonly HashSet<ModelType> _partsOf = [], _changed = [];
+
+    /// <summary>Whether a part of a mutable array is a place in it, and no copy.</summary>
+    private bool _partsArePlaces;
+
+    /// <summary>Whether the method takes a part of an array.</summary>
+    private bool _hasParts;
+
+    /// <summary>The types of the mutable arrays in which there is a place of a part.</summary>
+    private readonly HashSet<ModelType> _placesOfParts = [];
+
+    private const string PartGivenBack = "a part of an array that is given back", PartInSomething = "a part of an array in something that is given back";
+
+    /// <summary>The variables for a span or memory to which a loop gives other parts of the same array: which array it is, and what stands for the part in a round.</summary>
+    private readonly Dictionary<LoopStep, List<(int Number, ModelValue Array, ModelValue Start, ModelValue Count)>> _partsOfRounds = [];
 
     /// <summary>What the method writes to: the variable, and the type of all that is in it. Only at the end is it known of which variables a part was taken.</summary>
     private readonly List<(int Variable, ModelType Type)> _changedEntries = [];
@@ -28,12 +45,12 @@ internal sealed partial class MethodTranslator
     /// <summary>The variables for read-only spans that a method without parameters gives, as <c>static ReadOnlySpan&lt;byte&gt; Days => [31, 28, ...]</c>. They are not made here.</summary>
     private readonly HashSet<int> _tables = [];
 
-    /// <summary>A part of an array is a copy in the model, and would not see a change. In which order the two happen is not asked.</summary>
+    /// <summary>A part of an array that is a copy in the model would not see a change. In which order the two happen is not asked. One that is a place sees it, but not after the method has given it back.</summary>
     private void RequireUnchangedParts()
     {
         // Who calls the method could change the array afterwards.
-        if (_partsOf.Count > 0 && (CodeTypes.ElementOfSpan(_method.Signature.ReturnType) is not null || CodeTypes.ElementOfMemory(_method.Signature.ReturnType) is not null))
-            throw Refuse("a part of an array that is given back");
+        if ((_partsOf.Count > 0 || _placesOfParts.Count > 0) && (CodeTypes.ElementOfSpan(_method.Signature.ReturnType) is not null || CodeTypes.ElementOfMemory(_method.Signature.ReturnType) is not null))
+            throw Refuse(PartGivenBack);
         foreach ((int variable, ModelType type) in _changedEntries)
             if (!IsApart(variable, type)) _changed.Add(type);
         foreach (ModelType array in _partsOf)
@@ -42,15 +59,17 @@ internal sealed partial class MethodTranslator
 
     /// <summary>
     /// A part of an array must not leave the method in anything either: not in its result, and not in what it writes to. Who calls it could change the array afterwards, and has a copy in the model.
+    /// A part that is a place gets into nothing that the method writes to: no field, element or list is given something of which someone else has more.
     /// </summary>
     private void RequireNoPartLeaves(IEnumerable<int> written)
     {
-        if (_partsOf.Count == 0) return;
+        HashSet<ModelType> arrays = [.. _partsOf, .. _placesOfParts];
+        if (arrays.Count == 0) return;
         CilType returns = _method.Signature.ReturnType;
         // An exception has nothing but its message.
         bool givesNone = returns.Is(PrimitiveTypeCode.Void) || IsExceptionType(returns);
-        if ((!givesNone && CodeTypes.MayHavePart(returns, _partsOf)) || written.Any(i => CodeTypes.MayHavePart(_parameters[i].Type, _partsOf)))
-            throw Refuse("a part of an array in something that is given back");
+        if ((!givesNone && CodeTypes.MayHavePart(returns, arrays)) || (_partsOf.Count > 0 && written.Any(i => CodeTypes.MayHavePart(_parameters[i].Type, _partsOf))))
+            throw Refuse(PartInSomething);
     }
 
     /// <summary>
@@ -104,9 +123,11 @@ internal sealed partial class MethodTranslator
     private ModelValue ExactSpanOf(ModelValue value, CilType resultType, CodeState state, CilInstruction instruction)
     {
         ModelValue span = SpanOf(value, state, instruction);
-        if (resultType.Element?.Text is "System.Span`1" or "System.Memory`1" && TypeAt(span, instruction).Kind == CilTypeKind.Array) RequireExactArray(span, Read(state, span, instruction), instruction);
+        if (CanBeWritten(resultType) && TypeAt(span, instruction).Kind == CilTypeKind.Array) RequireExactArray(span, Read(state, span, instruction), instruction);
         return span;
     }
+
+    private static bool CanBeWritten(CilType type) => type.Element?.Text is "System.Span`1" or "System.Memory`1";
 
     private ModelType EmptyElementOf(CilType resultType, CilInstruction instruction)
     {
@@ -116,33 +137,111 @@ internal sealed partial class MethodTranslator
         return element is { CanBeNull: false, HasReferences: false } ? element : throw Refuse("a span of objects", instruction);
     }
 
-    /// <summary>A part of an array. .NET asks both questions about numbers without a sign.</summary>
+    /// <summary>Whether a span or memory, which may be a part itself, is over characters or numbers that nobody can change.</summary>
+    private bool IsImmutable(ModelValue span) => span.Place is { } place && _immutableArrays.Contains(place.Variable);
+
+    private static bool IsReadOnlySpan(CilType type) => type is { Kind: CilTypeKind.Generic, Element.Text: "System.ReadOnlySpan`1" };
+
+    /// <summary>A part of an array.</summary>
     private bool PartOf(ModelValue span, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         ModelValue content = Read(state, span, instruction);
-        bool sourceImmutable = span.Place is { Path.IsEmpty: true } srcPlace && _immutableArrays.Contains(srcPlace.Variable);
-        return PartOfContent(content, sourceImmutable, span.Place?.Variable, start, length, type, instruction, state, ref place);
+        bool sourceImmutable = IsImmutable(span);
+        if (!_partsArePlaces || span.Place is not { } array) return PartOfContent(content, sourceImmutable, span.Place?.Variable, start, length, type, instruction, state, ref place);
+        if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
+        if (place is null) return true;
+        if (!sourceImmutable) _placesOfParts.Add(content.Type);
+        NeedsNoRoom();
+        Push(state, _values.Address(_values.PartOf(array, start, length)));
+        return true;
+    }
+
+    /// <summary>Whether a variable of the code is for a span or memory, so that a loop can give it another part of the same array.</summary>
+    private bool MayBeAnotherPart(int number)
+        => _partsArePlaces && _open is null && number < _parameters.Count + _localTypes.Length && (number < _parameters.Count ? _parameters[number].Type : _localTypes[number - _parameters.Count]) is var type
+            && (CodeTypes.ElementOfSpan(type) is not null || CodeTypes.ElementOfMemory(type) is not null);
+
+    /// <summary>What such a variable has in each round: a part of the array, of which two numbers are handed from round to round.</summary>
+    private ModelValue PartInRound(ModelPlace before, int number, CodeState state, LoopStep loop, Func<ModelPlace, int, ImmutableArray<int>, ModelValue> inside)
+    {
+        ModelValue array = inside(before.Shown, number, []);
+        (ModelValue start, ModelValue count) = PartAt(before, state);
+        ModelValue first = InRound(start), many = InRound(count);
+        if (!_partsOfRounds.TryGetValue(loop, out var parts)) _partsOfRounds.Add(loop, parts = []);
+        parts.Add((number, array, first, many));
+        return _values.Address(_values.PartOf(array.Place!, first, many));
+
+        ModelValue InRound(ModelValue value)
+        {
+            ModelValue variable = VariableFor(value.Type, null, value);
+            _standsFor.Add(variable, [value]);
+            loop.State.Add(new LoopVariable(variable, value, number, []));
+            return variable;
+        }
+    }
+
+    /// <summary>Where a part begins and how many elements it has. An array is a part of itself.</summary>
+    private (ModelValue Start, ModelValue Count) PartAt(ModelPlace place, CodeState state)
+        => place.Path is [.., { IsPart: true } step] ? (step.Index!, step.Count!) : (_values.Literal(32, 0), _values.Length(_values.At(state.Variable(place.Variable)!, place.Path.AsSpan())));
+
+    /// <summary>Whether two places are parts of one array of which one begins where the other ends, or after that.</summary>
+    private bool AreApartInOne(ModelPlace a, ModelPlace b)
+    {
+        return a.Path is [.., { IsPart: true } first] && b.Path is [.., { IsPart: true } second] && a.Shown.IsIn(b.Shown) && b.Shown.IsIn(a.Shown) && (IsBefore(first, second) || IsBefore(second, first));
+
+        bool IsBefore(PlaceStep one, PlaceStep other)
+            => _values.Sum(one.Index!, one.Count!) is var end && (end == other.Index || (end.IsLiteral && other.Index!.IsLiteral && end.Literal <= other.Index.Literal));
+    }
+
+    /// <summary>The numbers of these parts for the next round.</summary>
+    private Dictionary<ModelValue, ModelValue> PartsOfNextRound(LoopStep loop, CodeState state, StepPlace place)
+    {
+        var next = new Dictionary<ModelValue, ModelValue>();
+        if (!_partsOfRounds.TryGetValue(loop, out var parts)) return next;
+        foreach ((int number, ModelValue array, ModelValue start, ModelValue count) in parts)
+        {
+            if (state.Variable(number)?.Place is not { } now || SeenFrom(loop, _values.Address(now.Shown), place) != array) throw Refuse("a loop that changes which array or object a variable has");
+            if (state.Variable(now.Variable) is null) throw Refuse("a variable that is read before it is written");
+            (next[start], next[count]) = PartAt(now, state);
+        }
+        return next;
+    }
+
+    /// <summary>Asks whether there is such a part. .NET asks both questions about numbers without a sign.</summary>
+    private bool IsPartOf(ModelValue content, ModelValue start, [NotNull] ref ModelValue? length, CilInstruction instruction, ref StepPlace? place)
+    {
+        ModelValue size = _values.Length(content);
+        if (start.Type != ModelType.Bits32 || (length is not null && length.Type != ModelType.Bits32)) throw Refuse("an index of another size", instruction);
+        ModelValue rest = _values.Binary(ModelOperation.Subtract, size, start), outside = _values.Compare(ModelOperation.UnsignedLess, size, start);
+        if (length is not null) outside = _values.Or(outside, _values.Compare(ModelOperation.UnsignedLess, rest, length));
+        length ??= rest;
+        _hasParts = true;
+        return Fails(outside, "System.ArgumentOutOfRangeException", ref place);
     }
 
     /// <summary>A part of a value that may be a <c>null</c> array (which .NET treats as an empty array) or a span/array place.</summary>
     private bool PartOfNullOrSpan(ModelValue raw, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         if (raw == _null)
-            return PartOfContent(_values.EmptyArray(EmptyElementOf(type, instruction)), sourceImmutable: true, sourceVar: null, start, length, type, instruction, state, ref place);
+        {
+            // Of null there is only the empty part, whatever the two numbers are called.
+            ModelValue empty = _values.EmptyArray(EmptyElementOf(type, instruction));
+            if (!IsPartOf(empty, start, ref length, instruction, ref place)) return false;
+            if (place is null) return true;
+            // In a loop, the one variable for it and for a part of an array can be written to.
+            if (CanBeWritten(type)) Make(empty, type, instruction, state);
+            else MakeImmutableSpan(empty, type, instruction, state);
+            return true;
+        }
         return PartOf(ExactSpanOf(raw, type, state, instruction), start, length, type, instruction, state, ref place);
     }
 
     private bool PartOfContent(ModelValue content, bool sourceImmutable, int? sourceVar, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
-        ModelValue size = _values.Length(content);
-        if (start.Type != ModelType.Bits32 || (length is not null && length.Type != ModelType.Bits32)) throw Refuse("an index of another size", instruction);
-        ModelValue rest = _values.Binary(ModelOperation.Subtract, size, start), outside = _values.Compare(ModelOperation.UnsignedLess, size, start);
-        if (length is not null) outside = _values.Or(outside, _values.Compare(ModelOperation.UnsignedLess, rest, length));
-        if (!Fails(outside, "System.ArgumentOutOfRangeException", ref place)) return false;
+        if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
-        ModelValue count = length ?? rest;
         NeedsNoRoom();
-        Make(_values.Copy(content, start, _values.NewArray(content.Type.Element!, count), _values.Literal(32, 0), count), type, instruction, state);
+        Make(_values.PartOf(content, start, length), type, instruction, state);
         int sliceVar = state.Stack[^1].Place!.Variable;
         _slices.Add(sliceVar);
         if (sourceImmutable)
@@ -198,18 +297,23 @@ internal sealed partial class MethodTranslator
         if (state.Stack.Any(v => v.Place is { } at && at.IsIn(field) && IsMemoryAt(v, instruction))) throw Refuse("a reference to a Memory", instruction);
     }
 
-    /// <summary>Initializes a local variable or field of type <c>Memory&lt;T&gt;</c> or <c>ReadOnlyMemory&lt;T&gt;</c> to <c>default</c> (empty).</summary>
-    private void InitMemory(CilType named, CilInstruction instruction, CodeState state)
+    /// <summary>Whether this is a variable of the code to which another array, span or object can be assigned: whoever calls the method does not see that.</summary>
+    private bool CanBeGivenAnother(int variable)
+        => variable < _parameters.Count + _localTypes.Length
+            && (variable >= _parameters.Count || !(_parameters[variable].IsThis || _parameters[variable].IsTested || _method.Signature.ParameterTypes[variable - (_method.IsStatic ? 0 : 1)].IsPlace));
+
+    /// <summary>A variable or field with a span or a <c>Memory&lt;T&gt;</c> gets <c>default</c>, which has no elements.</summary>
+    private void MakeEmpty(CilType named, CilInstruction instruction, CodeState state)
     {
         ModelValue into = Pop(state, instruction);
         ModelType elem = EmptyElementOf(named, instruction);
-        if (into.Place is not { } place) throw Refuse("a reference to a Memory", instruction);
+        bool isSpan = CodeTypes.ElementOfSpan(named) is not null;
+        if (into.Place is not { } place || (isSpan && !place.Path.IsEmpty)) throw Refuse(isSpan ? "a reference to a span" : "a reference to a Memory", instruction);
         if (place.Path.IsEmpty)
         {
-            if (place.Variable < _parameters.Count || place.Variable >= _parameters.Count + _localTypes.Length)
-                throw Refuse("a reference to a Memory", instruction);
-            CilType localType = _localTypes[place.Variable - _parameters.Count];
-            if (CodeTypes.ElementOfMemory(localType) is null || TypeOf(named, instruction) != TypeOf(localType, instruction))
+            if (!CanBeGivenAnother(place.Variable)) throw Refuse(isSpan ? "a reference to a span" : "a reference to a Memory", instruction);
+            CilType declared = place.Variable < _parameters.Count ? _parameters[place.Variable].Type : _localTypes[place.Variable - _parameters.Count];
+            if ((isSpan ? CodeTypes.ElementOfSpan(declared) : CodeTypes.ElementOfMemory(declared)) is null || TypeOf(named, instruction) != TypeOf(declared, instruction))
                 throw Refuse("a value of another type than its place", instruction);
             Make(_values.EmptyArray(elem), named, instruction, state);
             state.Variable(place.Variable) = Pop(state, instruction);
@@ -308,7 +412,7 @@ internal sealed partial class MethodTranslator
         if (callee.IsConstructor)
         {
             // It is called on the variable that gets the span or memory.
-            if (state.Stack.Count <= types.Length || state.Stack[^(types.Length + 1)].Place is not { Path.IsEmpty: true } into || into.Variable < _parameters.Count || into.Variable >= _parameters.Count + _localTypes.Length)
+            if (state.Stack.Count <= types.Length || state.Stack[^(types.Length + 1)].Place is not { Path.IsEmpty: true } into || !CanBeGivenAnother(into.Variable))
                 throw Refuse(isSpan ? "a reference to a span" : "a reference to a Memory", instruction);
             bool ok = isSpan ? NewSpan(callee, instruction, state, ref place) : NewMemoryValue(callee, instruction, state, ref place);
             if (!ok) return false;
@@ -339,7 +443,7 @@ internal sealed partial class MethodTranslator
                 Push(state, Self());
                 Push(state, index);
                 if (ElementPlace(state, instruction, ref place) is not { } element) return false;
-                Push(state, element);
+                Push(state, IsReadOnlySpan(selfType) ? _values.Address(element.Place! with { IsReadOnly = true }) : element);
                 return true;
             }
             case ("Slice", 1 or 2) when types.All(static t => t.Is(PrimitiveTypeCode.Int32)):
