@@ -84,6 +84,9 @@ internal sealed partial class ClassesGiven
 
         /// <summary>It is written to an element of an array: <see cref="Shape.Elements"/>.</summary>
         InArray = 32,
+
+        /// <summary>A call writes the elements of another array to it: <see cref="Shape.Copies"/>.</summary>
+        Filled = 64,
     }
 
     private readonly record struct Origin(From Kind, int Number = 0);
@@ -106,8 +109,9 @@ internal sealed partial class ClassesGiven
     /// <param name="Through">What is written to the place that an argument is, for each of them.</param>
     /// <param name="Used">What else is done with what comes from somewhere.</param>
     /// <param name="Empty">Which of the objects that it makes are arrays without an element.</param>
+    /// <param name="Copies">From which array a call writes elements to which other one. They stand in <paramref name="Elements"/> as well.</param>
     private sealed record Shape(Origin[] Returned, Origin[][] Variables, (ILOpCode Operation, EntityHandle Type, Origin[] From, int Offset)[] Made, Site[] Calls, (EntityHandle Token, Origin[] On)[] Fields, (EntityHandle Field, Origin[] On, Origin[] Value)[] Stores, (EntityHandle Method, EntityHandle? Constrained)[] Codes,
-        Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty)
+        Origin[][] Arrays, (Origin[] Array, Origin[] Value)[] Elements, Origin[][] Behind, (int Call, int Argument)[] Lent, Origin[][] Through, Dictionary<Origin, Uses> Used, HashSet<int> Empty, (Origin[] From, Origin[] To)[] Copies)
     {
         /// <summary>What comes from some places, without the variables and the places between them.</summary>
         public Origin[] Ends(Origin[] of)
@@ -143,6 +147,7 @@ internal sealed partial class ClassesGiven
         var behind = new List<Origin[]>();
         var lent = new List<(int, int)>();
         var empty = new HashSet<int>();
+        var copies = new List<(Origin[], Origin[])>();
         // What is written to a place that is in a variable, which can have more places in it before the end.
         var later = new List<(Origin[] To, Origin[] Value)>();
         HashSet<Origin>[] through = [.. Enumerable.Range(0, arguments).Select(static _ => new HashSet<Origin>())];
@@ -189,7 +194,7 @@ internal sealed partial class ClassesGiven
             }
         }
         return new Shape([.. returned], [.. variables.Select(static v => v.ToArray())], [.. made], [.. calls], [.. fields], [.. stores], [.. codes],
-            [.. arrays], [.. elements], [.. behind.Select(b => EndsOf(b, variables).Select(At).Distinct().ToArray())], [.. lent], [.. through.Select(static t => t.ToArray())], used, empty);
+            [.. arrays], [.. elements], [.. behind.Select(b => EndsOf(b, variables).Select(At).Distinct().ToArray())], [.. lent], [.. through.Select(static t => t.ToArray())], used, empty, [.. copies]);
 
         void Step(CilInstruction now, int i)
         {
@@ -340,11 +345,19 @@ internal sealed partial class ClassesGiven
                 return;
             }
             EntityHandle? constrained = CilStack.TypeBefore(code, i) is { } type ? CilStack.TokenOf(type) : null;
+            Uses[] how = WhatIsDoneToArrays(assembly, token, given.Length);
+            if (how is [_, Uses.InArray, ..]) elements.Add((given[0], given[1]));
+            if (Array.IndexOf(how, Uses.Filled) is >= 0 and var filled)
+            {
+                arrays.Add(given[0]);
+                elements.Add((given[filled], [new Origin(From.Element, arrays.Count - 1)]));
+                copies.Add((given[0], given[filled]));
+            }
             for (int k = 0; k < given.Length; k++)
             {
                 // The object that stands there is called, and nobody puts another one there.
                 if (k == 0 && constrained is not null) given[0] = StandsAt(given[0]);
-                foreach (Origin one in given[k]) Use(one, Uses.Called);
+                foreach (Origin one in given[k]) Use(one, how[k]);
                 if (!Array.Exists(given[k], static o => IsPlace(o) || o.Kind == From.Variable)) continue;
                 lent.Add((calls.Count, k + (now.Operation == ILOpCode.Newobj ? 1 : 0)));
                 Write(given[k], [new Origin(From.Written, lent.Count - 1)]);
@@ -462,6 +475,31 @@ internal sealed partial class ClassesGiven
 
     /// <summary>Whether a call is <c>Array.Resize</c>. It writes a new array of the same type to the place that it is given first, or leaves the one that is there.</summary>
     private static bool IsResize(CodeAssembly assembly, EntityHandle token) => token.Kind == HandleKind.MethodSpecification && NameInNet(assembly, token) is ("System.Array", "Resize");
+
+    /// <summary>
+    /// What a call does with each thing that it is given. Some methods of <c>Array</c> only read an array, or put its elements in another order. What they call gets elements, and never the array. Others write one value to all elements, or those of the
+    /// first array to another one.
+    /// </summary>
+    private static Uses[] WhatIsDoneToArrays(CodeAssembly assembly, EntityHandle token, int count)
+    {
+        var how = new Uses[count];
+        Array.Fill(how, Uses.Called);
+        if (NameInNet(assembly, token) is not ("System.Array", var name)) return how;
+        switch (name)
+        {
+            case "Clear" or "IndexOf" or "LastIndexOf" or "BinarySearch" or "Reverse" or "Sort" or "Exists" or "Find" or "FindAll" or "FindIndex" or "FindLast" or "FindLastIndex" or "ForEach" or "TrueForAll" or "ConvertAll"
+                or "GetLength" or "GetLongLength" or "GetLowerBound" or "GetUpperBound" or "get_Length" or "get_LongLength" or "get_Rank":
+                how[0] = Uses.None;
+                break;
+            case "Fill":
+                (how[0], how[1]) = (Uses.None, Uses.InArray);
+                break;
+            case "Copy" or "ConstrainedCopy" or "CopyTo":
+                (how[0], how[count == 5 ? 2 : 1]) = (Uses.None, Uses.Filled);
+                break;
+        }
+        return how;
+    }
 
     /// <summary>The type and the name of a method when it is one of the core library of .NET, and its type has no type arguments.</summary>
     private static (string Type, string Name)? NameInNet(CodeAssembly assembly, EntityHandle token)

@@ -29,7 +29,7 @@ public sealed class TypesAsValuesTests : IDisposable
         typeof(int).MakeByRefType(), typeof(TypedReference), typeof(Math), typeof(Exception), typeof(ArgumentNullException), typeof(AttributeUsageAttribute), typeof(MadeTextSamples.NamedNumber),
     ];
 
-    private static readonly object?[] s_objects = ["a", 5, 'c', 2.5, DayOfWeek.Friday, new object(), new int[2], new string[1], new int[1, 1], new List<int> { 1 }, (1, "b"), new ArgumentNullException("c"), new Version(1, 2)];
+    private static readonly object?[] s_objects = ["a", 5, 'c', 2.5, DayOfWeek.Friday, new object(), new int[2], new string[1], new int[1, 1], new List<int> { 1 }, (1, "b"), new ArgumentNullException("c"), new Version(1, 2), new DayOfWeek[1], new uint[1]];
 
     private static readonly object?[] s_exceptions = [new InvalidOperationException("a"), new ArgumentNullException("b"), new ArgumentException("c")];
 

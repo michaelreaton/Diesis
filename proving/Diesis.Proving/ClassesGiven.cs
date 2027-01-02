@@ -392,13 +392,15 @@ internal sealed partial class ClassesGiven
         /// The classes of what comes from one of these places. What is in a variable can hang on the variable itself, as after <c>x = x.Next()</c> in a loop. So the variables begin with no class at all, and it goes round until
         /// no one gets another.
         /// </summary>
-        public Answer Of(Origin[] origins)
+        public Answer Of(Origin[] origins) => Until(() => OfAll(origins));
+
+        private Answer Until(Func<Answer> round)
         {
             while (true)
             {
                 _hasChanged = false;
                 _seen.Clear();
-                Answer found = OfAll(origins);
+                Answer found = round();
                 if (!_hasChanged) return found;
             }
         }
@@ -437,7 +439,7 @@ internal sealed partial class ClassesGiven
                 case From.Result: return Result(shape.Calls[one.Number], Question.OfResult);
                 case From.Written: return Result(shape.Calls[shape.Lent[one.Number].Call], Question.OfResult with { Writes = shape.Lent[one.Number].Argument });
                 case From.Behind: return Round(shape.Variables.Length + one.Number, () => OfAll(shape.Behind[one.Number]));
-                case From.Element: return Round(shape.Variables.Length + shape.Behind.Length + one.Number, () => ElementsOf(shape.Arrays[one.Number]));
+                case From.Element: return Round(shape.Variables.Length + shape.Behind.Length + one.Number, () => ElementsNow(shape.Arrays[one.Number], Uses.None, null));
                 case From.Field:
                 {
                     (CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) = FieldAt(one.Number);
@@ -528,7 +530,9 @@ internal sealed partial class ClassesGiven
         /// <param name="arrays">Where the arrays come from.</param>
         /// <param name="seen">What else may be done with them, as who asks has looked at it.</param>
         /// <param name="to">The field to which they may be written.</param>
-        public Answer ElementsOf(Origin[] arrays, Uses seen = Uses.None, (CodeAssembly, FieldDefinitionHandle)? to = null)
+        public Answer ElementsOf(Origin[] arrays, Uses seen = Uses.None, (CodeAssembly, FieldDefinitionHandle)? to = null) => Until(() => ElementsNow(arrays, seen, to));
+
+        private Answer ElementsNow(Origin[] arrays, Uses seen, (CodeAssembly, FieldDefinitionHandle)? to)
         {
             Answer found = Answer.None;
             foreach (Origin one in shape.Ends(arrays))
@@ -536,8 +540,8 @@ internal sealed partial class ClassesGiven
                 if (one.Kind == From.Null || IsEmpty(one)) continue;
                 Answer its = NotFollowed();
                 bool isOnlyHere = IsOnlyHere(one, seen, to);
-                if (one.Kind == From.Made && shape.Made[one.Number].Operation == ILOpCode.Newarr && isOnlyHere) its = all.Both(Answer.Null, WrittenTo(one));
-                else if (one.Kind == From.Result && isOnlyHere) its = all.Both(Result(shape.Calls[one.Number], Question.OfResult with { IsElements = true }), WrittenTo(one));
+                if (one.Kind == From.Made && shape.Made[one.Number].Operation == ILOpCode.Newarr && isOnlyHere) its = all.Both(Answer.Null, WrittenNow(one));
+                else if (one.Kind == From.Result && isOnlyHere) its = all.Both(Result(shape.Calls[one.Number], Question.OfResult with { IsElements = true }), WrittenNow(one));
                 else if (one.Kind == From.Field)
                 {
                     (CodeAssembly assembly, FieldDefinitionHandle field, IReadOnlyList<CilType> types) = FieldAt(one.Number);
@@ -558,14 +562,26 @@ internal sealed partial class ClassesGiven
         };
 
         /// <summary>What this method writes to the elements of what comes from somewhere.</summary>
-        public Answer WrittenTo(Origin array) => shape.Elements.Where(e => shape.Ends(e.Array).Contains(array)).Aggregate(Answer.None, (found, one) => all.Both(found, OfAll(one.Value)));
+        public Answer WrittenTo(Origin array) => Until(() => WrittenNow(array));
+
+        private Answer WrittenNow(Origin array) => shape.Elements.Where(e => shape.Ends(e.Array).Contains(array)).Aggregate(Answer.None, (found, one) => all.Both(found, OfAll(one.Value)));
 
         /// <summary>Whether nobody else gets what comes from somewhere.</summary>
         public bool IsOnlyHere(Origin one, Uses seen = Uses.None, (CodeAssembly, FieldDefinitionHandle)? to = null)
         {
             Uses its = shape.Used.GetValueOrDefault(one) & ~seen;
             if ((its & Uses.Stored) != 0 && to is not null && shape.Stores.Where(s => shape.Ends(s.Value).Contains(one)).All(s => CodeTypes.FieldOf(method.Assembly, s.Field) == to)) its &= ~Uses.Stored;
+            if ((its & Uses.Filled) != 0 && Array.TrueForAll(shape.Copies, c => !shape.Ends(c.To).Contains(one) || AreTheSameBehind([.. shape.Ends(c.From), .. shape.Ends(c.To)]))) its &= ~Uses.Filled;
             return its == Uses.None;
+        }
+
+        /// <summary>Whether what goes from one array to another one stays the same object. In an array of numbers there are none, and on their way to one of objects each gets a box.</summary>
+        private bool AreTheSameBehind(Origin[] arrays)
+        {
+            CilType?[] elements = [.. arrays.Where(static o => o.Kind != From.Null).Select(o => TypeOf(o) is { Kind: CilTypeKind.Array } type ? type.Element : null)];
+            return Array.TrueForAll(elements, e => e is not null && (e.Text == elements[0]!.Text || (IsAlwaysObject(e) && IsAlwaysObject(elements[0]!))));
+
+            static bool IsAlwaysObject(CilType type) => type.Kind is CilTypeKind.Array or CilTypeKind.AnyClass || (type.Kind is CilTypeKind.Primitive or CilTypeKind.Named or CilTypeKind.Generic && !CodeTypes.IsStruct(type));
         }
 
         // ---- what is made here, and what calls give ------------------------------------------
@@ -903,6 +919,8 @@ internal sealed partial class ClassesGiven
         CodeAssembly assembly = asked.Assembly!;
         if (_isForOrigins && IsAlwaysEmpty(assembly, asked.Field)) return Answer.Null;
         string name = $"an array in {assembly.NameOf(assembly.Metadata.GetFieldDefinition(asked.Field).GetDeclaringType())}.{assembly.Metadata.GetString(assembly.Metadata.GetFieldDefinition(asked.Field).Name)}";
+        // What is written to a field of a struct where it stands is no element, and is not looked for here.
+        if (TypeOf(asked) is { Kind: CilTypeKind.Array, Element: { } element } && CodeTypes.IsStructWithFields(element)) return Answer.NotFollowed(name);
         if (WhoWrites(assembly, asked.Field) != Writers.Here || !IsHidden(assembly, asked.Field) || (assembly.Name == "System.Private.CoreLib" && !_isForOrigins) || MentionsIn(assembly) is not { } mentions) return Answer.NotFollowed(name);
         // When two objects can have one array, what is done to the one is done to the other. Then it does not matter who made this one.
         Maker? made = asked.Made is null || CanBeShared(assembly, asked.Field, mentions) ? null : asked.Made;

@@ -754,14 +754,16 @@ internal sealed partial class WhoDecides
                 }
                 else
                 {
-                    Holder holder = on.IsStatics ? Holder.Statics : on.HasOnlyTheirs ? Holder.Outside : on.HoldsTheirs ? Holder.OfOutside : Holder.Code;
+                    Holder holder = HolderOf(on);
                     bool isInHands = (inHands ??= Ask(new Node(NodeKind.InHands))).Contains(on);
                     foreach (Thing cell in cells ??= Things(@in, value.Arguments[0], value.Arguments[2]))
                     {
-                        // A place that came from somewhere else. The class of the object says which field it is.
-                        FieldOf? at = by.Field is null ? FieldIn(on, cell) : null;
-                        if (on.IsShared) FromOthers(@in, value, by, holder, found, on, at);
-                        if (isInHands) FromOthers(@in, value, by, Holder.Outside, found, on, at);
+                        // A place that came from somewhere else. The class of the object says which field it is, and an array of structs has all fields of them.
+                        foreach (FieldOf? at in by.Field is null ? FieldsIn(on, cell) : [null])
+                        {
+                            if (on.IsShared) FromOthers(@in, value, by, holder, found, on, at);
+                            if (isInHands) FromOthers(@in, value, by, Holder.Outside, found, on, at);
+                        }
                         if (CellOf(cell) is not AnyCell and var number)
                         {
                             found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, number, leaf)));
@@ -829,6 +831,44 @@ internal sealed partial class WhoDecides
             catch (NotModeledException)
             {
                 return null;
+            }
+        }
+    }
+
+    private static Holder HolderOf(Thing on) => on.IsStatics ? Holder.Statics : on.HasOnlyTheirs ? Holder.Outside : on.HoldsTheirs ? Holder.OfOutside : Holder.Code;
+
+    private readonly Dictionary<string, FieldOf?[]> _parts = [];
+
+    /// <summary>The fields of which one can stand in a cell. Null stands for what is no field, or for one that nobody knows.</summary>
+    private FieldOf?[] FieldsIn(Thing on, Thing cell) => StructIn(on) is { } type ? PartsOf(type) : [FieldIn(on, cell)];
+
+    /// <summary>The struct that stands in each element of an array.</summary>
+    private static CilType? StructIn(Thing array) => array.Classes is [({ Kind: CilTypeKind.Array, Element: { } element }, _)] && CodeTypes.IsStructWithFields(element) ? element : null;
+
+    /// <summary>All fields of a struct in which an object stands, also those of the structs in it. One of them is null when nobody knows them.</summary>
+    private FieldOf?[] PartsOf(CilType type)
+    {
+        if (_parts.TryGetValue(type.Text, out FieldOf?[]? known)) return known;
+        var found = new List<FieldOf?>();
+        try
+        {
+            AddPartsOf(_library.MemoryLayouts.Of(type));
+        }
+        catch (NotModeledException)
+        {
+            found.Add(null);
+        }
+        _parts.Add(type.Text, known = [.. found]);
+        return known;
+
+        void AddPartsOf(MemoryLayout layout)
+        {
+            if (layout.IsUnknown) found.Add(null);
+            foreach (((CodeAssembly assembly, FieldDefinitionHandle field), MemoryField its) in layout.Fields)
+            {
+                if (its.Layout.IsStruct) AddPartsOf(its.Layout);
+                else if (its.Layout.IsObject) found.Add(new FieldOf(assembly, field, layout.Type));
+                else if (its.Layout.IsPlace) found.Add(null);
             }
         }
     }
@@ -989,8 +1029,9 @@ internal sealed partial class WhoDecides
     /// </summary>
     private static bool IsFromTheirs(Holder holder, bool isByNet, CodeAssembly assembly) => holder != Holder.Code || (!isByNet && !assembly.IsPartOfDotnet);
 
-    /// <summary>The type of what stands in the elements of an array, or at a place. Null when nobody knows.</summary>
-    private static CilType? ElementOf(Thing? of) => (of?.Behind ?? (of?.Classes is [var (only, _)] ? only : null)) is { } type && (type.Kind == CilTypeKind.Array || type.IsPlace) ? type.Element : null;
+    /// <summary>The type of the objects that stand in the elements of an array, or at a place. Null when nobody knows, and also for structs, as the objects in them have other types.</summary>
+    private static CilType? ElementOf(Thing? of)
+        => (of?.Behind ?? (of?.Classes is [var (only, _)] ? only : null)) is { } type && (type.Kind == CilTypeKind.Array || type.IsPlace) && type.Element is { } element && !CodeTypes.IsStructWithFields(element) ? element : null;
 
     private static string NameOf(CodeAssembly assembly, FieldDefinitionHandle field)
     {
@@ -1080,7 +1121,9 @@ internal sealed partial class WhoDecides
                     var found = new ThingSet(_all);
                     foreach (Thing on in from)
                     {
-                        if (on.IsUnclear) found.Add(on);
+                        // What an array from outside has in it, others have put there.
+                        if (on.IsOutside) found.Add(Outside(ElementOf(on)));
+                        else if (on.IsUnclear) found.Add(on);
                         else if (!on.IsObject)
                         {
                             if (on.Number != 0) found.Add(Lost("what stands at a number"));
@@ -1089,7 +1132,8 @@ internal sealed partial class WhoDecides
                         {
                             found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AllCells, leaf)));
                             if (on.Blank is { } blank) found.Add(blank);
-                            if (on.IsShared) found.UnionWith(ElementsOf(on));
+                            if (on.IsShared && StructIn(on) is { } type) foreach (FieldOf? part in PartsOf(type)) FromOthers(@in, change, MemoryAccess.Unknown, HolderOf(on), found, on, part);
+                            else if (on.IsShared) found.UnionWith(ElementsOf(on));
                             if (Ask(new Node(NodeKind.InHands)).Contains(on)) found.Add(Outside(ElementOf(on)));
                         }
                     }

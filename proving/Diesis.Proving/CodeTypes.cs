@@ -203,6 +203,9 @@ internal static partial class CodeTypes
         return IsStruct(assembly, handle) || BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) == "System.Enum";
     }
 
+    /// <summary>The same for a struct that is no number, in which objects can stand.</summary>
+    public static bool IsStructWithFields(CilType type) => type.Kind != CilTypeKind.Primitive && IsStruct(type);
+
     /// <summary>Whether it is a <c>ref struct</c>, which only stands in variables.</summary>
     public static bool IsRefStruct(CodeAssembly assembly, TypeDefinitionHandle type)
         => assembly.HasAttributeOfDotnet(assembly.Metadata.GetTypeDefinition(type).GetCustomAttributes(), "System.Runtime.CompilerServices.IsByRefLikeAttribute");

@@ -74,6 +74,35 @@ internal static class ElementsGivenSamples
         return row.FirstNumber();
     }
 
+    /// <summary>Two variables have what the other one had before. What the second one gets from the first came to that one from the second.</summary>
+    public sealed class Turned
+    {
+        private readonly ClassesGivenSamples.Link?[] _links = new ClassesGivenSamples.Link?[2];
+
+        public void Fill(int times)
+        {
+            ClassesGivenSamples.Link?[] all = _links;
+            ClassesGivenSamples.Link one = new One(), other = new Two();
+            for (int i = 0; i < times; i++)
+            {
+                all[0] = one as Three;
+                all[1] = other;
+                (one, other) = (other, one);
+            }
+        }
+
+        private ClassesGivenSamples.Link? Last() => _links[1];
+
+        public int LastNumber() => Last()!.Number;
+    }
+
+    public static int NumberOfTurned(int number)
+    {
+        var turned = new Turned();
+        turned.Fill(number % 4);
+        return turned.LastNumber();
+    }
+
     // ---- arrays that somebody else has -----------------------------------------------------
 
     private static void Fill(ClassesGivenSamples.Link[] all) => all[0] = new Two();
